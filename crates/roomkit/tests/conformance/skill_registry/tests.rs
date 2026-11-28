@@ -124,11 +124,15 @@ fn a_link_may_climb_out_of_a_skill_but_not_out_of_the_session() {
 // Python: tests/conformance/test_skill_registry_fixture.py::test_a_link_that_leads_out_through_another_fails_the_session
 #[test]
 fn a_link_that_leads_out_through_another_fails_the_session() {
-    let files = json!({"a/b": {"link": ".."}, "c": {"link": "a/b/.."}});
+    // Each target stays inside as spelt; r climbs out only through a/b/c/d.
+    let files = json!({"a/b/c/d": {"link": "../.."}, "r": {"link": "a/b/c/d/../../.."}});
     let spec = json!({"servers": {}, "files": files, "operations": [{"method": "snapshot"}]});
     let mut problems = Vec::new();
     super::validate(&spec, "skill_registry_session", &mut problems);
     assert_eq!(problems, Vec::<String>::new());
     let error = super::files::SessionFiles::new(&files).err().unwrap();
-    assert!(error.contains("leads to nothing files wrote"), "{error}");
+    assert!(
+        error.contains("files.r: the link leads to nothing files wrote"),
+        "{error}"
+    );
 }
