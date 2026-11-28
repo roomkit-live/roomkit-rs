@@ -172,7 +172,11 @@ impl<S: ConversationStore> Queued<S> {
             Prepared::Channel(channel_id) => channel_id,
             Prepared::Done(refusal) => return Ok(*refusal),
         };
-        let holds_a_lock = ExecutionContext::current().holds_a_room_lock();
+        // A room lock held in a pass of the kit, or by a host that took it
+        // from the kit's manager (RFC §13.5), as Python's
+        // `_holds_a_room_lock` reads both.
+        let holds_a_lock = ExecutionContext::current().holds_a_room_lock()
+            || crate::host_locks::holds_a_room(&*ctx.kit.lock_manager());
         let (result, outcome) = oneshot::channel();
         let (turn, my_turn) = oneshot::channel();
         // Decided in the section that queues it: a caller holding a room lock
@@ -935,6 +939,44 @@ mod tests {
             ),
             "into {target}, drained by another caller: {another_caller}"
         );
+        kit.close().await.unwrap();
+    }
+
+    // Python: Queued reads a host's room lock as held (`_holds_a_room_lock`,
+    // which its manager's `locked()` marks); the conformance scenario
+    // delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-another-room-while-another-drains:
+    // a host holding a room's lock while another caller drains the kit's
+    // strategy delivers into another room at once. Its delivery into the
+    // room it holds waits for good (RMK-2262).
+    #[tokio::test]
+    async fn a_host_holding_a_room_s_lock_delivers_past_a_drain_under_way() {
+        let options = RoomKitOptions {
+            delivery_strategy: Some(Arc::new(Queued::new(QueuedOptions::default()))),
+            ..RoomKitOptions::default()
+        };
+        let (kit, reached, release) = gated_kit(options, &["r1", "r2", "r3"], "app").await;
+        let first = {
+            let kit = kit.clone();
+            let options = unaddressed(None, json!({}));
+            tokio::spawn(async move {
+                kit.deliver(&RoomId::new("r2").unwrap(), "app", options)
+                    .await
+            })
+        };
+        reached.notified().await;
+        let held = kit.lock_manager().locked(&room()).await.unwrap();
+        let within = Duration::from_secs(2);
+        let target = RoomId::new("r3").unwrap();
+        let delivered = kit.deliver(&target, "under the lock", unaddressed(None, json!({})));
+        let outcome = tokio::time::timeout(within, delivered)
+            .await
+            .expect("waited behind the drain")
+            .unwrap();
+        assert_eq!(outcome.status, DeliveryOutcomeStatus::Sent);
+        held.release().await.unwrap();
+        release.notify_one();
+        let first = tokio::time::timeout(within, first).await.unwrap().unwrap();
+        assert_eq!(first.unwrap().status, DeliveryOutcomeStatus::Sent);
         kit.close().await.unwrap();
     }
 

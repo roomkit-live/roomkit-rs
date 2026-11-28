@@ -94,6 +94,16 @@ pub(crate) fn lease(manager: &dyn RoomLockManager, room: &RoomId) -> Option<Leas
         .map(|g| g.lease.clone())
 }
 
+/// Whether the calling task holds, as a host, a live lock on a room of
+/// `manager`, or inherited one through [`keep`] (RFC §13.5): Python's
+/// `_holds_a_room_lock(manager)`, which reads the rooms its manager's
+/// `locked()` marked held in the caller's context, a host's among them.
+pub(crate) fn holds_a_room(manager: &dyn RoomLockManager) -> bool {
+    current().iter().filter_map(Weak::upgrade).any(|g| {
+        std::ptr::addr_eq(g.manager.as_ptr(), std::ptr::from_ref(manager)) && g.lease.is_live()
+    })
+}
+
 /// What a [`RoomLockManager`] wraps its acquisition in, `acquire` the
 /// future that takes the room's lock, so that a host holding its guard can
 /// call the kit for that room (RFC §9.5.1, §13.5). When the calling task
