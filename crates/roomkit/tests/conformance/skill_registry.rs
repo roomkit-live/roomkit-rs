@@ -2,17 +2,20 @@
 
 use crate::calls::Unreadable;
 use roomkit_ai::{
-    AddMcpServerOptions, CopyOptions, LoadedSkill, McpSkillServer, SkillError, SkillFileError,
-    SkillMetadata, SkillRegistry, SkillToolNames,
+    AddMcpServerOptions, CopyOptions, DiscoverOptions, LoadedSkill, McpSkillServer, SkillError,
+    SkillFileError, SkillMetadata, SkillRegistry, SkillToolNames,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[path = "skill_registry/files.rs"]
+mod files;
 #[path = "skill_registry/server.rs"]
 mod server;
 #[path = "skill_registry/shape.rs"]
 mod shape;
+use files::SessionFiles;
 use server::Server;
 pub(crate) use shape::validate;
 
@@ -28,6 +31,7 @@ pub(crate) async fn session(run: &Arc<crate::run::Run>, spec: &Value) -> Result<
         .iter()
         .map(|(name, spec)| (name.clone(), Arc::new(Server::new(spec))))
         .collect();
+    let files = SessionFiles::new(&spec["files"])?;
     let mut registries = HashMap::from([("main".to_owned(), Arc::new(SkillRegistry::default()))]);
     let mut results = Vec::new();
     for op in spec["operations"].as_array().unwrap() {
@@ -74,7 +78,7 @@ pub(crate) async fn session(run: &Arc<crate::run::Run>, spec: &Value) -> Result<
                 Err(error) => results.push(failed(&error)),
             }
         } else {
-            results.push(observe(&registry, &servers, op).await?);
+            results.push(observe(&registry, &servers, &files, op).await?);
         }
     }
     let problems: Vec<_> = servers
@@ -97,8 +101,12 @@ pub(crate) async fn session(run: &Arc<crate::run::Run>, spec: &Value) -> Result<
 async fn observe(
     registry: &SkillRegistry,
     servers: &HashMap<String, Arc<Server>>,
+    files: &SessionFiles,
     op: &Value,
 ) -> Result<Value, Unreadable> {
+    if let Some(result) = local(registry, files, op)? {
+        return Ok(result.map_or_else(|error| failed(&error), ok));
+    }
     let name = op["name"].as_str().unwrap_or_default();
     let result: Result<Value, SkillError> = match op["method"].as_str().unwrap() {
         "add_mcp_server" => {
@@ -131,6 +139,51 @@ async fn observe(
         Err(error) => failed(&error),
     })
 }
+/// A host's own skills, read from the session's directory; `None` for
+/// another operation.
+fn local(
+    registry: &SkillRegistry,
+    files: &SessionFiles,
+    op: &Value,
+) -> Result<Option<Result<Value, SkillError>>, Unreadable> {
+    let name = op["name"].as_str().unwrap_or_default();
+    let path = |value: &Value| files.path(value.as_str().unwrap_or_default());
+    Ok(Some(match op["method"].as_str().unwrap_or_default() {
+        "discover" => {
+            let directories = op["directories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(path)
+                .collect::<Result<Vec<_>, _>>()?;
+            let options = op
+                .get("strict")
+                .and_then(Value::as_bool)
+                .map_or_else(DiscoverOptions::default, |strict| DiscoverOptions {
+                    strict,
+                });
+            registry
+                .discover(&directories, options)
+                .map(|count| json!(count))
+        }
+        "register" => registry
+            .register(path(&op["skill_dir"])?)
+            .map(|meta| metadata(&meta)),
+        "get_metadata" => Ok(registry
+            .get_metadata(name)
+            .map_or(Value::Null, |meta| metadata(&meta))),
+        "get_unavailable_reason" => Ok(json!(registry.get_unavailable_reason(name))),
+        "closed_tool_names" => {
+            let activated: HashSet<String> =
+                serde_json::from_value(op.get("activated").cloned().unwrap_or_else(|| json!([])))
+                    .map_err(|error| error.to_string())?;
+            let mut patterns: Vec<_> = registry.closed_tool_names(&activated).into_iter().collect();
+            patterns.sort();
+            Ok(json!(patterns))
+        }
+        _ => return Ok(None),
+    }))
+}
 fn ok(value: Value) -> Value {
     Value::Object(serde_json::Map::from_iter([
         ("status".to_owned(), json!("ok")),
@@ -154,6 +207,9 @@ fn failed(error: &SkillError) -> Value {
         SkillError::NotFound { .. } => "KeyError",
         SkillError::File(source) => match source.as_ref() {
             SkillFileError::Path(_) => "SkillPathError",
+            SkillFileError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                "FileNotFoundError"
+            }
             SkillFileError::Io(_) => "OSError",
             SkillFileError::Encoding(_) => "UnicodeDecodeError",
             _ => "unexpected",

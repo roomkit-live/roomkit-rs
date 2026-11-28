@@ -550,7 +550,7 @@ const STEPS: &[(&str, &[&str])] = &[
 /// Each call's arguments, beside `call` and `organization_id`.
 fn arguments(call: &str) -> Option<&'static [&'static str]> {
     if call == "skill_registry_session" {
-        return Some(&["servers", "operations"]);
+        return Some(&["servers", "operations", "files"]);
     }
     crate::channel_provider::arguments(call).or_else(|| base_arguments(call))
 }

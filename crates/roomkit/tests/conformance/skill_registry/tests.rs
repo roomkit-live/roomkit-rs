@@ -71,3 +71,49 @@ async fn approval_exhaustion_is_not_an_expected_execution_refusal() {
         "{problems:?}"
     );
 }
+
+// Python: tests/conformance/test_skill_registry_fixture.py::test_malformed_registry_controls_are_refused
+#[test]
+fn malformed_local_controls_are_refused() {
+    for update in [
+        json!({"files": []}),
+        json!({"files": {"../outside": "text"}}),
+        json!({"files": {"/etc/skill": "text"}}),
+        json!({"files": {"a/./b": "text"}}),
+        json!({"files": {"a": 1}}),
+        json!({"files": {"a": {"link": ""}}}),
+        json!({"files": {"a": {"link": "b", "mode": 1}}}),
+        json!({"files": {"skills/a": {"link": "../../outside"}}}),
+        json!({"files": {"a": {"link": "/etc"}}}),
+        json!({"operations": [{"method": "discover"}]}),
+        json!({"operations": [{"method": "discover", "directories": "skills"}]}),
+        json!({"operations": [{"method": "discover", "directories": ["../skills"]}]}),
+        json!({"operations": [{"method": "discover", "directories": ["a"], "strict": 1}]}),
+        json!({"operations": [{"method": "register"}]}),
+        json!({"operations": [{"method": "register", "skill_dir": "a/../b"}]}),
+        json!({"operations": [{"method": "get_metadata"}]}),
+        json!({"operations": [{"method": "get_unavailable_reason", "name": 1}]}),
+        json!({"operations": [{"method": "closed_tool_names", "activated": "a"}]}),
+    ] {
+        let mut spec = json!({"servers": {}, "operations": [{"method": "snapshot"}]});
+        spec.as_object_mut()
+            .unwrap()
+            .extend(update.as_object().unwrap().clone());
+        let mut problems = Vec::new();
+        super::validate(&spec, "skill_registry_session", &mut problems);
+        assert_ne!(problems, Vec::<String>::new(), "{update}");
+    }
+}
+
+// Python: tests/conformance/test_skill_registry_fixture.py::test_a_link_may_climb_out_of_a_skill_but_not_out_of_the_session
+#[test]
+fn a_link_may_climb_out_of_a_skill_but_not_out_of_the_session() {
+    let mut spec = json!({"servers": {}, "operations": [{"method": "snapshot"}], "files": {
+        "skills/a/references/x.md": {"link": "../../../outside/x.md"}, "outside/x.md": "x"}});
+    let mut problems = Vec::new();
+    super::validate(&spec, "skill_registry_session", &mut problems);
+    assert_eq!(problems, Vec::<String>::new());
+    spec["files"]["skills/a/references/y.md"] = json!({"link": "../../../../x.md"});
+    super::validate(&spec, "skill_registry_session", &mut problems);
+    assert_ne!(problems, Vec::<String>::new());
+}

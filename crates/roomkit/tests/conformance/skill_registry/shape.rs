@@ -8,6 +8,9 @@ pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
     for server in servers.values() {
         validate_server(server, found);
     }
+    if let Some(files) = spec.get("files") {
+        super::files::validate(files, found);
+    }
     let Some(operations) = spec["operations"].as_array().filter(|ops| !ops.is_empty()) else {
         found.push("expected nonempty registry operations".to_owned());
         return;
@@ -18,9 +21,24 @@ pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
                 &["server", "label", "allow_dynamic", "execution_tools"],
                 &["server", "label"],
             ),
-            Some("get_skill" | "load_skill" | "is_served" | "origin" | "mark_unlisted") => {
-                (&["name"], &["name"])
+            Some(
+                "get_skill"
+                | "load_skill"
+                | "is_served"
+                | "origin"
+                | "mark_unlisted"
+                | "get_metadata"
+                | "get_unavailable_reason",
+            ) => (&["name"], &["name"]),
+            Some("discover") => {
+                local_paths(op.get("directories"), true, found);
+                (&["directories", "strict"], &[])
             }
+            Some("register") => {
+                local_paths(op.get("skill_dir"), false, found);
+                (&["skill_dir"], &[])
+            }
+            Some("closed_tool_names") => (&["activated"], &[]),
             Some("read_file") => (&["name", "filename"], &["name", "filename"]),
             Some("copy") => (&["target", "names", "marks"], &["target"]),
             Some("mark_unavailable") => (&["name", "reason"], &["name", "reason"]),
@@ -56,12 +74,12 @@ pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
         {
             found.push("registry operation requires strings".to_owned());
         }
-        for key in ["marks", "allow_dynamic"] {
+        for key in ["marks", "allow_dynamic", "strict"] {
             if op.get(key).is_some_and(|v| !v.is_boolean()) {
                 found.push(format!("{key}: expected boolean"));
             }
         }
-        for key in ["names", "execution_tools"] {
+        for key in ["names", "execution_tools", "activated"] {
             if op
                 .get(key)
                 .is_some_and(|v| !v.as_array().is_some_and(|v| v.iter().all(Value::is_string)))
@@ -71,6 +89,24 @@ pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
         }
     }
 }
+/// A local operation's paths: `directories` a list of them, `skill_dir` one.
+fn local_paths(value: Option<&Value>, list: bool, found: &mut Vec<String>) {
+    let paths: Vec<&Value> = match value {
+        Some(Value::Array(items)) if list => items.iter().collect(),
+        Some(item) if !list => vec![item],
+        _ => {
+            found.push("a local operation expects its paths".to_owned());
+            return;
+        }
+    };
+    for path in paths {
+        match path.as_str() {
+            Some(text) => found.extend(super::files::path_problem(text)),
+            None => found.push("a local path: expected a string".to_owned()),
+        }
+    }
+}
+
 fn object(value: &Value, allowed: &[&str], found: &mut Vec<String>) {
     match value.as_object() {
         Some(map) => {
