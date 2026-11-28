@@ -105,7 +105,7 @@ pub(crate) async fn call(
     name: &str,
     spec: &Value,
 ) -> Result<(Called, Option<String>), Unreadable> {
-    let kit = run.kit();
+    let kit = run.kit_of(spec)?;
     let organization_id = organization_id(spec);
     let called = match name {
         "request_verification" => {

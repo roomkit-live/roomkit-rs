@@ -37,9 +37,9 @@ const SETUP: &[&str] = &[
     "event_handlers",
     "virtual_clock",
 ];
-const PROCESS: &[&str] = &["id"];
+const PROCESS: &[&str] = &["id", "verification_policy"];
 const EVENT_HANDLER: &[&str] = &["event", "reactions"];
-const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "gate", "do"];
+const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "spawn", "gate", "do"];
 const KIT: &[&str] = &[
     "error_classes",
     "telemetry",
@@ -58,6 +58,7 @@ const KIT: &[&str] = &[
     "orchestration",
     "delivery_gap_timeout_ms",
     "lock_manager",
+    "realtime",
     "inbound_rate_limit",
     "persistence_policy",
     "store_faults",
@@ -140,6 +141,7 @@ const CHANNEL: &[&str] = &[
     "continuation",
     "external_tool_handler",
     "max_context_events",
+    "tool_loop_timeout_ms",
     "tool_timeout_ms",
     "tool_timeouts_ms",
     "turn_budget_tokens",
@@ -533,7 +535,7 @@ const STEPS: &[(&str, &[&str])] = &[
     ("close_while_pending", &["close_while_pending", "as"]),
     ("close_cut_at", &["close_cut_at"]),
     ("concurrent", &["concurrent"]),
-    ("wait_for", &["wait_for", "after", "pending"]),
+    ("wait_for", &["wait_for", "after", "pending", "times"]),
     ("open", &["open"]),
     ("idle", &["idle"]),
     ("wait_for_lock", &["wait_for_lock", "waiters"]),
@@ -552,7 +554,9 @@ fn arguments(call: &str) -> Option<&'static [&'static str]> {
     if call == "skill_registry_session" {
         return Some(&["servers", "operations", "files"]);
     }
-    crate::channel_provider::arguments(call).or_else(|| base_arguments(call))
+    crate::channel_provider::arguments(call)
+        .or_else(|| crate::below_kit::arguments(call))
+        .or_else(|| base_arguments(call))
 }
 
 const CHANNEL_CALL: &[&str] = &[
@@ -620,7 +624,7 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "add_room_hook" | "hook_engine.add_room_hook" | "kit_executor.add_owner_room_hook" => {
             &["room_id", "hook"]
         }
-        "subscribe_room" => &["room_id", "subscriber", "types", "gate"],
+        "subscribe_room" => &["room_id", "subscriber", "types", "gate", "hold_gate"],
         "channel.publish" => &["executor", "channel_id", "room_id", "kind", "data", "gate"],
         "publish_typing" => &["room_id", "user_id", "is_typing"],
         "process_delivery_status" => &["status"],
@@ -846,6 +850,17 @@ fn event_handlers(setup: &Value, found: &mut Vec<String>) {
                 &format!("{at}.when"),
                 found,
             );
+            if let Some(spawn) = reaction.get("spawn") {
+                members(spawn, SPAWN, &format!("{at}.spawn"), found);
+                for (number, action) in items(&spawn["do"]) {
+                    call(
+                        action,
+                        &["as", "expect"],
+                        &format!("{at}.spawn.do[{number}]"),
+                        found,
+                    );
+                }
+            }
             for (number, action) in items(&reaction["do"]) {
                 call(
                     action,

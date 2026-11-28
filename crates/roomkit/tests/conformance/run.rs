@@ -181,6 +181,9 @@ pub(crate) struct Run {
     asserted_actions: BTreeSet<String>,
     pub(crate) gates: Gates,
     pub(crate) recording: AtomicBool,
+    /// Set once the run's own teardown closes its kits: a publication then
+    /// holds at no `publish_gate` (README, `kit.realtime`).
+    pub(crate) torn_down: AtomicBool,
     pub(crate) observed: Mutex<Observed>,
     labels: Mutex<HashMap<String, Option<String>>>,
     pub(crate) checks: Mutex<Vec<Check>>,
@@ -203,6 +206,9 @@ pub(crate) struct Run {
     pub(crate) direct_channels:
         Mutex<BTreeMap<String, Arc<dyn crate::agents::direct_prompt::Prompt>>>,
     pub(crate) host_tool_readers: Mutex<BTreeMap<String, crate::extra_tools::Reader>>,
+    /// Each scripted agent's own steer, below the kit (README,
+    /// `channel.steer`).
+    pub(crate) steerers: Mutex<BTreeMap<String, crate::below_kit::Steerer>>,
     /// What each registered channel says serves it, read as it was
     /// registered (README, `channel.provider`).
     pub(crate) channel_providers: Mutex<BTreeMap<String, Value>>,
@@ -300,6 +306,7 @@ impl Run {
             asserted_actions,
             gates: Gates::default(),
             recording: AtomicBool::new(false),
+            torn_down: AtomicBool::new(false),
             observed: Mutex::new(Observed {
                 literal_rooms: literal_rooms(scenario),
                 ..Observed::default()
@@ -318,6 +325,7 @@ impl Run {
             models: Mutex::default(),
             direct_channels: Mutex::default(),
             host_tool_readers: Mutex::default(),
+            steerers: Mutex::default(),
             channel_providers: Mutex::default(),
             model_methods: Mutex::default(),
             model_closed: Mutex::default(),
@@ -1233,6 +1241,9 @@ const KIT_CALLS: &[&str] = &[
     "subscribe_room",
     "publish_typing",
     "steer",
+    "enter",
+    "request_verification",
+    "complete_verification",
     "agent_presence",
     "regenerate_response",
     "install_strategy",

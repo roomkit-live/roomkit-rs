@@ -445,7 +445,7 @@ async fn other_call(
     if name == "enter" {
         // Python's `async with` on the kit; Rust's form is `start` (README,
         // `enter`).
-        let outcome = run.kit().start().await;
+        let outcome = run.kit_of(spec)?.start().await;
         return Ok(finish(run, name, outcome, |()| Value::Null));
     }
     if crate::discussion_calls::arguments(name).is_some() {
@@ -589,7 +589,13 @@ async fn lifecycle_call(
         "hook_engine.add_room_hook" | "kit_executor.add_owner_room_hook" => {
             crate::below_kit::call(run, name, spec)?
         }
-        "subscribe_room" | "publish_typing" | "channel.publish" => {
+        "channel.steer" => crate::below_kit::steer(run, spec)?,
+        "strategy.install" => crate::below_kit::install(run, spec).await?,
+        "locks.read" => crate::locks::read(run.kit())?,
+        "subscribe_room"
+        | "publish_typing"
+        | "channel.publish"
+        | "realtime_backend.publish_to_room" => {
             crate::subscription_calls::call(run, name, spec).await?
         }
         "mute_output" | "unmute_output" => output_call(run, name, spec).await?,
@@ -910,6 +916,7 @@ fn register_agent(
     let direct = (!declared.0).then(|| agents::direct_prompt::channel(&agent));
     let read = crate::channel_provider::of_agent(&agent);
     let host_tools = crate::extra_tools::reader(&agent);
+    let steerer = crate::below_kit::steerer(&agent);
     let registered = match agent {
         agents::Scripted::Channel(agent) => register_built(run.kit(), declared, *agent),
         agents::Scripted::Agent(agent) => register_built(run.kit(), declared, *agent),
@@ -919,6 +926,7 @@ fn register_agent(
     if registered.is_ok() {
         crate::run::lock(&run.channel_providers).insert(id.to_string(), read);
         crate::run::lock(&run.host_tool_readers).insert(id.to_string(), host_tools);
+        crate::run::lock(&run.steerers).insert(id.to_string(), steerer);
         if let Some(direct) = direct {
             crate::run::lock(&run.direct_channels).insert(id.to_string(), direct);
         }

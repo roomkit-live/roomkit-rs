@@ -1,6 +1,7 @@
-//! Room hooks registered below the kit, which reads no room (RFC §9.1,
-//! §17.2): on the kit's hook engine, or given straight to the kit's own
-//! executor.
+//! Calls below the kit, which reads no room (RFC §9.1, §17.2): room hooks
+//! registered on the kit's hook engine, or given straight to the kit's own
+//! executor; a scripted agent's own steer (RFC §21.3); a strategy's own
+//! install (RFC §19.7).
 
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use roomkit_ai::{
 };
 use serde_json::Value;
 
+use crate::agents::Scripted;
 use crate::ai_hooks::turn_hook_handler;
 use crate::calls::{Called, Unreadable, field, finish, optional};
 use crate::run::Run;
@@ -29,6 +31,85 @@ pub(crate) fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, U
         kit.turn_executor().hooks().add_owner_room_hook(&room, hook)
     };
     Ok(finish(run, name, registered, |_| Value::Null))
+}
+
+/// A scripted agent's own steer: Python's `AIChannel.steer(directive,
+/// loop_id=, room_id=, turn_id=)`.
+pub(crate) type Steerer = Arc<
+    dyn Fn(
+            roomkit::model::SteeringDirective,
+            roomkit_ai::SteerOptions,
+        ) -> Result<usize, roomkit_ai::AiError>
+        + Send
+        + Sync,
+>;
+
+/// The steer of `agent`, kept beside the kit's copy, whose loops it shares.
+pub(crate) fn steerer(agent: &Scripted) -> Steerer {
+    match agent {
+        Scripted::Channel(channel) => {
+            let channel = (**channel).clone();
+            Arc::new(move |directive, options| channel.steer(directive, options))
+        }
+        Scripted::Agent(agent) => {
+            // Its channel, whose loops the agent steers (`Agent::steer`).
+            let channel = agent.channel().clone();
+            Arc::new(move |directive, options| channel.steer(directive, options))
+        }
+        Scripted::RoutedChannel(channel) => {
+            let channel = (**channel).clone();
+            Arc::new(move |directive, options| channel.steer(directive, options))
+        }
+        Scripted::RoutedAgent(agent) => {
+            // Its channel, whose loops the agent steers (`Agent::steer`).
+            let channel = agent.channel().clone();
+            Arc::new(move |directive, options| channel.steer(directive, options))
+        }
+    }
+}
+
+/// The arguments of the calls below the kit this module makes besides the
+/// room hooks', and of `realtime_backend.publish_to_room` and `locks.read`,
+/// for the shape check.
+pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
+    Some(match call {
+        "channel.steer" => &["channel_id", "directive", "loop_id", "room_id", "turn_id"],
+        "strategy.install" => &["room_id", "strategy"],
+        "realtime_backend.publish_to_room" => &["room_id", "type", "user_id", "data", "id"],
+        "locks.read" => &[],
+        _ => return None,
+    })
+}
+
+/// Makes `channel.steer`: the agent's own steer, which names its loop, its
+/// room or its turn; naming none or several is the call's
+/// `invalid_argument` (README, Errors).
+pub(crate) fn steer(run: &Arc<Run>, spec: &Value) -> Result<Called, Unreadable> {
+    let id: String = field(spec, "channel_id")?;
+    let steer = crate::run::lock(&run.steerers)
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("channel.steer: {id} is no scripted AI channel"))?;
+    let directive = field::<roomkit::model::SteeringDirective>(spec, "directive")?;
+    let options = roomkit_ai::SteerOptions {
+        loop_id: optional(spec, "loop_id")?,
+        room_id: optional(spec, "room_id")?,
+        turn_id: optional(spec, "turn_id")?,
+    };
+    Ok(match steer(directive, options) {
+        Ok(reached) => Ok(serde_json::json!(reached)),
+        Err(roomkit_ai::AiError::SteerAddress) => Err(crate::errors::named("invalid_argument")),
+        Err(other) => return Err(format!("channel.steer failed: {other:?}")),
+    })
+}
+
+/// Makes `strategy.install`: the strategy's own install, below the kit's
+/// `install_strategy` (README, `strategy.install`).
+pub(crate) async fn install(run: &Arc<Run>, spec: &Value) -> Result<Called, Unreadable> {
+    let room: RoomId = field(spec, "room_id")?;
+    let strategy = crate::strategy_calls::named(run, &field::<String>(spec, "strategy")?)?;
+    let installed = strategy.install(run.kit(), &room).await;
+    Ok(finish(run, "strategy.install", installed, |()| Value::Null))
 }
 
 /// A room hook as `add_room_hook` takes it: no filter, the default timeout.

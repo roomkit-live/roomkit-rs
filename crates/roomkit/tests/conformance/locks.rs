@@ -3,10 +3,11 @@
 //! `delivery_gap_timeout_ms`; "Steps", `lock_releases`.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use roomkit::model::{ErrorRecord, RoomId};
@@ -32,8 +33,112 @@ pub(crate) fn kit_options<S>(mut options: RoomKitOptions<S>, kit: &Value) -> Roo
         }));
     } else if kit["lock_manager"]["kind"].as_str() == Some("memory") {
         options.lock_manager = Some(Arc::new(InMemoryLockManager::default()));
+    } else if kit["lock_manager"]["kind"].as_str() == Some("recording") {
+        options.lock_manager = Some(Arc::new(RecordingLockManager::default()));
     }
     options
+}
+
+/// What leads the key of a lock of another kind than a room's in a manager
+/// of no in-memory kind, and a delivery claim's key, named for its room
+/// (RFC §13.5).
+const OTHER_KIND: char = '\0';
+const DELIVERY_CLAIM: &str = "\0__delivery__:";
+
+/// Makes `locks.read`: what the kit's recording lock manager holds now
+/// (README, `locks.read`).
+pub(crate) fn read<S>(kit: &RoomKit<S>) -> Result<crate::calls::Called, crate::calls::Unreadable> {
+    let manager: Arc<dyn Any + Send + Sync> = kit.lock_manager();
+    let Ok(recording) = manager.downcast::<RecordingLockManager>() else {
+        return Err("locks.read needs setup.kit.lock_manager of kind recording".to_owned());
+    };
+    let held = recording
+        .held
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let rooms: Vec<&String> = held
+        .keys()
+        .filter(|key| !key.starts_with(OTHER_KIND))
+        .collect();
+    let claims: Vec<&str> = held
+        .keys()
+        .filter_map(|key| key.strip_prefix(DELIVERY_CLAIM))
+        .collect();
+    Ok(Ok(
+        serde_json::json!({"room_locks": rooms, "delivery_claims": claims}),
+    ))
+}
+
+/// A lock manager of no in-memory kind over the in-memory locks, as one
+/// shared across processes is: the kit hands it every kind of lock it
+/// takes, each key of another kind led by a NUL character, and it records
+/// the keys it holds (README, `locks.read`).
+#[derive(Default)]
+struct RecordingLockManager {
+    inner: InMemoryLockManager,
+    held: Arc<Mutex<BTreeMap<String, usize>>>,
+}
+
+impl RoomLockManager for RecordingLockManager {
+    fn locked<'a>(&'a self, room_id: &'a RoomId) -> Answer<'a, Box<dyn RoomLock>> {
+        Box::pin(async move {
+            let lock = self.inner.locked(room_id).await?;
+            let key = room_id.as_str().to_owned();
+            *self
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(key.clone())
+                .or_default() += 1;
+            let lock: Box<dyn RoomLock> = Box::new(RecordedLock {
+                lock: Some(lock),
+                key,
+                held: Arc::clone(&self.held),
+            });
+            Ok(lock)
+        })
+    }
+}
+
+/// A lock the recording manager granted: its key is held until its release,
+/// or its drop.
+struct RecordedLock {
+    lock: Option<Box<dyn RoomLock>>,
+    key: String,
+    held: Arc<Mutex<BTreeMap<String, usize>>>,
+}
+
+impl RecordedLock {
+    fn forget(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = held.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl RoomLock for RecordedLock {
+    fn release(mut self: Box<Self>) -> Answer<'static, ()> {
+        let lock = self.lock.take();
+        self.forget();
+        Box::pin(async move {
+            match lock {
+                Some(lock) => lock.release().await,
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+impl Drop for RecordedLock {
+    fn drop(&mut self) {
+        if self.lock.is_some() {
+            self.forget();
+        }
+    }
 }
 
 /// Sets the releases of the kit's scripted lock manager failing or

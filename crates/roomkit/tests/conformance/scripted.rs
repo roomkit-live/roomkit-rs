@@ -56,7 +56,9 @@ pub(crate) struct Gates {
 #[derive(Clone, Debug)]
 struct Gate {
     opened: watch::Sender<bool>,
-    reached: watch::Sender<bool>,
+    /// How many times a call was held or signalled there (README,
+    /// `wait_for`'s `times`).
+    reached: watch::Sender<usize>,
 }
 
 impl Gates {
@@ -67,7 +69,7 @@ impl Gates {
             .entry(name.to_owned())
             .or_insert_with(|| Gate {
                 opened: watch::channel(false).0,
-                reached: watch::channel(false).0,
+                reached: watch::channel(0).0,
             })
             .clone()
     }
@@ -86,8 +88,14 @@ impl Gates {
 
     /// Waits until a call is held at `name`; `false` when none came in time.
     pub(crate) async fn wait_for(&self, name: &str) -> bool {
+        self.wait_for_times(name, 1).await
+    }
+
+    /// Waits until calls were held or signalled at `name` `times` times in
+    /// all; `false` when they did not in time.
+    pub(crate) async fn wait_for_times(&self, name: &str, times: usize) -> bool {
         let mut reached = self.gate(name).reached.subscribe();
-        tokio::time::timeout(GATE_BOUND, reached.wait_for(|held| *held))
+        tokio::time::timeout(GATE_BOUND, reached.wait_for(|count| *count >= times))
             .await
             .is_ok_and(|result| result.is_ok())
     }
@@ -96,7 +104,7 @@ impl Gates {
         let mut order = self.order.lock().unwrap_or_else(PoisonError::into_inner);
         let position = order.len();
         order.entry(name.to_owned()).or_insert(position);
-        self.gate(name).reached.send_replace(true);
+        self.gate(name).reached.send_modify(|count| *count += 1);
     }
 
     pub(crate) fn reached_after(&self, name: &str, earlier: &str) -> bool {

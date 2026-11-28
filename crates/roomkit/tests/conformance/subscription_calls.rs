@@ -16,18 +16,33 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
     let organization_id = optional::<String>(spec, "organization_id")?;
     Ok(match name {
         "channel.publish" => return publish_from_worker(run, room, spec).await,
+        "realtime_backend.publish_to_room" => {
+            // Below the kit, an event carrying no creation mark (RFC §8.4).
+            let user = field::<String>(spec, "user_id")?;
+            let mut event = EphemeralEvent::new(room.clone(), field(spec, "type")?, &user);
+            if let Some(id) = optional::<String>(spec, "id")? {
+                event.id = id;
+            }
+            event.data = optional(spec, "data")?.unwrap_or_default();
+            let published = kit.realtime().publish_to_room(&room, event).await;
+            match published {
+                Ok(()) => Ok(Value::Null),
+                Err(error) => return Err(format!("realtime_backend.publish_to_room: {error}")),
+            }
+        }
         "subscribe_room" => {
             let subscriber = field::<String>(spec, "subscriber")?;
             run.record_subscriber(&subscriber, None);
             let kinds = optional::<Vec<roomkit::realtime::EphemeralEventType>>(spec, "types")?;
             let gate = optional::<String>(spec, "gate")?;
+            let hold = optional::<String>(spec, "hold_gate")?;
             let recorder = Arc::downgrade(run);
             let record = move |event: EphemeralEvent| {
                 let (recorder, subscriber) = (Weak::clone(&recorder), subscriber.clone());
                 let accepted = kinds
                     .as_ref()
                     .is_none_or(|kinds| kinds.contains(&event.r#type));
-                let gate = gate.clone();
+                let (gate, hold) = (gate.clone(), hold.clone());
                 async move {
                     if !accepted {
                         return;
@@ -41,6 +56,11 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
                         run.record_subscriber(&subscriber, Some(read));
                         if let Some(gate) = gate {
                             run.gates.reach(&gate);
+                        }
+                        if let Some(hold) = hold {
+                            // A slow subscriber: its queue fills meanwhile
+                            // (RFC §8.4).
+                            run.gates.hold(&hold).await;
                         }
                     }
                 }

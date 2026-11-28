@@ -1015,6 +1015,9 @@ fn bounds(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
         let window = window.as_u64().ok_or("max_context_events: not a count")?;
         options.max_context_events = usize::try_from(window).map_err(|e| e.to_string())?;
     }
+    if let Some(bound) = spec.get("tool_loop_timeout_ms") {
+        options.tool_loop_timeout = milliseconds(bound, "tool_loop_timeout_ms")?;
+    }
     if let Some(bound) = spec.get("tool_timeout_ms") {
         options.tool_timeout = milliseconds(bound, "tool_timeout_ms")?;
     }

@@ -149,14 +149,20 @@ pub(crate) async fn process_kit(
     _kept: &(),
     lock_manager: std::sync::Arc<dyn roomkit::RoomLockManager>,
     connection: Option<run::OwnerConnection>,
+    process: &serde_json::Value,
 ) -> Kit {
-    RoomKit::new(RoomKitOptions {
-        turn_backend: connection.as_ref().map(|node| node.turns.clone()),
-        realtime: connection.and_then(|node| node.realtime),
-        store: std::sync::Arc::clone(store),
-        lock_manager: Some(lock_manager),
-        ..empty_options()
-    })
+    // Its own verification policy, when the setup gives it one (README,
+    // `processes`).
+    RoomKit::new(verification_calls::kit_options(
+        RoomKitOptions {
+            turn_backend: connection.as_ref().map(|node| node.turns.clone()),
+            realtime: connection.and_then(|node| node.realtime),
+            store: std::sync::Arc::clone(store),
+            lock_manager: Some(lock_manager),
+            ..empty_options()
+        },
+        process,
+    ))
 }
 
 /// Scenario id → the rule this implementation breaks (roomkit-specs

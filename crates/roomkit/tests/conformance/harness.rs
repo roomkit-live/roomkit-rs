@@ -146,27 +146,56 @@ fn kit_options<S: ConversationStore>(
 /// Per room, the answer's text its realtime was handed.
 type TextEvents = Arc<Mutex<BTreeMap<String, Vec<Value>>>>;
 
-/// The answer's text a kit's realtime is handed, a room minted during the
-/// scenario included, which nothing could subscribe to ahead (README:
-/// `text_events`).
-struct TextRecorder {
+/// The kit's in-memory realtime backend (README, `kit.realtime`): its queue
+/// bound, each publication held at its `publish_gate` first, and the
+/// answer's text it is handed, a room minted during the scenario included,
+/// which nothing could subscribe to ahead (README: `text_events`).
+struct ScriptedRealtime {
     realtime: InMemoryRealtime,
-    recorded: TextEvents,
+    recorded: Option<TextEvents>,
+    publish_gate: Option<String>,
+    run: RunSlot,
 }
 
-impl RealtimeBackend for TextRecorder {
+impl ScriptedRealtime {
+    fn of(spec: &Value, recorded: Option<TextEvents>, run: &RunSlot) -> Self {
+        let mut options = roomkit::realtime::InMemoryRealtimeOptions::default();
+        if let Some(bound) = spec["max_queue_size"].as_u64() {
+            options.max_queue_size = usize::try_from(bound).unwrap_or(usize::MAX);
+        }
+        Self {
+            realtime: InMemoryRealtime::new(options),
+            recorded,
+            publish_gate: spec["publish_gate"].as_str().map(str::to_owned),
+            run: run.clone(),
+        }
+    }
+}
+
+impl RealtimeBackend for ScriptedRealtime {
     fn publish<'a>(
         &'a self,
         channel: &'a str,
         event: EphemeralEvent,
     ) -> RealtimeFuture<'a, Result<(), roomkit::ChannelError>> {
-        if event.r#type == EphemeralEventType::TextDelta {
-            lock(&self.recorded)
-                .entry(event.room_id.to_string())
-                .or_default()
-                .push(Value::Object(event.data.clone()));
-        }
-        self.realtime.publish(channel, event)
+        Box::pin(async move {
+            // Once the steps start: the setup's publications go on.
+            if let (Some(gate), Some(run)) = (&self.publish_gate, self.run.run())
+                && run.recording.load(Ordering::SeqCst)
+                && !run.torn_down.load(Ordering::SeqCst)
+            {
+                run.gates.hold(gate).await;
+            }
+            if let Some(recorded) = &self.recorded
+                && event.r#type == EphemeralEventType::TextDelta
+            {
+                lock(recorded)
+                    .entry(event.room_id.to_string())
+                    .or_default()
+                    .push(Value::Object(event.data.clone()));
+            }
+            self.realtime.publish(channel, event).await
+        })
     }
 
     fn subscribe<'a>(
@@ -214,11 +243,12 @@ pub(crate) async fn run_with(
         .then(|| Arc::new(roomkit::telemetry::MockTelemetryProvider::default()));
     let (kit, store_file) = crate::new_kit(|mut options| {
         shared_store = Some(Arc::clone(&options.store));
-        if scenario["expect"].get("text_events").is_some() {
-            options.realtime = Some(Arc::new(TextRecorder {
-                realtime: InMemoryRealtime::default(),
-                recorded: Arc::clone(&text_events),
-            }));
+        let recorded = scenario["expect"]
+            .get("text_events")
+            .map(|_| Arc::clone(&text_events));
+        if recorded.is_some() || setup["kit"].get("realtime").is_some() {
+            let realtime = ScriptedRealtime::of(&setup["kit"]["realtime"], recorded, &slot);
+            options.realtime = Some(Arc::new(realtime));
         }
         let mut options = kit_options(options, &setup["kit"], &slot, telemetry.as_ref());
         if let Some(backend) = queue {
@@ -283,6 +313,7 @@ pub(crate) async fn run_with(
     // The runner's own reads read what a store the kit closed holds.
     run.store().faults().reopen();
     let mut observed = observe(&run, step_outcomes).await;
+    run.torn_down.store(true, Ordering::SeqCst);
     for kit in run.open_kits() {
         kit.close().await.unwrap();
     }
@@ -358,11 +389,19 @@ async fn open_process(
         .map(|workers| workers.connection(id, restart))
         .transpose()
         .map_err(|error| error.to_string())?;
+    let process = setup["processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|process| process["id"] == id)
+        .cloned()
+        .unwrap_or_default();
     let kit = crate::process_kit(
         &run.store(),
         store_file,
         run.kit().lock_manager(),
         connection,
+        &process,
     )
     .await;
     for channel in setup["channels"].as_array().into_iter().flatten() {
@@ -500,7 +539,10 @@ async fn close_cut_at(run: &Arc<Run>, gate: &str, path: &str) {
 }
 
 async fn wait_at_gate(run: &Run, step: &Value, gate: &str, path: &str) {
-    if !run.gates.wait_for(gate).await {
+    let times = step["times"]
+        .as_u64()
+        .map_or(1, |times| usize::try_from(times).unwrap_or(usize::MAX));
+    if !run.gates.wait_for_times(gate, times).await {
         run.problem(format!("{path}: no call reached the gate {gate}"));
         return;
     }
