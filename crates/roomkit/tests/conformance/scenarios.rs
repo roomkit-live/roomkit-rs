@@ -76,8 +76,10 @@ fn four_workers() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Optional features supported by the shared Rust runner on every backend.
-const PROVIDED_FEATURES: &[&str] = &[];
+/// Optional features supported by the shared Rust runner on every backend:
+/// the line-by-line reading of a skill's frontmatter that is not YAML
+/// (roomkit-ai `skills::frontmatter`, RFC §24.1).
+const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines"];
 
 const NO_EXECUTOR: &str = "§10.6.7: this pass has no turn executor beside the kit";
 

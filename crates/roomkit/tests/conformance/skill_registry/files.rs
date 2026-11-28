@@ -3,6 +3,7 @@
 //! registry session").
 
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -20,10 +21,18 @@ impl SessionFiles {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         ));
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        std::fs::create_dir(&root).map_err(|error| error.to_string())?;
         let session = Self { root };
-        for (name, content) in files.as_object().into_iter().flatten() {
+        let files = files.as_object().into_iter().flatten();
+        for (name, content) in files.clone() {
             session.write(name, content)?;
+        }
+        for (name, content) in files {
+            if !content.is_string() && !session.leads_inside(name) {
+                return Err(format!(
+                    "files.{name}: the link leads to nothing files wrote"
+                ));
+            }
         }
         Ok(session)
     }
@@ -40,6 +49,18 @@ impl SessionFiles {
                 |text| std::fs::write(&target, text),
             )
             .map_err(|error| format!("files.{name}: {error}"))
+    }
+
+    /// Whether the link `name`, followed through every link on its way,
+    /// leads to something written inside the session's directory.
+    fn leads_inside(&self, name: &str) -> bool {
+        let (Ok(root), Ok(resolved)) = (
+            self.root.canonicalize(),
+            self.root.join(name).canonicalize(),
+        ) else {
+            return false;
+        };
+        resolved != root && resolved.starts_with(&root)
     }
 
     /// The path `name` of the session's directory, which may not exist.
@@ -91,17 +112,44 @@ fn leaves(name: &str, target: &str) -> bool {
     false
 }
 
+/// The directories `files` makes: each one that holds one of its paths.
+pub(super) fn made(files: &Value) -> HashSet<String> {
+    files
+        .as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(name, _)| ancestors(name))
+        .collect()
+}
+
+fn ancestors(name: &str) -> Vec<String> {
+    let parts: Vec<&str> = name.split('/').collect();
+    (1..parts.len()).map(|end| parts[..end].join("/")).collect()
+}
+
 /// A session's `files`: relative paths to a text or to `{link: target}`, a
-/// target that never leaves the session's directory.
+/// target that never leaves the session's directory, and no path through
+/// a link.
 pub(super) fn validate(files: &Value, found: &mut Vec<String>) {
     let Some(files) = files.as_object() else {
         found.push("files: expected an object".to_owned());
         return;
     };
+    let links: HashSet<&str> = files
+        .iter()
+        .filter(|(_, content)| content.is_object())
+        .map(|(name, _)| name.as_str())
+        .collect();
     for (name, content) in files {
         if let Some(problem) = path_problem(name) {
             found.push(format!("files: {problem}"));
             continue;
+        }
+        if ancestors(name)
+            .iter()
+            .any(|dir| links.contains(dir.as_str()))
+        {
+            found.push(format!("files.{name}: the path passes through a link"));
         }
         if content.is_string() {
             continue;

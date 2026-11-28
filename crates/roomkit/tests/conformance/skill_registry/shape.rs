@@ -1,5 +1,6 @@
 //! Fixture controls are separate from public skill validation failures.
 use serde_json::Value;
+use std::collections::HashSet;
 pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
     let Some(servers) = spec["servers"].as_object() else {
         found.push(format!("{path}: expected servers"));
@@ -15,80 +16,97 @@ pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
         found.push("expected nonempty registry operations".to_owned());
         return;
     };
+    let made = super::files::made(&spec["files"]);
     for op in operations {
-        let (fields, required): (&[&str], &[&str]) = match op["method"].as_str() {
-            Some("add_mcp_server") => (
-                &["server", "label", "allow_dynamic", "execution_tools"],
-                &["server", "label"],
-            ),
-            Some(
-                "get_skill"
-                | "load_skill"
-                | "is_served"
-                | "origin"
-                | "mark_unlisted"
-                | "get_metadata"
-                | "get_unavailable_reason",
-            ) => (&["name"], &["name"]),
-            Some("discover") => {
-                local_paths(op.get("directories"), true, found);
-                (&["directories", "strict"], &[])
-            }
-            Some("register") => {
-                local_paths(op.get("skill_dir"), false, found);
-                (&["skill_dir"], &[])
-            }
-            Some("closed_tool_names") => (&["activated"], &[]),
-            Some("read_file") => (&["name", "filename"], &["name", "filename"]),
-            Some("copy") => (&["target", "names", "marks"], &["target"]),
-            Some("mark_unavailable") => (&["name", "reason"], &["name", "reason"]),
-            Some("snapshot") => (&[], &[]),
-            Some("install_channel") => {
-                if !op["channel"].is_object()
-                    || op["channel"].get("model").is_none()
-                    || op["channel"].get("skills").is_some()
-                {
-                    found.push("install requires a model and selected registry".to_owned());
-                }
-                (&["channel"], &[])
-            }
-            Some("room_call") => {
-                if !op["action"].is_object() || op["action"]["call"] == "skill_registry_session" {
-                    found.push("invalid nested registry action".to_owned());
-                }
-                (&["action"], &[])
-            }
-            _ => {
-                found.push("unknown registry operation".to_owned());
-                continue;
-            }
-        };
-        let fields: Vec<_> = fields
-            .iter()
-            .copied()
-            .chain(["method", "registry"])
-            .collect();
-        object(op, &fields, found);
-        if required.iter().any(|key| !op[key].is_string())
-            || op.get("registry").is_some_and(|v| !v.is_string())
+        operation(op, &made, found);
+    }
+}
+
+fn operation(op: &Value, made: &HashSet<String>, found: &mut Vec<String>) {
+    let Some((fields, required)) = members(op, made, found) else {
+        found.push("unknown registry operation".to_owned());
+        return;
+    };
+    let fields: Vec<_> = fields
+        .iter()
+        .copied()
+        .chain(["method", "registry"])
+        .collect();
+    object(op, &fields, found);
+    if required.iter().any(|key| !op[key].is_string())
+        || op.get("registry").is_some_and(|v| !v.is_string())
+    {
+        found.push("registry operation requires strings".to_owned());
+    }
+    for key in ["marks", "allow_dynamic", "strict"] {
+        if op.get(key).is_some_and(|v| !v.is_boolean()) {
+            found.push(format!("{key}: expected boolean"));
+        }
+    }
+    for key in ["names", "execution_tools", "activated"] {
+        if op
+            .get(key)
+            .is_some_and(|v| !v.as_array().is_some_and(|v| v.iter().all(Value::is_string)))
         {
-            found.push("registry operation requires strings".to_owned());
-        }
-        for key in ["marks", "allow_dynamic", "strict"] {
-            if op.get(key).is_some_and(|v| !v.is_boolean()) {
-                found.push(format!("{key}: expected boolean"));
-            }
-        }
-        for key in ["names", "execution_tools", "activated"] {
-            if op
-                .get(key)
-                .is_some_and(|v| !v.as_array().is_some_and(|v| v.iter().all(Value::is_string)))
-            {
-                found.push(format!("{key}: expected strings"));
-            }
+            found.push(format!("{key}: expected strings"));
         }
     }
 }
+
+type Members = (&'static [&'static str], &'static [&'static str]);
+
+/// The members an operation takes and those it requires, its own checks
+/// run; `None` for an operation the session does not know.
+fn members(op: &Value, made: &HashSet<String>, found: &mut Vec<String>) -> Option<Members> {
+    Some(match op["method"].as_str()? {
+        "add_mcp_server" => (
+            &["server", "label", "allow_dynamic", "execution_tools"],
+            &["server", "label"],
+        ),
+        "get_skill"
+        | "load_skill"
+        | "is_served"
+        | "origin"
+        | "mark_unlisted"
+        | "get_metadata"
+        | "get_unavailable_reason" => (&["name"], &["name"]),
+        "discover" => {
+            local_paths(op.get("directories"), true, found);
+            (&["directories", "strict"], &[])
+        }
+        "register" => {
+            local_paths(op.get("skill_dir"), false, found);
+            if let Some(dir) = op["skill_dir"].as_str()
+                && !made.contains(dir)
+            {
+                found.push(format!("skill_dir: {dir:?} names no directory files makes"));
+            }
+            (&["skill_dir"], &[])
+        }
+        "closed_tool_names" => (&["activated"], &[]),
+        "read_file" => (&["name", "filename"], &["name", "filename"]),
+        "copy" => (&["target", "names", "marks"], &["target"]),
+        "mark_unavailable" => (&["name", "reason"], &["name", "reason"]),
+        "snapshot" => (&[], &[]),
+        "install_channel" => {
+            if !op["channel"].is_object()
+                || op["channel"].get("model").is_none()
+                || op["channel"].get("skills").is_some()
+            {
+                found.push("install requires a model and selected registry".to_owned());
+            }
+            (&["channel"], &[])
+        }
+        "room_call" => {
+            if !op["action"].is_object() || op["action"]["call"] == "skill_registry_session" {
+                found.push("invalid nested registry action".to_owned());
+            }
+            (&["action"], &[])
+        }
+        _ => return None,
+    })
+}
+
 /// A local operation's paths: `directories` a list of them, `skill_dir` one.
 fn local_paths(value: Option<&Value>, list: bool, found: &mut Vec<String>) {
     let paths: Vec<&Value> = match value {

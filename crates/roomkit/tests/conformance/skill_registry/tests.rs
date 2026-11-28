@@ -94,6 +94,9 @@ fn malformed_local_controls_are_refused() {
         json!({"operations": [{"method": "get_metadata"}]}),
         json!({"operations": [{"method": "get_unavailable_reason", "name": 1}]}),
         json!({"operations": [{"method": "closed_tool_names", "activated": "a"}]}),
+        json!({"files": {"a/b/SKILL.md": "x"}, "operations": [{"method": "register", "skill_dir": "a/c"}]}),
+        json!({"files": {"a/b/SKILL.md": "x"}, "operations": [{"method": "register", "skill_dir": "x"}]}),
+        json!({"files": {"a": {"link": "b"}, "a/x.md": "text", "b/y.md": "text"}}),
     ] {
         let mut spec = json!({"servers": {}, "operations": [{"method": "snapshot"}]});
         spec.as_object_mut()
@@ -116,4 +119,16 @@ fn a_link_may_climb_out_of_a_skill_but_not_out_of_the_session() {
     spec["files"]["skills/a/references/y.md"] = json!({"link": "../../../../x.md"});
     super::validate(&spec, "skill_registry_session", &mut problems);
     assert_ne!(problems, Vec::<String>::new());
+}
+
+// Python: tests/conformance/test_skill_registry_fixture.py::test_a_link_that_leads_out_through_another_fails_the_session
+#[test]
+fn a_link_that_leads_out_through_another_fails_the_session() {
+    let files = json!({"a/b": {"link": ".."}, "c": {"link": "a/b/.."}});
+    let spec = json!({"servers": {}, "files": files, "operations": [{"method": "snapshot"}]});
+    let mut problems = Vec::new();
+    super::validate(&spec, "skill_registry_session", &mut problems);
+    assert_eq!(problems, Vec::<String>::new());
+    let error = super::files::SessionFiles::new(&files).err().unwrap();
+    assert!(error.contains("leads to nothing files wrote"), "{error}");
 }
