@@ -328,6 +328,24 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          telegram and whatsapp platform channels; roomkit-rs has the email channel and \
          its provider interface alone, the others' come with their lots (RMK-2240)",
     ),
+    (
+        "transports/an-rcs-channel-hands-its-provider-its-fallback-setting",
+        "RFC RK-6.3-003, RK-A.7-004, RK-A.7-006: the scenario binds the rcs platform channel; \
+         roomkit-rs has the email channel and its provider interface alone, the others' come \
+         with their lots (RMK-2240)",
+    ),
+    (
+        "transports/the-appendix-a-13-channel-declares-its-default-capabilities",
+        "RFC RK-A.13-003: the scenario binds the telegram platform channel; roomkit-rs has the \
+         email channel and its provider interface alone, the others' come with their lots \
+         (RMK-2240)",
+    ),
+    (
+        "transports/the-appendix-a-4-channel-hands-its-provider-the-event-and-the-binding-s-recipient",
+        "RFC RK-A.4-005: the scenario binds the whatsapp_personal platform channel; roomkit-rs \
+         has the email channel and its provider interface alone, the others' come with their \
+         lots (RMK-2240)",
+    ),
 ];
 
 /// A scenario that has not finished by then fails instead of hanging the

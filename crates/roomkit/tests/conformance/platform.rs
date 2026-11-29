@@ -19,16 +19,40 @@ use serde_json::{Value, json};
 use crate::calls::{Called, Unreadable, field};
 use crate::run::{Run, lock};
 
-/// The platform types (Appendix A) and the options each factory takes;
-/// `cli`, a terminal, takes no `platform` option either.
-const TYPES: &[(&str, &[&str])] = &[
-    ("sms", &["from_number"]),
-    ("email", &["from_address"]),
+/// What an option of a factory takes, as a shape problem names it.
+#[derive(Clone, Copy)]
+enum Kind {
+    Text,
+    Boolean,
+}
+
+impl Kind {
+    fn takes(self, value: &Value) -> bool {
+        match self {
+            Self::Text => value.is_string(),
+            Self::Boolean => value.is_boolean(),
+        }
+    }
+
+    const fn named(self) -> &'static str {
+        match self {
+            Self::Text => "a string",
+            Self::Boolean => "a boolean",
+        }
+    }
+}
+
+/// The platform types (Appendix A) and the options each factory takes,
+/// with what each takes; `cli`, a terminal, takes no `platform` option
+/// either.
+const TYPES: &[(&str, &[(&str, Kind)])] = &[
+    ("sms", &[("from_number", Kind::Text)]),
+    ("email", &[("from_address", Kind::Text)]),
     ("whatsapp", &[]),
     ("whatsapp_personal", &[]),
     ("messenger", &[]),
     ("teams", &[]),
-    ("rcs", &[]),
+    ("rcs", &[("fallback", Kind::Boolean)]),
     ("telegram", &[]),
     ("webhook", &[]),
     ("cli", &[]),
@@ -36,7 +60,7 @@ const TYPES: &[(&str, &[&str])] = &[
 
 /// What the runner cannot read of a `platform` channel, as Python's
 /// `platform_problems`: a type with no factory, an option its type's
-/// factory does not take or that is no text, another member.
+/// factory does not take or of another kind than it takes, another member.
 pub(crate) fn problems(channel: &Value, path: &str, found: &mut Vec<String>) {
     let Some(members) = channel.as_object() else {
         return;
@@ -56,10 +80,12 @@ pub(crate) fn problems(channel: &Value, path: &str, found: &mut Vec<String>) {
     };
     let taken = taken.map_or(&[][..], |(_, options)| *options);
     for (name, value) in options {
-        if !taken.contains(&name.as_str()) {
-            found.push(format!("{path}.platform: {name}"));
-        } else if !value.is_string() {
-            found.push(format!("{path}.platform.{name}: expected a string"));
+        match taken.iter().find(|(option, _)| option == name) {
+            None => found.push(format!("{path}.platform: {name}")),
+            Some((_, kind)) if !kind.takes(value) => {
+                found.push(format!("{path}.platform.{name}: expected {}", kind.named()));
+            }
+            Some(_) => {}
         }
     }
 }
@@ -162,4 +188,32 @@ pub(crate) fn sends(run: &Run) -> BTreeMap<String, BTreeMap<String, Vec<Value>>>
         }
     }
     sends
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::problems;
+
+    /// An option is read as the kind its factory takes, as Python's
+    /// `platform_problems` reads it: the rcs factory's `fallback` is a
+    /// boolean, the email factory's `from_address` a text.
+    #[test]
+    fn an_option_of_another_kind_than_its_factory_takes_is_refused() {
+        let mut found = Vec::new();
+        let rcs = json!({"id": "r", "type": "rcs", "platform": {"fallback": "yes"}});
+        problems(&rcs, "setup.channels[0]", &mut found);
+        let email = json!({"id": "e", "type": "email", "platform": {"from_address": true}});
+        problems(&email, "setup.channels[1]", &mut found);
+        let taken = json!({"id": "t", "type": "rcs", "platform": {"fallback": false}});
+        problems(&taken, "setup.channels[2]", &mut found);
+        assert_eq!(
+            found,
+            [
+                "setup.channels[0].platform.fallback: expected a boolean",
+                "setup.channels[1].platform.from_address: expected a string",
+            ]
+        );
+    }
 }
