@@ -250,10 +250,8 @@ pub(crate) async fn run_with(
             let realtime = ScriptedRealtime::of(&setup["kit"]["realtime"], recorded, &slot);
             options.realtime = Some(Arc::new(realtime));
         }
-        let mut options = kit_options(options, &setup["kit"], &slot, telemetry.as_ref());
-        if let Some(backend) = queue {
-            options.delivery_backend = Some(Arc::new(backend));
-        }
+        let options = kit_options(options, &setup["kit"], &slot, telemetry.as_ref());
+        let mut options = crate::delivery_strategy::kit_delivery(options, &setup["kit"], queue);
         options.orchestration = default;
         crate::held_ends::carry(configure(options), held)
     })
@@ -396,14 +394,18 @@ async fn open_process(
         .find(|process| process["id"] == id)
         .cloned()
         .unwrap_or_default();
-    let kit = crate::process_kit(
-        &run.store(),
-        store_file,
-        run.kit().lock_manager(),
-        connection,
-        &process,
-    )
-    .await;
+    let kit = if process["store"] == "own" {
+        crate::process_kit_of_its_own(connection, &process)
+    } else {
+        crate::process_kit(
+            &run.store(),
+            store_file,
+            run.kit().lock_manager(),
+            connection,
+            &process,
+        )
+        .await
+    };
     for channel in setup["channels"].as_array().into_iter().flatten() {
         calls::register_process_channel(run, &kit, channel)?;
     }

@@ -17,13 +17,13 @@ use roomkit::orchestration::StatusEntry;
 use roomkit::providers::sms::WebhookMeta;
 use roomkit::{
     AddRoomHookOptions, AttachChannelOptions, CommitEventOptions, ConversationStore,
-    CreateRoomOptions, DeleteEventOptions, DeliverOptions, DeliveryStrategy, DetachChannelOptions,
-    HookOptions, HookTrigger, HostChannel, Immediate, InboundResult, MuteOptions,
-    MuteOutputOptions, PostOptions, ProcessDeliveryStatusOptions, ProcessInboundOptions,
-    ProcessWebhookOptions, Queued, RegenerateResponseOptions, RegenerateTargetOptions,
-    RemoveRoomHookOptions, RoomKitError, SendEventOptions, SendGreetingOptions, SetAccessOptions,
-    SetAgentResponsePolicyOptions, SetRoomTimersOptions, SetVisibilityOptions, UnmuteOptions,
-    UnmuteOutputOptions, UpdateBindingMetadataOptions, UpdateEventOptions, WaitForIdle,
+    CreateRoomOptions, DeleteEventOptions, DeliverOptions, DetachChannelOptions, HookOptions,
+    HookTrigger, HostChannel, InboundResult, MuteOptions, MuteOutputOptions, PostOptions,
+    ProcessDeliveryStatusOptions, ProcessInboundOptions, ProcessWebhookOptions,
+    RegenerateResponseOptions, RegenerateTargetOptions, RemoveRoomHookOptions, RoomKitError,
+    SendEventOptions, SendGreetingOptions, SetAccessOptions, SetAgentResponsePolicyOptions,
+    SetRoomTimersOptions, SetVisibilityOptions, UnmuteOptions, UnmuteOutputOptions,
+    UpdateBindingMetadataOptions, UpdateEventOptions,
 };
 use roomkit_ai::{
     AiGenerationEvent, AiResponseEvent, PlanUpdatedEvent, ThinkingEvent, ToolRoundEvent,
@@ -200,7 +200,7 @@ pub(crate) async fn call(
             let room = room_id(spec)?;
             let content = field::<String>(spec, "content")?;
             let options = deliver_options(spec)?;
-            let outcome = run.kit().deliver(&room, content, options).await;
+            let outcome = run.kit_of(spec)?.deliver(&room, content, options).await;
             let called = finish(run, name, outcome, dump);
             let id = called
                 .as_ref()
@@ -426,6 +426,15 @@ async fn other_call(
     }
     if name == "telemetry.spans" {
         return crate::telemetry_calls::spans(run, spec);
+    }
+    if name == "tool_context.read" {
+        return Ok(Ok(crate::tool_context::read()));
+    }
+    if name == "delivery_backend.get_queue_depth" {
+        return crate::delivery_strategy::queue_depth(run).await;
+    }
+    if name == "delivery_backend.dequeue" {
+        return crate::delivery_strategy::dequeue(run, spec).await;
     }
     if name == "telemetry.reset" {
         return crate::telemetry_calls::reset(run, spec);
@@ -665,17 +674,9 @@ pub(crate) fn send_event_options(spec: &Value) -> Result<SendEventOptions, Unrea
 }
 
 fn deliver_options(spec: &Value) -> Result<DeliverOptions<crate::Store>, Unreadable> {
-    let strategy: Option<std::sync::Arc<dyn DeliveryStrategy<crate::Store>>> =
-        match optional::<String>(spec, "strategy")?.as_deref() {
-            None => None,
-            Some("immediate") => Some(std::sync::Arc::new(Immediate)),
-            Some("wait_for_idle") => Some(std::sync::Arc::new(WaitForIdle::default())),
-            Some("queued") => Some(std::sync::Arc::new(Queued::default())),
-            Some(other) => return Err(format!("strategy {other}: no such strategy")),
-        };
     Ok(DeliverOptions {
         channel_id: optional(spec, "channel_id")?,
-        strategy,
+        strategy: crate::delivery_strategy::call_strategy(spec)?,
         metadata: optional(spec, "metadata")?.unwrap_or_default(),
         addressed_to: optional(spec, "addressed_to")?,
         idempotency_key: optional(spec, "idempotency_key")?,

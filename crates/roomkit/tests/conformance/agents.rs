@@ -1840,9 +1840,8 @@ pub(crate) async fn answer(tool: &Value) -> Result<ToolResult, ToolError> {
     if let Some(parts) = tool.get("returns_parts").and_then(Value::as_array) {
         return Ok(ToolResult::Parts(parts.iter().map(returned_part).collect()));
     }
-    if let Some(raised) = tool.get("raises") {
-        let field = |key: &str| raised[key].as_str().unwrap_or_default().to_owned();
-        return Err(ToolError::raised_as(field("kind"), field("message")));
+    if let Some(raised) = scripted_raise(tool) {
+        return Err(raised);
     }
     if let Some(failure) = words("fails") {
         return Err(ToolError::failed(failure));
@@ -1857,6 +1856,17 @@ pub(crate) async fn answer(tool: &Value) -> Result<ToolResult, ToolError> {
         )));
     }
     pending().await
+}
+
+/// What a tool that `raises` raises, an error of its kind, or one that
+/// `raises_native`: the language's own error of the built-in class it names
+/// (README, "Scripted agents"). A handler raises no class here: the tool
+/// error of that kind, as Python's runner raises the class itself, and as a
+/// handler's own error, never the bound's expiry (RFC §21.6).
+fn scripted_raise(tool: &Value) -> Option<ToolError> {
+    let raised = tool.get("raises").or_else(|| tool.get("raises_native"))?;
+    let field = |key: &str| raised[key].as_str().unwrap_or_default().to_owned();
+    Some(ToolError::raised_as(field("kind"), field("message")))
 }
 
 /// A part a tool that `returns_parts` answers: `{text}` or `{image,

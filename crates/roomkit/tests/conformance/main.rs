@@ -33,6 +33,7 @@ mod compare;
 mod continuation;
 mod default_reader;
 mod delegate_calls;
+mod delivery_strategy;
 mod discussion_calls;
 mod errors;
 mod extra_tools;
@@ -83,6 +84,7 @@ mod task_calls;
 mod task_runner;
 mod telemetry_calls;
 mod templates;
+mod tool_context;
 mod verification_calls;
 
 use std::time::Duration;
@@ -165,9 +167,32 @@ pub(crate) async fn process_kit(
     ))
 }
 
+/// Another process over a store and a lock manager of its own, the
+/// in-memory ones, made anew (README, `processes`, `store: own`), with
+/// its own verification policy when the setup gives it one.
+pub(crate) fn process_kit_of_its_own(
+    connection: Option<run::OwnerConnection>,
+    process: &serde_json::Value,
+) -> Kit {
+    RoomKit::new(verification_calls::kit_options(
+        RoomKitOptions {
+            turn_backend: connection.as_ref().map(|node| node.turns.clone()),
+            realtime: connection.and_then(|node| node.realtime),
+            ..empty_options()
+        },
+        process,
+    ))
+}
+
 /// Scenario id → the rule this implementation breaks (roomkit-specs
 /// `conformance/README.md`, "Known failures").
 pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
+    (
+        "delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-it-while-another-drains",
+        "RFC §22.2 (RK-22.2-019) and §22.1 (RK-22.1-032): a host holding a room's lock that \
+         delivers into that room never gets its outcome, the publication stored; it waits for \
+         good on its delivery, which runs once the host releases the lock (RMK-2262)",
+    ),
     (
         "discussion/a-kept-result-whose-message-was-deleted-for-good-is-posted-again",
         "RFC §19.7.5 rule 19 (RK-19.7.5-188): the kit posts a task's result at once, outside the \

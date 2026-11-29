@@ -37,7 +37,7 @@ const SETUP: &[&str] = &[
     "event_handlers",
     "virtual_clock",
 ];
-const PROCESS: &[&str] = &["id", "verification_policy"];
+const PROCESS: &[&str] = &["id", "verification_policy", "store"];
 const EVENT_HANDLER: &[&str] = &["event", "reactions"];
 const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "spawn", "gate", "do"];
 const KIT: &[&str] = &[
@@ -52,6 +52,7 @@ const KIT: &[&str] = &[
     "identity_channel_types",
     "identity_timeout_ms",
     "delivery_backend",
+    "delivery_strategy",
     "verification_policy",
     "media_resolver",
     "attached_media",
@@ -288,6 +289,7 @@ const TOOL: &[&str] = &[
     "changes_state",
     "returns",
     "raises",
+    "raises_native",
     "fails",
     "refuses",
     "declines",
@@ -437,8 +439,24 @@ const REACTION: &[&str] = &[
 /// A task the call starts and does not wait for (README, Reactions).
 const SPAWN: &[&str] = &["gate", "delay_ms", "do", "after_do_gate"];
 const REFUSE: &[&str] = &["error", "code", "retryable", "provider_message_id"];
-/// The built-in errors a reaction's `raises` names (README, Reactions).
+/// The built-in errors a reaction's `raises` and a tool's `raises_native`
+/// name (README, Reactions; Scripted agents).
 const RAISED_KINDS: &[&str] = &["TimeoutError"];
+/// A tool's `raises_native`: a built-in class's `kind` and a `message`
+/// (README, "Scripted agents").
+fn raises_native(native: &Value, tool_path: &str, found: &mut Vec<String>) {
+    optional(native, RAISES, &format!("{tool_path}.raises_native"), found);
+    if !native.is_null()
+        && !native["kind"]
+            .as_str()
+            .is_some_and(|kind| RAISED_KINDS.contains(&kind))
+    {
+        found.push(format!(
+            "{tool_path}.raises_native.kind: not a built-in class the runner raises"
+        ));
+    }
+}
+
 const WHEN: &[&str] = &[
     "room_id",
     "text",
@@ -556,8 +574,26 @@ fn arguments(call: &str) -> Option<&'static [&'static str]> {
     }
     crate::channel_provider::arguments(call)
         .or_else(|| crate::below_kit::arguments(call))
+        .or_else(|| crate::delivery_strategy::arguments(call))
         .or_else(|| base_arguments(call))
 }
+
+/// A `deliver` call's members (README, "Calls").
+const DELIVER: &[&str] = &[
+    "room_id",
+    "content",
+    "channel_id",
+    "strategy",
+    "metadata",
+    "addressed_to",
+    "idempotency_key",
+    "session_id",
+    "chain_depth",
+    "instruction",
+    "buffer_ms",
+    "playback_timeout_ms",
+    "separator",
+];
 
 const CHANNEL_CALL: &[&str] = &[
     "channel_id",
@@ -629,18 +665,7 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "publish_typing" => &["room_id", "user_id", "is_typing"],
         "process_delivery_status" => &["status"],
         "process_webhook" => &["meta", "channel_id"],
-        "deliver" => &[
-            "room_id",
-            "content",
-            "channel_id",
-            "strategy",
-            "metadata",
-            "addressed_to",
-            "idempotency_key",
-            "session_id",
-            "chain_depth",
-            "instruction",
-        ],
+        "deliver" => DELIVER,
         "telemetry.spans" => &["site", "kind", "attributes", "name", "distinct"],
         "telemetry.reset" => &["site"],
         "session_audit.record" => &["entry"],
@@ -768,6 +793,7 @@ pub(crate) fn unknown_members(scenario: &Value) -> Vec<String> {
         &mut found,
     );
     let kit = &setup["kit"];
+    crate::delivery_strategy::setup_shape(setup, &mut found);
     optional(
         &kit["task_runner"],
         crate::task_runner::TASK_RUNNER,
@@ -1190,6 +1216,7 @@ fn channel(channel: &Value, path: &str, found: &mut Vec<String>) {
             &format!("{tool_path}.raises"),
             found,
         );
+        raises_native(&tool["raises_native"], &tool_path, found);
     }
     if let Some(policy) = channel.get("tool_policy") {
         tool_policy(policy, &format!("{path}.tool_policy"), found);

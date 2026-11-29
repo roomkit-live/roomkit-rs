@@ -1207,7 +1207,11 @@ impl Run {
                     .iter()
                     .chain(lock(&self.spawned).iter())
                     .any(|work| !work.is_finished());
-            if !running && !self.backend_busy().await {
+            // A kit a close call closed stopped its worker: what its
+            // backend still holds waits for no one (README, Setup
+            // `delivery_backend`).
+            let stopped = self.process_is_closed("");
+            if !running && (stopped || !self.backend_busy().await) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1237,6 +1241,7 @@ const KIT_CALLS: &[&str] = &[
     "process_inbound",
     "create_room",
     "attach_channel",
+    "deliver",
     "add_room_hook",
     "subscribe_room",
     "publish_typing",
