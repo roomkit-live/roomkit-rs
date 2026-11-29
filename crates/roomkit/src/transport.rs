@@ -1,5 +1,10 @@
 //! A transport channel driven by its configuration (RFC §6.1, §5.7):
-//! Python's `roomkit.TransportChannel`.
+//! Python's `roomkit.TransportChannel`, and the email channel built on it
+//! (Appendix A.2).
+
+mod delivery;
+mod email;
+mod provider;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -13,6 +18,8 @@ use roomkit_core::rules::addresses::{
 };
 use serde_json::Value;
 
+pub use self::email::{EmailChannelOptions, email_channel};
+pub use self::provider::TransportProvider;
 use crate::channel::{Channel, ChannelError};
 use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_telemetry};
 
@@ -24,9 +31,16 @@ use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_t
 /// addresses as its addressing declaration says (RFC §5.7): its type's
 /// unless it names another.
 ///
-/// It has no provider in 0.x: [`deliver`](Channel::deliver) delivers
-/// nothing, as Python's does without one. A channel that delivers somewhere
-/// is a [`Channel`] of its own.
+/// With a [`TransportProvider`], [`deliver`](Channel::deliver) hands it
+/// each event, the recipient the binding holds under the addressing's
+/// recipient key, and the defaults as the send's keywords, a default that
+/// is `null` read from the binding's metadata: the result is the output's
+/// `provider_result`, and one that is no success Python's
+/// `ProviderDeliveryError` ([`RoomKitError::ProviderDelivery`](crate::RoomKitError::ProviderDelivery)).
+/// A binding with no recipient is refused before the provider is called,
+/// Python's `NoRecipientError`, unless the channel delivers to a
+/// destination of its own (`requires_recipient: false`). Without a
+/// provider it delivers nothing, as Python's does.
 ///
 /// ```
 /// use roomkit::model::{ChannelId, ChannelType};
@@ -49,16 +63,21 @@ use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_t
 pub struct TransportChannel {
     channel_id: ChannelId,
     channel_type: ChannelType,
+    provider: Option<TransportProvider>,
     capabilities: ChannelCapabilities,
     addressing: ChannelAddressing,
     country_code: Option<CountryCode>,
     defaults: Metadata,
+    requires_recipient: bool,
 }
 
 /// What [`TransportChannel::new`] takes beside its id and its type:
 /// Python's keywords, with their defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransportChannelOptions {
+    /// The provider the channel hands each event it delivers: none by
+    /// default, a channel that delivers nothing.
+    pub provider: Option<TransportProvider>,
     /// What the channel supports: text alone by default.
     pub capabilities: Option<ChannelCapabilities>,
     /// How its addresses are written, its recipient key, its chat key and
@@ -69,17 +88,21 @@ pub struct TransportChannelOptions {
     /// written without one takes; without it such a number is kept as
     /// written.
     pub country_code: Option<CountryCode>,
-    /// The default values a provider's send takes, which the channel's
-    /// [`info`](Channel::info) shows when set.
+    /// The keywords a provider's send takes, which the channel's
+    /// [`info`](Channel::info) shows when set: one that is `null` is read
+    /// from the binding's metadata under its name at each delivery.
     pub defaults: Option<Metadata>,
     /// Whether a delivery needs a recipient in the binding's metadata:
-    /// `true` by default. With no provider in 0.x, nothing reads it.
+    /// `true` by default. It counts only where the addressing names a
+    /// recipient key; a channel whose provider delivers to a destination of
+    /// its own passes `false`.
     pub requires_recipient: bool,
 }
 
 impl Default for TransportChannelOptions {
     fn default() -> Self {
         Self {
+            provider: None,
             capabilities: None,
             addressing: None,
             country_code: None,
@@ -99,13 +122,16 @@ impl TransportChannel {
         let addressing = options
             .addressing
             .unwrap_or_else(|| addressing_of(&channel_type));
+        let requires_recipient = options.requires_recipient && addressing.recipient_key.is_some();
         Self {
             channel_id,
             channel_type,
+            provider: options.provider,
             capabilities: options.capabilities.unwrap_or_default(),
             addressing,
             country_code: options.country_code,
             defaults: options.defaults.unwrap_or_default(),
+            requires_recipient,
         }
     }
 
@@ -235,20 +261,50 @@ impl Channel for TransportChannel {
         ready(Ok(event))
     }
 
-    /// No provider in 0.x: the event is delivered nowhere, as Python's
-    /// transport delivers it without one.
+    /// The provider's name, for event attribution (RFC §5.2): Python's
+    /// `provider_name`, none without a provider.
+    fn provider_name(&self) -> Option<String> {
+        self.provider.as_ref().map(TransportProvider::name)
+    }
+
+    /// Hands `event` to the provider (the type's documentation says how);
+    /// without one, it is delivered nowhere, as Python's transport
+    /// delivers it without one.
     fn deliver(
         &self,
-        _event: RoomEvent,
-        _binding: ChannelBinding,
+        event: RoomEvent,
+        binding: ChannelBinding,
         _context: RoomContext,
     ) -> impl Future<Output = Result<ChannelOutput, ChannelError>> + Send {
-        tracing::debug!(
-            target: "roomkit::channels",
-            channel_id = %self.channel_id,
-            "no provider configured: the delivery is skipped"
-        );
-        ready(Ok(ChannelOutput::empty()))
+        let provider = self.provider.clone();
+        let delivering = delivery::Delivering {
+            channel_id: self.channel_id.clone(),
+            channel_type: self.channel_type.clone(),
+            recipient_key: self.addressing.recipient_key.clone(),
+            requires_recipient: self.requires_recipient,
+            defaults: self.defaults.clone(),
+        };
+        async move {
+            let Some(provider) = provider else {
+                tracing::debug!(
+                    target: "roomkit::channels",
+                    channel_id = %delivering.channel_id,
+                    "no provider configured: the delivery is skipped"
+                );
+                return Ok(ChannelOutput::empty());
+            };
+            delivering.delivered(provider, event, binding).await
+        }
+    }
+
+    /// Closes the provider, as Python's channel closes its own.
+    fn close(&self) -> impl Future<Output = ()> + Send {
+        let provider = self.provider.clone();
+        async move {
+            if let Some(provider) = provider {
+                provider.close().await;
+            }
+        }
     }
 }
 

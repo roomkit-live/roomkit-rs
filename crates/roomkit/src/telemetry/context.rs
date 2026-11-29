@@ -76,13 +76,33 @@ pub fn get_current_span() -> Option<String> {
     read(Current::span_id)
 }
 
-/// The provider of the span the current code runs under: the kit's, for
-/// a channel the kit calls (an AI channel's generation). Hidden: Python's
-/// channels hold the kit's provider in an attribute the kit sets.
-#[doc(hidden)]
+/// The telemetry provider of the kit whose call this is: the one a
+/// provider written outside this crate records its metrics on (an email
+/// provider's `roomkit.delivery.send_ms`), and starts its spans with;
+/// `None` outside the kit's work. Python's kit sets that provider on each
+/// channel and each provider, in an attribute (`_telemetry`); a Rust
+/// provider reads it here, during the call.
 #[must_use]
 pub fn current_telemetry() -> Option<Arc<dyn TelemetryProvider>> {
     read(|current| Some(Arc::clone(&current.telemetry.provider)))
+}
+
+/// `work` with `provider` as its current telemetry, under no span, as the
+/// kit runs a call: for a binding or a replay that calls a provider outside
+/// a kit's call, as Python's code sets a provider's `_telemetry` itself.
+/// What `work` records through [`current_telemetry`] reaches `provider`;
+/// nothing that can hold personal data is recorded. Hidden: for the crates
+/// beside this one.
+pub fn with_telemetry<F: Future>(
+    provider: Arc<dyn TelemetryProvider>,
+    work: F,
+) -> impl Future<Output = F::Output> {
+    let telemetry = KitTelemetry {
+        provider,
+        sensitive: false,
+        suppressed: Arc::default(),
+    };
+    within_optional_span(&telemetry, None, work)
 }
 
 /// The telemetry of the kit whose call this is.
@@ -235,6 +255,27 @@ pub(crate) fn within_current_span<F: Future>(future: F) -> impl Future<Output = 
 mod tests {
     use super::*;
     use crate::telemetry::MockTelemetryProvider;
+
+    /// The telemetry a call is given is the current one within it, and none
+    /// is current outside it.
+    #[tokio::test]
+    async fn work_given_a_telemetry_records_on_it() {
+        let mock = Arc::new(MockTelemetryProvider::default());
+        let given: Arc<dyn TelemetryProvider> = Arc::<MockTelemetryProvider>::clone(&mock);
+        with_telemetry(given, async {
+            let current = current_telemetry().expect("the given telemetry is current");
+            current.record_metric(
+                "a.measure",
+                1.0,
+                crate::telemetry::RecordMetricOptions::default(),
+            );
+            assert!(!current_records_sensitive_data());
+        })
+        .await;
+        assert!(current_telemetry().is_none());
+        let names: Vec<String> = mock.metrics().into_iter().map(|(name, ..)| name).collect();
+        assert_eq!(names, ["a.measure"]);
+    }
 
     // Python: tests/test_telemetry.py::TestTelemetryContextPropagation::test_telemetry_context_none_by_default
     #[tokio::test]

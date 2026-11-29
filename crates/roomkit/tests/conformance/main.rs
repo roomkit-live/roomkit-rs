@@ -54,6 +54,7 @@ mod media;
 mod member_calls;
 mod memory;
 mod normalize;
+mod platform;
 mod process_tests;
 mod processes;
 mod report_claims;
@@ -277,6 +278,55 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
         "RFC §21.2 (RK-21.2-022, RK-21.2-030): roomkit-mcp keeps no tool's output schema from \
          its listing and validates no result's structured content, so a result that breaks \
          the schema or carries none succeeds (RMK-2255)",
+    ),
+    (
+        "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
+        "RFC RK-11.6-010: the scenario binds the messenger, rcs, sms, teams, telegram, \
+         whatsapp and whatsapp_personal platform channels; roomkit-rs has the email \
+         channel and its provider interface alone, the others' come with their lots \
+         (RMK-2240)",
+    ),
+    (
+        "identity/a-terminal-channel-names-its-sender-and-is-not-asked-about",
+        "RFC RK-11.6-011: the scenario binds the cli and sms platform channels; \
+         roomkit-rs has the email channel and its provider interface alone, the others' \
+         come with their lots (RMK-2240)",
+    ),
+    (
+        "transports/a-channel-with-no-sender-or-subject-hands-its-provider-none",
+        "RFC RK-A.1-004, RK-A.2-004, RK-A.2-006: the scenario binds the sms platform \
+         channels; roomkit-rs has the email channel and its provider interface alone, \
+         the others' come with their lots (RMK-2240)",
+    ),
+    (
+        "transports/a-platform-channel-declares-its-row-of-the-reference-capabilities",
+        "RFC RK-6.3-003, RK-6.3-005, RK-6.3-007: the scenario binds the messenger, rcs, \
+         sms, teams, telegram, webhook, whatsapp and whatsapp_personal platform \
+         channels; roomkit-rs has the email channel and its provider interface alone, \
+         the others' come with their lots (RMK-2240)",
+    ),
+    (
+        "transports/a-platform-channel-declares-its-type-category-direction-and-media-types",
+        "RFC RK-A.1-002, RK-A.2-002, RK-A.3-002, RK-A.4-002, RK-A.5-002, RK-A.6-002, \
+         RK-A.7-002, RK-A.13-002, RK-A.14-002: the scenario binds the cli, messenger, \
+         rcs, sms, teams, telegram, whatsapp and whatsapp_personal platform channels; \
+         roomkit-rs has the email channel and its provider interface alone, the others' \
+         come with their lots (RMK-2240)",
+    ),
+    (
+        "transports/a-platform-channel-declares-its-type-s-default-capabilities",
+        "RFC RK-A.1-003, RK-A.2-003, RK-A.3-003, RK-A.4-003, RK-A.5-003, RK-A.6-003, \
+         RK-A.7-003, RK-A.14-003: the scenario binds the cli, messenger, rcs, sms, \
+         teams, whatsapp and whatsapp_personal platform channels; roomkit-rs has the \
+         email channel and its provider interface alone, the others' come with their \
+         lots (RMK-2240)",
+    ),
+    (
+        "transports/a-platform-channel-hands-its-provider-the-event-and-the-binding-s-recipient",
+        "RFC RK-A.1-004, RK-A.2-004, RK-A.2-006, RK-A.3-004, RK-A.5-004, RK-A.6-004, \
+         RK-A.7-004, RK-A.13-004: the scenario binds the messenger, rcs, sms, teams, \
+         telegram and whatsapp platform channels; roomkit-rs has the email channel and \
+         its provider interface alone, the others' come with their lots (RMK-2240)",
     ),
 ];
 

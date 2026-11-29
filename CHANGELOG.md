@@ -8,6 +8,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The email channel over its provider (RFC Appendix A.2, RMK-2265):
+  `roomkit::providers::email`, Python's `roomkit.providers.email`, holds
+  `EmailProvider` (`name`, `send` with its `SendOptions` `from_` and
+  `subject`, `parse_inbound`, `close`) and its public mock
+  `MockEmailProvider`; `email_channel` and `EmailChannelOptions` are
+  Python's `EmailChannel` factory. `TransportChannelOptions::provider`
+  takes a `TransportProvider`, built from a provider of a kind
+  (`TransportProvider::email`): a transport channel hands it each event,
+  the recipient its binding holds and its defaults as the send's
+  options, a `null` default read from the binding's metadata; a binding
+  with no recipient is refused before the provider is called
+  (`RoomKitError::NoRecipient`), a result that is no success fails the
+  delivery (`RoomKitError::ProviderDelivery`), and the send is the
+  `framework.delivery` span and the `roomkit.delivery.duration_ms`
+  metric, as Python's `TransportChannel` delivers. The conformance runner
+  provides `transport_provider` for the email channel; the scenarios that
+  read other platform types are known failures until their contracts come
+  (RMK-2240). `telemetry::current_telemetry` is documented: a provider
+  outside the crate records its metrics on it.
 - `Agent::config_only`, `Agent::is_config_only` and `roomkit_ai::ConfigOnly`:
   the configuration-only agent (RFC §19.1), Python's `Agent(channel_id)`
   given neither `provider` nor `router`. It holds its identity and its

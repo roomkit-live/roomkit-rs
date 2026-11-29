@@ -46,6 +46,9 @@ pub(crate) struct Observed {
     /// `channel_closes`).
     pub(crate) channel_closes: Vec<String>,
     pub(crate) deliveries: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
+    /// Per room and platform channel, each send its mock provider was
+    /// handed (README, `provider_sends`).
+    pub(crate) provider_sends: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
     /// Per room and scripted channel, the contexts its deliveries and its
     /// turns were handed.
     pub(crate) contexts: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
@@ -376,6 +379,7 @@ fn observed_values(observed: &Observed) -> Value {
         .values()
         .chain(observed.ingested.values())
         .chain(observed.deliveries.values())
+        .chain(observed.provider_sends.values())
         .chain(observed.streamed.values())
         .chain(observed.room_callbacks.values())
     {

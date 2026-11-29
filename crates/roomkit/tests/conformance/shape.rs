@@ -195,6 +195,7 @@ const CHANNEL: &[&str] = &[
     "audit",
     "addresses",
     "addressing",
+    "platform",
     "streams_in",
     "recent_events_window",
     "sender_is_participant",
@@ -496,6 +497,7 @@ const EXPECT: &[&str] = &[
     "hook_order",
     "channel_closes",
     "deliveries",
+    "provider_sends",
     "contexts",
     "turns",
     "ingested",
@@ -573,6 +575,7 @@ fn arguments(call: &str) -> Option<&'static [&'static str]> {
         return Some(&["servers", "operations", "files"]);
     }
     crate::channel_provider::arguments(call)
+        .or_else(|| crate::platform::arguments(call))
         .or_else(|| crate::below_kit::arguments(call))
         .or_else(|| crate::delivery_strategy::arguments(call))
         .or_else(|| base_arguments(call))
@@ -1232,6 +1235,9 @@ fn channel(channel: &Value, path: &str, found: &mut Vec<String>) {
     mcp_servers(&channel["mcp_servers"], path, found);
     for (member, known) in [("addresses", ADDRESSES), ("addressing", ADDRESSING)] {
         optional(&channel[member], known, &format!("{path}.{member}"), found);
+    }
+    if channel.get("platform").is_some() {
+        crate::platform::problems(channel, path, found);
     }
     optional(&channel["agent"], AGENT, &format!("{path}.agent"), found);
     memory(&channel["memory"], &format!("{path}.memory"), found);

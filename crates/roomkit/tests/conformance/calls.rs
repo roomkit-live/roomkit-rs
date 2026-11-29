@@ -391,6 +391,9 @@ async fn other_call(
     if name == "channel.provider" {
         return crate::channel_provider::call(run, spec);
     }
+    if name == "channel.read" {
+        return crate::platform::call(run, spec);
+    }
     if matches!(name, "agent.extra_tools" | "agent.replace_extra_tool") {
         return crate::extra_tools::call(run, name, spec);
     }
@@ -847,28 +850,41 @@ pub(crate) fn register_channel_with_skills(
             .insert(id.to_string(), agents::identity_block(channel)?);
     }
     let registered = if channel["type"] == "host" {
-        register_built(
-            run.kit(),
-            declared,
-            HostChannel::new(roomkit::HostChannelOptions { channel_id: id }),
-        )
+        let host = HostChannel::new(roomkit::HostChannelOptions {
+            channel_id: id.clone(),
+        });
+        read_kept(run, &id, &host);
+        register_built(run.kit(), declared, host)
     } else if channel.get("model").is_some_and(Value::is_null) {
-        register_built(run.kit(), declared, agents::config_only_agent(channel)?)
+        let agent = agents::config_only_agent(channel)?;
+        read_kept(run, &id, &agent);
+        register_built(run.kit(), declared, agent)
     } else if channel.get("acp").is_some() {
         match crate::acp_agents::build(channel, id.clone(), run)? {
             crate::acp_agents::Built::Scripted(agent, wire, pipe) => {
                 crate::run::lock(&run.acp_channels).insert(id.to_string(), agent.clone());
                 crate::run::lock(&run.acp_wires).insert(id.to_string(), wire);
                 crate::run::lock(&run.acp_pipes).insert(id.to_string(), pipe);
+                read_kept(run, &id, &agent);
                 register_built(run.kit(), declared, agent)
             }
             crate::acp_agents::Built::Process(agent, report) => {
                 crate::run::lock(&run.acp_process_reports).insert(id.to_string(), report);
+                read_kept(run, &id, &agent);
                 register_built(run.kit(), declared, agent)
             }
             // The constructor's refusal (README, "Errors").
             crate::acp_agents::Built::Refused => return Ok(Err(named("invalid_argument"))),
         }
+    } else if channel.get("platform").is_some() {
+        let platform = crate::platform::built(run, channel, id.clone())?;
+        let read = crate::channel_provider::of_channel(&platform);
+        read_kept(run, &id, &platform);
+        let registered = register_built(run.kit(), declared, platform);
+        if registered.is_ok() {
+            crate::run::lock(&run.channel_providers).insert(id.to_string(), read);
+        }
+        registered
     } else if channel.get("model").is_some() {
         // The implementation's refusal to build the agent is the call's
         // invalid_argument (README, "Errors").
@@ -887,12 +903,14 @@ pub(crate) fn register_channel_with_skills(
         }
         let scripted = ScriptedChannel::new(channel, run)?;
         let read = crate::channel_provider::of_channel(&scripted);
+        read_kept(run, &id, &scripted);
         let registered = register_scripted(run.kit(), declared, scripted, channel);
         if registered.is_ok() {
             crate::run::lock(&run.channel_providers).insert(id.to_string(), read);
         }
         registered
     };
+    read_settled(run, &id, &registered);
     Ok(finish(run, "register_channel", registered, |()| {
         Value::Null
     }))
@@ -918,6 +936,12 @@ fn register_agent(
     let read = crate::channel_provider::of_agent(&agent);
     let host_tools = crate::extra_tools::reader(&agent);
     let steerer = crate::below_kit::steerer(&agent);
+    match &agent {
+        agents::Scripted::Channel(built) => read_kept(run, id, built.as_ref()),
+        agents::Scripted::Agent(built) => read_kept(run, id, built.as_ref()),
+        agents::Scripted::RoutedChannel(built) => read_kept(run, id, built.as_ref()),
+        agents::Scripted::RoutedAgent(built) => read_kept(run, id, built.as_ref()),
+    }
     let registered = match agent {
         agents::Scripted::Channel(agent) => register_built(run.kit(), declared, *agent),
         agents::Scripted::Agent(agent) => register_built(run.kit(), declared, *agent),
@@ -933,6 +957,23 @@ fn register_agent(
         }
     }
     Ok(Some(registered))
+}
+
+/// Keeps what `channel` declares, for `channel.read` (README, Calls), once
+/// its registration is done: read as it is registered, a refused one
+/// leaving the read of the channel registered before it.
+fn read_kept(run: &Run, id: &ChannelId, channel: &impl roomkit::Channel) {
+    let read = crate::platform::read(channel);
+    crate::run::lock(&run.pending_reads).insert(id.to_string(), read);
+}
+
+/// What [`read_kept`] read of the channel `id`, kept once `registered`
+/// says its registration is done.
+fn read_settled(run: &Run, id: &ChannelId, registered: &Result<(), RoomKitError>) {
+    let read = crate::run::lock(&run.pending_reads).remove(id.as_str());
+    if let (Ok(()), Some(read)) = (registered, read) {
+        crate::run::lock(&run.channel_reads).insert(id.to_string(), read);
+    }
 }
 
 /// Registers a scripted channel, keeping the implementation's default
@@ -1001,6 +1042,9 @@ pub(crate) fn register_process_channel(
         )
     } else if channel.get("model").is_some_and(Value::is_null) {
         register_built(kit, declared, agents::config_only_agent(channel)?)
+    } else if channel.get("platform").is_some() {
+        let platform = crate::platform::built(run, channel, id)?;
+        register_built(kit, declared, platform)
     } else if channel.get("model").is_some() {
         match agents::scripted_agent_of(channel, run, true)?.0 {
             agents::Scripted::Channel(agent) => register_built(kit, declared, *agent),

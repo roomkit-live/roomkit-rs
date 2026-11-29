@@ -349,7 +349,7 @@ impl<S> std::fmt::Debug for Inner<S> {
 
 /// `T`'s name, without its path or its generics: Python's
 /// `type(store).__name__`.
-fn short_type_name<T: ?Sized>() -> &'static str {
+pub(crate) fn short_type_name<T: ?Sized>() -> &'static str {
     let name = std::any::type_name::<T>();
     let plain = name.split('<').next().unwrap_or(name);
     plain.rsplit("::").next().unwrap_or(plain)

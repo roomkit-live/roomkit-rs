@@ -212,6 +212,15 @@ pub(crate) struct Run {
     /// What each registered channel says serves it, read as it was
     /// registered (README, `channel.provider`).
     pub(crate) channel_providers: Mutex<BTreeMap<String, Value>>,
+    /// What each registered channel declared, by its id (README, Calls,
+    /// `channel.read`).
+    pub(crate) channel_reads: Mutex<BTreeMap<String, Value>>,
+    /// What a channel being registered declared, until its registration
+    /// is done.
+    pub(crate) pending_reads: Mutex<BTreeMap<String, Value>>,
+    /// The mock provider of each platform channel, by its id (README,
+    /// `platform`, `provider_sends`).
+    pub(crate) platform_mocks: Mutex<BTreeMap<String, Vec<crate::platform::Mock>>>,
     pub(crate) model_methods: Mutex<BTreeMap<String, crate::agents::GenerationMethods>>,
     /// Whether each scripted model was closed, by its name, shared by the
     /// copies of a model as its script is (README: `model.fails_once_closed`).
@@ -327,6 +336,9 @@ impl Run {
             host_tool_readers: Mutex::default(),
             steerers: Mutex::default(),
             channel_providers: Mutex::default(),
+            channel_reads: Mutex::default(),
+            pending_reads: Mutex::default(),
+            platform_mocks: Mutex::default(),
             model_methods: Mutex::default(),
             model_closed: Mutex::default(),
             acp_channels: Mutex::default(),

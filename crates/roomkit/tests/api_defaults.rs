@@ -14,6 +14,7 @@ use roomkit::CreateRoomOptions;
 use roomkit::DefaultInboundRoomRouterOptions;
 use roomkit::DeleteEventOptions;
 use roomkit::DetachChannelOptions;
+use roomkit::EmailChannelOptions;
 use roomkit::GetBindingOptions;
 use roomkit::GetRoomOptions;
 use roomkit::GetTimelineOptions;
@@ -67,6 +68,7 @@ use roomkit::model::identity::ChallengeOptions;
 use roomkit::model::identity::PendingOptions;
 use roomkit::model::identity::RejectOptions;
 use roomkit::orchestration;
+use roomkit::providers::email::SendOptions;
 use roomkit::store;
 use roomkit::testing::EchoAgentOptions;
 use roomkit::testing::RecordingTransportOptions;
@@ -682,6 +684,8 @@ fn set_visibility_options_defaults_as_python() {
 #[test]
 fn transport_channel_options_defaults_as_python() {
     let defaults = TransportChannelOptions::default();
+    // roomkit.TransportChannel.__init__(provider) = None
+    assert!(defaults.provider.is_none());
     // roomkit.TransportChannel.__init__(addressing) = None
     assert!(defaults.addressing.is_none());
     // roomkit.TransportChannel.__init__(capabilities) = None
@@ -692,6 +696,24 @@ fn transport_channel_options_defaults_as_python() {
     assert!(defaults.defaults.is_none());
     // roomkit.TransportChannel.__init__(requires_recipient) = True
     assert!(defaults.requires_recipient);
+}
+
+#[test]
+fn email_channel_options_defaults_as_python() {
+    let defaults = EmailChannelOptions::default();
+    // roomkit.EmailChannel(provider) = None
+    assert!(defaults.provider.is_none());
+    // roomkit.EmailChannel(from_address) = None
+    assert!(defaults.from_address.is_none());
+}
+
+#[test]
+fn email_send_options_defaults_as_python() {
+    let defaults = SendOptions::default();
+    // roomkit.providers.email.EmailProvider.send(from_) = None
+    assert!(defaults.from_.is_none());
+    // roomkit.providers.email.EmailProvider.send(subject) = None
+    assert!(defaults.subject.is_none());
 }
 
 #[test]

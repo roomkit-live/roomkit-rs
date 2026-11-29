@@ -61,6 +61,7 @@ roomkit_mcp = ["roomkit.tools"]
 roomkit_acp = ["roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
+"roomkit::providers::email" = ["roomkit.providers.email"]
 "roomkit::delivery" = ["roomkit.delivery", "roomkit"]
 "roomkit::orchestration" = ["roomkit.orchestration"]
 "roomkit::orchestration::strategies" = ["roomkit.orchestration.strategies"]
@@ -220,6 +221,12 @@ roomkit_acp = ["roomkit"]
 # The architecture table's mappings that a rule gives no name to.
 
 # `**kwargs` of attach_channel: the binding's fields the keywords reach.
+[[map]]
+rust = "roomkit::email_channel"
+python = "roomkit.EmailChannel"
+py_spec = "sha256:e926f70f5b0863b944390d0cec4fbb5ac46a405c8bbab2ed0891c68a38a5b008"
+reason = "language: Python's factory is a function named as a class, EmailChannel(channel_id, *, provider=None, from_address=None); Rust names a function in snake case"
+
 [[map]]
 rust = "roomkit::StoreError"
 python = "roomkit.RoomKitError"
@@ -1099,12 +1106,6 @@ params = ["type"]
 approved = "2026-11-10"
 reason = "language: a part's `type` tag is the AiContentPart variant that holds it, a union no Python name exports"
 
-[[missing]]
-python = "roomkit.TransportChannel.__init__"
-params = ["provider"]
-scope = "tier1b"
-reason = "not in 0.x: Rust has no provider contract; without one, deliver returns an empty output, as Python's does, and the recipient check comes with the provider"
-
 # Known differences, by the lot of step 5 that removes them; lot 6 requires
 # none left. "?": the plan names no lot.
 
@@ -1857,3 +1858,24 @@ python = "roomkit.BeatWriter"
 members = ["close"]
 approved = "2026-11-26"
 reason = "language: Rust lets go of a writer's connection as it drops the writer (RMK-2012)"
+
+[[exception]]
+rust = "roomkit::TransportProvider"
+approved = "2026-11-29"
+reason = "language: Python's TransportChannel(provider=...) takes any object with a send(event, to, **defaults); Rust's handle is built from a provider of a kind (TransportProvider::email), which reads the channel's defaults as its send's options (HITL f8aa4e53)"
+
+[[exception]]
+rust = "roomkit::providers::email::MockEmailProvider"
+approved = "2026-11-29"
+reason = "Python's mock records its sends in its instance attribute sent, which the snapshot does not list; Rust reads them through a method, its clones sharing them"
+members = ["sent"]
+
+[[exception]]
+rust = "roomkit::providers::email::SentEmail"
+approved = "2026-11-29"
+reason = "language: an entry of Python's MockEmailProvider.sent, a dict {event, to, from, subject}, is a struct"
+
+[[exception]]
+rust = "roomkit::telemetry::current_telemetry"
+approved = "2026-11-29"
+reason = "the Rust form of the _telemetry attribute Python's kit sets on each channel and provider: a provider outside the crate reads the kit's telemetry provider during the call (HITL fd4423b1)"

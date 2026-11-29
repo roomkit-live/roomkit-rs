@@ -305,6 +305,7 @@ impl Comparison<'_> {
         let expect = self.expect;
         for (kind, recorded) in [
             ("deliveries", &self.observed.deliveries),
+            ("provider_sends", &self.observed.provider_sends),
             ("contexts", &self.observed.contexts),
             ("streamed", &self.observed.streamed),
             ("room_callbacks", &self.observed.room_callbacks),

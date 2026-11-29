@@ -284,6 +284,7 @@ pub(crate) async fn run_with(
     if let Err(problem) = subscribe_rooms(&run, scenario, &setup).await {
         return vec![format!("setup: {problem}")];
     }
+    crate::platform::mark(&run);
     run.recording.store(true, Ordering::SeqCst);
     let mut step_outcomes = Vec::new();
     for (position, step) in scenario["steps"]
@@ -832,6 +833,7 @@ async fn observe(run: &Arc<Run>, step_outcomes: Vec<Value>) -> Observed {
     }
     let mut observed = std::mem::take(&mut *lock(&run.observed));
     observed.steps = step_outcomes;
+    observed.provider_sends = crate::platform::sends(run);
     let mut problems = Vec::new();
     let models = lock(&run.models).clone();
     let dialects = lock(&run.chat_dialects).clone();

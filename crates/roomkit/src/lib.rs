@@ -283,7 +283,10 @@ pub use self::tool_calls::ToolCallEvent;
 #[doc(hidden)]
 pub use self::tool_calls::ToolCallReport;
 pub use self::tool_verdict::ToolCallVerdict;
-pub use self::transport::{TransportChannel, TransportChannelOptions};
+pub use self::transport::{
+    EmailChannelOptions, TransportChannel, TransportChannelOptions, TransportProvider,
+    email_channel,
+};
 #[doc(hidden)]
 pub use self::turn::TurnChain;
 pub use self::turn::{PostStatusOptions, ToolGate, TurnHost, WaitTaskOptions, current_turn_host};
