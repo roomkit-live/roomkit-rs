@@ -39,7 +39,7 @@ const SETUP: &[&str] = &[
 ];
 const PROCESS: &[&str] = &["id", "verification_policy", "store"];
 const EVENT_HANDLER: &[&str] = &["event", "reactions"];
-const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "spawn", "gate", "do"];
+const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "registers", "spawn", "gate", "do"];
 const KIT: &[&str] = &[
     "error_classes",
     "telemetry",
@@ -865,36 +865,44 @@ pub(crate) fn unknown_members(scenario: &Value) -> Vec<String> {
 /// (RFC §8.2).
 fn event_handlers(setup: &Value, found: &mut Vec<String>) {
     for (position, handler) in items(&setup["event_handlers"]) {
-        let path = format!("setup.event_handlers[{position}]");
-        members(handler, EVENT_HANDLER, &path, found);
-        for (index, reaction) in items(&handler["reactions"]) {
-            let at = format!("{path}.reactions[{index}]");
-            members(reaction, EVENT_HANDLER_REACTION, &at, found);
-            optional(
-                &reaction["when"],
-                &["room_id"],
-                &format!("{at}.when"),
-                found,
-            );
-            if let Some(spawn) = reaction.get("spawn") {
-                members(spawn, SPAWN, &format!("{at}.spawn"), found);
-                for (number, action) in items(&spawn["do"]) {
-                    call(
-                        action,
-                        &["as", "expect"],
-                        &format!("{at}.spawn.do[{number}]"),
-                        found,
-                    );
-                }
-            }
-            for (number, action) in items(&reaction["do"]) {
+        event_handler(handler, &format!("setup.event_handlers[{position}]"), found);
+    }
+}
+
+/// The members of one framework-event handler, of its reactions, and of
+/// the handlers they register.
+fn event_handler(handler: &Value, path: &str, found: &mut Vec<String>) {
+    members(handler, EVENT_HANDLER, path, found);
+    for (index, reaction) in items(&handler["reactions"]) {
+        let at = format!("{path}.reactions[{index}]");
+        members(reaction, EVENT_HANDLER_REACTION, &at, found);
+        optional(
+            &reaction["when"],
+            &["room_id"],
+            &format!("{at}.when"),
+            found,
+        );
+        for (number, registered) in items(&reaction["registers"]) {
+            event_handler(registered, &format!("{at}.registers[{number}]"), found);
+        }
+        if let Some(spawn) = reaction.get("spawn") {
+            members(spawn, SPAWN, &format!("{at}.spawn"), found);
+            for (number, action) in items(&spawn["do"]) {
                 call(
                     action,
                     &["as", "expect"],
-                    &format!("{at}.do[{number}]"),
+                    &format!("{at}.spawn.do[{number}]"),
                     found,
                 );
             }
+        }
+        for (number, action) in items(&reaction["do"]) {
+            call(
+                action,
+                &["as", "expect"],
+                &format!("{at}.do[{number}]"),
+                found,
+            );
         }
     }
 }

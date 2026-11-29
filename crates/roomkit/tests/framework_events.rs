@@ -152,6 +152,55 @@ async fn a_handler_may_call_the_kit_and_two_calls_handlers_run_together() {
     drop(tokio::time::timeout(Duration::from_secs(5), kit.close()).await);
 }
 
+/// The handlers that run for an event are those registered when it is
+/// emitted (RFC §8.2), as Python's `_emit_framework_event` reads them: one a
+/// handler registers runs from the next event on, so a handler that
+/// registers another at each call adds one per event, never an endless
+/// chain within one.
+#[tokio::test]
+async fn a_handler_registered_while_its_event_runs_runs_from_the_next() {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let seen: Seen = Arc::default();
+    chained(&kit, &seen, 1);
+    kit.create_room(room_r1()).await.unwrap();
+    let r2 = CreateRoomOptions {
+        room_id: Some(RoomId::new("r2").unwrap()),
+        ..Default::default()
+    };
+    kit.create_room(r2).await.unwrap();
+    kit.close().await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        [
+            (1, "r1".to_owned()),
+            (1, "r2".to_owned()),
+            (2, "r2".to_owned())
+        ]
+    );
+}
+
+/// Which handler of a chain ran, by its depth, and for which room.
+type Seen = Arc<Mutex<Vec<(u32, String)>>>;
+
+/// Registers a `room_created` handler of depth `depth` that notes each
+/// event and, below 50, registers the next one as it runs.
+fn chained(kit: &RoomKit, seen: &Seen, depth: u32) {
+    let (weak, noting) = (kit.downgrade(), Arc::clone(seen));
+    kit.on("room_created", move |event| {
+        let (weak, noting) = (weak.clone(), Arc::clone(&noting));
+        async move {
+            let room = event.room_id.map(String::from).unwrap_or_default();
+            noting.lock().unwrap().push((depth, room));
+            if depth < 50
+                && let Some(kit) = weak.upgrade()
+            {
+                chained(&kit, &noting, depth + 1);
+            }
+        }
+    })
+    .unwrap();
+}
+
 /// RFC §12.10.4: a kit whose close started refuses a handler, as Python's
 /// `on()` raises `KitClosedError`
 /// (`tasks/probes/step5-review/lot3/py_hook_after_close.out`); it took one.

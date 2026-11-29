@@ -1082,7 +1082,8 @@ pub(crate) fn status_hook_handler(
 
 /// Registers the scripted framework-event handler `spec` on the run's kit
 /// (README, `event_handlers`): it reacts to each event of its type, in the
-/// context the kit runs it in.
+/// context the kit runs it in, registering a reaction's `registers` on the
+/// kit first.
 pub(crate) fn register_event_handler(run: &Arc<Run>, spec: &Value) -> Result<(), String> {
     let event_type = spec["event"]
         .as_str()
@@ -1102,6 +1103,11 @@ pub(crate) fn register_event_handler(run: &Arc<Run>, spec: &Value) -> Result<(),
                 let Some(reaction) = reactions.pick(&json!({ "room_id": room })) else {
                     return;
                 };
+                for registered in reaction["registers"].as_array().into_iter().flatten() {
+                    if let Err(problem) = register_event_handler(&run, registered) {
+                        run.problem(format!("registers: {problem}"));
+                    }
+                }
                 let scope = room.as_deref().map(Scope::in_room).unwrap_or_default();
                 // Nothing to raise: the shape refuses `fail` on these
                 // reactions, and `run_action` keeps an action's error.
