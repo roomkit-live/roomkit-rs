@@ -1,4 +1,5 @@
-//! The SDK's bounded stdio reader, retaining response JSON before typed decoding.
+//! The SDK's stdio transport, retaining response JSON before typed decoding,
+//! over the server's output bounded a line at a time ([`Bounded`]).
 //!
 //! roomkit-mcp negotiates the MCP revision on it first ([`Link`]): rmcp's
 //! own negotiation request is then answered with what that negotiation
@@ -17,6 +18,7 @@ use rmcp::transport::{Transport, async_rw::AsyncRwTransport};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::bounded::Bounded;
 use crate::negotiation::{Link, is_ours};
 use crate::raw::Capture;
 use crate::server::MESSAGE_LIMIT;
@@ -45,15 +47,18 @@ where
     R: AsyncRead + Send + Unpin + 'static,
     W: AsyncWrite + Send + Unpin + 'static,
 {
+    // A line past the bound never reaches rmcp, whose own bound, which
+    // counts the newline, is then never met.
+    let output = Bounded::new(output, MESSAGE_LIMIT);
     Stdio {
-        inner: AsyncRwTransport::new(output, input).with_max_line_length(MESSAGE_LIMIT),
+        inner: AsyncRwTransport::new(output, input).with_max_line_length(MESSAGE_LIMIT + 1),
         capture,
         answered: VecDeque::new(),
     }
 }
 
-pub(crate) struct Stdio<R: AsyncRead, W: AsyncWrite> {
-    inner: AsyncRwTransport<RawClient, R, W>,
+pub(crate) struct Stdio<R: AsyncRead + Unpin, W: AsyncWrite> {
+    inner: AsyncRwTransport<RawClient, Bounded<R>, W>,
     capture: Capture,
     /// The answers to rmcp's requests the transport gives itself.
     answered: VecDeque<ServerJsonRpcMessage>,
@@ -195,5 +200,50 @@ where
             },
             None => answer.await.map(Some),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool's answer to request `id`, one line of exactly `bytes` bytes.
+    fn answer(id: u64, bytes: usize) -> String {
+        let head = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":""#
+        );
+        let tail = r#""}]}}"#;
+        let text = "x".repeat(bytes - head.len() - tail.len());
+        format!("{head}{text}{tail}")
+    }
+
+    /// RFC §21.2: a message of exactly the bound reaches the transport's
+    /// reader whole, rmcp's own bound counting the newline; one byte more
+    /// and the request it answers reads its refusal.
+    #[tokio::test]
+    async fn a_message_of_the_bound_passes_and_one_byte_more_is_refused() {
+        let output = format!(
+            "{}\n{}\n",
+            answer(1, MESSAGE_LIMIT),
+            answer(2, MESSAGE_LIMIT + 1)
+        );
+        let mut stdio = transport(
+            std::io::Cursor::new(output.into_bytes()),
+            tokio::io::sink(),
+            Capture::default(),
+        );
+        let read = |message: Option<ServerJsonRpcMessage>| {
+            serde_json::to_value(message.expect("a message")).unwrap()
+        };
+        let whole = read(Transport::<RoleClient>::receive(&mut stdio).await);
+        let refused = read(Transport::<RoleClient>::receive(&mut stdio).await);
+        let sent: Value = serde_json::from_str(&answer(1, MESSAGE_LIMIT)).unwrap();
+        assert_eq!(whole["id"], 1);
+        assert_eq!(whole["result"], sent["result"]);
+        assert_eq!(refused["id"], 2);
+        assert_eq!(
+            refused["error"]["message"],
+            crate::bounded::past_the_bound(MESSAGE_LIMIT)
+        );
     }
 }

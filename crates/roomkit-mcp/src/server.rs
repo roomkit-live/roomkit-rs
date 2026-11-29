@@ -25,8 +25,9 @@ use crate::raw::Capture;
 use crate::texts::bounded_message;
 
 /// The largest message the server may send, one line of JSON-RPC, in
-/// bytes: a longer one is dropped unread, and the request it answers is
-/// left to its bound.
+/// bytes, its newline aside: a longer answer fails the request it answers
+/// at once, the connection going on (over stdio, [`crate::bounded`]); a
+/// longer message that answers nothing is dropped.
 pub(crate) const MESSAGE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// How long a closing server is given to end, as Python's MCP SDK gives
@@ -42,8 +43,8 @@ pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_se
 /// lists them again. A connection that fails part-way stops the process
 /// and waits for it before the error is returned. What the server sends is
 /// bounded:
-/// - a message, one line, at 4 MiB: a longer one is dropped unread, and the
-///   call it answers is cut at its bound;
+/// - a message, one line, at 4 MiB: a longer answer fails the call it
+///   answers at once, the connection going on;
 /// - the listing at 1,000 pages and 512 tools; a tool whose name no vendor
 ///   accepts or is longer than 128 characters, whose name is listed
 ///   already, or whose parameters' schema is over 32 KiB is left out with a

@@ -279,6 +279,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A request over MCP stdio whose answer passes the 4 MiB bound fails at
+  once with `McpError::Call` (`exceeded the 4194304 byte limit`), the
+  connection going on, as Python's (RFC §21.2, RMK-2261): the line was
+  dropped unread and the request waited for its call's bound, 30 s by
+  default. A line past the bound that answers no request is still dropped,
+  with a warning now, and a message of exactly 4194304 bytes, dropped
+  before, passes.
+
 - A host holding a room's lock, taken from the kit's manager
   (`RoomLockManager::locked`), that delivers into another room through a
   `Queued` strategy while another caller drains it delivers at once,

@@ -72,6 +72,7 @@
 #[cfg(feature = "http")]
 mod http;
 
+mod bounded;
 mod command;
 mod error;
 mod group;

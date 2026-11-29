@@ -3,6 +3,7 @@
 //! within a bound.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pretty_assertions::assert_eq;
 use roomkit::model::Metadata;
@@ -205,6 +206,40 @@ async fn a_result_without_content_fails_the_call() {
     }
     server.close().await;
     assert_eq!(failed, [true, true, true]);
+}
+
+/// RFC §21.2: an answer past the 4 MiB bound on every MCP message fails
+/// the call it answers at once, as Python's refuses it once read
+/// (`MCPError`, `exceeded the 4194304 byte limit`); the connection serves
+/// the next call. The call's own bound is far beyond what the refusal
+/// takes, so a call left waiting on its timeout would fail as
+/// `CallTimeout`.
+#[tokio::test]
+async fn an_answer_past_the_bound_fails_its_call_at_once() {
+    let server = connected("normal").await;
+    let bounded = CallToolOptions {
+        timeout: Duration::from_secs(20),
+    };
+    let past = server
+        .call_tool(
+            "big",
+            mapping(&json!({ "chars": 4 * 1024 * 1024 })),
+            bounded,
+        )
+        .await;
+    let next = server
+        .call_tool(
+            "echo",
+            mapping(&json!({ "text": "still here" })),
+            CallToolOptions::default(),
+        )
+        .await;
+    server.close().await;
+    assert!(
+        matches!(&past, Err(McpError::Call { message }) if message.contains("exceeded the 4194304 byte limit")),
+        "{past:?}"
+    );
+    assert_eq!(next.unwrap(), "still here");
 }
 
 /// A handler called once the server is closed fails as Python's raises,
