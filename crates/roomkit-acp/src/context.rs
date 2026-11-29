@@ -19,6 +19,9 @@ pub struct AcpContextContributor(Arc<dyn Fn(RoomContext, RoomEvent) -> BlocksFut
 
 impl AcpContextContributor {
     /// Wrap an async callback receiving this turn's actual room tail and event.
+    /// The tail is the room whole, as host code reads it (RFC §7.5 rule 8): a
+    /// row the room refused and one hidden from the agent are there, which
+    /// the catch-up the agent reads leaves out.
     ///
     /// ```
     /// use roomkit_acp::AcpContextContributor;

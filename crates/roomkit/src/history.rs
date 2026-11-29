@@ -15,16 +15,19 @@
 //! round its history holds as the turn sent it (RFC §6.4 "The tools of
 //! earlier turns", RMK-1370); and the channel's latest 60 rows of calls, a
 //! start and an end for each of its 30 latest calls, which its tool memory
-//! reads. They are merged in timeline order and handed as the channel may
-//! know them ([`visible_events`]). The history then crosses to the turn's
-//! executor whole, so a turn run apart reads the same rows.
+//! reads. They are merged in timeline order and cross to the turn's
+//! executor whole, so a turn run apart reads the same rows, and the hooks
+//! its executor fires read the room whole, as host code does (RFC §7.5 rule
+//! 8). The executor hands the channel the room as it may know it, unless
+//! the channel filters for itself, as the Python implementation's turn
+//! request keeps its context whole and its executor filters it for the
+//! reader (`_reader_context`).
 
 pub(crate) mod distributed;
 pub(crate) mod window;
 
 use roomkit_core::model::{ChannelBinding, ChannelId, EventType, RoomContext, RoomEvent, RoomId};
 use roomkit_core::rules::transcript::TOOL_MEMORY_ONLY;
-use roomkit_core::rules::visible_events;
 use serde_json::Value;
 
 use crate::discussion_turn::discussion_turn;
@@ -48,7 +51,7 @@ pub(crate) enum AsOf<'a> {
 
 /// Load the room conversation once placement has decided how to carry the
 /// private rows. A local channel gets them inline. A distributed request
-/// reads them separately at submission, after visibility sets its boundary.
+/// reads them separately at submission, from the conversation's first row.
 pub(crate) fn for_turn<'a, S: ConversationStore>(
     store: &'a S,
     binding: &'a ChannelBinding,
@@ -91,18 +94,11 @@ pub(crate) async fn turn_context<S: ConversationStore>(
 ) -> RoomContext {
     let read_through = context.recent_events.iter().map(|known| known.index).max();
     match read(store, binding, event, window, read_through, inline_rows).await {
-        Ok((history, history_start_index)) => {
-            let whole = RoomContext {
-                recent_events: history,
-                history_start_index,
-                ..context
-            };
-            let recent_events = visible_events(&whole, &binding.channel_id);
-            RoomContext {
-                recent_events,
-                ..whole
-            }
-        }
+        Ok((history, history_start_index)) => RoomContext {
+            recent_events: history,
+            history_start_index,
+            ..context
+        },
         Err(error) => {
             tracing::warn!(
                 target: "roomkit::turns",
@@ -152,11 +148,7 @@ async fn with_waited_answers<S: ConversationStore>(
                 .filter(|answer| !known.contains(&answer.id));
             context.recent_events.extend(answers);
             context.recent_events.sort_by_key(|event| event.index);
-            let recent_events = visible_events(&context, &binding.channel_id);
-            RoomContext {
-                recent_events,
-                ..context
-            }
+            context
         }
         Err(error) => {
             tracing::warn!(
@@ -472,8 +464,11 @@ mod tests {
 
     // Python: tests/test_context_history_boundary.py; fresh turn history must
     // recompute the boundary, before the channel's visibility removes rows.
+    // The turn's request keeps the row hidden from the channel, which its
+    // hooks read (RFC §7.5 rule 8), as Python's request keeps its context
+    // whole: the executor leaves it out for the channel alone.
     #[tokio::test]
-    async fn a_fresh_turn_keeps_its_actual_history_boundary_after_visibility() {
+    async fn a_fresh_turn_keeps_its_actual_history_boundary_and_a_row_hidden_from_it() {
         let mut events: Vec<_> = (0..4).map(|index| event(index, None)).collect();
         events[1].visibility = roomkit_core::model::Visibility::Transport;
         let store = store(events.clone()).await;
@@ -490,7 +485,10 @@ mod tests {
             context.recent_events = events.clone();
             let read = turn_context(&store, &agent, &events[3], context, window, true).await;
             assert_eq!(read.history_start_index, boundary);
-            assert!(!read.recent_events.iter().any(|event| event.index == 1));
+            assert_eq!(
+                read.recent_events.iter().any(|event| event.index == 1),
+                window >= 2
+            );
         }
     }
 
@@ -610,10 +608,11 @@ mod tests {
     /// The room's latest 50 messages before the turn's own event, and the
     /// event, as Python's context holds them, two
     /// blocked ones among them, which take their place in the window and
-    /// reach no reader; and every tool row of the agent's since the message
-    /// before them, another channel's left out, whatever came after: 55
-    /// messages, then 70 rows of the agent's and 5 of another's, then a
-    /// message after the trigger.
+    /// stay in the turn's request, which its hooks read, the executor
+    /// leaving them out for the channel; and every tool row of the agent's
+    /// since the message before them, another channel's left out, whatever
+    /// came after: 55 messages, then 70 rows of the agent's and 5 of
+    /// another's, then a message after the trigger.
     #[tokio::test]
     async fn a_turn_reads_its_latest_messages_and_every_row_of_its_calls() {
         let mut events: Vec<RoomEvent> = (0..55).map(|index| event(index, None)).collect();
@@ -626,10 +625,8 @@ mod tests {
         let trigger = events[54].clone();
         let store = store(events).await;
         let (indexes, messages) = read_by(&store, &trigger).await;
-        let mut expected: Vec<u64> = (4..52).collect();
-        expected.push(54);
-        expected.extend(55..125);
-        assert_eq!((indexes, messages), (expected, 49));
+        let expected: Vec<u64> = (4..125).collect();
+        assert_eq!((indexes, messages), (expected, 51));
     }
 
     // Python: tests/test_channels/test_tool_history.py::test_the_history_reads_every_row_page_by_page

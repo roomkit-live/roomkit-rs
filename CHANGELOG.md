@@ -279,6 +279,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An ACP channel's `context_contributor` is handed the room whole, as host
+  code reads it and as Python's is (RFC §7.5 rule 8, RMK-2271): a row the
+  room refused and one hidden from the agent are in its `RoomContext`,
+  which held the agent's view. The catch-up the agent is sent still leaves
+  both out. A turn's request now carries the room whole, and its executor
+  hands the channel the room as it may know it, unless the channel filters
+  the room for itself, as the ACP channel does.
+
 - A request over MCP stdio whose answer passes the 4 MiB bound fails at
   once with `McpError::Call` (`exceeded the 4194304 byte limit`), the
   connection going on, as Python's (RFC §21.2, RMK-2261): the line was

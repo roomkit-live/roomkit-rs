@@ -11,7 +11,9 @@ use std::task::Poll;
 
 use tokio::sync::Notify;
 
+use roomkit_core::model::{ChannelBinding, RoomContext};
 use roomkit_core::rules::discussion::TURN_KEY;
+use roomkit_core::rules::visible_events;
 
 use super::link::FrameSender;
 use super::record::RecordChanges;
@@ -89,6 +91,7 @@ pub(super) async fn work(
             .metadata
             .insert(TURN_KEY.to_owned(), mark.mark().clone());
     }
+    let context = reader_context(&*channel, &binding, context);
     // `on_event()` is called within the turn and its context, so the work
     // it does before its future, as much as its future's, is the turn's.
     let reaction = host
@@ -120,6 +123,28 @@ pub(super) async fn work(
             flow: &flow,
         };
         Box::pin(pump.serve(stream)).await;
+    }
+}
+
+/// The context the channel's turn is handed: the room as the channel may
+/// know it, a refused row and one its visibility hides left out (RFC §7.5
+/// rule 8). The request keeps it whole, which the turn's hooks read (RFC
+/// §7.5, host code reads the history whole). A channel that filters for
+/// itself, the ACP channel, is handed it whole too
+/// (`Channel::filters_own_context`), as the Python implementation's
+/// `_reader_context` hands it.
+fn reader_context(
+    channel: &dyn DynChannel,
+    binding: &ChannelBinding,
+    context: RoomContext,
+) -> RoomContext {
+    if channel.filters_own_context() {
+        return context;
+    }
+    let recent_events = visible_events(&context, &binding.channel_id);
+    RoomContext {
+        recent_events,
+        ..context
     }
 }
 

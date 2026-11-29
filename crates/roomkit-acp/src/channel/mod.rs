@@ -523,6 +523,13 @@ impl<T: AcpTransport> Channel for AcpChannel<T> {
         self.shared.room_history
     }
 
+    /// Its catch-up reads the room through `visible_events` itself (RFC
+    /// §7.5 rule 8); its context contributor, the host's, reads the room
+    /// whole, as Python's ACP channel's does.
+    fn filters_own_context(&self) -> bool {
+        true
+    }
+
     /// The registered turns in flight: Python's `active_turns`. A finished
     /// recovery leaves this count before its terminal session cleanup,
     /// while that cleanup still holds the room.

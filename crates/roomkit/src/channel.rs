@@ -401,6 +401,20 @@ pub trait Channel: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Whether the channel's turns filter the room for themselves (RFC
+    /// §7.5 rule 8), as the workspace's ACP channel does: its turn's
+    /// `on_event()` is then handed the context whole, from which its catch-up
+    /// reads the agent's view and its context contributor, the host's, the
+    /// room. Any other channel's turn is handed the room as it may know it:
+    /// `false` by default.
+    ///
+    /// As the Python implementation's `Channel._filters_own_context`:
+    /// outside the public API.
+    #[doc(hidden)]
+    fn filters_own_context(&self) -> bool {
+        false
+    }
+
     /// Whether the channel's turns in a room run one after the other, in
     /// the order they were asked, each reading the answers before it (RFC
     /// §6.4): by default, whether it steers them
@@ -838,6 +852,8 @@ pub(crate) trait DynChannel: Send + Sync {
 
     fn own_tool_names(&self) -> Vec<String>;
 
+    fn filters_own_context(&self) -> bool;
+
     fn declaration(&self) -> ChannelDeclaration;
 
     fn serializes_room_turns(&self) -> bool;
@@ -987,6 +1003,10 @@ impl<C: Channel> DynChannel for C {
 
     fn own_tool_names(&self) -> Vec<String> {
         Channel::own_tool_names(self)
+    }
+
+    fn filters_own_context(&self) -> bool {
+        Channel::filters_own_context(self)
     }
 
     fn declaration(&self) -> ChannelDeclaration {
