@@ -835,7 +835,8 @@ impl Run {
     }
 
     /// Records a call of the hook `name` on a tool trigger, whose payload
-    /// is the tool call `tool_call` (README, "Expectations").
+    /// is the tool call `tool_call`, with the context it is handed, as an
+    /// event hook's (README, "Expectations").
     pub(crate) fn record_tool_hook(
         &self,
         name: &str,
@@ -853,6 +854,10 @@ impl Run {
             "event": null,
             "tool_call": tool_call,
             "context_room": context.room,
+            "recent_events": recent_ids(context),
+            "context_events": context_events(context),
+            "context_bindings": context.bindings,
+            "context_participants": context.participants,
         });
         let mut observed = lock(&self.observed);
         observed
