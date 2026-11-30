@@ -63,6 +63,7 @@ roomkit_acp = ["roomkit"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
 "roomkit::providers::rcs" = ["roomkit.providers.rcs"]
 "roomkit::providers::messenger" = ["roomkit.providers.messenger"]
+"roomkit::providers::telegram" = ["roomkit.providers.telegram"]
 "roomkit::providers::email" = ["roomkit.providers.email"]
 "roomkit::delivery" = ["roomkit.delivery", "roomkit"]
 "roomkit::orchestration" = ["roomkit.orchestration"]
@@ -246,6 +247,12 @@ rust = "roomkit::messenger_channel"
 python = "roomkit.MessengerChannel"
 py_spec = "sha256:b1781e3db300a2c5cb8f32e4316f6e92d746dfa0155df305e1e6b7fbb40e3437"
 reason = "language: Python's factory is a function named as a class, MessengerChannel(channel_id, *, provider=None); Rust names a function in snake case"
+
+[[map]]
+rust = "roomkit::telegram_channel"
+python = "roomkit.TelegramChannel"
+py_spec = "sha256:b1781e3db300a2c5cb8f32e4316f6e92d746dfa0155df305e1e6b7fbb40e3437"
+reason = "language: Python's factory is a function named as a class, TelegramChannel(channel_id, *, provider=None); Rust names a function in snake case"
 
 [[map]]
 rust = "roomkit::StoreError"
@@ -1927,6 +1934,17 @@ members = ["sent"]
 rust = "roomkit::providers::messenger::SentMessage"
 approved = "2026-11-30"
 reason = "language: an entry of Python's MockMessengerProvider.sent, a dict {event, to}, is a struct"
+
+[[exception]]
+rust = "roomkit::providers::telegram::MockTelegramProvider"
+approved = "2026-11-30"
+reason = "Python's mock records its sends in its instance attribute sent, which the snapshot does not list; Rust reads them through a method, its clones sharing them"
+members = ["sent"]
+
+[[exception]]
+rust = "roomkit::providers::telegram::SentMessage"
+approved = "2026-11-30"
+reason = "language: an entry of Python's MockTelegramProvider.sent, a dict {event, to}, is a struct"
 
 [[exception]]
 rust = "roomkit::telemetry::current_telemetry"

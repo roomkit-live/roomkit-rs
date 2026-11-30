@@ -52,6 +52,7 @@ use roomkit::SetRoomTimersOptions;
 use roomkit::SetVisibilityOptions;
 use roomkit::SmsChannelOptions;
 use roomkit::SubmitFeedbackOptions;
+use roomkit::TelegramChannelOptions;
 use roomkit::TransportChannelOptions;
 use roomkit::UnmuteOptions;
 use roomkit::UnmuteOutputOptions;
@@ -747,6 +748,12 @@ fn sms_send_options_defaults_as_python() {
 fn messenger_channel_options_defaults_as_python() {
     // roomkit.MessengerChannel(provider) = None
     assert!(MessengerChannelOptions::default().provider.is_none());
+}
+
+#[test]
+fn telegram_channel_options_defaults_as_python() {
+    // roomkit.TelegramChannel(provider) = None
+    assert!(TelegramChannelOptions::default().provider.is_none());
 }
 
 #[test]

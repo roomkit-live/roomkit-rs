@@ -285,8 +285,8 @@ pub use self::tool_calls::ToolCallReport;
 pub use self::tool_verdict::ToolCallVerdict;
 pub use self::transport::{
     EmailChannelOptions, MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions,
-    TransportChannel, TransportChannelOptions, TransportProvider, email_channel, messenger_channel,
-    rcs_channel, sms_channel,
+    TelegramChannelOptions, TransportChannel, TransportChannelOptions, TransportProvider,
+    email_channel, messenger_channel, rcs_channel, sms_channel, telegram_channel,
 };
 #[doc(hidden)]
 pub use self::turn::TurnChain;

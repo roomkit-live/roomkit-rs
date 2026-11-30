@@ -4,8 +4,8 @@
 //! declares (Calls, `channel.read`), and what each mock was handed
 //! (Expectations, `provider_sends`). Python's `_script` platform channels.
 //!
-//! The email, SMS, RCS and Messenger channels are ported (Appendix A.2,
-//! A.1, A.7, A.5): a scenario whose `platform` channel is of another type is
+//! The email, SMS, RCS, Messenger and Telegram channels are ported
+//! (Appendix A.2, A.1, A.7, A.5, A.13): a scenario whose `platform` channel is of another type is
 //! refused as unreadable, and is listed in `KNOWN_FAILURES` until its type's
 //! contract comes (RMK-2240).
 
@@ -17,10 +17,11 @@ use roomkit::providers::email::MockEmailProvider;
 use roomkit::providers::messenger::MockMessengerProvider;
 use roomkit::providers::rcs::MockRcsProvider;
 use roomkit::providers::sms::MockSmsProvider;
+use roomkit::providers::telegram::MockTelegramProvider;
 use roomkit::{
     EmailChannelOptions, MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions,
-    TransportChannel, TransportProvider, email_channel, messenger_channel, rcs_channel,
-    sms_channel,
+    TelegramChannelOptions, TransportChannel, TransportProvider, email_channel, messenger_channel,
+    rcs_channel, sms_channel, telegram_channel,
 };
 use serde_json::{Value, json};
 
@@ -150,6 +151,14 @@ pub(crate) fn built(
             };
             Ok(messenger_channel(channel_id, options))
         }
+        Some("telegram") => {
+            let mock = MockTelegramProvider::new();
+            kept(run, &channel_id, Mocked::Telegram(mock.clone()));
+            let options = TelegramChannelOptions {
+                provider: Some(TransportProvider::telegram(mock)),
+            };
+            Ok(telegram_channel(channel_id, options))
+        }
         other => Err(format!(
             "platform: the {other:?} channel is not ported to roomkit-rs yet (RMK-2240)"
         )),
@@ -200,6 +209,7 @@ enum Mocked {
     Sms(MockSmsProvider),
     Rcs(MockRcsProvider),
     Messenger(MockMessengerProvider),
+    Telegram(MockTelegramProvider),
 }
 
 impl Mocked {
@@ -207,7 +217,7 @@ impl Mocked {
     /// event as delivered, the recipient and the sender, with the subject
     /// for an email, each the empty string where the channel passed none;
     /// for RCS, the event, the recipient and the fallback setting; for
-    /// Messenger, the event and the recipient.
+    /// Messenger and Telegram, the event and the recipient.
     fn sends(&self) -> Vec<(String, Value)> {
         match self {
             Self::Email(mock) => mock
@@ -244,6 +254,14 @@ impl Mocked {
                 })
                 .collect(),
             Self::Messenger(mock) => mock
+                .sent()
+                .into_iter()
+                .map(|sent| {
+                    let room = sent.event.room_id.to_string();
+                    (room, json!({"event": sent.event, "to": sent.to}))
+                })
+                .collect(),
+            Self::Telegram(mock) => mock
                 .sent()
                 .into_iter()
                 .map(|sent| {
