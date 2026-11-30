@@ -29,7 +29,7 @@
 
 [rules]
 # Rust's casing of an acronym in a type's name (rust-lang RFC 430).
-acronyms = { Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS" }
+acronyms = { Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS" }
 # What a `Duration` drops from a Python name (decision 3).
 duration_suffix = "_seconds"
 # The error variants a Python builtin exception stands for (convention 5),
@@ -61,6 +61,7 @@ roomkit_mcp = ["roomkit.tools"]
 roomkit_acp = ["roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
+"roomkit::providers::rcs" = ["roomkit.providers.rcs"]
 "roomkit::providers::email" = ["roomkit.providers.email"]
 "roomkit::delivery" = ["roomkit.delivery", "roomkit"]
 "roomkit::orchestration" = ["roomkit.orchestration"]
@@ -232,6 +233,12 @@ rust = "roomkit::sms_channel"
 python = "roomkit.SMSChannel"
 py_spec = "sha256:270d1efa7d84bbbb47e15482db026805fc487e5b343cb9ee7acc5f97a244220c"
 reason = "language: Python's factory is a function named as a class, SMSChannel(channel_id, *, provider=None, from_number=None, default_country_code=None); Rust names a function in snake case"
+
+[[map]]
+rust = "roomkit::rcs_channel"
+python = "roomkit.RCSChannel"
+py_spec = "sha256:4b3353e0649590bde6d288b200a531261f8388be5849fa0f5371758e3ba01bfe"
+reason = "language: Python's factory is a function named as a class, RCSChannel(channel_id, *, provider=None, fallback=True, default_country_code=None); Rust names a function in snake case"
 
 [[map]]
 rust = "roomkit::StoreError"
@@ -1891,6 +1898,17 @@ members = ["sent"]
 rust = "roomkit::providers::sms::SentSms"
 approved = "2026-11-29"
 reason = "language: an entry of Python's MockSMSProvider.sent, a dict {event, to, from}, is a struct"
+
+[[exception]]
+rust = "roomkit::providers::rcs::MockRcsProvider"
+approved = "2026-11-30"
+reason = "Python's mock records its sends in its instance attribute calls, which the snapshot does not list; Rust reads them through a method, its clones sharing them"
+members = ["calls"]
+
+[[exception]]
+rust = "roomkit::providers::rcs::RcsCall"
+approved = "2026-11-30"
+reason = "language: an entry of Python's MockRCSProvider.calls, a dict {event, to, fallback}, is a struct"
 
 [[exception]]
 rust = "roomkit::telemetry::current_telemetry"

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::not_implemented;
 use crate::channel::ChannelError;
 use crate::error::RoomKitError;
 use crate::model::{
@@ -131,26 +132,6 @@ pub trait SmsProvider: Send + Sync + 'static {
         ready(())
     }
 }
-
-/// Python's `NotImplementedError(said)`, as a provider's error.
-fn not_implemented(said: String) -> ChannelError {
-    Box::new(crate::ClassedError::new(
-        "NotImplementedError",
-        Unsupported(said),
-    ))
-}
-
-/// What a provider does not do, in its words.
-#[derive(Debug)]
-struct Unsupported(String);
-
-impl std::fmt::Display for Unsupported {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Unsupported {}
 
 /// A send a [`MockSmsProvider`] recorded: Python's `sent` entries,
 /// `{"event", "to", "from"}`, a sender the channel passed none for written

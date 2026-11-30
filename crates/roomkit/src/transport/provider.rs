@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::channel::{BoxFuture, ChannelError};
 use crate::providers::email::{self, EmailProvider};
+use crate::providers::rcs::{self, RcsProvider};
 use crate::providers::sms::{self, SmsProvider};
 
 /// The provider of a transport channel (RFC §6.7, Appendix A): a provider
@@ -35,6 +36,16 @@ impl TransportProvider {
     /// [`SendOptions`](sms::SendOptions), a `null` or absent one `None`.
     pub fn sms(provider: impl SmsProvider) -> Self {
         Self(Arc::new(Sms(provider)))
+    }
+
+    /// An RCS provider (Appendix A.7): the keyword `fallback` is its send's
+    /// [`SendOptions`](rcs::SendOptions), read as Python's provider reads
+    /// it, `if fallback:`, and on when absent. The delivery's result is the
+    /// [`ProviderResult`] part of what the provider answers, its
+    /// `channel_used` and `fallback` read on the provider's own result
+    /// (HITL ecd2e2ab).
+    pub fn rcs(provider: impl RcsProvider) -> Self {
+        Self(Arc::new(Rcs(provider)))
     }
 
     /// The provider's name: Python's `provider.name`.
@@ -139,6 +150,48 @@ impl<P: SmsProvider> Sends for Sms<P> {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(self.0.close())
+    }
+}
+
+/// An RCS provider behind the handle.
+struct Rcs<P>(P);
+
+impl<P: RcsProvider> Sends for Rcs<P> {
+    fn name(&self) -> String {
+        self.0.name().to_owned()
+    }
+
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        to: &'a str,
+        keywords: &'a Metadata,
+    ) -> BoxFuture<'a, Result<ProviderResult, ChannelError>> {
+        Box::pin(async move {
+            options_of(self.0.name(), keywords, &["fallback"])?;
+            // Absent, the send's own default; present, Python's truth of it.
+            let fallback = keywords.get("fallback").is_none_or(python_truth);
+            let options = rcs::SendOptions { fallback };
+            let result = self.0.send(event, to, options).await?;
+            Ok(ProviderResult::from(result))
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.close())
+    }
+}
+
+/// Whether Python's `if value:` holds: not for `null`, `false`, zero, an
+/// empty text, list or object.
+fn python_truth(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(truth) => *truth,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(members) => !members.is_empty(),
     }
 }
 

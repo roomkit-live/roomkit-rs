@@ -8,6 +8,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The RCS channel over its provider (RFC Appendix A.7, RMK-2301):
+  `roomkit::providers::rcs`, Python's `roomkit.providers.rcs`, holds
+  `RcsProvider` (`name`, `sender_id`, `supports_fallback`, `send` with its
+  `SendOptions` `fallback`, `check_capability`, `parse_webhook` and
+  `verify_signature` refused by default as Python's
+  `NotImplementedError`, `close`), its `RcsDeliveryResult` (the
+  `ProviderResult` fields with `channel_used` and `fallback`) and its
+  public mock `MockRcsProvider`; `rcs_channel` and `RcsChannelOptions` are
+  Python's `RCSChannel` factory: RCS capabilities (text, rich and media,
+  8000 characters, read receipts, typing, rich text, buttons, quick
+  replies, cards and media), the recipient a binding's `phone_number`,
+  the `fallback` setting handed with each send, and
+  `default_country_code`. `TransportProvider::rcs` hands a transport
+  channel's deliveries to it, the delivery's result the `ProviderResult`
+  part of the provider's. The conformance runner builds the rcs platform
+  channel.
 - The SMS channel over its provider (RFC Appendix A.1, RMK-2282):
   `roomkit::providers::sms`, Python's `roomkit.providers.sms`, holds
   `SmsProvider` (`name`, `from_number`, `send` with its `SendOptions`

@@ -35,6 +35,7 @@ use roomkit::PauseRoomOptions;
 use roomkit::PostOptions;
 use roomkit::PostStatusOptions;
 use roomkit::ProcessInboundOptions;
+use roomkit::RcsChannelOptions;
 use roomkit::RegenerateResponseOptions;
 use roomkit::RegenerateTargetOptions;
 use roomkit::RemoveRoomHookOptions;
@@ -70,6 +71,10 @@ use roomkit::model::identity::PendingOptions;
 use roomkit::model::identity::RejectOptions;
 use roomkit::orchestration;
 use roomkit::providers::email::SendOptions;
+use roomkit::providers::rcs::{
+    MockRcsProviderOptions, SendOptions as RcsSendOptions,
+    VerifySignatureOptions as RcsVerifySignatureOptions,
+};
 use roomkit::providers::sms::{SendOptions as SmsSendOptions, VerifySignatureOptions};
 use roomkit::store;
 use roomkit::testing::EchoAgentOptions;
@@ -735,6 +740,36 @@ fn sms_send_options_defaults_as_python() {
     assert!(SmsSendOptions::default().from_.is_none());
     // roomkit.providers.sms.SMSProvider.verify_signature(timestamp) = None
     assert!(VerifySignatureOptions::default().timestamp.is_none());
+}
+
+#[test]
+fn rcs_channel_options_defaults_as_python() {
+    let defaults = RcsChannelOptions::default();
+    // roomkit.RCSChannel(provider) = None
+    assert!(defaults.provider.is_none());
+    // roomkit.RCSChannel(fallback) = True
+    assert!(defaults.fallback);
+    // roomkit.RCSChannel(default_country_code) = None
+    assert!(defaults.default_country_code.is_none());
+}
+
+#[test]
+fn rcs_send_options_defaults_as_python() {
+    // roomkit.providers.rcs.RCSProvider.send(fallback) = True
+    assert!(RcsSendOptions::default().fallback);
+    // roomkit.providers.rcs.RCSProvider.verify_signature(timestamp) = None
+    assert!(RcsVerifySignatureOptions::default().timestamp.is_none());
+}
+
+#[test]
+fn mock_rcs_provider_options_defaults_as_python() {
+    let defaults = MockRcsProviderOptions::default();
+    // roomkit.providers.rcs.MockRCSProvider.__init__(sender_id) = 'mock_rcs_agent'
+    assert_eq!(defaults.sender_id, "mock_rcs_agent");
+    // roomkit.providers.rcs.MockRCSProvider.__init__(simulate_fallback) = False
+    assert!(!defaults.simulate_fallback);
+    // roomkit.providers.rcs.MockRCSProvider.__init__(simulate_failure) = False
+    assert!(!defaults.simulate_failure);
 }
 
 #[test]
