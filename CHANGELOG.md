@@ -347,8 +347,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Queued` strategy while another caller drains it delivers at once,
   unbatched, as Python does (RFC §22.2, RMK-2259): it waited behind the
   drain, for good when a request queued ahead of it was for the room it
-  holds. A host's delivery into the room it holds still waits for good,
-  whatever the strategy (RMK-2262).
+  holds.
 
 - The ASYNC hooks of `OnSpeakDecision` observe the event decided on, the
   room and the channel as the channel holds them, with the decision that
