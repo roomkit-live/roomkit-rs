@@ -1,10 +1,11 @@
 //! A transport channel driven by its configuration (RFC §6.1, §5.7):
-//! Python's `roomkit.TransportChannel`, and the email channel built on it
-//! (Appendix A.2).
+//! Python's `roomkit.TransportChannel`, and the email and SMS channels built
+//! on it (Appendix A.2, A.1).
 
 mod delivery;
 mod email;
 mod provider;
+mod sms;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -20,6 +21,7 @@ use serde_json::Value;
 
 pub use self::email::{EmailChannelOptions, email_channel};
 pub use self::provider::TransportProvider;
+pub use self::sms::{SmsChannelOptions, sms_channel};
 use crate::channel::{Channel, ChannelError};
 use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_telemetry};
 

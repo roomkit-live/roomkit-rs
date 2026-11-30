@@ -2,6 +2,7 @@
 //! `TransportChannel(provider=...)`, which takes any object with a `send`
 //! and calls it with the channel's defaults as keywords.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,7 +10,8 @@ use roomkit_core::model::{Metadata, ProviderResult, RoomEvent};
 use serde_json::Value;
 
 use crate::channel::{BoxFuture, ChannelError};
-use crate::providers::email::{EmailProvider, SendOptions};
+use crate::providers::email::{self, EmailProvider};
+use crate::providers::sms::{self, SmsProvider};
 
 /// The provider of a transport channel (RFC §6.7, Appendix A): a provider
 /// of one kind's interface, which the channel hands each event it delivers,
@@ -23,9 +25,16 @@ pub struct TransportProvider(Arc<dyn Sends>);
 
 impl TransportProvider {
     /// An email provider (Appendix A.2): the keywords `from_` and `subject`
-    /// are its send's [`SendOptions`], a `null` or absent one `None`.
+    /// are its send's [`SendOptions`](email::SendOptions), a `null` or
+    /// absent one `None`.
     pub fn email(provider: impl EmailProvider) -> Self {
         Self(Arc::new(Email(provider)))
+    }
+
+    /// An SMS provider (Appendix A.1): the keyword `from_` is its send's
+    /// [`SendOptions`](sms::SendOptions), a `null` or absent one `None`.
+    pub fn sms(provider: impl SmsProvider) -> Self {
+        Self(Arc::new(Sms(provider)))
     }
 
     /// The provider's name: Python's `provider.name`.
@@ -105,26 +114,62 @@ impl<P: EmailProvider> Sends for Email<P> {
     }
 }
 
-/// The options of an email send `keywords` name, as Python's
-/// `send(event, to=to, **kwargs)` takes them: `from_` and `subject`, any
-/// other keyword refused as Python's `TypeError` refuses an unexpected one
-/// of the provider `provider`'s send.
-fn email_options(provider: &str, keywords: &Metadata) -> Result<SendOptions, ChannelError> {
-    let mut options = SendOptions::default();
-    for (name, value) in keywords {
-        let text = text_of(value);
-        match name.as_str() {
-            "from_" => options.from_ = text,
-            "subject" => options.subject = text,
-            other => {
-                let said =
-                    format!("{provider}.send() got an unexpected keyword argument '{other}'");
-                let refused = crate::ClassedError::new("TypeError", Refused(said));
-                return Err(Box::new(refused));
-            }
-        }
+/// An SMS provider behind the handle.
+struct Sms<P>(P);
+
+impl<P: SmsProvider> Sends for Sms<P> {
+    fn name(&self) -> String {
+        self.0.name().to_owned()
     }
-    Ok(options)
+
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        to: &'a str,
+        keywords: &'a Metadata,
+    ) -> BoxFuture<'a, Result<ProviderResult, ChannelError>> {
+        Box::pin(async move {
+            let mut read = options_of(self.0.name(), keywords, &["from_"])?;
+            let options = sms::SendOptions {
+                from_: read.remove("from_").flatten(),
+            };
+            self.0.send(event, to, options).await
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.close())
+    }
+}
+
+/// The options of an email send `keywords` name: `from_` and `subject`.
+fn email_options(provider: &str, keywords: &Metadata) -> Result<email::SendOptions, ChannelError> {
+    let mut read = options_of(provider, keywords, &["from_", "subject"])?;
+    Ok(email::SendOptions {
+        from_: read.remove("from_").flatten(),
+        subject: read.remove("subject").flatten(),
+    })
+}
+
+/// Each of `keywords` as an option of a send, by name, as Python's
+/// `send(event, to=to, **kwargs)` takes them: a keyword `taken` does not
+/// name refused as Python's `TypeError` refuses an unexpected one of the
+/// provider `provider`'s send.
+fn options_of<'k>(
+    provider: &str,
+    keywords: &'k Metadata,
+    taken: &[&str],
+) -> Result<BTreeMap<&'k str, Option<String>>, ChannelError> {
+    let mut read = BTreeMap::new();
+    for (name, value) in keywords {
+        if !taken.contains(&name.as_str()) {
+            let said = format!("{provider}.send() got an unexpected keyword argument '{name}'");
+            let refused = crate::ClassedError::new("TypeError", Refused(said));
+            return Err(Box::new(refused));
+        }
+        read.insert(name.as_str(), text_of(value));
+    }
+    Ok(read)
 }
 
 /// A keyword's value as a send's option, as Python's providers read it

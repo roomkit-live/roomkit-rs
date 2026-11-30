@@ -48,6 +48,7 @@ use roomkit::SetAccessOptions;
 use roomkit::SetAgentResponsePolicyOptions;
 use roomkit::SetRoomTimersOptions;
 use roomkit::SetVisibilityOptions;
+use roomkit::SmsChannelOptions;
 use roomkit::SubmitFeedbackOptions;
 use roomkit::TransportChannelOptions;
 use roomkit::UnmuteOptions;
@@ -69,6 +70,7 @@ use roomkit::model::identity::PendingOptions;
 use roomkit::model::identity::RejectOptions;
 use roomkit::orchestration;
 use roomkit::providers::email::SendOptions;
+use roomkit::providers::sms::{SendOptions as SmsSendOptions, VerifySignatureOptions};
 use roomkit::store;
 use roomkit::testing::EchoAgentOptions;
 use roomkit::testing::RecordingTransportOptions;
@@ -714,6 +716,25 @@ fn email_send_options_defaults_as_python() {
     assert!(defaults.from_.is_none());
     // roomkit.providers.email.EmailProvider.send(subject) = None
     assert!(defaults.subject.is_none());
+}
+
+#[test]
+fn sms_channel_options_defaults_as_python() {
+    let defaults = SmsChannelOptions::default();
+    // roomkit.SMSChannel(provider) = None
+    assert!(defaults.provider.is_none());
+    // roomkit.SMSChannel(from_number) = None
+    assert!(defaults.from_number.is_none());
+    // roomkit.SMSChannel(default_country_code) = None
+    assert!(defaults.default_country_code.is_none());
+}
+
+#[test]
+fn sms_send_options_defaults_as_python() {
+    // roomkit.providers.sms.SMSProvider.send(from_) = None
+    assert!(SmsSendOptions::default().from_.is_none());
+    // roomkit.providers.sms.SMSProvider.verify_signature(timestamp) = None
+    assert!(VerifySignatureOptions::default().timestamp.is_none());
 }
 
 #[test]

@@ -4,16 +4,21 @@
 //! declares (Calls, `channel.read`), and what each mock was handed
 //! (Expectations, `provider_sends`). Python's `_script` platform channels.
 //!
-//! Only the email channel is ported (Appendix A.2): a scenario whose
-//! `platform` channel is of another type is refused as unreadable, and is
-//! listed in `KNOWN_FAILURES` until its type's contract comes (RMK-2240).
+//! The email and SMS channels are ported (Appendix A.2, A.1): a scenario
+//! whose `platform` channel is of another type is refused as unreadable,
+//! and is listed in `KNOWN_FAILURES` until its type's contract comes
+//! (RMK-2240).
 
 use std::collections::BTreeMap;
 
 use roomkit::Channel;
 use roomkit::model::ChannelId;
 use roomkit::providers::email::MockEmailProvider;
-use roomkit::{EmailChannelOptions, TransportChannel, TransportProvider, email_channel};
+use roomkit::providers::sms::MockSmsProvider;
+use roomkit::{
+    EmailChannelOptions, SmsChannelOptions, TransportChannel, TransportProvider, email_channel,
+    sms_channel,
+};
 use serde_json::{Value, json};
 
 use crate::calls::{Called, Unreadable, field};
@@ -103,27 +108,39 @@ pub(crate) fn built(
     channel_id: ChannelId,
 ) -> Result<TransportChannel, Unreadable> {
     let options = &spec["platform"];
+    let text = |name: &str| options[name].as_str().map(str::to_owned);
     match spec["type"].as_str() {
         Some("email") => {
             let mock = MockEmailProvider::new();
-            let mut mocks = lock(&run.platform_mocks);
-            let built = mocks.entry(channel_id.to_string()).or_default();
-            built.push(Mock {
-                mock: mock.clone(),
-                before: 0,
-            });
-            drop(mocks);
-            let from_address = options["from_address"].as_str().map(str::to_owned);
+            kept(run, &channel_id, Mocked::Email(mock.clone()));
             let options = EmailChannelOptions {
                 provider: Some(TransportProvider::email(mock)),
-                from_address,
+                from_address: text("from_address"),
             };
             Ok(email_channel(channel_id, options))
+        }
+        Some("sms") => {
+            let mock = MockSmsProvider::new();
+            kept(run, &channel_id, Mocked::Sms(mock.clone()));
+            let options = SmsChannelOptions {
+                provider: Some(TransportProvider::sms(mock)),
+                from_number: text("from_number"),
+                default_country_code: None,
+            };
+            Ok(sms_channel(channel_id, options))
         }
         other => Err(format!(
             "platform: the {other:?} channel is not ported to roomkit-rs yet (RMK-2240)"
         )),
     }
+}
+
+/// Keeps `mock`, the provider of the channel `channel_id`, for
+/// `provider_sends`.
+fn kept(run: &Run, channel_id: &ChannelId, mock: Mocked) {
+    let mut mocks = lock(&run.platform_mocks);
+    let built = mocks.entry(channel_id.to_string()).or_default();
+    built.push(Mock { mock, before: 0 });
 }
 
 /// What `channel` declares, as `channel.read` answers it: its type, its
@@ -151,23 +168,61 @@ pub(crate) fn call(run: &Run, spec: &Value) -> Result<Called, Unreadable> {
 /// started: a send of the setup is not compared (README, Setup).
 #[derive(Debug)]
 pub(crate) struct Mock {
-    mock: MockEmailProvider,
+    mock: Mocked,
     before: usize,
+}
+
+/// The public mock of a platform type's provider interface.
+#[derive(Debug)]
+enum Mocked {
+    Email(MockEmailProvider),
+    Sms(MockSmsProvider),
+}
+
+impl Mocked {
+    /// Each send the mock was handed, in order, as it records it: the
+    /// event as delivered, the recipient and the sender, with the subject
+    /// for an email, each the empty string where the channel passed none.
+    fn sends(&self) -> Vec<(String, Value)> {
+        match self {
+            Self::Email(mock) => mock
+                .sent()
+                .into_iter()
+                .map(|sent| {
+                    let room = sent.event.room_id.to_string();
+                    let written = json!({
+                        "event": sent.event,
+                        "to": sent.to,
+                        "from": sent.from,
+                        "subject": sent.subject,
+                    });
+                    (room, written)
+                })
+                .collect(),
+            Self::Sms(mock) => mock
+                .sent()
+                .into_iter()
+                .map(|sent| {
+                    let room = sent.event.room_id.to_string();
+                    let written = json!({"event": sent.event, "to": sent.to, "from": sent.from});
+                    (room, written)
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Marks how many sends each mock holds as the steps start.
 pub(crate) fn mark(run: &Run) {
     for mocks in lock(&run.platform_mocks).values_mut() {
         for mock in mocks {
-            mock.before = mock.mock.sent().len();
+            mock.before = mock.mock.sends().len();
         }
     }
 }
 
 /// Per room and platform channel, each send its mocks were handed once the
-/// steps started, in order: the event as delivered, the recipient, the
-/// sender and the subject, each the empty string where the channel passed
-/// none.
+/// steps started, in order, as each mock records it.
 pub(crate) fn sends(run: &Run) -> BTreeMap<String, BTreeMap<String, Vec<Value>>> {
     let mut sends: BTreeMap<String, BTreeMap<String, Vec<Value>>> = BTreeMap::new();
     let mocks = lock(&run.platform_mocks);
@@ -175,14 +230,7 @@ pub(crate) fn sends(run: &Run) -> BTreeMap<String, BTreeMap<String, Vec<Value>>>
         .iter()
         .flat_map(|(channel, built)| built.iter().map(move |mock| (channel, mock)));
     for (channel, Mock { mock, before }) in all {
-        for sent in mock.sent().into_iter().skip(*before) {
-            let written = json!({
-                "event": sent.event,
-                "to": sent.to,
-                "from": sent.from,
-                "subject": sent.subject,
-            });
-            let room = sent.event.room_id.to_string();
+        for (room, written) in mock.sends().into_iter().skip(*before) {
             let per_room = sends.entry(room).or_default();
             per_room.entry(channel.clone()).or_default().push(written);
         }

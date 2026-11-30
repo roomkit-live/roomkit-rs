@@ -8,6 +8,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The SMS channel over its provider (RFC Appendix A.1, RMK-2282):
+  `roomkit::providers::sms`, Python's `roomkit.providers.sms`, holds
+  `SmsProvider` (`name`, `from_number`, `send` with its `SendOptions`
+  `from_`, `parse_webhook` and `verify_signature` refused by default as
+  Python's `NotImplementedError`, `close`) and its public mock
+  `MockSmsProvider`; `sms_channel` and `SmsChannelOptions` are Python's
+  `SMSChannel` factory: SMS capabilities (text and media, 1600
+  characters, read receipts, JPEG, PNG and GIF images), the recipient a
+  binding's `phone_number`, the sender the channel's `from_number` else
+  the binding's `from_`, and `default_country_code`.
+  `TransportProvider::sms` hands a transport channel's deliveries to it.
+  The conformance runner builds the sms platform channel.
 - The email channel over its provider (RFC Appendix A.2, RMK-2265):
   `roomkit::providers::email`, Python's `roomkit.providers.email`, holds
   `EmailProvider` (`name`, `send` with its `SendOptions` `from_` and

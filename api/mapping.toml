@@ -29,7 +29,7 @@
 
 [rules]
 # Rust's casing of an acronym in a type's name (rust-lang RFC 430).
-acronyms = { Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM" }
+acronyms = { Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS" }
 # What a `Duration` drops from a Python name (decision 3).
 duration_suffix = "_seconds"
 # The error variants a Python builtin exception stands for (convention 5),
@@ -226,6 +226,12 @@ rust = "roomkit::email_channel"
 python = "roomkit.EmailChannel"
 py_spec = "sha256:e926f70f5b0863b944390d0cec4fbb5ac46a405c8bbab2ed0891c68a38a5b008"
 reason = "language: Python's factory is a function named as a class, EmailChannel(channel_id, *, provider=None, from_address=None); Rust names a function in snake case"
+
+[[map]]
+rust = "roomkit::sms_channel"
+python = "roomkit.SMSChannel"
+py_spec = "sha256:270d1efa7d84bbbb47e15482db026805fc487e5b343cb9ee7acc5f97a244220c"
+reason = "language: Python's factory is a function named as a class, SMSChannel(channel_id, *, provider=None, from_number=None, default_country_code=None); Rust names a function in snake case"
 
 [[map]]
 rust = "roomkit::StoreError"
@@ -1874,6 +1880,17 @@ members = ["sent"]
 rust = "roomkit::providers::email::SentEmail"
 approved = "2026-11-29"
 reason = "language: an entry of Python's MockEmailProvider.sent, a dict {event, to, from, subject}, is a struct"
+
+[[exception]]
+rust = "roomkit::providers::sms::MockSmsProvider"
+approved = "2026-11-29"
+reason = "Python's mock records its sends in its instance attribute sent, which the snapshot does not list; Rust reads them through a method, its clones sharing them"
+members = ["sent"]
+
+[[exception]]
+rust = "roomkit::providers::sms::SentSms"
+approved = "2026-11-29"
+reason = "language: an entry of Python's MockSMSProvider.sent, a dict {event, to, from}, is a struct"
 
 [[exception]]
 rust = "roomkit::telemetry::current_telemetry"
