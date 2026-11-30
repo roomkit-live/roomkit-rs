@@ -19,6 +19,50 @@ fn stdio(command: &str) -> McpToolProviderOptions {
     }
 }
 
+// Python: tests/test_mcp_host_access.py::test_an_extension_the_client_cannot_declare_is_refused
+/// An identifier with no reverse-DNS prefix or no name, or settings that are
+/// no object, is refused at construction, before any connection; the
+/// extensions are checked last, as Python checks them.
+#[test]
+fn an_extension_the_client_cannot_declare_is_refused() {
+    let declared = |value: serde_json::Value| value.as_object().cloned();
+    for refused in [
+        serde_json::json!({"ui": {}}),
+        serde_json::json!({"io.modelcontextprotocol/": {}}),
+        serde_json::json!({"io.modelcontextprotocol/ui": ["text/html;profile=mcp-app"]}),
+        serde_json::json!({"com.example/audit": {}, "io.modelcontextprotocol/ui": null}),
+    ] {
+        let options = FromCommandOptions {
+            client_extensions: declared(refused.clone()),
+            ..FromCommandOptions::default()
+        };
+        assert!(
+            matches!(
+                McpToolProvider::from_command("server", options),
+                Err(McpError::Configuration { reason }) if reason.contains("MCP extension")
+            ),
+            "{refused}"
+        );
+    }
+    let options = McpToolProviderOptions {
+        protocol: "modern".into(),
+        client_extensions: declared(serde_json::json!({"ui": {}})),
+        ..stdio("server")
+    };
+    assert!(matches!(
+        McpToolProvider::new(None, options),
+        Err(McpError::Configuration { reason }) if reason.starts_with("protocol must be")
+    ));
+    let accepted = FromCommandOptions {
+        client_extensions: declared(serde_json::json!({
+            "io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]},
+            "com.example/audit": {},
+        })),
+        ..FromCommandOptions::default()
+    };
+    assert!(McpToolProvider::from_command("server", accepted).is_ok());
+}
+
 #[test]
 fn direct_construction_checks_label_before_transport() {
     let options = McpToolProviderOptions {

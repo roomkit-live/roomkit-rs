@@ -530,8 +530,11 @@ construction on `sse` (HITL 5fd1217f).
 `FromCommandOptions.discover` and `FromUrlOptions.discover` default to true;
 false opens a resource-only connection with no tool listing. The host can
 still call tools directly. `tool_meta` reads the admitted listing once,
+a tool an MCP App alone calls included, which `get_tools` leaves out,
 while `server_info` and `server_extensions` read the handshake snapshots.
-Every accessor refuses outside a live connection.
+Every accessor refuses outside a live connection. `client_extensions` is an
+owned `Metadata` taken at construction, as Python copies its dict, so a
+setting that is no object reaches the same refusal (`McpError::Configuration`).
 
 `request` sends caller parameters unchanged, including a non-empty `_meta`;
 `None`, an empty set or a `null` or empty `_meta` go out as no `params` member,

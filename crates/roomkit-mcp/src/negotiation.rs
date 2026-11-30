@@ -14,13 +14,14 @@ use std::future::Future;
 use std::time::Duration;
 
 use rmcp::model::{
-    ClientJsonRpcMessage, ClientRequest, DiscoverRequest, DiscoverRequestParams, DiscoverResult,
-    ErrorData, InitializeRequest, NumberOrString, ProtocolVersion, RequestMetaObject,
+    ClientConfig, ClientJsonRpcMessage, ClientRequest, DiscoverRequest, DiscoverRequestParams,
+    DiscoverResult, ErrorData, InitializeRequest, NumberOrString, ProtocolVersion,
+    RequestMetaObject,
 };
 use rmcp::service::ClientInitializeError;
 use serde_json::Value;
 
-use crate::protocol::{HANDSHAKE_VERSIONS, MODERN, client};
+use crate::protocol::{HANDSHAKE_VERSIONS, MODERN};
 
 /// How long each probe may go unanswered before the handshake is tried, as
 /// Python's SDK bounds it (`DISCOVER_TIMEOUT_SECONDS`).
@@ -82,16 +83,22 @@ pub(crate) fn is_ours(id: &NumberOrString) -> bool {
 /// more; a refusal, a probe unanswered or an answer that agrees on no
 /// revision falls back to the handshake, unless a `-32022` names only
 /// revisions neither knows; a handshake refused with `-32022` naming
-/// 2026-07-28 probes once more.
+/// 2026-07-28 probes once more. Each request says of the client what
+/// `client` says.
 ///
 /// # Errors
 /// Returns why the negotiation failed, as rmcp words it: the transport, a
 /// refusal of the handshake, or no revision in common.
-pub(crate) async fn negotiate_auto(link: &mut impl Link) -> Result<Settled, String> {
+pub(crate) async fn negotiate_auto(
+    link: &mut impl Link,
+    client: &ClientConfig,
+) -> Result<Settled, String> {
     let mut sent = 0;
     for attempt in 0..2 {
         sent += 1;
-        let probe = link.exchange(discover(sent), Some(PROBE_BOUND)).await?;
+        let probe = link
+            .exchange(discover(sent, client), Some(PROBE_BOUND))
+            .await?;
         let refusal = match &probe {
             None => Some(Value::Null),
             Some(answer) => answer.get("error").cloned(),
@@ -104,7 +111,7 @@ pub(crate) async fn negotiate_auto(link: &mut impl Link) -> Result<Settled, Stri
             // A discovery that agrees on no revision both speak is an
             // earlier revision's advertisement.
             sent += 1;
-            return handshake(link, sent).await.map(Settled::Legacy);
+            return handshake(link, sent, client).await.map(Settled::Legacy);
         };
         if code(&refusal) == Some(UNSUPPORTED_PROTOCOL_VERSION) {
             let supported = supported_versions(refusal.get("data"));
@@ -117,7 +124,7 @@ pub(crate) async fn negotiate_auto(link: &mut impl Link) -> Result<Settled, Stri
         }
         sent += 1;
         let answer = link
-            .exchange(initialize(sent), None)
+            .exchange(initialize(sent, client), None)
             .await?
             .unwrap_or_default();
         let Some(refused) = answer.get("error") else {
@@ -136,9 +143,13 @@ pub(crate) async fn negotiate_auto(link: &mut impl Link) -> Result<Settled, Stri
 }
 
 /// The handshake, its result as the server sent it.
-async fn handshake(link: &mut impl Link, sent: usize) -> Result<Value, String> {
+async fn handshake(
+    link: &mut impl Link,
+    sent: usize,
+    client: &ClientConfig,
+) -> Result<Value, String> {
     let answer = link
-        .exchange(initialize(sent), None)
+        .exchange(initialize(sent, client), None)
         .await?
         .unwrap_or_default();
     match answer.get("error") {
@@ -148,12 +159,11 @@ async fn handshake(link: &mut impl Link, sent: usize) -> Result<Value, String> {
 }
 
 /// The `sent`-th probe, at 2026-07-28, saying who the client is.
-fn discover(sent: usize) -> ClientJsonRpcMessage {
-    let config = client();
+fn discover(sent: usize, client: &ClientConfig) -> ClientJsonRpcMessage {
     let meta = RequestMetaObject::with_client_context(
         ProtocolVersion::V_2026_07_28,
-        config.client_info,
-        config.capabilities,
+        client.client_info.clone(),
+        client.capabilities.clone(),
     );
     let mut request = DiscoverRequest::new(DiscoverRequestParams {});
     request.extensions.insert(meta);
@@ -161,8 +171,8 @@ fn discover(sent: usize) -> ClientJsonRpcMessage {
 }
 
 /// The handshake, at 2025-11-25, as rmcp writes it.
-fn initialize(sent: usize) -> ClientJsonRpcMessage {
-    let request = InitializeRequest::new(client());
+fn initialize(sent: usize, client: &ClientConfig) -> ClientJsonRpcMessage {
+    let request = InitializeRequest::new(client.clone());
     ClientJsonRpcMessage::request(ClientRequest::InitializeRequest(request), id(sent))
 }
 
@@ -366,7 +376,10 @@ mod tests {
                 answers: answers.into(),
                 sent: Vec::new(),
             };
-            let outcome = negotiate_auto(&mut link).await;
+            let client = crate::protocol::Protocol::new("auto", false)
+                .unwrap()
+                .client();
+            let outcome = negotiate_auto(&mut link, &client).await;
             let ended_as = match &outcome {
                 Ok(Settled::Modern(_)) => "modern",
                 Ok(Settled::Legacy(_)) => "legacy",

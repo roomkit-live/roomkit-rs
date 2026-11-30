@@ -110,7 +110,7 @@ impl McpServer {
             &program,
             filter.as_ref(),
             discover,
-            protocol.probe,
+            &protocol,
             capture.clone(),
         );
         let connected = tokio::select! {
@@ -283,15 +283,16 @@ async fn failed(error: McpError, process: ServerProcess, stderr: Stderr) -> McpE
 }
 
 /// The MCP negotiation over the server's output and input (discovery
-/// first when `probe`, the handshake otherwise), then the listing of its
-/// tools when `discover`; the service is ended if the listing fails.
+/// first when `protocol` probes, the handshake otherwise), the client
+/// declaring what `protocol` says, then the listing of its tools when
+/// `discover`; the service is ended if the listing fails.
 async fn handshake<R, W>(
     output: R,
     input: W,
     program: &str,
     filter: Option<&ToolFilter>,
     discover: bool,
-    probe: bool,
+    protocol: &Protocol,
     capture: Capture,
 ) -> Result<(RunningService<RoleClient, ClientConfig>, Listed), McpError>
 where
@@ -303,13 +304,14 @@ where
         message: bounded_message(&error),
     };
     let mut transport = crate::raw_stdio::transport(output, input, capture.clone());
-    if probe {
-        let settled = crate::negotiation::negotiate_auto(&mut transport)
+    let client = protocol.client();
+    if protocol.probe {
+        let settled = crate::negotiation::negotiate_auto(&mut transport, &client)
             .await
             .map_err(refused)?;
         capture.settle(&settled);
     }
-    let service = crate::protocol::serve(transport, capture.modern())
+    let service = crate::protocol::serve(transport, capture.modern(), client)
         .await
         .map_err(refused)?;
     if !service
@@ -350,9 +352,16 @@ impl McpServer {
         self.inner.tools.metadata.clone()
     }
 
-    /// The tools the server listed, as it names them.
+    /// The tools the server listed that a model may be offered, as it names
+    /// them.
     pub(crate) fn listed(&self) -> Vec<AiTool> {
         self.inner.tools.tools.clone()
+    }
+
+    /// Whether a definition the server listed gives `name` to its MCP App
+    /// alone, whatever the filter says.
+    pub(crate) fn app_only(&self, name: &str) -> bool {
+        self.inner.tools.app_only.contains(name)
     }
 
     /// Calls the tool `name`, as the server names it, with `arguments`: the
@@ -553,9 +562,11 @@ mod tests {
         tokio::spawn(scripted(server, plan, Arc::clone(&received)));
         let (read, write) = tokio::io::split(client);
         let capture = Capture::default();
-        let (service, tools) = handshake(read, write, "fake", None, true, probe, capture.clone())
-            .await
-            .unwrap();
+        let protocol = Protocol::new(if probe { "auto" } else { "legacy" }, false).unwrap();
+        let (service, tools) =
+            handshake(read, write, "fake", None, true, &protocol, capture.clone())
+                .await
+                .unwrap();
         (service, tools, capture, received)
     }
 

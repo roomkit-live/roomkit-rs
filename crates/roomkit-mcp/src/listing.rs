@@ -1,6 +1,6 @@
 //! A server's tools, listed once when it connects (RFC §21.2): every page
 //! its cursor leads to, within bounds, each tool a definition the model
-//! can be handed.
+//! can be handed, a tool an MCP App alone calls kept apart from the model's.
 //!
 //! Each page is read off the wire, as Python's provider reads it: rmcp's
 //! model of a listing would refuse a page whose cache hints a 2026-07-28
@@ -25,7 +25,8 @@ use crate::texts::{bounded_message, bounded_text};
 /// implementation reads.
 pub(crate) const PAGE_LIMIT: usize = 1000;
 
-/// The most tools a server's listing keeps.
+/// The most tools a server's listing keeps, a tool an MCP App alone calls
+/// counted.
 pub(crate) const TOOL_LIMIT: usize = 512;
 
 /// The longest tool name kept, in characters: the longest a vendor accepts.
@@ -49,6 +50,8 @@ const ENVELOPE: [&str; 3] = ["resultType", "ttlMs", "cacheScope"];
 /// Every tool the server lists that `filter` admits, following its cursor
 /// (RFC §21.2), each one a definition, in the order listed: the filter
 /// chooses before the bound counts, as Python filters the listing it reads.
+/// The names a definition gives an MCP App alone are read from every tool
+/// of the pages read, whatever the filter says.
 /// On a 2026-07-28 connection a tool whose `x-mcp-header` annotations are
 /// invalid is left out first, with a warning, and the capture keeps what
 /// each other tool mirrors into headers. The reading stops where it stands,
@@ -81,15 +84,19 @@ pub(crate) async fn tools(
         if modern {
             capture.keep_tool_headers(mirrored(&page.tools));
         }
-        let admitted = page
+        let listed = page
             .tools
             .iter()
-            .filter(|tool| !modern || well_headed(tool, program))
-            .filter(|tool| filter.is_none_or(|admits| admits(tool.name.as_ref())));
-        for tool in admitted {
-            if !kept.take(tool) {
-                return Ok(kept.listed());
+            .filter(|tool| !modern || well_headed(tool, program));
+        let mut full = false;
+        for tool in listed {
+            kept.note(tool);
+            if !full && filter.is_none_or(|admits| admits(tool.name.as_ref())) {
+                full = !kept.take(tool);
             }
+        }
+        if full {
+            return Ok(kept.listed());
         }
         let Some(next) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
             return Ok(kept.listed());
@@ -102,7 +109,7 @@ pub(crate) async fn tools(
     tracing::warn!(
         target: "roomkit::mcp",
         server = program,
-        tools = kept.tools.len(),
+        tools = kept.names.len(),
         "an MCP server pages tools/list without end; the tools read are kept"
     );
     Ok(kept.listed())
@@ -166,19 +173,25 @@ fn mirrored(tools: &[Tool]) -> Vec<(String, HeaderMap)> {
         .collect()
 }
 
-/// The one catalogue read at connection, including admitted tools' metadata.
+/// The one catalogue read at connection: the tools a model may be offered,
+/// the names of those an MCP App alone calls, and the metadata of every tool
+/// kept.
 #[derive(Default)]
 pub(crate) struct Listed {
     pub(crate) tools: Vec<AiTool>,
+    pub(crate) app_only: HashSet<String>,
     pub(crate) metadata: BTreeMap<String, Metadata>,
 }
 
-/// The tools kept so far, and their names.
+/// The tools kept so far: those a model may be offered and the names of
+/// every tool kept; and the names a definition listed gives an MCP App
+/// alone, kept or not.
 struct Catalogue<'a> {
     program: &'a str,
     tools: Vec<AiTool>,
     names: HashSet<String>,
     metadata: BTreeMap<String, Metadata>,
+    app_only: HashSet<String>,
 }
 
 impl<'a> Catalogue<'a> {
@@ -188,6 +201,7 @@ impl<'a> Catalogue<'a> {
             tools: Vec::new(),
             names: HashSet::new(),
             metadata: BTreeMap::new(),
+            app_only: HashSet::new(),
         }
     }
 
@@ -195,14 +209,27 @@ impl<'a> Catalogue<'a> {
     fn listed(self) -> Listed {
         Listed {
             tools: self.tools,
+            app_only: self.app_only,
             metadata: self.metadata,
         }
     }
 
-    /// Keeps `tool` if it can be handed to a model; whether the catalogue
-    /// takes more.
+    /// Notes whether the definition `tool` gives its name to an MCP App
+    /// alone (MCP Apps' `ui.visibility`): no tool handler serves such a name
+    /// unless the model is offered a definition of it, whatever the filter
+    /// says. Python's `_apps_alone`.
+    fn note(&mut self, tool: &Tool) {
+        if !surfaced_to_model(tool.meta.as_ref().map(|meta| &meta.0)) {
+            self.app_only.insert(tool.name.to_string());
+        }
+    }
+
+    /// Keeps `tool` if it can be handed to a model and its name is not
+    /// listed already (RFC §21.1 "One tool per name"), with its `_meta`;
+    /// whether the catalogue takes more. A tool an MCP App alone calls is
+    /// kept for its `_meta` and offered to no model: the host's to relay.
     fn take(&mut self, tool: &Tool) -> bool {
-        if self.tools.len() == TOOL_LIMIT {
+        if self.names.len() == TOOL_LIMIT {
             tracing::warn!(
                 target: "roomkit::mcp",
                 server = self.program,
@@ -211,41 +238,50 @@ impl<'a> Catalogue<'a> {
             );
             return false;
         }
-        if let Some(definition) = self.definition(tool) {
-            if let Some(meta) = &tool.meta {
-                self.metadata
-                    .insert(definition.name.clone(), meta.0.clone());
-            }
-            self.names.insert(definition.name.clone());
+        let name = tool.name.as_ref();
+        if self.names.contains(name) {
+            self.left_out(name, "its name is listed already");
+            return true;
+        }
+        let Some(definition) = self.definition(tool) else {
+            return true;
+        };
+        let meta = tool.meta.as_ref().map(|meta| &meta.0);
+        if surfaced_to_model(meta) {
             self.tools.push(definition);
         }
+        if let Some(meta) = meta {
+            self.metadata.insert(name.to_owned(), meta.clone());
+        }
+        self.names.insert(name.to_owned());
         true
+    }
+
+    /// Warns, naming the server, that the tool `name` is left out, and why.
+    fn left_out(&self, name: &str, why: &str) {
+        tracing::warn!(
+            target: "roomkit::mcp",
+            server = self.program,
+            tool = %bounded_message(name),
+            why,
+            "an MCP tool is left out"
+        );
     }
 
     /// `tool` as the model is handed it, or none, with a warning naming the
     /// server, for a tool no model can be handed: a name no vendor accepts
     /// (RFC §6.7: a loader of tools defined elsewhere skips it and keeps
-    /// the others) or longer than [`NAME_LIMIT`], a name listed already
-    /// (RFC §21.1 "One tool per name"), or a schema larger than
+    /// the others) or longer than [`NAME_LIMIT`], or a schema larger than
     /// [`SCHEMA_LIMIT`]. Its description is cut at [`DESCRIPTION_LIMIT`]
     /// characters.
     fn definition(&self, tool: &Tool) -> Option<AiTool> {
         let name = tool.name.as_ref();
         let skip = |why: &str| {
-            tracing::warn!(
-                target: "roomkit::mcp",
-                server = self.program,
-                tool = %bounded_message(name),
-                why,
-                "an MCP tool is left out"
-            );
+            self.left_out(name, why);
             None
         };
         if !is_tool_name(name) {
             return skip("no vendor accepts its name");
-        }
-        if self.names.contains(name) {
-            return skip("its name is listed already");
         }
         let parameters = Value::Object(tool.input_schema.as_ref().clone());
         if serde_json::to_string(&parameters).map_or(true, |schema| schema.len() > SCHEMA_LIMIT) {
@@ -286,6 +322,17 @@ fn published_tags(tool: &Tool) -> Vec<String> {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether a tool listed with `meta` may be offered to a model (MCP Apps):
+/// not when its `ui.visibility` is a list naming no `"model"`, a tool its
+/// app alone calls. A tool without one, or with one that is no list, has the
+/// default, `["model", "app"]`. Python's `surfaced_to_model`.
+fn surfaced_to_model(meta: Option<&Metadata>) -> bool {
+    meta.and_then(|meta| meta.get("ui"))
+        .and_then(|ui| ui.get("visibility"))
+        .and_then(Value::as_array)
+        .is_none_or(|visibility| visibility.iter().any(|surface| surface == "model"))
 }
 
 /// Whether some vendor accepts `name` for a tool (RFC §6.7): letters,
@@ -332,6 +379,71 @@ mod tests {
         ] {
             assert_eq!(published_tags(&tool(&meta)), tags, "{meta}");
         }
+    }
+
+    // Python: tools/_mcp_wire.py's surfaced_to_model(): MCP Apps' visibility,
+    // the default for one that is no list
+    #[test]
+    fn a_tool_for_its_app_alone_is_not_surfaced_to_the_model() {
+        for (meta, surfaced) in [
+            (json!({}), true),
+            (
+                json!({ "ui": { "resourceUri": "ui://board/view.html" } }),
+                true,
+            ),
+            (json!({ "ui": { "visibility": ["model"] } }), true),
+            (json!({ "ui": { "visibility": ["app", "model"] } }), true),
+            (json!({ "ui": { "visibility": "app" } }), true),
+            (json!({ "ui": { "visibility": null } }), true),
+            (json!({ "ui": "app" }), true),
+            (json!({ "ui": { "visibility": ["app"] } }), false),
+            (json!({ "ui": { "visibility": [] } }), false),
+            (json!({ "ui": { "visibility": ["Model", 1] } }), false),
+        ] {
+            assert_eq!(surfaced_to_model(meta.as_object()), surfaced, "{meta}");
+        }
+        assert!(surfaced_to_model(None));
+    }
+
+    // Python: tools/mcp.py's _catalogue() and _apps_alone(): a tool for its
+    // app alone is checked as any other and counted under the bound, kept for
+    // its _meta; a name any definition gives the app is noted, kept or not
+    #[test]
+    fn a_tool_for_its_app_alone_is_kept_apart_from_the_model_s() {
+        let app_only = json!({ "ui": { "visibility": ["app"] } });
+        let listed = |name: &str, meta: &Value| -> Tool {
+            serde_json::from_value(json!({
+                "name": name, "inputSchema": { "type": "object" }, "_meta": meta,
+            }))
+            .unwrap()
+        };
+        let mut catalogue = Catalogue::new("server");
+        let mut offer = |tool: Tool| {
+            catalogue.note(&tool);
+            catalogue.take(&tool)
+        };
+        assert!(offer(listed("board", &json!({}))));
+        // A name no vendor accepts is no tool's, the app's included.
+        assert!(offer(listed("move card", &app_only)));
+        assert!(offer(listed("app_1", &app_only)));
+        // One tool per name, whoever may call it.
+        assert!(offer(listed("app_1", &json!({}))));
+        assert!(offer(listed("board", &app_only)));
+        for index in 2..TOOL_LIMIT {
+            assert!(offer(listed(&format!("app_{index}"), &app_only)));
+        }
+        assert!(!offer(listed("late", &json!({}))));
+        catalogue.note(&listed("past_the_bound", &app_only));
+        let kept = catalogue.listed();
+        let offered: Vec<&str> = kept.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(offered, ["board"]);
+        assert_eq!(kept.metadata.len(), TOOL_LIMIT);
+        assert_eq!(kept.metadata["app_1"], *app_only.as_object().unwrap());
+        assert!(!kept.metadata.contains_key("move card"));
+        let apps = ["move card", "app_1", "board", "app_511", "past_the_bound"];
+        assert!(apps.iter().all(|name| kept.app_only.contains(*name)));
+        assert!(!kept.app_only.contains("late"));
+        assert_eq!(kept.app_only.len(), TOOL_LIMIT + 2);
     }
 
     // Python: tools/mcp.py's _definition(), which hands the tags to the AITool

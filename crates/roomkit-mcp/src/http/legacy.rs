@@ -39,6 +39,7 @@ pub(super) async fn connect(
 ) -> Result<crate::server::McpServer, crate::McpError> {
     let capture = crate::raw::Capture::opening(protocol.propagate_trace_context);
     let listing = capture.clone();
+    let config = protocol.client();
     let (client, finished, failure) = Client::new(capture.clone())?;
     let interrupted = Arc::new(Notify::new());
     let writer_stop = Arc::clone(&interrupted);
@@ -52,7 +53,15 @@ pub(super) async fn connect(
             let transport = Legacy::open(&url, headers, client, failure.clone(), writer)
                 .await
                 .map_err(|_| failure.error("MCP legacy transport failed"))?;
-            super::session::open(transport, &failure, &listing, filter.as_ref(), discover).await
+            super::session::open(
+                transport,
+                &failure,
+                &listing,
+                config,
+                filter.as_ref(),
+                discover,
+            )
+            .await
         };
         tokio::pin!(connecting);
         let deadline = async {

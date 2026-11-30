@@ -3,6 +3,10 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use rmcp::model::ExtensionCapabilities;
+use roomkit::model::Metadata;
+use serde_json::Value;
+
 use super::{McpToolProviderOptions, Target};
 use crate::command::McpCommand;
 use crate::protocol::Protocol;
@@ -194,6 +198,101 @@ fn check_headers(headers: &[(String, String)]) -> Result<(), McpError> {
     Ok(())
 }
 
+/// The extensions a host has its client declare, by identifier, with their
+/// settings, as the client's capabilities carry them: Python's
+/// `checked_client_extensions`. `None` declares none. A JSON value has no
+/// key that is no text and no number that is not finite, which Python's
+/// refuses in settings.
+///
+/// # Errors
+/// Returns [`McpError::Configuration`] for an identifier that is not
+/// `<reverse-DNS prefix>/<name>` (`io.modelcontextprotocol/ui`), or settings
+/// that are not an object.
+pub(super) fn client_extensions(
+    declared: Option<Metadata>,
+) -> Result<ExtensionCapabilities, McpError> {
+    let mut kept = ExtensionCapabilities::new();
+    for (identifier, settings) in declared.unwrap_or_default() {
+        if !is_extension_identifier(&identifier) {
+            return Err(invalid(
+                "an MCP extension identifier is not '<reverse-DNS prefix>/<name>'",
+            ));
+        }
+        let Value::Object(settings) = settings else {
+            return Err(invalid("an MCP extension's settings are not an object"));
+        };
+        kept.insert(identifier, settings);
+    }
+    Ok(kept)
+}
+
+/// Whether `identifier` names an extension (SEP-2133, the grammar of a
+/// `_meta` key with its prefix required): dot-separated labels, each
+/// starting with a letter and ending with a letter or digit, then `/` and a
+/// name that starts and ends alphanumeric.
+fn is_extension_identifier(identifier: &str) -> bool {
+    let Some((prefix, name)) = identifier.split_once('/') else {
+        return false;
+    };
+    prefix.split('.').all(|label| {
+        bounded_by(label, |first| first.is_ascii_alphabetic())
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) && bounded_by(name, |first| first.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+/// Whether `part` is not empty, starts with a byte `first` admits and ends
+/// with a letter or digit.
+fn bounded_by(part: &str, first: impl Fn(u8) -> bool) -> bool {
+    match (part.bytes().next(), part.bytes().last()) {
+        (Some(start), Some(end)) => first(start) && end.is_ascii_alphanumeric(),
+        _ => false,
+    }
+}
+
 fn invalid(reason: &'static str) -> McpError {
     McpError::Configuration { reason }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Python: tools/_mcp_wire.py's _EXTENSION_ID, the grammar it fully matches.
+    #[test]
+    fn an_extension_identifier_is_a_reverse_dns_prefix_and_a_name() {
+        for identifier in [
+            "io.modelcontextprotocol/ui",
+            "com.example/audit",
+            "com.example/My_Ext",
+            "example/x",
+            "a/b",
+            "x-1.b2/n_a.m-e",
+            "a/0",
+        ] {
+            assert!(is_extension_identifier(identifier), "{identifier}");
+        }
+        for identifier in [
+            "ui",
+            "io.modelcontextprotocol/",
+            "/ui",
+            "io..example/ui",
+            "1io.example/ui",
+            "1com.example/x",
+            "com.example/x-",
+            "io-.example/ui",
+            "io.example/ui-",
+            "io.example/.ui",
+            "io.example/ui/view",
+            "io_x.example/ui",
+            "io.example/u i",
+            "\u{e9}.example/ui",
+        ] {
+            assert!(!is_extension_identifier(identifier), "{identifier}");
+        }
+    }
 }

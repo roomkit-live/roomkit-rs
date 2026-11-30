@@ -24,6 +24,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   channel's deliveries to it, the delivery's result the `ProviderResult`
   part of the provider's. The conformance runner builds the rcs platform
   channel.
+- `McpToolProviderOptions`, `FromCommandOptions` and `FromUrlOptions` take
+  `client_extensions` (RFC §21.2, RMK-2298), the MCP extensions the client
+  declares in its capabilities, as Python's `client_extensions`: a host that
+  renders MCP Apps passes `{"io.modelcontextprotocol/ui": {"mimeTypes":
+  ["text/html;profile=mcp-app"]}}`, which a server reads before it offers
+  its tools with a view. An identifier that is not `<prefix>/<name>`
+  (SEP-2133), or settings that are no object, are refused at construction.
 - The SMS channel over its provider (RFC Appendix A.1, RMK-2282):
   `roomkit::providers::sms`, Python's `roomkit.providers.sms`, holds
   `SmsProvider` (`name`, `from_number`, `send` with its `SendOptions`
@@ -326,6 +333,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An MCP tool listed for its app alone no longer reaches the model (RFC
+  §21.2, RMK-2298): a tool whose `_meta.ui.visibility` is a list naming no
+  `"model"` is left out of `get_tools()` and `tool_names()`, and no tool
+  handler runs it, `gate_discovery: false` included, as MCP Apps requires;
+  the model was offered it, and its calls ran. `tool_meta()` still holds it,
+  so the host can check the app may call it, and `call_tool` relays the
+  app's calls. It counts toward the 512 tools a listing keeps.
 - A host holding a room's lock (`lock_manager().locked`) that delivers
   into that room gets its outcome at once, `sent` with `turn_complete`
   false, as Python's (RFC §10.1 step 18, §13.5, §22.2, RMK-2262): the

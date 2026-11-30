@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use roomkit::model::Metadata;
+
 use crate::{McpEnvironment, McpHeaders};
 
 /// Python's common `MCPToolProvider` constructor, before connecting (RFC §21.2).
@@ -48,6 +50,16 @@ pub struct McpToolProviderOptions {
     /// one of its own there, which goes whole instead; `false` (the default)
     /// sends only the trace keys a caller writes.
     pub propagate_trace_context: bool,
+    /// The MCP extensions the host has its client declare to the server, by
+    /// identifier, with their settings (`capabilities.extensions`): a host
+    /// that renders MCP Apps declares `{"io.modelcontextprotocol/ui":
+    /// {"mimeTypes": ["text/html;profile=mcp-app"]}}`, so a server offers its
+    /// tools with a UI. Declare only what the host handles: the provider
+    /// sends the declaration and does nothing else for it. `None` (the
+    /// default) declares none. Taken at construction, which refuses an
+    /// identifier that is not `<reverse-DNS prefix>/<name>` or settings that
+    /// are not an object.
+    pub client_extensions: Option<Metadata>,
 }
 
 impl Default for McpToolProviderOptions {
@@ -65,6 +77,7 @@ impl Default for McpToolProviderOptions {
             connect_timeout: None,
             protocol: "auto".to_owned(),
             propagate_trace_context: false,
+            client_extensions: None,
         }
     }
 }
@@ -83,13 +96,15 @@ impl fmt::Debug for McpToolProviderOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("protocol", &self.protocol)
             .field("propagate_trace_context", &self.propagate_trace_context)
+            .field("client_extensions", &self.client_extensions)
             .finish_non_exhaustive()
     }
 }
 
 /// What [`crate::McpToolProvider::from_command`] takes beside the command:
 /// Python's `args=(), *, env=None, cwd=None, tool_filter=None, label=None,
-/// connect_timeout=60.0, protocol="auto", propagate_trace_context=False`.
+/// connect_timeout=60.0, protocol="auto", propagate_trace_context=False,
+/// client_extensions=None`.
 #[derive(Clone)]
 pub struct FromCommandOptions {
     /// The command's arguments.
@@ -118,6 +133,9 @@ pub struct FromCommandOptions {
     /// Carry the host's trace context on each request; see
     /// [`McpToolProviderOptions::propagate_trace_context`].
     pub propagate_trace_context: bool,
+    /// The MCP extensions the client declares; see
+    /// [`McpToolProviderOptions::client_extensions`].
+    pub client_extensions: Option<Metadata>,
 }
 
 impl Default for FromCommandOptions {
@@ -132,6 +150,7 @@ impl Default for FromCommandOptions {
             discover: true,
             protocol: "auto".to_owned(),
             propagate_trace_context: false,
+            client_extensions: None,
         }
     }
 }
@@ -149,14 +168,15 @@ impl fmt::Debug for FromCommandOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("protocol", &self.protocol)
             .field("propagate_trace_context", &self.propagate_trace_context)
+            .field("client_extensions", &self.client_extensions)
             .finish_non_exhaustive()
     }
 }
 
 /// What [`crate::McpToolProvider::from_url`] takes beside the URL: Python's
 /// `*, transport="streamable_http", tool_filter=None, headers=None, label=None,
-/// connect_timeout=60.0, protocol="auto", propagate_trace_context=False`, over
-/// Streamable HTTP or legacy SSE.
+/// connect_timeout=60.0, protocol="auto", propagate_trace_context=False,
+/// client_extensions=None`, over Streamable HTTP or legacy SSE.
 #[cfg(feature = "http")]
 #[derive(Clone)]
 pub struct FromUrlOptions {
@@ -184,6 +204,9 @@ pub struct FromUrlOptions {
     /// Carry the host's trace context on each request; see
     /// [`McpToolProviderOptions::propagate_trace_context`].
     pub propagate_trace_context: bool,
+    /// The MCP extensions the client declares; see
+    /// [`McpToolProviderOptions::client_extensions`].
+    pub client_extensions: Option<Metadata>,
 }
 
 #[cfg(feature = "http")]
@@ -198,6 +221,7 @@ impl Default for FromUrlOptions {
             discover: true,
             protocol: "auto".to_owned(),
             propagate_trace_context: false,
+            client_extensions: None,
         }
     }
 }
@@ -213,6 +237,7 @@ impl fmt::Debug for FromUrlOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("protocol", &self.protocol)
             .field("propagate_trace_context", &self.propagate_trace_context)
+            .field("client_extensions", &self.client_extensions)
             .finish_non_exhaustive()
     }
 }

@@ -42,7 +42,10 @@ impl Default for ReadResourceOptions {
 
 impl McpToolProvider {
     /// The admitted tools' metadata from the connection's one listing,
-    /// as an owned copy: Python's `tool_meta()`.
+    /// as an owned copy: Python's `tool_meta()`. A tool an MCP App alone
+    /// calls (a `ui.visibility` naming no `"model"`) is here although no
+    /// model is offered it, so the host can tell which tools the app's frame
+    /// may call.
     ///
     /// # Errors
     /// Returns `NotConnected` outside a live connection.

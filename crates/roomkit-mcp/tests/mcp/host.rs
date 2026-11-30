@@ -1,5 +1,5 @@
 //! Public stdio witnesses complement the shared HTTP/SSE host scenarios.
-use super::support::fake;
+use super::support::{Scripted, fake};
 use pretty_assertions::assert_eq;
 use roomkit::model::Metadata;
 use roomkit_ai::ToolError;
@@ -376,5 +376,205 @@ async fn both_host_calls_default_to_thirty_seconds() {
             matches!(error, McpError::CallTimeout { after, .. } if after == Duration::from_secs(30))
         );
         provider.close().await;
+    }
+}
+
+/// A server of an earlier revision's handshake, answered as `initialize`.
+fn handshake() -> Value {
+    json!({"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+        "serverInfo":{"name":"apps","version":"1"}}})
+}
+
+/// A 2026-07-28 server's discovery, answered as `server/discover`.
+fn discovery() -> Value {
+    json!({"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},
+        "resultType":"complete","ttlMs":0,"cacheScope":"private",
+        "_meta":{"io.modelcontextprotocol/serverInfo":{"name":"apps","version":"1"}}}})
+}
+
+/// A listed tool, its `_meta` as written.
+fn listed(name: &str, meta: &Value) -> Value {
+    json!({"name":name,"inputSchema":{"type":"object"},"_meta":meta})
+}
+
+// Python: tests/test_mcp_host_access.py::test_a_tool_listed_for_the_app_alone_never_reaches_the_model
+/// A tool whose `_meta.ui.visibility` names no `"model"` is the app's: the
+/// model is not offered it and the handler does not run it, gated or not,
+/// while the host still reads its `_meta` and relays the frame's call (MCP
+/// Apps). A visibility that is no list counts as the default, both.
+#[tokio::test]
+async fn a_tool_listed_for_the_app_alone_never_reaches_the_model() {
+    let view = json!({"ui":{"resourceUri":"ui://board/view.html"}});
+    let app = json!({"ui":{"resourceUri":"ui://board/view.html","visibility":["app"]}});
+    let tools = json!({"result":{"tools":[
+        listed("show_board", &view),
+        listed("move_card", &app),
+        listed("nowhere", &json!({"ui":{"visibility":[]}})),
+        listed("model_only", &json!({"ui":{"visibility":["model"]}})),
+        listed("written_badly", &json!({"ui":{"visibility":"app"}})),
+    ]}});
+    let moved = json!({"result":{"content":[{"type":"text","text":"moved c1"}]}});
+    let scripted = Scripted::new();
+    let plan = json!({"initialize":handshake(),"tools/list":tools,"tools/call":moved});
+    let provider = scripted
+        .server(&plan)
+        .protocol("legacy")
+        .connect()
+        .await
+        .unwrap();
+    let offered: Vec<String> = provider
+        .get_tools()
+        .unwrap()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    let names = provider.tool_names().unwrap();
+    let meta = provider.tool_meta().unwrap();
+    let card = json!({"card":"c1"}).as_object().unwrap().clone();
+    let mut answers = Vec::new();
+    for gate_discovery in [true, false] {
+        let handler = provider
+            .as_tool_handler(AsToolHandlerOptions { gate_discovery })
+            .unwrap();
+        answers.push(handler.call("move_card".into(), card.clone()).await);
+    }
+    let relayed = provider
+        .call_tool("move_card", card, CallToolOptions::default())
+        .await;
+    provider.close().await;
+
+    assert_eq!(offered, ["show_board", "model_only", "written_badly"]);
+    assert_eq!(names, offered);
+    assert_eq!(meta["move_card"], *app.as_object().unwrap());
+    assert_eq!(meta["nowhere"]["ui"]["visibility"], json!([]));
+    assert!(
+        answers
+            .iter()
+            .all(|answer| matches!(answer, Err(ToolError::UnservedToolCall(_)))),
+        "{answers:?}"
+    );
+    assert_eq!(relayed.unwrap(), "moved c1");
+    let calls = scripted
+        .methods()
+        .into_iter()
+        .filter(|method| method == "tools/call")
+        .count();
+    assert_eq!(calls, 1, "the handler reached the server");
+}
+
+// Python: tools/mcp.py's _apps_alone(): whatever tool_filter says
+/// A tool the listing gave its MCP App alone is served by no handler, gated
+/// or not, though the filter leaves it out: the ungated handler forwards
+/// any other name.
+#[tokio::test]
+async fn a_tool_for_its_app_alone_is_refused_whatever_the_filter_says() {
+    let tools = json!({"result":{"tools":[
+        listed("show_board", &json!({})),
+        listed("move_card", &json!({"ui":{"visibility":["app"]}})),
+    ]}});
+    let moved = json!({"result":{"content":[{"type":"text","text":"moved c1"}]}});
+    let scripted = Scripted::new();
+    let plan = json!({"initialize":handshake(),"tools/list":tools,"tools/call":moved});
+    let provider = scripted
+        .server(&plan)
+        .protocol("legacy")
+        .tools(&["show_board"])
+        .connect()
+        .await
+        .unwrap();
+    let ungated = provider
+        .as_tool_handler(AsToolHandlerOptions {
+            gate_discovery: false,
+        })
+        .unwrap();
+    let refused = ungated.call("move_card".into(), Metadata::new()).await;
+    let forwarded = ungated.call("unlisted".into(), Metadata::new()).await;
+    provider.close().await;
+    assert!(
+        matches!(refused, Err(ToolError::UnservedToolCall(_))),
+        "{refused:?}"
+    );
+    assert!(forwarded.is_ok(), "{forwarded:?}");
+}
+
+// Python: tests/test_mcp_host_access.py::test_the_server_sees_the_extensions_the_host_declares
+/// `client_extensions` reaches the server's view of the client, through the
+/// discovery and each request of a 2026-07-28 connection, and through the
+/// handshake; without it the client declares none.
+#[tokio::test]
+async fn the_server_sees_the_extensions_the_host_declares() {
+    let apps = json!({"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}});
+    let tools = json!({"result":{"tools":[listed("show_board", &json!({}))]}});
+    for (protocol, declared) in [
+        ("auto", Some(&apps)),
+        ("legacy", Some(&apps)),
+        ("auto", None),
+    ] {
+        let scripted = Scripted::new();
+        let plan = json!({"server/discover":discovery(),"initialize":handshake(),
+            "tools/list":tools});
+        let mut server = scripted.server(&plan).protocol(protocol);
+        if let Some(declared) = declared {
+            server = server.client_extensions(declared);
+        }
+        let provider = server.connect().await.unwrap();
+        provider.close().await;
+        // The handshake, or the probe and the listing of a 2026-07-28
+        // connection.
+        let seen: Vec<Value> = scripted
+            .received()
+            .iter()
+            .filter_map(|message| match message["method"].as_str() {
+                Some("initialize") => Some(message["params"]["capabilities"].clone()),
+                _ => message["params"]["_meta"]
+                    .get("io.modelcontextprotocol/clientCapabilities")
+                    .cloned(),
+            })
+            .collect();
+        let carriers = if protocol == "legacy" { 1 } else { 2 };
+        let expected = declared.map_or_else(|| json!({}), |apps| json!({"extensions":apps}));
+        assert!(
+            seen.len() == carriers && seen.iter().all(|capabilities| *capabilities == expected),
+            "{protocol}: {seen:?}"
+        );
+    }
+}
+
+// Python: tests/test_mcp_listing.py::test_a_name_listed_twice_is_served_as_its_kept_definition_says
+/// A name listed twice whose first definition is left out (a schema past
+/// 32 KiB) keeps its second: no handler, forwarding or not, serves it when
+/// that one is its MCP App's alone, and the handler serves it when the model
+/// is offered it (RFC §21.2).
+#[tokio::test]
+async fn a_name_listed_twice_is_served_as_its_kept_definition_says() {
+    let big = json!({"type":"object","description":"x".repeat(33 * 1024)});
+    let moved = json!({"result":{"content":[{"type":"text","text":"moved"}]}});
+    for (first, second, served) in [("model", "app", false), ("app", "model", true)] {
+        let tools = json!({"result":{"tools":[
+            {"name":"move","inputSchema":big,"_meta":{"ui":{"visibility":[first]}}},
+            listed("move", &json!({"ui":{"visibility":[second]}})),
+        ]}});
+        let scripted = Scripted::new();
+        let plan = json!({"initialize":handshake(),"tools/list":tools,"tools/call":moved});
+        let provider = scripted
+            .server(&plan)
+            .protocol("legacy")
+            .connect()
+            .await
+            .unwrap();
+        let mut answers = Vec::new();
+        for gate_discovery in [true, false] {
+            let handler = provider
+                .as_tool_handler(AsToolHandlerOptions { gate_discovery })
+                .unwrap();
+            answers.push(handler.call("move".into(), Metadata::new()).await);
+        }
+        provider.close().await;
+        for answer in &answers {
+            match (served, answer) {
+                (true, Ok(_)) | (false, Err(ToolError::UnservedToolCall(_))) => {}
+                _ => panic!("{first} then {second}: {answer:?}"),
+            }
+        }
     }
 }

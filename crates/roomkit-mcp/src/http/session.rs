@@ -10,15 +10,17 @@ use rmcp::model::ClientConfig;
 
 /// Opens rmcp's connection over `transport`, by the discovery or the
 /// handshake the negotiation settled in `capture` (the handshake when none
-/// ran), then lists the tools when `discover`.
+/// ran), the client saying of itself what `client` says, then lists the
+/// tools when `discover`.
 pub(super) async fn open(
     transport: impl Transport<RoleClient> + 'static,
     failure: &Failure,
     capture: &Capture,
+    client: ClientConfig,
     filter: Option<&ToolFilter>,
     discover: bool,
 ) -> Result<(RunningService<RoleClient, ClientConfig>, Listed), McpError> {
-    let service = crate::protocol::serve(transport, capture.modern())
+    let service = crate::protocol::serve(transport, capture.modern(), client)
         .await
         .map_err(|_| failure.error("MCP handshake failed"))?;
     if !service

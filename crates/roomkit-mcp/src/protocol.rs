@@ -4,7 +4,9 @@
 //! With `protocol` `"auto"` roomkit-mcp negotiates first, as Python's MCP
 //! SDK does (`crate::negotiation`); `"legacy"`, and the legacy HTTP+SSE
 //! transport, go straight to the handshake.
-use rmcp::model::{ClientConfig, ProtocolVersion};
+use std::sync::Arc;
+
+use rmcp::model::{ClientConfig, ExtensionCapabilities, ProtocolVersion};
 use rmcp::service::RunningService;
 use rmcp::transport::IntoTransport;
 use rmcp::{ClientLifecycleMode, ClientServiceExt, RoleClient};
@@ -32,14 +34,17 @@ pub(crate) const PROTOCOL_META: [&str; 3] = [
 pub(crate) const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
 
 /// How a connection agrees on the MCP revision, and what its requests
-/// carry: Python's `protocol` and `propagate_trace_context` (RFC §21.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// carry: Python's `protocol`, `propagate_trace_context` and
+/// `client_extensions` (RFC §21.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Protocol {
     /// Probe the server's discovery first (`"auto"`), or go straight to the
     /// handshake (`"legacy"`).
     pub(crate) probe: bool,
     /// Carry the host's trace context on each request.
     pub(crate) propagate_trace_context: bool,
+    /// The extensions the client declares in its capabilities, checked.
+    extensions: Arc<ExtensionCapabilities>,
 }
 
 impl Protocol {
@@ -61,25 +66,43 @@ impl Protocol {
         Ok(Self {
             probe,
             propagate_trace_context,
+            extensions: Arc::default(),
         })
     }
-}
 
-/// What the client says of itself in the handshake: MCP 2025-11-25, as
-/// Python's SDK opens it.
-pub(crate) fn client() -> ClientConfig {
-    ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25)
+    /// The same, its client declaring `extensions` (checked at construction).
+    pub(crate) fn declaring(self, extensions: ExtensionCapabilities) -> Self {
+        Self {
+            extensions: Arc::new(extensions),
+            ..self
+        }
+    }
+
+    /// What the client says of itself in the handshake, and on each request
+    /// of a 2026-07-28 connection: MCP 2025-11-25, as Python's SDK opens it,
+    /// with the extensions it declares. Without any, its capabilities are
+    /// empty, as Python's SDK sends them.
+    pub(crate) fn client(&self) -> ClientConfig {
+        let mut config =
+            ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25);
+        if !self.extensions.is_empty() {
+            config.capabilities.extensions = Some(self.extensions.as_ref().clone());
+        }
+        config
+    }
 }
 
 /// rmcp's connection over `transport`, opened by a discovery when `modern`
 /// (the one the negotiation agreed on, which the transport answers), by the
-/// handshake otherwise (RFC §21.2).
+/// handshake otherwise (RFC §21.2), the client saying of itself what
+/// `client` says.
 ///
 /// # Errors
 /// Returns what failed the opening, as rmcp says it.
 pub(crate) async fn serve<T, E, A>(
     transport: T,
     modern: bool,
+    client: ClientConfig,
 ) -> Result<RunningService<RoleClient, ClientConfig>, String>
 where
     T: IntoTransport<RoleClient, E, A>,
@@ -92,7 +115,7 @@ where
     } else {
         ClientLifecycleMode::Initialize
     };
-    client()
+    client
         .serve_with_lifecycle(transport, lifecycle)
         .await
         .map_err(|error| error.to_string())

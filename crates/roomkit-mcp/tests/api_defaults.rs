@@ -45,6 +45,8 @@ fn from_command_options_defaults_as_python() {
     assert_eq!(defaults.protocol, "auto");
     // roomkit.tools.MCPToolProvider.from_command(propagate_trace_context) = False
     assert!(!defaults.propagate_trace_context);
+    // roomkit.tools.MCPToolProvider.from_command(client_extensions) = None
+    assert!(defaults.client_extensions.is_none());
 }
 
 #[cfg(feature = "http")]
@@ -67,6 +69,8 @@ fn from_url_options_defaults_as_python() {
     assert_eq!(defaults.protocol, "auto");
     // roomkit.tools.MCPToolProvider.from_url(propagate_trace_context) = False
     assert!(!defaults.propagate_trace_context);
+    // roomkit.tools.MCPToolProvider.from_url(client_extensions) = None
+    assert!(defaults.client_extensions.is_none());
 }
 
 #[test]
@@ -98,6 +102,8 @@ fn common_constructor_options_default_as_python() {
     assert_eq!(defaults.protocol, "auto");
     // roomkit.tools.MCPToolProvider.__init__(propagate_trace_context) = False
     assert!(!defaults.propagate_trace_context);
+    // roomkit.tools.MCPToolProvider.__init__(client_extensions) = None
+    assert!(defaults.client_extensions.is_none());
 }
 
 #[test]

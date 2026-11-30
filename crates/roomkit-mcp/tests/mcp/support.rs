@@ -82,6 +82,13 @@ impl Fake {
         self
     }
 
+    /// The same server, its client declaring `declared`, MCP extensions by
+    /// identifier, with their settings.
+    pub(crate) fn client_extensions(mut self, declared: &serde_json::Value) -> Self {
+        self.options.client_extensions = declared.as_object().cloned();
+        self
+    }
+
     /// The same server, its requests carrying the host's trace context.
     pub(crate) fn propagating_trace_context(mut self) -> Self {
         self.options.propagate_trace_context = true;

@@ -47,6 +47,7 @@ pub(super) fn construct(url: &str, spec: &Value) -> Result<McpToolProvider, McpE
                 tool_filter: options.tool_filter,
                 protocol: options.protocol,
                 propagate_trace_context: options.propagate_trace_context,
+                client_extensions: options.client_extensions,
             },
         )
     }?;

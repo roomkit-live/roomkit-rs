@@ -127,9 +127,10 @@ impl McpToolProvider {
     /// # Errors
     ///
     /// Returns [`McpError::Configuration`] for a label that cannot name the
-    /// server in an alias or a `protocol` neither `"auto"` nor `"legacy"`,
-    /// and [`McpError::Command`] for an empty command. Other process options
-    /// are checked when connecting, as in Python.
+    /// server in an alias, a `protocol` neither `"auto"` nor `"legacy"`, or
+    /// `client_extensions` that cannot be declared as given, and
+    /// [`McpError::Command`] for an empty command. Other process options are
+    /// checked when connecting, as in Python.
     pub fn from_command(
         command: impl Into<OsString>,
         options: FromCommandOptions,
@@ -148,6 +149,7 @@ impl McpToolProvider {
                 discover: options.discover,
                 protocol: options.protocol,
                 propagate_trace_context: options.propagate_trace_context,
+                client_extensions: options.client_extensions,
                 ..Default::default()
             },
         )
@@ -168,7 +170,9 @@ impl McpToolProvider {
     /// Returns [`McpError::Configuration`] for a label that cannot name the
     /// server in an alias, a `protocol` neither `"auto"` nor `"legacy"`, a
     /// URL that is no HTTP(S) endpoint or carries credentials or a fragment,
-    /// and a header that is invalid or the transport's own.
+    /// a header that is invalid or the transport's own, and an extension
+    /// whose identifier is not `<reverse-DNS prefix>/<name>` or whose
+    /// settings are not an object.
     #[cfg(feature = "http")]
     pub fn from_url(url: &str, options: FromUrlOptions) -> Result<Self, McpError> {
         Self::new(
@@ -182,6 +186,7 @@ impl McpToolProvider {
                 discover: options.discover,
                 protocol: options.protocol,
                 propagate_trace_context: options.propagate_trace_context,
+                client_extensions: options.client_extensions,
                 ..Default::default()
             },
         )
@@ -193,11 +198,15 @@ impl McpToolProvider {
     /// # Errors
     /// Returns the existing configuration/command refusal for unsupported or
     /// crossed transport options, a `protocol` neither `"auto"` nor
-    /// `"legacy"`, a missing endpoint/command, or invalid HTTP settings. HTTP
-    /// transports require the `http` feature; stdio does not.
+    /// `"legacy"`, a missing endpoint/command, invalid HTTP settings, or
+    /// `client_extensions` that cannot be declared as given. HTTP transports
+    /// require the `http` feature; stdio does not.
     pub fn new(url: Option<&str>, options: McpToolProviderOptions) -> Result<Self, McpError> {
         check_provider_label(options.label.as_deref())?;
         let (target, protocol) = construction::target(url, &options)?;
+        // Python checks the extensions last, a copy kept (RFC §21.2).
+        let protocol =
+            protocol.declaring(construction::client_extensions(options.client_extensions)?);
         Ok(Self {
             inner: Arc::new(Inner {
                 target,
@@ -252,7 +261,7 @@ impl McpToolProvider {
                     cancelled,
                     self.inner.tool_filter.clone(),
                     self.inner.discover,
-                    self.inner.protocol,
+                    self.inner.protocol.clone(),
                 ))
                 .await?
             }
@@ -268,7 +277,7 @@ impl McpToolProvider {
                     cancelled,
                     self.inner.tool_filter.clone(),
                     self.inner.discover,
-                    self.inner.protocol,
+                    self.inner.protocol.clone(),
                 ))
                 .await?
             }
@@ -306,7 +315,10 @@ impl McpToolProvider {
     }
 
     /// The server's tools the filter admits, as the server names them:
-    /// Python's `get_tools()`.
+    /// Python's `get_tools()`. Those a model may be offered: not a tool an
+    /// MCP App alone calls (a `_meta.ui.visibility` naming no `"model"`),
+    /// which [`tool_meta`](Self::tool_meta) still holds and
+    /// [`call_tool`](Self::call_tool) still reaches.
     ///
     /// # Errors
     ///
@@ -338,8 +350,12 @@ impl McpToolProvider {
     /// aliases of which none covers it), so a bare name runs on the first
     /// server of the chain the policy does not keep out (RFC §21.2).
     /// With `gate_discovery`, it declines a tool its
-    /// connection did not list. A result that says `isError` is a failed
-    /// call ([`ToolError::Failed`]) whose words the model reads.
+    /// connection did not list; with or without, a name the listing gives
+    /// its MCP App alone (a `_meta.ui.visibility` naming no `"model"`),
+    /// whatever the filter says, unless the model is offered the definition
+    /// of it the listing kept: the host relays the app's calls with
+    /// [`call_tool`](Self::call_tool). A result that says `isError` is a
+    /// failed call ([`ToolError::Failed`]) whose words the model reads.
     ///
     /// # Errors
     ///
@@ -472,6 +488,13 @@ impl McpToolProvider {
             )));
         }
         let lookup = served_tool_name(name);
+        if self.server().is_some_and(|server| server.app_only(lookup)) && !self.listed(lookup) {
+            // MCP Apps: the host relays the app's calls, never the model's.
+            return Err(ToolError::unserved(format!(
+                "tool {} is its MCP App's alone",
+                python_repr(name)
+            )));
+        }
         if options.gate_discovery && !self.listed(lookup) {
             return Err(ToolError::unserved(format!(
                 "tool {} is not served here",

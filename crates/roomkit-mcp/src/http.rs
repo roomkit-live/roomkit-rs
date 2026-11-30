@@ -126,17 +126,28 @@ impl McpHttp {
             // The worker posts nothing before rmcp opens the connection,
             // which the negotiation's settled answer opens.
             if protocol.probe {
-                let settled =
-                    crate::negotiation::negotiate_auto(&mut client.negotiating(Arc::clone(&url)))
-                        .await
-                        .map_err(|_| failure.error("MCP handshake failed"))?;
+                let settled = crate::negotiation::negotiate_auto(
+                    &mut client.negotiating(Arc::clone(&url)),
+                    &protocol.client(),
+                )
+                .await
+                .map_err(|_| failure.error("MCP handshake failed"))?;
                 capture.settle(&settled);
                 // What the negotiation got past is no diagnostic of the
                 // connection (a probe refused with 400, say).
                 failure.clear();
             }
             drop(client);
-            session::open(transport, &failure, &capture, filter.as_ref(), discover).await
+            let client = protocol.client();
+            session::open(
+                transport,
+                &failure,
+                &capture,
+                client,
+                filter.as_ref(),
+                discover,
+            )
+            .await
         };
         let connected = tokio::select! {
             biased;
