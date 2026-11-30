@@ -313,9 +313,10 @@ impl DeliveryHandle {
     ///
     /// [`RoomKitError::Runtime`] when called, the delivery not done, from
     /// the room's own work where its cleanup would wait for this call, a
-    /// turn or a delivery in the room, or a hook under its lock: nothing is
-    /// cancelled. In that context, [`wait`](Self::wait) instead returns the
-    /// unwaited result.
+    /// turn or a delivery in the room, or a hook under its lock, or from a
+    /// host holding the room's lock (RFC §13.5): nothing is cancelled. In
+    /// that context, [`wait`](Self::wait) instead returns the unwaited
+    /// result.
     pub async fn cancel(&self, options: CancelOptions) -> Result<InboundResult, RoomKitError> {
         let CancelOptions { reason, timeout } = options;
         if self.done() {
@@ -357,9 +358,10 @@ impl DeliveryHandle {
     ///
     /// Called, the delivery not done, from the room's own work where a call
     /// that waits returns at its decision, a delivery or a turn in the room
-    /// or a hook under its lock, it returns the result at once, unwaited:
-    /// the delivery could only wait for this wait (RFC §10.1 step 18). It
-    /// follows in the room's lane. That work is read from the caller's
+    /// or a hook under its lock, or from a host holding the room's lock
+    /// (RFC §13.5), it returns the result at once, unwaited: the delivery
+    /// could only wait for this wait (RFC §10.1 step 18). It follows in the
+    /// room's lane. That work is read from the caller's
     /// execution context: a task the room's work spawned and awaits must be
     /// spawned with [`keep_context`](crate::keep_context), or this wait
     /// blocks behind the delivery that awaits the task.
@@ -452,12 +454,16 @@ impl Shared {
     }
 
     /// Whether a wait in the current task's context would wait for itself:
-    /// the context is work of the event's room that the delivery waits for.
+    /// the context is work of the event's room that the delivery waits for,
+    /// or the calling task holds the room's lock as a host (RFC §13.5), as
+    /// Python's `waiter_would_deadlock` reads it with `_has_room_lock`: the
+    /// delivery of a call that host made waits for its release in the
+    /// room's lane.
     fn waits_for_itself(&self) -> bool {
-        self.decided
-            .event
-            .as_ref()
-            .is_some_and(|event| ExecutionContext::current().waits_for_itself(&event.room_id))
+        self.decided.event.as_ref().is_some_and(|event| {
+            ExecutionContext::current().waits_for_itself(&event.room_id)
+                || crate::host_locks::holds(&event.room_id)
+        })
     }
 
     /// What the delivery came to, once over.

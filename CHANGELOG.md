@@ -310,6 +310,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A host holding a room's lock (`lock_manager().locked`) that delivers
+  into that room gets its outcome at once, `sent` with `turn_complete`
+  false, as Python's (RFC §10.1 step 18, §13.5, §22.2, RMK-2262): the
+  publication was stored, then `deliver` waited for good, its delivery
+  waiting in the room's lane for the host's release. A delivery handle's
+  wait from such a host returns unwaited, and its cancel is refused with
+  `RoomKitError::Runtime`, as from a hook under the room's lock.
+
 - An ACP channel's `context_contributor` is handed the room whole, as host
   code reads it and as Python's is (RFC §7.5 rule 8, RMK-2271): a row the
   room refused and one hidden from the agent are in its `RoomContext`,

@@ -1,6 +1,7 @@
 //! A completion handle's cancel past its cleanup budget (RFC §10.1
 //! "Explicit delivery cancellation"): what no scenario can bound, a cleanup
-//! that outlasts the cancel's `timeout`.
+//! that outlasts the cancel's `timeout`; and its wait and its cancel from a
+//! host holding the room's lock (RFC §10.1 step 18, §13.5).
 
 #![expect(clippy::unwrap_used, reason = "a test fails on a broken fixture")]
 
@@ -146,10 +147,46 @@ async fn a_cancel_past_its_timeout_reports_incomplete_cleanup_and_can_be_joined(
         matches!(cancelled, Err(RoomKitError::Timeout)),
         "{cancelled:?}"
     );
+    // A host holding the room's lock reads it unwaited, its cleanup going
+    // on (RFC §10.1 step 18, §13.5).
+    let held = kit.lock_manager().locked(&room()).await.unwrap();
+    let unwaited = tokio::time::timeout(Duration::from_millis(100), handle.wait()).await;
+    let done_under_the_lock = handle.done();
+    held.release().await.unwrap();
+    assert!(matches!(unwaited, Ok(Ok(_))), "{unwaited:?}");
+    assert!(!done_under_the_lock);
     let joined = tokio::time::timeout(BOUND, handle.wait()).await.unwrap();
     assert_eq!(
         joined.unwrap().cancellation_reason.as_deref(),
         Some("stopped")
+    );
+    kit.close().await.unwrap();
+}
+
+// Python: tests/test_delivery_cancellation.py::test_cancel_under_room_lock_is_rejected_without_cancelling_turn
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_under_the_room_s_lock_is_refused_and_cuts_nothing() {
+    let (kit, handle) = running_turn().await;
+    let held = kit.lock_manager().locked(&room()).await.unwrap();
+    let under_the_lock = CancelOptions {
+        reason: "under the lock".to_owned(),
+        ..CancelOptions::default()
+    };
+
+    let refused = handle.cancel(under_the_lock).await;
+
+    held.release().await.unwrap();
+    assert!(
+        matches!(&refused, Err(RoomKitError::Runtime(message)) if message.contains("lane or room lock")),
+        "{refused:?}"
+    );
+    // The first cancel asked nothing: a second keeps its own reason.
+    let cancelled = tokio::time::timeout(BOUND, handle.cancel(CancelOptions::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        cancelled.unwrap().cancellation_reason.as_deref(),
+        Some("caller_cancelled")
     );
     kit.close().await.unwrap();
 }

@@ -947,7 +947,8 @@ mod tests {
     // delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-another-room-while-another-drains:
     // a host holding a room's lock while another caller drains the kit's
     // strategy delivers into another room at once. Its delivery into the
-    // room it holds waits for good (RMK-2262).
+    // room it holds is the scenario
+    // delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-it-while-another-drains.
     #[tokio::test]
     async fn a_host_holding_a_room_s_lock_delivers_past_a_drain_under_way() {
         let options = RoomKitOptions {

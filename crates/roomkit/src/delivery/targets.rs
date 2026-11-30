@@ -202,7 +202,9 @@ impl<S: ConversationStore> RoomKit<S> {
     /// and a detach seen there writes nothing (RFC §22.1). The call waits
     /// for the turn its publication asks for, once the lock is released,
     /// unless the request says not to; dropped meanwhile, it cancels that
-    /// turn.
+    /// turn. Made where that wait would wait for itself, a host holding the
+    /// room's lock among them (RFC §13.5), it returns at the publication,
+    /// the delivery following in the room's lane (RFC §10.1 step 18).
     pub(crate) async fn deliver_to_channel(
         &self,
         request: &DeliveryContext<S>,
@@ -536,6 +538,79 @@ mod tests {
             .filter(|event| event.source.participant_id.is_some());
         assert_eq!(published.count(), 0);
         kit.close().await.unwrap();
+    }
+
+    // Python: deliver_to_channel's wait on its publication's handle returns
+    // unwaited under the room's lock, a host's among them
+    // (`waiter_would_deadlock` reads `_has_room_lock(room_id)`): a host
+    // holding a room's lock delivers into it at once with the kit's default
+    // strategy (RFC §10.1 step 18, §13.5), the delivery following in the
+    // room's lane, and waits for its delivery into another room. The
+    // conformance scenarios
+    // delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-it-while-another-drains
+    // and its sibling into another room pin both under Queued.
+    #[tokio::test]
+    async fn a_host_holding_a_room_s_lock_delivers_into_it_at_once() {
+        for (target, waited) in [("r1", false), ("r2", true)] {
+            let (kit, other) = two_rooms().await;
+            let held = kit.lock_manager().locked(&room("r1")).await.unwrap();
+
+            let into = room(target);
+            let delivered = kit.deliver(&into, "under the lock", DeliverOptions::default());
+            let outcome = tokio::time::timeout(Duration::from_secs(2), delivered)
+                .await
+                .expect("the delivery waited for the host's release")
+                .unwrap();
+
+            let delivered_under_the_lock = other.texts().len();
+            held.release().await.unwrap();
+            crate::testing::idle(&kit).await;
+            assert_eq!(
+                (
+                    outcome.status,
+                    outcome.event_id.is_some(),
+                    outcome.turn_complete
+                ),
+                (DeliveryOutcomeStatus::Sent, true, waited),
+                "into {target}"
+            );
+            if waited {
+                assert_eq!(delivered_under_the_lock, 1, "into {target}");
+            }
+            assert_eq!(other.texts(), ["under the lock"], "into {target}");
+            kit.close().await.unwrap();
+        }
+    }
+
+    fn room(id: &str) -> RoomId {
+        RoomId::new(id).unwrap()
+    }
+
+    /// A kit whose rooms `r1` and `r2` each bind the transports `text` and
+    /// `other`; and `other`, which records what each room delivers.
+    async fn two_rooms() -> (RoomKit, RecordingTransport) {
+        let kit = RoomKit::new(RoomKitOptions::default());
+        let transport = |id: &str| {
+            let options = RecordingTransportOptions::default();
+            RecordingTransport::new(ChannelId::new(id).unwrap(), ChannelType::WEBSOCKET, options)
+        };
+        let other = transport("other");
+        kit.register_channel(transport("text")).unwrap();
+        kit.register_channel(other.clone()).unwrap();
+        for id in ["r1", "r2"] {
+            let create = CreateRoomOptions {
+                room_id: Some(room(id)),
+                ..CreateRoomOptions::default()
+            };
+            kit.create_room(create).await.unwrap();
+            for channel in ["text", "other"] {
+                let channel_id = ChannelId::new(channel).unwrap();
+                kit.attach_channel(&room(id), &channel_id, AttachChannelOptions::default())
+                    .await
+                    .unwrap();
+            }
+        }
+        (kit, other)
     }
 
     // A keyed publication waiting for its section's lock when the kit closes

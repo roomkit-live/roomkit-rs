@@ -189,12 +189,6 @@ pub(crate) fn process_kit_of_its_own(
 /// `conformance/README.md`, "Known failures").
 pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
     (
-        "delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-it-while-another-drains",
-        "RFC §22.2 (RK-22.2-019) and §22.1 (RK-22.1-032): a host holding a room's lock that \
-         delivers into that room never gets its outcome, the publication stored; it waits for \
-         good on its delivery, which runs once the host releases the lock (RMK-2262)",
-    ),
-    (
         "discussion/a-kept-result-whose-message-was-deleted-for-good-is-posted-again",
         "RFC §19.7.5 rule 19 (RK-19.7.5-188): the kit posts a task's result at once, outside the \
          discussion, never as a post entry of the speak queue kept in the room's \
