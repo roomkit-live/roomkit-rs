@@ -28,6 +28,7 @@ use roomkit::ListBindingsOptions;
 use roomkit::ListMembersOptions;
 use roomkit::ListObservationsOptions;
 use roomkit::ListTasksOptions;
+use roomkit::MessengerChannelOptions;
 use roomkit::MuteOptions;
 use roomkit::MuteOutputOptions;
 use roomkit::NormalizeOptions;
@@ -740,6 +741,12 @@ fn sms_send_options_defaults_as_python() {
     assert!(SmsSendOptions::default().from_.is_none());
     // roomkit.providers.sms.SMSProvider.verify_signature(timestamp) = None
     assert!(VerifySignatureOptions::default().timestamp.is_none());
+}
+
+#[test]
+fn messenger_channel_options_defaults_as_python() {
+    // roomkit.MessengerChannel(provider) = None
+    assert!(MessengerChannelOptions::default().provider.is_none());
 }
 
 #[test]

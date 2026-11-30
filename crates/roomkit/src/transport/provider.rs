@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::channel::{BoxFuture, ChannelError};
 use crate::providers::email::{self, EmailProvider};
+use crate::providers::messenger::MessengerProvider;
 use crate::providers::rcs::{self, RcsProvider};
 use crate::providers::sms::{self, SmsProvider};
 
@@ -46,6 +47,12 @@ impl TransportProvider {
     /// (HITL ecd2e2ab).
     pub fn rcs(provider: impl RcsProvider) -> Self {
         Self(Arc::new(Rcs(provider)))
+    }
+
+    /// A Messenger provider (Appendix A.5): its send takes no keyword, so
+    /// any keyword fails the delivery, as Python's `TypeError` refuses it.
+    pub fn messenger(provider: impl MessengerProvider) -> Self {
+        Self(Arc::new(Messenger(provider)))
     }
 
     /// The provider's name: Python's `provider.name`.
@@ -174,6 +181,31 @@ impl<P: RcsProvider> Sends for Rcs<P> {
             let options = rcs::SendOptions { fallback };
             let result = self.0.send(event, to, options).await?;
             Ok(ProviderResult::from(result))
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.close())
+    }
+}
+
+/// A Messenger provider behind the handle.
+struct Messenger<P>(P);
+
+impl<P: MessengerProvider> Sends for Messenger<P> {
+    fn name(&self) -> String {
+        self.0.name().to_owned()
+    }
+
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        to: &'a str,
+        keywords: &'a Metadata,
+    ) -> BoxFuture<'a, Result<ProviderResult, ChannelError>> {
+        Box::pin(async move {
+            options_of(self.0.name(), keywords, &[])?;
+            self.0.send(event, to).await
         })
     }
 

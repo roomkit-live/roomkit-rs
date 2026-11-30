@@ -2,6 +2,7 @@
 //! `roomkit.providers`.
 
 pub mod email;
+pub mod messenger;
 pub mod rcs;
 pub mod sms;
 

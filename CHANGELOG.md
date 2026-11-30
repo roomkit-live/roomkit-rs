@@ -8,6 +8,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The Messenger channel over its provider (RFC Appendix A.5, RMK-2303):
+  `roomkit::providers::messenger`, Python's `roomkit.providers.messenger`,
+  holds `MessengerProvider` (`name`, `send(event, to)`, `verify_signature`
+  refused by default as Python's `NotImplementedError`, `close`) and its
+  public mock `MockMessengerProvider`; `messenger_channel` and
+  `MessengerChannelOptions` are Python's `MessengerChannel` factory:
+  Messenger capabilities (text, rich, media and template, 2000
+  characters, read receipts, deletion, at most three buttons, quick
+  replies, media) and the recipient a binding's `facebook_user_id`.
+  `TransportProvider::messenger` hands a transport channel's deliveries to
+  it, any keyword refused as Python's `TypeError`. The conformance runner
+  builds the messenger platform channel.
 - The RCS channel over its provider (RFC Appendix A.7, RMK-2301):
   `roomkit::providers::rcs`, Python's `roomkit.providers.rcs`, holds
   `RcsProvider` (`name`, `sender_id`, `supports_fallback`, `send` with its

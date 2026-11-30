@@ -1,9 +1,10 @@
 //! A transport channel driven by its configuration (RFC §6.1, §5.7):
-//! Python's `roomkit.TransportChannel`, and the email, SMS and RCS channels
-//! built on it (Appendix A.2, A.1, A.7).
+//! Python's `roomkit.TransportChannel`, and the email, SMS, RCS and Messenger
+//! channels built on it (Appendix A.2, A.1, A.7, A.5).
 
 mod delivery;
 mod email;
+mod messenger;
 mod provider;
 mod rcs;
 mod sms;
@@ -21,6 +22,7 @@ use roomkit_core::rules::addresses::{
 use serde_json::Value;
 
 pub use self::email::{EmailChannelOptions, email_channel};
+pub use self::messenger::{MessengerChannelOptions, messenger_channel};
 pub use self::provider::TransportProvider;
 pub use self::rcs::{RcsChannelOptions, rcs_channel};
 pub use self::sms::{SmsChannelOptions, sms_channel};

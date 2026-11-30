@@ -284,8 +284,9 @@ pub use self::tool_calls::ToolCallEvent;
 pub use self::tool_calls::ToolCallReport;
 pub use self::tool_verdict::ToolCallVerdict;
 pub use self::transport::{
-    EmailChannelOptions, RcsChannelOptions, SmsChannelOptions, TransportChannel,
-    TransportChannelOptions, TransportProvider, email_channel, rcs_channel, sms_channel,
+    EmailChannelOptions, MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions,
+    TransportChannel, TransportChannelOptions, TransportProvider, email_channel, messenger_channel,
+    rcs_channel, sms_channel,
 };
 #[doc(hidden)]
 pub use self::turn::TurnChain;
