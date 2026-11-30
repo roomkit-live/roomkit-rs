@@ -44,12 +44,14 @@ pub(crate) async fn session(spec: &Value) -> Result<Called, Unreadable> {
     peer.settle_closed().await?;
     let http = peer.http(spec);
     let posted = peer.posted();
+    let client_extensions = peer.client_extensions();
     let requests = peer.finish().await?;
     let results = results?;
     let mut observed = json!({
         "results_json": canonical(&Value::Array(results.clone())),
         "requests_json": canonical(&requests),
         "results": results, "requests": requests,
+        "client_extensions": client_extensions,
     });
     if let Some(http) = http {
         observed["http_json"] = json!(canonical(&http));

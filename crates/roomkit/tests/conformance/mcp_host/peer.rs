@@ -24,6 +24,8 @@ struct State {
     problems: Vec<String>,
     /// The arguments each listed tool mirrors into a header (2026-07-28).
     mirrored: modern::Mirrored,
+    /// The extensions the client declares in its capabilities.
+    client_extensions: Option<Value>,
 }
 
 pub(super) struct Peer {
@@ -52,6 +54,7 @@ impl Peer {
             requests: vec![],
             problems: vec![],
             mirrored: modern::Mirrored::default(),
+            client_extensions: None,
         }));
         let shared = Arc::clone(&state);
         let (stop, mut stopped) = oneshot::channel();
@@ -97,6 +100,13 @@ impl Peer {
     /// A legacy peer's messages posted, as sent, notifications included.
     pub(super) fn posted(&self) -> Option<Value> {
         legacy::posted(&self.state.lock().unwrap())
+    }
+
+    /// The extensions the client declared in its capabilities, `{}` when it
+    /// declared none.
+    pub(super) fn client_extensions(&self) -> Value {
+        let state = self.state.lock().unwrap();
+        state.client_extensions.clone().unwrap_or_else(|| json!({}))
     }
 
     pub(super) fn operation(&self, discovery: bool, tool_call: bool) {
@@ -153,6 +163,10 @@ impl State {
         }
         let stripped;
         let message = if self.modern() {
+            let capabilities = message
+                .pointer("/params/_meta/io.modelcontextprotocol~1clientCapabilities")
+                .cloned();
+            self.declared(method, capabilities.as_ref());
             stripped = modern::without_protocol_meta(message, &mut self.problems);
             &stripped
         } else {
@@ -222,15 +236,37 @@ impl State {
         self.requests.push(json!({"method":method}));
         let id = &message["id"];
         if method == "server/discover" {
+            let capabilities = message
+                .pointer("/params/_meta/io.modelcontextprotocol~1clientCapabilities")
+                .cloned();
+            self.declared(method, capabilities.as_ref());
             let result = modern::discovery(self.initialization());
             return json!({"jsonrpc":"2.0","id":id,"result":result});
         }
         if !self.modern() {
+            self.declared(method, message.pointer("/params/capabilities"));
             return json!({"jsonrpc":"2.0","id":id,"result":self.initialization()});
         }
         self.problems
             .push("MCP 2026-07-28 peer received an initialize".into());
         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})
+    }
+
+    /// Keeps the extensions the client declares in `capabilities` (none:
+    /// `{}`); a 2026-07-28 client declares the same on each request.
+    fn declared(&mut self, method: &str, capabilities: Option<&Value>) {
+        let declared = capabilities
+            .and_then(|capabilities| capabilities.get("extensions"))
+            .filter(|extensions| extensions.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        match &self.client_extensions {
+            None => self.client_extensions = Some(declared),
+            Some(first) if *first != declared => self.problems.push(format!(
+                "MCP request {method} declares other client extensions"
+            )),
+            Some(_) => {}
+        }
     }
 
     fn initialization(&mut self) -> Value {
@@ -391,6 +427,7 @@ mod tests {
             requests: vec![],
             problems: vec![],
             mirrored: modern::Mirrored::default(),
+            client_extensions: None,
         }
     }
 

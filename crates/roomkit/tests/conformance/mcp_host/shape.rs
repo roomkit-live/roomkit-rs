@@ -16,6 +16,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "label",
             "url",
             "connect_timeout_ms",
+            "client_extensions",
         ]);
     }
     None
@@ -232,6 +233,14 @@ fn construction(spec: &Value, path: &str, found: &mut Vec<String>) {
             found.push(format!("{path}.{field}: expected a string mapping"));
         }
     }
+    // A mapping, the options' form of Python's dict; its settings stay as
+    // written, a refusal construction's to make.
+    if spec
+        .get("client_extensions")
+        .is_some_and(|value| !value.is_object())
+    {
+        found.push(format!("{path}.client_extensions: expected a mapping"));
+    }
     if spec.get("headers_after_construction").is_some() && spec.get("headers").is_none() {
         found.push(format!("{path}: headers are required for their mutation"));
     }
@@ -249,7 +258,8 @@ mod tests {
         let call = json!({"call":"mcp_session","peer":{"replies":[]},
             "operations":[{"method":"connect"}],"discover":false,"tool_filter":["echo"],
             "constructor":"direct","transport":"sse","headers":{"X-Test":"one"},
-            "headers_after_construction":{"X-Test":"two"},"label":"server","connect_timeout_ms":50});
+            "headers_after_construction":{"X-Test":"two"},"label":"server","connect_timeout_ms":50,
+            "client_extensions":{"io.modelcontextprotocol/ui":{}}});
         assert_eq!(
             crate::shape::unknown_members(&json!({"steps":[call.clone()]})),
             Vec::<String>::new()
@@ -303,6 +313,7 @@ mod tests {
             json!({"headers":null}),
             json!({"headers":{"X-Test":1}}),
             json!({"headers_after_construction":{}}),
+            json!({"client_extensions":[]}),
             json!({"headers":{},"headers_after_construction":[]}),
             json!({"peer":{"replies":[],"endpoint_on_connections":[]},"transport":"sse"}),
             json!({"peer":{"replies":[],"endpoint_on_connections":[1]},"transport":"sse"}),

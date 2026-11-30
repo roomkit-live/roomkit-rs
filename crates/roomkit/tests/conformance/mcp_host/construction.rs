@@ -1,4 +1,5 @@
-//! Constructor selection and mutation of the original public header handle.
+//! Constructor selection and mutation of the original public header handle;
+//! the client's extensions passed as the scenario writes them.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,7 @@ pub(super) fn construct(url: &str, spec: &Value) -> Result<McpToolProvider, McpE
             });
             filter
         }),
+        client_extensions: spec["client_extensions"].as_object().cloned(),
         ..Default::default()
     };
     let provider = if spec["constructor"] == "direct" {
