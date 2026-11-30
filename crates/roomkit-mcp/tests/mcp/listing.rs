@@ -5,6 +5,9 @@
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
+use roomkit_ai::ToolError;
+use roomkit_mcp::AsToolHandlerOptions;
+use serde_json::Map;
 
 use super::support::{connected, fake};
 
@@ -55,6 +58,28 @@ async fn a_listing_keeps_at_most_512_tools() {
             one_page.last().map(String::as_str)
         ),
         (512, 512, Some("t511"))
+    );
+}
+
+// Python: tools/mcp.py's _list_tools reads every page before the bound.
+/// The listing reads every page past the 512 tools the catalogue keeps, so
+/// a tool for its MCP App alone listed after them is still refused by the
+/// handler that forwards the names it never listed (RFC §21.2, RK-21.2-058).
+#[tokio::test]
+async fn a_tool_for_its_app_alone_past_the_bound_is_refused_too() {
+    let server = connected("apps-past-bound").await;
+    let kept = server.tool_names().unwrap().len();
+    let handler = server
+        .as_tool_handler(AsToolHandlerOptions {
+            gate_discovery: false,
+        })
+        .unwrap();
+    let answer = handler.call("app_late".into(), Map::new()).await;
+    server.close().await;
+    assert_eq!(kept, 512);
+    assert!(
+        matches!(answer, Err(ToolError::UnservedToolCall(_))),
+        "{answer:?}"
     );
 }
 

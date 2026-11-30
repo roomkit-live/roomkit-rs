@@ -51,13 +51,14 @@ const ENVELOPE: [&str; 3] = ["resultType", "ttlMs", "cacheScope"];
 /// (RFC §21.2), each one a definition, in the order listed: the filter
 /// chooses before the bound counts, as Python filters the listing it reads.
 /// The names a definition gives an MCP App alone are read from every tool
-/// of the pages read, whatever the filter says.
+/// of the pages read, whatever the filter says. Past [`TOOL_LIMIT`] kept
+/// tools the pages are still read, the catalogue bounded.
 /// On a 2026-07-28 connection a tool whose `x-mcp-header` annotations are
 /// invalid is left out first, with a warning, and the capture keeps what
 /// each other tool mirrors into headers. The reading stops where it stands,
 /// with a warning naming the server, at a page that brings nothing new (an
-/// empty page that still carries a cursor, a cursor handed out twice), past
-/// [`PAGE_LIMIT`] pages, or once [`TOOL_LIMIT`] tools are kept.
+/// empty page that still carries a cursor, a cursor handed out twice), or
+/// past [`PAGE_LIMIT`] pages.
 ///
 /// # Errors
 ///
@@ -73,6 +74,10 @@ pub(crate) async fn tools(
     let mut kept = Catalogue::new(program);
     let mut seen: HashSet<String> = HashSet::new();
     let mut cursor: Option<String> = None;
+    // Past the bound the catalogue keeps, pages are still read: every listed
+    // tool is noted, so a tool for its MCP App alone stays refused wherever
+    // the server lists it, as Python reads the whole listing.
+    let mut full = false;
     for _ in 0..PAGE_LIMIT {
         let page = page(peer, capture, cursor.take())
             .await
@@ -88,15 +93,11 @@ pub(crate) async fn tools(
             .tools
             .iter()
             .filter(|tool| !modern || well_headed(tool, program));
-        let mut full = false;
         for tool in listed {
             kept.note(tool);
             if !full && filter.is_none_or(|admits| admits(tool.name.as_ref())) {
                 full = !kept.take(tool);
             }
-        }
-        if full {
-            return Ok(kept.listed());
         }
         let Some(next) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
             return Ok(kept.listed());

@@ -320,6 +320,19 @@ fn listing(mode: &str, params: &Value, count: usize) -> Value {
         }
         "empty-page" if cursor == 1 => json!({ "tools": [], "nextCursor": "2" }),
         "empty-page" => json!({ "tools": [tool("late", "After the empty page.")] }),
+        // 513 tools for the model, then, on the next page, one for its MCP
+        // App alone: past the bound the catalogue keeps.
+        "apps-past-bound" if cursor == 0 => {
+            let tools: Vec<Value> = (0..513)
+                .map(|n| tool(&format!("t{n}"), "One of many."))
+                .collect();
+            json!({ "tools": tools, "nextCursor": "1" })
+        }
+        "apps-past-bound" => {
+            let mut late = tool("app_late", "The app's own tool.");
+            late["_meta"] = json!({ "ui": { "visibility": ["app"] } });
+            json!({ "tools": [late] })
+        }
         "many" => {
             let tools: Vec<Value> = (0..600)
                 .map(|n| tool(&format!("t{n}"), "One of many."))
