@@ -26,8 +26,9 @@ use roomkit::model::{Metadata, ToolCall};
 use serde_json::{Value, json};
 
 use self::preview::preview;
+pub(crate) use self::preview::{edge_preview, omission_marker};
 use self::stored_read::{REREAD_DESCRIPTION, page, reread_parameters, search};
-pub(crate) use self::text::char_len;
+pub(crate) use self::text::{char_len, splitlines};
 use crate::dumps;
 use crate::memory::estimate_tokens;
 use crate::provider::AiTextPart;

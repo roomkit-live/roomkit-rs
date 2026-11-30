@@ -660,3 +660,18 @@ fn a_blank_query_reads_a_page_and_a_query_on_two_lines_is_refused() {
     );
     assert!(refused["error"].as_str().unwrap().contains("one line"));
 }
+
+// Python: tests/test_tool_event_text.py::test_a_preview_without_a_line_cap_takes_what_the_budget_holds
+#[test]
+fn a_preview_without_a_line_cap_takes_what_the_budget_holds() {
+    let text = (0..1000)
+        .map(|n| format!("line {n:05}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let capped = preview(&text, 2_000);
+    let uncapped = edge_preview(&text, 2_000, None, None);
+    assert!(capped.matches('\n').count() < 15);
+    assert!(uncapped.matches("line ").count() > 150);
+    assert!(uncapped.starts_with("line 00000\n") && uncapped.ends_with("line 00999"));
+    assert!(char_len(&uncapped) <= 2_000);
+}

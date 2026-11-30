@@ -194,6 +194,25 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- An ACP agent's `TOOL_CALL_END` row keeps the call's output once, and
+  about 10,000 characters of its text (RFC §21.5, Appendix A.9.1), as
+  Python's does: its `result` is the agent's raw output alone, so a call
+  that sent none keeps its display content once, as
+  `structured_content["acp_content"]`, where `result` carried a second
+  copy; the call's `ON_TOOL_CALL` report and the room's tool-call end still
+  read the display as its result, and the error whole. The display, the
+  raw output and a failed call's error share 10,000 characters of text, in
+  that order (`tools::row_text`); a text past what is left is shown within
+  it, or within 256 characters once it is spent, as its first and last
+  lines or the start of a single line, the lines and characters left out
+  stated (the eviction preview, which takes as many lines as the budget
+  holds there). A diff block keeps the lines around its change while
+  what remains fits; an error that is the output as text is written again
+  from the output the row keeps, so it stays the text of a value (JSON for
+  a structured output); values of 256 characters or fewer are kept
+  whole. Images keep their own bound, and an image or audio block whose
+  payload is empty is a block, as Python's `or` reads it.
+
 - **BREAKING — the in-memory store refuses an event `add_event` brings
   at an index another event holds in its room, with the new
   `StoreError::EventIndexTaken`**, nothing written, as Python's stores raise

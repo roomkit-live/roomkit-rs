@@ -20,7 +20,7 @@ pub(super) fn char_slice(text: &str, start: usize, end: usize) -> &str {
 
 /// `text`'s lines, split at every line break Python's `str.splitlines`
 /// knows, a final break ending the last line rather than opening one.
-pub(super) fn splitlines(text: &str) -> Vec<&str> {
+pub(crate) fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut rest = text;
     while let Some((at, c)) = rest.char_indices().find(|(_, c)| is_line_break(*c)) {

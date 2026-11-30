@@ -24,7 +24,7 @@ const DATA_URI_HEADER_MAX: usize = 256;
 /// JSON deeper than this is kept as it is: no binary block hides that deep
 /// in a real tool result, and the walk must not recurse without bound.
 /// Python's `_MAX_DEPTH`.
-const MAX_DEPTH: usize = 32;
+pub(super) const MAX_DEPTH: usize = 32;
 
 /// The whitespace Python's `\s` matches in ASCII mode, which ends a data
 /// URI parameter's value.
@@ -160,19 +160,36 @@ fn binary_block(node: &Map<String, Value>) -> Option<BinaryBlock> {
     })
 }
 
-/// The first of `values` Python's `or` reads as set: present, and neither
-/// null, false, zero, nor an empty string, list or object. Where none is,
-/// Python's `or` yields the last, an empty payload kept whole; here the
-/// block is none, and its members are walked.
+/// What Python's `or` chain over `values` yields: the first one it reads as
+/// set (present, and neither null, false, zero, nor an empty string, list
+/// or object), else the last, so an empty payload makes a block of no size,
+/// kept whole and never walked.
 fn first_set<const N: usize>(values: [Option<&Value>; N]) -> Option<&Value> {
-    values.into_iter().flatten().find(|value| match value {
-        Value::Null => false,
-        Value::Bool(set) => *set,
-        Value::Number(number) => number.as_f64() != Some(0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(members) => !members.is_empty(),
-    })
+    let last = values.last().copied().flatten();
+    values
+        .into_iter()
+        .flatten()
+        .find(|value| match value {
+            Value::Null => false,
+            Value::Bool(set) => *set,
+            Value::Number(number) => number.as_f64() != Some(0.0),
+            Value::String(text) => !text.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(members) => !members.is_empty(),
+        })
+        .or(last)
+}
+
+/// Whether `node` is a binary block ([`binary_block`]), which a row's text
+/// bound leaves to this one.
+pub(super) fn is_binary_block(node: &Map<String, Value>) -> bool {
+    binary_block(node).is_some()
+}
+
+/// Whether `text` is a data URI ([`data_uri`]), which a row's text bound
+/// leaves to this one.
+pub(super) fn is_data_uri(text: &str) -> bool {
+    data_uri(text).is_some()
 }
 
 /// A data URI's header, as Python's `_DATA_URI` reads it: the type it

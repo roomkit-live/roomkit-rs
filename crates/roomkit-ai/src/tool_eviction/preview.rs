@@ -10,7 +10,7 @@ const HEAD_LINES: usize = 5;
 const TAIL_LINES: usize = 5;
 
 /// The marker that counts the lines a preview leaves out.
-fn omission_marker(count: usize) -> String {
+pub(crate) fn omission_marker(count: usize) -> String {
     format!("[... {count} lines omitted ...]")
 }
 
@@ -69,6 +69,19 @@ fn signed(count: usize) -> i64 {
 /// filled from the last line. A line that does not fit is clipped with a
 /// marker, and every line not shown is counted in the omission marker.
 pub(super) fn preview(result: &str, budget: usize) -> String {
+    edge_preview(result, budget, Some(HEAD_LINES), Some(TAIL_LINES))
+}
+
+/// [`preview`] with at most `head_lines` and `tail_lines` lines, `None`
+/// taking as many as the budget holds: a reader with no way to page the
+/// rest back, a tool-end row, gets the most of it. Python's `_preview`
+/// with its `head_lines` and `tail_lines`.
+pub(crate) fn edge_preview(
+    result: &str,
+    budget: usize,
+    head_lines: Option<usize>,
+    tail_lines: Option<usize>,
+) -> String {
     let lines = splitlines(result);
     // Reserved at its widest, which also covers the newline joining head
     // and tail when nothing is omitted.
@@ -76,9 +89,12 @@ pub(super) fn preview(result: &str, budget: usize) -> String {
     if budget < reserve {
         return String::new();
     }
-    let head_count = HEAD_LINES.min(lines.len().div_ceil(2));
+    let half = lines.len().div_ceil(2);
+    let head_count = head_lines.map_or(half, |cap| cap.min(half));
     let head_source = lines.get(..head_count).unwrap_or_default();
-    let tail_start = head_count.max(lines.len().saturating_sub(TAIL_LINES));
+    let tail_start = tail_lines.map_or(head_count, |cap| {
+        head_count.max(lines.len().saturating_sub(cap))
+    });
     let tail_source = lines.get(tail_start..).unwrap_or_default();
     let lines_budget = budget - reserve;
     let whole_tail = char_len(&tail_source.join("\n"));

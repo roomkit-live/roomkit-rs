@@ -27,6 +27,7 @@ pub(crate) use policy::{alias_admitted, glob_matches};
 pub(crate) mod repair;
 mod result;
 mod row_bound;
+mod row_text;
 pub(crate) mod schema;
 mod structured;
 pub(crate) mod toolbox;
