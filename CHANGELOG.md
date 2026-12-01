@@ -403,6 +403,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   waiting in the room's lane for the host's release. A delivery handle's
   wait from such a host returns unwaited, and its cancel is refused with
   `RoomKitError::Runtime`, as from a hook under the room's lock.
+- What a host holding a room's lock delivers or sends into that room
+  reaches the room's other channels while the host still holds the lock,
+  as Python's (RFC §22.1, §13.5, RMK-2295): its delivery waited in the
+  room's lane for the host's release. The room's agents start their turns
+  on it there too; their answers commit once the host released the lock.
+  A release's answer made under a host's lock still waits for it (RFC
+  §11.7.6).
 
 - An ACP channel's `context_contributor` is handed the room whole, as host
   code reads it and as Python's is (RFC §7.5 rule 8, RMK-2271): a row the

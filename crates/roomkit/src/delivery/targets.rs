@@ -484,7 +484,10 @@ fn with_inbound(outcome: DeliveryOutcome, result: InboundResult) -> DeliveryOutc
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
+
+    use tokio::sync::watch;
 
     use roomkit_core::model::{
         ChannelBinding, ChannelOutput, ChannelType, RoomContext, RoomEvent, RoomId,
@@ -552,9 +555,15 @@ mod tests {
     // strategy (RFC §10.1 step 18, §13.5), the delivery following in the
     // room's lane, and waits for its delivery into another room. A task it
     // lends the lock to (`keep_context`) delivers into the room at once too.
+    // In every case the other channel receives the publication while the
+    // host still holds the lock: the host's code is no work of the room for
+    // the set to wait behind, as Python's plan waits behind a hook the lock
+    // is lent to alone (`lending_hook`, RFC §22.1, RMK-2295).
     // The conformance scenarios
     // delivery-strategy/a-caller-holding-a-room-s-lock-delivers-at-once-into-it-while-another-drains
-    // and its sibling into another room pin both under Queued.
+    // and its sibling into another room pin both under Queued, and
+    // delivery-strategy/a-caller-holding-a-room-s-lock-has-its-delivery-into-it-reach-the-other-channels-while-it-holds-it
+    // the delivery under the lock.
     #[tokio::test]
     async fn a_host_holding_a_room_s_lock_delivers_into_it_at_once() {
         let cases = [
@@ -563,7 +572,7 @@ mod tests {
             ("r2", false, true),
         ];
         for (target, lent, waited) in cases {
-            let (kit, other) = two_rooms().await;
+            let (kit, other, mut received) = two_rooms().await;
             let held = kit.lock_manager().locked(&room("r1")).await.unwrap();
 
             let delivering = {
@@ -584,7 +593,10 @@ mod tests {
                 .expect("the delivery waited for the host's release")
                 .unwrap();
 
-            let delivered_under_the_lock = other.texts().len();
+            let delivered_under_the_lock =
+                tokio::time::timeout(within, received.wait_for(|count| *count == 1))
+                    .await
+                    .is_ok();
             held.release().await.unwrap();
             crate::testing::idle(&kit).await;
             let case = format!("into {target}, lent: {lent}");
@@ -597,9 +609,7 @@ mod tests {
                 (DeliveryOutcomeStatus::Sent, true, waited),
                 "{case}"
             );
-            if waited {
-                assert_eq!(delivered_under_the_lock, 1, "{case}");
-            }
+            assert!(delivered_under_the_lock, "{case}");
             assert_eq!(other.texts(), ["under the lock"], "{case}");
             kit.close().await.unwrap();
         }
@@ -611,8 +621,9 @@ mod tests {
 
     /// A recording transport whose delivery yields once before it records:
     /// a wait that returns before the delivery is over reads it not done.
+    /// Its sender counts the deliveries it recorded.
     #[derive(Clone)]
-    struct Yielding(RecordingTransport);
+    struct Yielding(RecordingTransport, Arc<watch::Sender<usize>>);
 
     impl Channel for Yielding {
         fn channel_id(&self) -> ChannelId {
@@ -637,26 +648,30 @@ mod tests {
             binding: ChannelBinding,
             context: RoomContext,
         ) -> impl Future<Output = Result<ChannelOutput, ChannelError>> + Send {
-            let recording = self.0.clone();
+            let (recording, count) = (self.0.clone(), Arc::clone(&self.1));
             async move {
                 tokio::task::yield_now().await;
-                recording.deliver(event, binding, context).await
+                let output = recording.deliver(event, binding, context).await;
+                count.send_modify(|count| *count += 1);
+                output
             }
         }
     }
 
     /// A kit whose rooms `r1` and `r2` each bind the transports `text` and
-    /// `other`; and `other`, which records what each room delivers once it
-    /// yielded.
-    async fn two_rooms() -> (RoomKit, RecordingTransport) {
+    /// `other`; `other`, which records what each room delivers once it
+    /// yielded; and how many deliveries it recorded.
+    async fn two_rooms() -> (RoomKit, RecordingTransport, watch::Receiver<usize>) {
         let kit = RoomKit::new(RoomKitOptions::default());
         let transport = |id: &str| {
             let options = RecordingTransportOptions::default();
             RecordingTransport::new(ChannelId::new(id).unwrap(), ChannelType::WEBSOCKET, options)
         };
         let other = transport("other");
+        let (count, received) = watch::channel(0);
         kit.register_channel(transport("text")).unwrap();
-        kit.register_channel(Yielding(other.clone())).unwrap();
+        kit.register_channel(Yielding(other.clone(), Arc::new(count)))
+            .unwrap();
         for id in ["r1", "r2"] {
             let create = CreateRoomOptions {
                 room_id: Some(room(id)),
@@ -670,7 +685,7 @@ mod tests {
                     .unwrap();
             }
         }
-        (kit, other)
+        (kit, other, received)
     }
 
     // A keyed publication waiting for its section's lock when the kit closes

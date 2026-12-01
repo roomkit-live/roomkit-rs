@@ -756,13 +756,19 @@ pub(super) enum Under {
     /// lifecycle change under the room's lock (RFC §6.1, §9.5.1), as the
     /// Python implementation's call nests under the lock its caller holds.
     Lease(Lease),
+    /// The lock a host holds outside any pass (RFC §13.5), granted on its
+    /// lease to an inbound call its code made: the host's code is no work
+    /// of the room, so the sets the call places run in the room's lane
+    /// while the host holds the lock (RFC §22.1, §10.2). A rerun made there
+    /// nests as [`Under::Lease`] instead.
+    Host(Lease),
 }
 
 impl Under {
     fn room_id(&self) -> &RoomId {
         match self {
             Self::Hand(room_id, _) => room_id,
-            Self::Lease(lease) => lease.room_id(),
+            Self::Lease(lease) | Self::Host(lease) => lease.room_id(),
         }
     }
 }
@@ -1158,7 +1164,7 @@ async fn run_leased<S: ConversationStore>(
     // sections are granted the lock while that lease lives, as a separate
     // operation's are (RFC §13.5).
     let leases = match hand {
-        Some(Under::Lease(_)) => Leases::Granted,
+        Some(Under::Lease(_) | Under::Host(_)) => Leases::Granted,
         _ => leases,
     };
     let (answer, decided) = oneshot::channel();
@@ -1365,7 +1371,7 @@ fn placed(
         .map(|(room_id, guard)| Under::Hand(room_id, guard));
     let Some(under) = hand
         .or_else(|| declined_under(room_id, &context, leases))
-        .or_else(|| host_lease.map(Under::Lease))
+        .or_else(|| host_lease.map(|lease| under_host(lease, leases)))
     else {
         return (charged(inbound, room_id, &context), context, None);
     };
@@ -1376,10 +1382,23 @@ fn placed(
             Some((draw, _depth)) => inbound.drawing_on(draw),
             None => inbound,
         },
-        Under::Lease(_) => drawing_under_lease(inbound, &room_id, &context),
+        Under::Lease(_) | Under::Host(_) => drawing_under_lease(inbound, &room_id, &context),
     };
     let context = context.nested_run(&room_id);
     (inbound, context, Some(under))
+}
+
+/// The call nested on `lease`, a host's lock, its run treating a lease as
+/// `leases` says. An inbound call's sets run while the host holds the lock
+/// ([`Under::Host`]), as the Python implementation's plan waits behind a
+/// hook the lock is lent to alone (`lending_hook`), and a host lends it to
+/// none. A rerun's wait for the host's release ([`Under::Lease`]), as
+/// Python's release waits for the lock's hold (`held_lease`, RFC §11.7.6).
+fn under_host(lease: Lease, leases: Leases) -> Under {
+    match leases {
+        Leases::Refused => Under::Host(lease),
+        Leases::Granted => Under::Lease(lease),
+    }
 }
 
 /// `inbound`, nested on a lease of `room_id`'s lock, charged to the budget

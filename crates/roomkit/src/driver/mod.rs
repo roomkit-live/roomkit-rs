@@ -392,6 +392,7 @@ async fn drive<S: ConversationStore, O: Operation>(
         match caller.hand.take() {
             Some(inbound::Under::Hand(room_id, guard)) => held.take_hand(room_id, guard),
             Some(inbound::Under::Lease(lease)) => held.take_lease(lease),
+            Some(inbound::Under::Host(lease)) => held.take_host_lease(lease),
             None => {}
         }
     }
