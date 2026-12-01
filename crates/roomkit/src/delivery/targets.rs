@@ -490,11 +490,13 @@ mod tests {
     use tokio::sync::watch;
 
     use roomkit_core::model::{
-        ChannelBinding, ChannelOutput, ChannelType, RoomContext, RoomEvent, RoomId,
+        ChannelBinding, ChannelOutput, ChannelType, EventContent, RoomContext, RoomEvent, RoomId,
     };
 
     use super::*;
-    use crate::testing::{EventTap, RecordingTransport, RecordingTransportOptions};
+    use crate::testing::{
+        EchoAgent, EchoAgentOptions, EventTap, RecordingTransport, RecordingTransportOptions,
+    };
     use crate::{
         AttachChannelOptions, Channel, ChannelError, CreateRoomOptions, DeliverOptions,
         RoomKitOptions,
@@ -613,6 +615,60 @@ mod tests {
             assert_eq!(other.texts(), ["under the lock"], "{case}");
             kit.close().await.unwrap();
         }
+    }
+
+    // RFC §22.1 (RK-22.1-069): the publication's later passes, an agent's
+    // answer among them, take the lock once the section released it. Under
+    // a host's lock the agent's turn runs while the host holds it, as
+    // Python's (RMK-2295), and its answer waits for the host's release.
+    #[tokio::test]
+    async fn an_agent_s_answer_to_a_host_s_delivery_commits_once_the_host_released_the_lock() {
+        let (kit, other, _received) = two_rooms().await;
+        let agent_id = ChannelId::new("agent").unwrap();
+        let agent = EchoAgent::new(agent_id.clone(), "the answer", EchoAgentOptions::default());
+        kit.register_channel(agent).unwrap();
+        let options = AttachChannelOptions {
+            category: Some(ChannelCategory::Intelligence),
+            ..AttachChannelOptions::default()
+        };
+        kit.attach_channel(&room("r1"), &agent_id, options)
+            .await
+            .unwrap();
+        let stored = || async {
+            let options = crate::store::ListEventsOptions::default();
+            let events = kit.store().list_events(&room("r1"), options).await;
+            let messages = events.unwrap().into_iter();
+            let messages = messages.filter(|event| event.r#type == EventType::Message);
+            let texts = messages.filter_map(|event| {
+                if let EventContent::Text(text) = event.content {
+                    Some(text.body)
+                } else {
+                    None
+                }
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let held = kit.lock_manager().locked(&room("r1")).await.unwrap();
+
+        kit.deliver(&room("r1"), "under the lock", DeliverOptions::default())
+            .await
+            .unwrap();
+        let answer_waits = async {
+            while crate::testing::room_lock_waiters(&kit, &room("r1")) == 0 {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), answer_waits)
+            .await
+            .expect("the agent's answer never waited for the host's lock");
+        let under_the_lock = stored().await;
+        held.release().await.unwrap();
+        crate::testing::idle(&kit).await;
+
+        assert_eq!(under_the_lock, ["under the lock"]);
+        assert_eq!(stored().await, ["under the lock", "the answer"]);
+        assert_eq!(other.texts(), ["under the lock", "the answer"]);
+        kit.close().await.unwrap();
     }
 
     fn room(id: &str) -> RoomId {
