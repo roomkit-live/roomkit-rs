@@ -32,9 +32,6 @@ struct Holdings {
     /// The effects whose calls run now: the operation has not been answered
     /// them yet.
     calls: HashSet<EffectId>,
-    /// The rooms in whose delivery lane the run took a place for an event's
-    /// set: its later sections there work after that set.
-    placed: HashSet<RoomId>,
 }
 
 /// What a write of the store came to, once it ended; nothing while it runs.
@@ -185,12 +182,6 @@ impl RunShared {
     pub(crate) fn released(&self, room_id: &RoomId) {
         self.holdings().locks.remove(room_id);
         self.tenure_changes.notify_waiters();
-    }
-
-    /// Records that the run took a place in `room_id`'s delivery lane for
-    /// an event's set.
-    pub(crate) fn took_a_place(&self, room_id: RoomId) {
-        self.holdings().placed.insert(room_id);
     }
 
     /// Records that the call for `effect` runs.
@@ -472,17 +463,6 @@ impl Lease {
                 return;
             }
             changed.await;
-        }
-    }
-
-    /// Whether the run holding the lock took a place in its room's lane
-    /// before: its section works after a delivery set of the room, as the
-    /// answers of that set re-enter, which the Python implementation's
-    /// lane runs in the set's own round (`_finish`). A host holds none.
-    pub(crate) fn follows_a_set(&self) -> bool {
-        match &self.holder {
-            Holder::Run(holder, _) => holder.holdings().placed.contains(&self.room_id),
-            Holder::Host(_) => false,
         }
     }
 

@@ -764,8 +764,8 @@ pub(super) enum Under {
     /// while the host holds the lock (RFC §22.1, §10.2). A regeneration
     /// made there nests so too, and so does one made by code a section
     /// lends its lock to, a locked hook's body, on that lease, unless the
-    /// section follows a set its run placed ([`lent_under`]); a release's
-    /// answer nests as [`Under::Lease`] instead ([`WhileHeld`]).
+    /// section is an answer's pass ([`lent_under`]); a release's answer
+    /// nests as [`Under::Lease`] instead ([`WhileHeld`]).
     Host(Lease),
 }
 
@@ -788,8 +788,8 @@ pub(crate) enum WhileHeld {
     /// regeneration's under either lock, as the Python implementation
     /// places a regeneration's plan under no hold whatever lock its caller
     /// holds (`_enqueue_regeneration`; no RFC unit says when its turn
-    /// starts), but under a section that follows a set its run placed in
-    /// the room ([`lent_under`]).
+    /// starts), but under the pass of an answer re-entering
+    /// ([`lent_under`]).
     Runs,
     /// Once the hold is over: a release's answer, as Python's waits for
     /// any hold of the lock (`held_lease`), and as RFC §11.7.6 has it wait
@@ -1462,23 +1462,23 @@ fn under_host(lease: Lease, held: WhileHeld) -> Under {
 /// run lets the lock go and takes it again as any section does, as the
 /// Python implementation places a regeneration's plan under no hold
 /// (`_enqueue_regeneration`) and runs its lane apart from every lock its
-/// creator held. Not a section that follows a set its run placed in the
-/// room, as an answer of that set re-entering does: Python's lane runs
-/// that section in the set's round, which the regeneration's waits for,
-/// and so does it here, granted the lock on the lease, its set waiting for
-/// that section's work, as a release's answer's does (RFC §11.7.6).
+/// creator held. Not the pass of an answer re-entering, a hook on an
+/// agent's answer ([`ExecutionContext::hooks_an_answer`]): Python's lane
+/// runs that pass in the round of the set that answered, which the
+/// regeneration waits for, and so it does here, granted the lock on the
+/// lease, its set waiting for that section's work, as a release's
+/// answer's does (RFC §11.7.6).
 fn lent_under(
     room_id: Option<&RoomId>,
     context: &ExecutionContext,
     leases: Leases,
     held: WhileHeld,
 ) -> Option<Lease> {
-    if leases != Leases::Granted || held != WhileHeld::Runs {
+    let room_id = room_id?;
+    if leases != Leases::Granted || held != WhileHeld::Runs || context.hooks_an_answer(room_id) {
         return None;
     }
-    context
-        .lease(room_id?)
-        .filter(|lease| !lease.follows_a_set())
+    context.lease(room_id)
 }
 
 /// `inbound`, nested on a lease of `room_id`'s lock, charged to the budget

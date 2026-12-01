@@ -91,7 +91,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use roomkit_core::model::{ChannelCategory, RoomId};
-use roomkit_core::ops::{ChannelRequest, Effect, EffectId, Request};
+use roomkit_core::ops::{ChannelRequest, Effect, EffectId, HookRequest, Request};
 use roomkit_core::rules::chain_depth::{self, Draw, ReentryBudget};
 
 pub(crate) use self::adoption::{Adopting, Adoption, Completion, Reply, adopt, adopt_by_own_run};
@@ -134,6 +134,10 @@ pub(crate) struct Work {
     /// calls (gap G-070); the one its section works for, for a hook, a
     /// parse or a route under a lock or in an admission order (gap G-087).
     pub(crate) budget: Option<ReentryBudget>,
+    /// Whether the call is a hook run on an answer re-entering, an event
+    /// that responds to another (RFC §10.1 step 14): the section it runs
+    /// under is that answer's pass.
+    pub(crate) on_an_answer: bool,
 }
 
 /// The frames of the calls the current task runs within, the innermost
@@ -272,8 +276,20 @@ impl Work {
             delivering,
             response_depth,
             budget: effect.budget.clone(),
+            on_an_answer: on_an_answer(&effect.request),
         }
     }
+}
+
+/// Whether `request` runs hooks on an answer re-entering: an event that
+/// responds to another (RFC §10.1 step 14).
+fn on_an_answer(request: &Request) -> bool {
+    let Request::Hook(HookRequest::RunHook { event, .. } | HookRequest::RunObservers { event, .. }) =
+        request
+    else {
+        return false;
+    };
+    event.responds_to.is_some()
 }
 
 impl Frame {
@@ -498,6 +514,17 @@ impl ExecutionContext {
             .filter_map(|frame| frame.lease_on(room_id))
             .find(|lease| lease.is_live())
             .cloned()
+    }
+
+    /// Whether a call of this context that runs under a live lease on
+    /// `room_id`'s lock is a hook on an answer re-entering: the section
+    /// holding the lock is that answer's pass, which the Python
+    /// implementation's delivery lane runs in the round of the set that
+    /// answered (`_finish`).
+    pub(crate) fn hooks_an_answer(&self, room_id: &RoomId) -> bool {
+        self.frames.iter().any(|frame| {
+            frame.work.on_an_answer && frame.lease_on(room_id).is_some_and(Lease::is_live)
+        })
     }
 
     /// Whether this context holds a live lease on any room's lock, a call
