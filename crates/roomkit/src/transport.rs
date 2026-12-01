@@ -1,6 +1,7 @@
 //! A transport channel driven by its configuration (RFC §6.1, §5.7):
-//! Python's `roomkit.TransportChannel`, and the email, SMS, RCS, Messenger and
-//! Telegram channels built on it (Appendix A.2, A.1, A.7, A.5, A.13).
+//! Python's `roomkit.TransportChannel`, and the email, SMS, RCS, Messenger,
+//! Telegram and Teams channels built on it (Appendix A.2, A.1, A.7, A.5,
+//! A.13, A.6).
 
 mod delivery;
 mod email;
@@ -8,6 +9,7 @@ mod messenger;
 mod provider;
 mod rcs;
 mod sms;
+mod teams;
 mod telegram;
 
 use std::collections::BTreeMap;
@@ -27,6 +29,7 @@ pub use self::messenger::{MessengerChannelOptions, messenger_channel};
 pub use self::provider::TransportProvider;
 pub use self::rcs::{RcsChannelOptions, rcs_channel};
 pub use self::sms::{SmsChannelOptions, sms_channel};
+pub use self::teams::{TeamsChannelOptions, teams_channel};
 pub use self::telegram::{TelegramChannelOptions, telegram_channel};
 use crate::channel::{Channel, ChannelError};
 use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_telemetry};

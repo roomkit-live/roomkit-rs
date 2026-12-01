@@ -5,6 +5,7 @@ pub mod email;
 pub mod messenger;
 pub mod rcs;
 pub mod sms;
+pub mod teams;
 pub mod telegram;
 
 use crate::channel::ChannelError;

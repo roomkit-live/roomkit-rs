@@ -14,6 +14,7 @@ use crate::providers::email::{self, EmailProvider};
 use crate::providers::messenger::MessengerProvider;
 use crate::providers::rcs::{self, RcsProvider};
 use crate::providers::sms::{self, SmsProvider};
+use crate::providers::teams::TeamsProvider;
 use crate::providers::telegram::TelegramProvider;
 
 /// The provider of a transport channel (RFC §6.7, Appendix A): a provider
@@ -60,6 +61,12 @@ impl TransportProvider {
     /// any keyword fails the delivery, as Python's `TypeError` refuses it.
     pub fn telegram(provider: impl TelegramProvider) -> Self {
         Self(Arc::new(Telegram(provider)))
+    }
+
+    /// A Teams provider (Appendix A.6): its send takes no keyword, so any
+    /// keyword fails the delivery, as Python's `TypeError` refuses it.
+    pub fn teams(provider: impl TeamsProvider) -> Self {
+        Self(Arc::new(Teams(provider)))
     }
 
     /// The provider's name: Python's `provider.name`.
@@ -200,6 +207,31 @@ impl<P: RcsProvider> Sends for Rcs<P> {
 struct Messenger<P>(P);
 
 impl<P: MessengerProvider> Sends for Messenger<P> {
+    fn name(&self) -> String {
+        self.0.name().to_owned()
+    }
+
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        to: &'a str,
+        keywords: &'a Metadata,
+    ) -> BoxFuture<'a, Result<ProviderResult, ChannelError>> {
+        Box::pin(async move {
+            options_of(self.0.name(), keywords, &[])?;
+            self.0.send(event, to).await
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.close())
+    }
+}
+
+/// A Teams provider behind the handle.
+struct Teams<P>(P);
+
+impl<P: TeamsProvider> Sends for Teams<P> {
     fn name(&self) -> String {
         self.0.name().to_owned()
     }

@@ -8,6 +8,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The Teams channel over its provider (RFC Appendix A.6, RMK-2310):
+  `roomkit::providers::teams`, Python's `roomkit.providers.teams`, holds
+  `TeamsProvider` (`name`, `send(event, to)`, `verify_signature` refused by
+  default as Python's `NotImplementedError`, `close`) and its public mock
+  `MockTeamsProvider`; `teams_channel` and `TeamsChannelOptions` are
+  Python's `TeamsChannel` factory: Teams capabilities (text and rich,
+  28,000 characters, threading, reactions, edits, deletes, read receipts,
+  rich text) and the recipient a binding's `teams_conversation_id`.
+  `TransportProvider::teams` hands a transport channel's deliveries to it,
+  any keyword refused as Python's `TypeError`. The conformance runner
+  builds the teams platform channel. The interface is Python's after
+  roomkit a4c87148b, which took the vendor's inbound dispatch and roster
+  out of it (RFC RK-A.6-004 amended).
 - The Telegram channel over its provider (RFC Appendix A.13, RMK-2304):
   `roomkit::providers::telegram`, Python's `roomkit.providers.telegram`,
   holds `TelegramProvider` (`name`, `send(event, to)`, `verify_signature`
