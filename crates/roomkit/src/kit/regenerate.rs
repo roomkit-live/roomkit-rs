@@ -98,9 +98,9 @@ impl<S: ConversationStore> RoomKit<S> {
     /// `response_events`. The answers already given stay: removing them is
     /// the caller's, before the call. Made by a host holding the room's
     /// lock outside any pass (RFC §13.5), the call returns once the message
-    /// is chosen, naming it with no answer: the agents' turn runs in the
-    /// lane while the host holds the lock, and their answers commit once
-    /// it released it.
+    /// is chosen, naming it with no answer: its set waits in the lane for
+    /// the sets ahead of it only, never for the host's release, and the
+    /// agents' answers commit once the host released the lock.
     ///
     /// A discussion queues one turn of its own for each agent that answered
     /// the trigger, falling back to the agents it originally asked. Those
@@ -171,8 +171,9 @@ impl<S: ConversationStore> RoomKit<S> {
         if let Some(draw) = work {
             regenerate = regenerate.drawing_on(draw);
         }
-        // Made under a host's lock, its turn runs while the host holds it
-        // (RFC §13.6, §13.5).
+        // Made under a host's lock, its turn runs while the host holds it,
+        // as Python's, whose plan waits for no hold: no RFC unit says when
+        // it starts (RMK-2311).
         let runs = driver::HostHold::Runs;
         let ran = driver::run_rerun(&self.inner, REGENERATE, room_id, regenerate, None, runs).await;
         let result = ran.output??;

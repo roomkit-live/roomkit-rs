@@ -424,8 +424,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   §11.7.6).
 - A host holding a room's lock that regenerates its last answer
   (`regenerate_response`) has the agent's turn start while it still holds
-  the lock, as Python's (RFC §13.6, §13.5, RMK-2311): the turn waited in
-  the room's lane for the host's release. Its answer commits once the host
+  the lock, as Python's (RFC §13.5, RMK-2311): the turn waited in the
+  room's lane for the host's release. Its answer commits once the host
   released the lock. A release's answer made under a host's lock still
   waits for the release, then takes the room's lock to commit, as every
   answer does: it committed with no lock taken.

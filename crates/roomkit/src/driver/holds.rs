@@ -19,7 +19,9 @@
 //! the section is over: the set never runs while the work that placed it
 //! still holds the room. A host holding the lock outside any pass is no
 //! such work: a place an inbound call or a regeneration takes on its lease
-//! runs in the lane while the host holds the lock (RFC §22.1, §13.6).
+//! runs in the lane while the host holds the lock (RFC §22.1), as the
+//! Python implementation's; a release's answer made on that lease still
+//! waits for the host's release (`take_lease`).
 //!
 //! The run reads the execution context of the task that runs it:
 //!

@@ -779,13 +779,14 @@ impl Under {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostHold {
     /// While the host holds the lock ([`Under::Host`]): an inbound call's,
-    /// whose code is no work of the room (RFC §22.1), and a regeneration's
-    /// (RFC §13.6), as the Python implementation places a regeneration's
-    /// plan under no hold (`_enqueue_regeneration`).
+    /// whose code is no work of the room (RFC §22.1), and a regeneration's,
+    /// as the Python implementation places a regeneration's plan under no
+    /// hold (`_enqueue_regeneration`; no RFC unit says when its turn
+    /// starts).
     Runs,
     /// Once the host released the lock ([`Under::Lease`]): a release's
-    /// answer, as Python's waits for the lock's hold (`held_lease`, RFC
-    /// §11.7.6).
+    /// answer, as Python's waits for any hold of the lock (`held_lease`),
+    /// and as RFC §11.7.6 has it wait for a hook's section.
     Waits,
 }
 
