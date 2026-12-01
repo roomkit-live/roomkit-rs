@@ -2,8 +2,10 @@
 //! appended to its log: Python's scripted server of
 //! `tests/test_mcp_discovery.py`. A plan maps a method to its answer's
 //! members (`{"result": ...}` or `{"error": ...}`), `"silent"` for none, or
-//! `{"late": {...}}` for an answer sent only after the next request's; a
-//! method it does not plan is never answered.
+//! `{"late": {...}}` for an answer sent only after the next request's, or
+//! `{"by_name": {...}}` for an answer by the name its parameters give (a
+//! call's tool); a method it does not plan, or a name it does not, is never
+//! answered.
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
@@ -29,9 +31,16 @@ pub(super) fn serve(log: &str, plan: &str) {
             continue;
         };
         let method = message["method"].as_str().unwrap_or_default();
-        let Some(answer) = plan.get(method).and_then(Value::as_object) else {
+        let Some(mut answer) = plan.get(method).and_then(Value::as_object) else {
             continue;
         };
+        if let Some(by_name) = answer.get("by_name").and_then(Value::as_object) {
+            let name = message["params"]["name"].as_str().unwrap_or_default();
+            let Some(named) = by_name.get(name).and_then(Value::as_object) else {
+                continue;
+            };
+            answer = named;
+        }
         let reply = |members: &Map<String, Value>| {
             let mut reply = json!({"jsonrpc": "2.0", "id": id});
             if let Some(reply) = reply.as_object_mut() {

@@ -25,6 +25,10 @@ allow = [
     "CDLA-Permissive-2.0",
     # foldhash, a hasher behind serde_json.
     "Zlib",
+    # borrow-or-share, behind fluent-uri and referencing, which jsonschema,
+    # roomkit-mcp's output schema checker, parses references with (HITL
+    # bebe9512).
+    "MIT-0",
 ]
 confidence-threshold = 0.9
 

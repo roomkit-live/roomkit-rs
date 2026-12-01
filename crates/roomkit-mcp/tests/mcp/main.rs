@@ -14,9 +14,13 @@ mod host;
 #[cfg(target_os = "linux")]
 mod lifecycle;
 mod listing;
+mod output_schema;
 mod skill_server;
 mod source;
 mod structured;
 mod support;
 mod tool_dicts;
 mod trace;
+// The lines `tracing` emits, for a test that checks one is logged.
+#[path = "../../../roomkit/tests/support/warnings.rs"]
+mod warnings;

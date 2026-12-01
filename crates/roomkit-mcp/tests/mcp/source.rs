@@ -16,9 +16,7 @@ use roomkit_mcp::{CallToolOptions, McpError, McpToolProvider};
 use serde_json::{Value, json};
 
 use super::support::{Fake, PidFile, Room, channel, fake, gone_within};
-
-#[path = "../../../roomkit/tests/support/warnings.rs"]
-mod warnings;
+use super::warnings;
 
 /// The server as `spec` says: `ttl_ms`, and `listen` (`"serve"`,
 /// `"refuse"`, or none).

@@ -9,7 +9,8 @@
 //! `x-mcp-header` would leave out tools Python's SDK keeps.
 
 use roomkit::model::Metadata;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use std::future::Future;
 
@@ -19,6 +20,7 @@ use roomkit_ai::AiTool;
 use serde_json::Value;
 
 use crate::error::McpError;
+use crate::output_schema::OutputSchema;
 use crate::param_headers::{self, HeaderMap};
 use crate::raw::Capture;
 use crate::texts::{bounded_message, bounded_text};
@@ -44,7 +46,7 @@ pub(crate) const DESCRIPTION_LIMIT: usize = 4096;
 pub(crate) const SCHEMA_LIMIT: usize = 32 * 1024;
 
 /// Which tools of the server a provider keeps, by name.
-pub(crate) type ToolFilter = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub(crate) type ToolFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// The members of a 2026-07-28 result the listing does not read: its
 /// envelope, which Python's provider leaves out of its reading too.
@@ -129,6 +131,7 @@ where
             .filter(|tool| !modern || well_headed(tool, program));
         for tool in listed {
             kept.note(tool);
+            kept.keep_output_schema(tool);
             if !full && filter.is_none_or(|admits| admits(tool.name.as_ref())) {
                 full = !kept.take(tool);
             }
@@ -226,28 +229,30 @@ fn mirrored(tools: &[Tool]) -> Vec<(String, HeaderMap)> {
 }
 
 /// A catalogue read off the server: the tools a model may be offered, the
-/// names of those an MCP App alone calls, and the metadata of every tool
-/// kept; and what says when it is stale (RFC §21.2), its pages' least
-/// `ttlMs` and the announcements the server had made before it was asked
-/// for.
+/// names of those an MCP App alone calls, the metadata of every tool kept,
+/// the output schema of every tool listed with one; and what says when it
+/// is stale (RFC §21.2), its pages' least `ttlMs` and the announcements the
+/// server had made before it was asked for.
 #[derive(Default)]
 pub(crate) struct Listed {
     pub(crate) tools: Vec<AiTool>,
     pub(crate) app_only: HashSet<String>,
     pub(crate) metadata: BTreeMap<String, Metadata>,
+    pub(crate) output_schemas: HashMap<String, Arc<OutputSchema>>,
     pub(crate) ttl_ms: u64,
     pub(crate) announcements: u64,
 }
 
 /// The tools kept so far: those a model may be offered and the names of
-/// every tool kept; and the names a definition listed gives an MCP App
-/// alone, kept or not.
+/// every tool kept; the names a definition listed gives an MCP App alone,
+/// and the output schemas of the tools listed, kept or not.
 struct Catalogue<'a> {
     program: &'a str,
     tools: Vec<AiTool>,
     names: HashSet<String>,
     metadata: BTreeMap<String, Metadata>,
     app_only: HashSet<String>,
+    output_schemas: HashMap<String, Arc<OutputSchema>>,
 }
 
 impl<'a> Catalogue<'a> {
@@ -258,6 +263,7 @@ impl<'a> Catalogue<'a> {
             names: HashSet::new(),
             metadata: BTreeMap::new(),
             app_only: HashSet::new(),
+            output_schemas: HashMap::new(),
         }
     }
 
@@ -268,6 +274,7 @@ impl<'a> Catalogue<'a> {
             tools: self.tools,
             app_only: self.app_only,
             metadata: self.metadata,
+            output_schemas: self.output_schemas,
             ttl_ms,
             announcements,
         }
@@ -280,6 +287,19 @@ impl<'a> Catalogue<'a> {
     fn note(&mut self, tool: &Tool) {
         if !surfaced_to_model(tool.meta.as_ref().map(|meta| &meta.0)) {
             self.app_only.insert(tool.name.to_string());
+        }
+    }
+
+    /// Keeps the output schema `tool` was listed with, if it was listed
+    /// with one, whatever the filter, the bound or the model say: a host
+    /// calls a tool no model is offered (an MCP App's own) and its results
+    /// are checked all the same (RFC §21.2). A name listed twice keeps the
+    /// first schema it was listed with. Python's `_keep_listing`.
+    fn keep_output_schema(&mut self, tool: &Tool) {
+        if let Some(schema) = &tool.output_schema {
+            self.output_schemas
+                .entry(tool.name.to_string())
+                .or_insert_with(|| Arc::new(OutputSchema::new(Value::Object((**schema).clone()))));
         }
     }
 

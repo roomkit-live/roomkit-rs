@@ -28,6 +28,7 @@ use crate::listing::ToolFilter;
 use crate::protocol::Protocol;
 use crate::results;
 use crate::server::{McpServer, check_label};
+use crate::texts::bounded_message;
 
 /// Python checks the label before any transport-specific option (RFC §21.2).
 fn check_provider_label(label: Option<&str>) -> Result<(), McpError> {
@@ -63,6 +64,22 @@ pub struct CallToolOptions {
 }
 
 impl Default for CallToolOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// What [`McpToolProvider::call_tool_result`] takes: Python's
+/// `*, timeout=30.0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallToolResultOptions {
+    /// How long the call may take.
+    pub timeout: Duration,
+}
+
+impl Default for CallToolResultOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(30),
@@ -416,19 +433,65 @@ impl McpToolProvider {
     }
 
     /// Calls the tool `name`, as the server names it, with `arguments`,
+    /// within `options.timeout`, and answers its result: Python's
+    /// `call_tool_result`, for a host relaying it (an MCP App's frame
+    /// calling its server). The result is what Python's SDK models of the
+    /// server's (`CallToolResult`), as JSON: `_meta`, `content`,
+    /// `structuredContent`, `isError` and `resultType`, a member the server
+    /// left out at the model's default (`null`, `false`, `"complete"`) and
+    /// one the model does not have left out; each part of `content` with the
+    /// members its kind has, the same way (HITL 9727e774).
+    ///
+    /// A failure is the result's `isError`, not an error:
+    /// [`call_tool`](Self::call_tool) renders it into its error envelope,
+    /// the tool handler fails the call ([`ToolError::Failed`]). A
+    /// successful result's structured content is published to the tool
+    /// call in progress, when there is one (the model's own calls).
+    ///
+    /// Like [`call_tool`](Self::call_tool), it calls any tool the server
+    /// has: the filter shapes what is offered to a model, not what the host
+    /// may call (an app-only tool the frame calls, say); the host
+    /// authorizes the call. A successful result of a tool listed with an
+    /// output schema is checked against it (RFC §21.2, RK-21.2-062); a tool
+    /// the listing did not name is called as it is, since no call lists the
+    /// server's tools, and a provider connected without discovery checks
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::NotConnected`] for a provider not connected,
+    /// [`McpError::Call`] when the server answers with an error or the
+    /// connection fails, [`McpError::CallTimeout`] past the bound, and
+    /// [`McpError::OutputSchema`] for a successful result that carries no
+    /// structured content or breaks the output schema its tool was listed
+    /// with, or when that schema is invalid.
+    pub async fn call_tool_result(
+        &self,
+        name: &str,
+        arguments: Metadata,
+        options: CallToolResultOptions,
+    ) -> Result<Metadata, McpError> {
+        let result = self.call_result(name, arguments, options.timeout).await?;
+        Ok(crate::tool_result::modelled(&result))
+    }
+
+    /// Calls the tool `name`, as the server names it, with `arguments`,
     /// within `options.timeout`: Python's `call_tool`. It calls any tool
     /// the server has: the filter shapes what is offered to a model, not
     /// what the host may call.
     ///
     /// Answers the result's text: one text part as itself, several as a
     /// JSON array, a note for what is not text; a result that says
-    /// `isError` answers `{"error": "<its words>"}`.
+    /// `isError` answers `{"error": "<its words>"}`. A successful result is
+    /// checked as [`call_tool_result`](Self::call_tool_result) checks it.
     ///
     /// # Errors
     ///
     /// Returns [`McpError::NotConnected`] for a provider not connected,
     /// [`McpError::Call`] when the server answers with an error or the
-    /// connection fails, and [`McpError::CallTimeout`] past the bound.
+    /// connection fails, [`McpError::CallTimeout`] past the bound, and
+    /// [`McpError::OutputSchema`] as
+    /// [`call_tool_result`](Self::call_tool_result) returns it.
     pub async fn call_tool(
         &self,
         name: &str,
@@ -589,6 +652,7 @@ impl McpToolProvider {
         }
         match tokio::time::timeout(timeout, server.call(name, arguments)).await {
             Ok(Ok(answered)) => {
+                checked(&server, name, &answered)?;
                 crate::structured::publish(&answered);
                 Ok(answered)
             }
@@ -641,12 +705,32 @@ impl McpToolProvider {
     }
 }
 
+/// Checks `result`, the server's answer to a call of `name`, against the
+/// output schema the listing `server` holds gave the tool, when it gave
+/// one and the result is a success (RFC §21.2, RK-21.2-030): Python's
+/// `check_structured_content`, the schema read once per listing.
+fn checked(server: &McpServer, name: &str, result: &CallToolResult) -> Result<(), McpError> {
+    if result.is_error == Some(true) {
+        return Ok(());
+    }
+    let Some(schema) = server.output_schema(name) else {
+        return Ok(());
+    };
+    schema
+        .check(name, result.structured_content.as_ref())
+        .map_err(|message| McpError::OutputSchema {
+            message: bounded_message(&message),
+        })
+}
+
 /// `error` as the tool handler raises it, of the kind Python's raises:
 /// `RuntimeError` for a provider not connected, `TimeoutError` past the
 /// bound, the SDK's `McpError` otherwise.
 fn raised(error: &McpError) -> ToolError {
     let kind = match error {
-        McpError::NotConnected | McpError::AlreadyConnected => "RuntimeError",
+        McpError::NotConnected | McpError::AlreadyConnected | McpError::OutputSchema { .. } => {
+            "RuntimeError"
+        }
         McpError::CallTimeout { .. } => "TimeoutError",
         McpError::Validation { .. } => "ValidationError",
         McpError::Call { .. }

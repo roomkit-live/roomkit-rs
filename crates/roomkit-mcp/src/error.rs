@@ -110,6 +110,17 @@ pub enum McpError {
         /// message ends with them; empty when it wrote none.
         stderr: Vec<String>,
     },
+    /// A successful result of a tool listed with an output schema carried
+    /// no structured content, broke the schema, or the schema is invalid
+    /// (RFC §21.2): the MCP SDK's `RuntimeError`, in its words (`Tool …
+    /// has an output schema but did not return structured content`,
+    /// `Invalid structured content returned by tool …`, `Invalid schema for
+    /// tool …`), what the schema checker says bounded.
+    #[error("{message}")]
+    OutputSchema {
+        /// The words, bounded.
+        message: String,
+    },
     /// A host request's parameters or result, or a resource value, violate
     /// the public model: Python's Pydantic `ValidationError`. No server
     /// payload is included.

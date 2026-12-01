@@ -34,6 +34,14 @@
 //!   server's tools again when the listing held is stale (its `ttlMs`
 //!   elapsed, or a change the server announced), so a tool the server adds
 //!   is offered from the next turn on (RFC §21.2).
+//! - A tool listed with an output schema has each successful result's
+//!   structured content checked against it, whichever way it is called
+//!   (RFC §21.2): the model's call through the handler,
+//!   [`call_tool`](McpToolProvider::call_tool), or
+//!   [`call_tool_result`](McpToolProvider::call_tool_result), which answers
+//!   the result itself for a host relaying it (an MCP App's frame). A result
+//!   that breaks the schema, or carries no structured content, fails the
+//!   call ([`McpError::OutputSchema`]).
 //!
 //! A server's process stops, with the processes it started (its process
 //! group, on Unix), when the host closes the provider, or when the last
@@ -87,6 +95,7 @@ mod host;
 mod listing;
 mod maps;
 mod negotiation;
+mod output_schema;
 mod param_headers;
 mod process;
 mod protocol;
@@ -101,6 +110,7 @@ mod source;
 mod structured;
 mod texts;
 mod tool_dicts;
+mod tool_result;
 mod trace;
 mod wire;
 
@@ -109,8 +119,8 @@ pub use self::maps::{McpEnvironment, McpHeaders};
 #[cfg(feature = "http")]
 pub use self::provider::FromUrlOptions;
 pub use self::provider::{
-    AsToolHandlerOptions, CallToolOptions, FromCommandOptions, McpToolProvider,
-    McpToolProviderOptions,
+    AsToolHandlerOptions, CallToolOptions, CallToolResultOptions, FromCommandOptions,
+    McpToolProvider, McpToolProviderOptions,
 };
 
 pub use self::host::{ReadResourceOptions, RequestOptions};

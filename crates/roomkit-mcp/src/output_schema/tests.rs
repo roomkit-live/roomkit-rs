@@ -1,0 +1,480 @@
+use serde_json::{Map, Value, json};
+
+use super::OutputSchema;
+
+const D7: &str = "http://json-schema.org/draft-07/schema#";
+const INVALID: &str = "Invalid schema for tool count: ";
+const BROKEN: &str = "Invalid structured content returned by tool count: ";
+
+/// The object schema whose `n` is a required integer.
+fn n() -> Map<String, Value> {
+    json!({"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]})
+        .as_object()
+        .unwrap()
+        .clone()
+}
+
+/// `schema` with the members of [`n`] added.
+fn with_n(schema: &Value) -> Value {
+    let mut schema = schema.as_object().unwrap().clone();
+    schema.extend(n());
+    Value::Object(schema)
+}
+
+fn absent() -> Value {
+    json!({"$ref": "#/$defs/absent"})
+}
+
+/// A schema whose `n` reaches an integer through `length` references.
+fn chain(length: usize) -> Value {
+    let mut defs: Map<String, Value> = (0..length)
+        .map(|i| {
+            (
+                format!("d{i}"),
+                json!({"$ref": format!("#/$defs/d{}", i + 1)}),
+            )
+        })
+        .collect();
+    defs.insert(format!("d{length}"), json!({"type": "integer"}));
+    json!({"$defs": defs, "properties": {"n": {"$ref": "#/$defs/d0"}}})
+}
+
+/// Each output schema, the result checked against it, and the outcome:
+/// `None` for a success, else the start of the call's error (RK-21.2-062).
+/// Python's `_READINGS` (`tests/test_mcp_listing.py`), case for case.
+#[expect(clippy::too_many_lines, reason = "a table of cases")]
+fn readings() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
+    vec![
+        (
+            "draft-4",
+            with_n(&json!({"$schema": "http://json-schema.org/draft-04/schema#"})),
+            json!({"n": 1}),
+            None,
+        ),
+        (
+            "draft-3",
+            json!({"$schema": "http://json-schema.org/draft-03/schema#", "type": "object"}),
+            json!({"n": 1}),
+            Some("Invalid schema for tool count: JSON Schema Draft 3 is not read"),
+        ),
+        (
+            "draft-3-meta-schema-unreached",
+            json!({"properties": {"n": {"$ref": "http://json-schema.org/draft-03/schema#"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "unknown-dialect-as-2020-12",
+            with_n(&json!({"$schema": "https://schemas.invalid/unknown"})),
+            json!({}),
+            Some(BROKEN),
+        ),
+        // Read as 2020-12, prefixItems applies: a Draft 7 reading would pass.
+        (
+            "dialect-uri-not-exact",
+            json!({
+                "$schema": format!("{D7}#"),
+                "properties": {"p": {"prefixItems": [{"type": "integer"}]}},
+            }),
+            json!({"p": ["x"]}),
+            Some(BROKEN),
+        ),
+        (
+            "local-pointer-unreached",
+            json!({"properties": {"n": absent()}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "local-anchor-unreached",
+            json!({"properties": {"n": {"$ref": "#absent"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "dynamic-ref-unreached",
+            json!({"properties": {"n": {"$dynamicRef": "#/$defs/x"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "remote-pointer-unreached",
+            json!({"properties": {"n": {"$ref": "https://schemas.invalid/a#/$defs/x"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "definition-a-reference-reaches",
+            json!({"$defs": {"x": absent()}, "properties": {"n": {"$ref": "#/$defs/x"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "embedded-document-a-reference-reaches",
+            json!({
+                "$defs": {"e": {"$id": "inner", "properties": {"x": {"$ref": "#/nope"}}}},
+                "properties": {"n": {"$ref": "inner"}},
+            }),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "draft-7-schema-dependency-after-a-list",
+            json!({"$schema": D7, "dependencies": {"a": ["b"], "c": {"$ref": "#/definitions/x"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "draft-7-mixed-dependencies",
+            with_n(&json!({"$schema": D7, "dependencies": {"a": {"required": ["n"]}, "b": ["n"]}})),
+            json!({"a": 1, "n": 1}),
+            None,
+        ),
+        (
+            "no-uri-reference-in-an-unused-definition",
+            json!({"$defs": {"u": {"$ref": "http://[::1"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "malformed-schema",
+            json!({"properties": [], "allOf": 5}),
+            json!({}),
+            Some(INVALID),
+        ),
+        // A whole document not held is read only where a result reaches it.
+        (
+            "remote-document-unreached",
+            json!({"properties": {"n": {"$ref": "https://x.invalid/a"}}}),
+            json!({}),
+            None,
+        ),
+        (
+            "remote-document-empty-fragment",
+            json!({"properties": {"n": {"$ref": "https://x.invalid/a#"}}}),
+            json!({}),
+            None,
+        ),
+        (
+            "draft-3-meta-schema-in-an-unused-definition",
+            json!({"$defs": {"u": {"$ref": "http://json-schema.org/draft-03/schema#/properties"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "draft-3-named-in-a-subschema",
+            json!({"properties": {"n": {"$schema": "http://json-schema.org/draft-03/schema#"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "anchor-kept",
+            json!({
+                "$defs": {"i": {"$anchor": "i", "type": "integer"}},
+                "properties": {"n": {"$ref": "#i"}},
+            }),
+            json!({"n": 1}),
+            None,
+        ),
+        (
+            "anchor-broken",
+            json!({
+                "$defs": {"i": {"$anchor": "i", "type": "integer"}},
+                "properties": {"n": {"$ref": "#i"}},
+            }),
+            json!({"n": "x"}),
+            Some(BROKEN),
+        ),
+        (
+            "dependencies-no-keyword-in-2020-12",
+            json!({"dependencies": {"a": ["b"]}}),
+            json!({"a": 1}),
+            None,
+        ),
+        (
+            "pointer-into-an-array-by-name",
+            json!({"allOf": [{"type": "object"}], "properties": {"n": {"$ref": "#/allOf/x"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        ("long-chain-unreached", chain(1500), json!({}), None),
+        (
+            "dynamic-ref-not-read-before-2020-12",
+            json!({"$schema": D7, "properties": {"n": {"$dynamicRef": "#/nope"}}}),
+            json!({}),
+            None,
+        ),
+        (
+            "recursive-ref-read-in-2019-09",
+            json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "properties": {"n": {"$recursiveRef": "#/nope"}},
+            }),
+            json!({}),
+            Some(INVALID),
+        ),
+        // Where the dialect applies no subschema to a result.
+        (
+            "unused-definition-and-annotation",
+            json!({"$defs": {"x": absent()}, "examples": [{"$ref": "#/nowhere"}]}),
+            json!({}),
+            None,
+        ),
+        (
+            "then-without-if",
+            json!({"then": absent()}),
+            json!({}),
+            None,
+        ),
+        (
+            "content-schema",
+            json!({"properties": {"n": {"contentSchema": absent()}}}),
+            json!({}),
+            None,
+        ),
+        (
+            "draft-7-siblings-of-a-ref",
+            json!({
+                "$schema": D7,
+                "definitions": {"i": {"type": "integer"}},
+                "properties": {"n": {"$ref": "#/definitions/i", "items": absent()}},
+            }),
+            json!({}),
+            None,
+        ),
+    ]
+}
+
+/// The cases the review of the reference implementation's rule replayed
+/// (2026-12-01), which its `_READINGS` leaves out, and the measured cases
+/// the scenarios do not hold (tasks lot7-evidence).
+#[expect(clippy::too_many_lines, reason = "a table of cases")]
+fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
+    vec![
+        (
+            "draft-7-schema-dependency-applied",
+            json!({
+                "$schema": D7,
+                "properties": {"n": {"type": "integer"}},
+                "dependencies": {"a": {"required": ["n"]}, "b": ["n"]},
+            }),
+            json!({"a": 1}),
+            Some(BROKEN),
+        ),
+        ("id-no-string", json!({"$id": 5}), json!({}), Some(INVALID)),
+        (
+            "nested-id-no-string",
+            json!({"properties": {"n": {"$id": 5}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "tuple-items-in-2020-12",
+            json!({"properties": {"p": {"items": [{"type": "integer"}]}}}),
+            json!({"p": [1]}),
+            Some(INVALID),
+        ),
+        (
+            "no-uri-reference-unreached",
+            json!({"properties": {"n": {"$ref": "http://[::1#/x"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "no-uri-dynamic-reference-in-an-unused-definition",
+            json!({"$defs": {"u": {"$dynamicRef": "http://[::1"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "reference-with-a-space",
+            json!({"properties": {"n": {"$ref": "a b"}}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "draft-3-meta-schema-reached",
+            json!({"properties": {"n": {"$ref": "http://json-schema.org/draft-03/schema#"}}}),
+            json!({"n": {}}),
+            Some(INVALID),
+        ),
+        ("type-7", json!({"type": 7}), json!({"n": 1}), Some(INVALID)),
+        (
+            "root-document-not-held",
+            json!({"$ref": "https://schemas.invalid/missing"}),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "document-not-held-under-not",
+            json!({"properties": {"n": {"not": {"$ref": "https://schemas.invalid/missing"}}}}),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "document-not-held-first-of-any-of",
+            json!({"properties": {"n": {"anyOf": [
+                {"$ref": "https://schemas.invalid/missing"},
+                {"type": "integer"},
+            ]}}}),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "document-not-held-after-a-kept-any-of",
+            json!({"properties": {"n": {"anyOf": [
+                {"type": "integer"},
+                {"$ref": "https://schemas.invalid/missing"},
+            ]}}}),
+            json!({"n": 1}),
+            None,
+        ),
+        (
+            "document-not-held-as-if",
+            json!({"if": {"$ref": "https://schemas.invalid/missing"}, "then": {"required": ["n"]}}),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "document-not-held-in-an-unused-definition",
+            json!({
+                "$defs": {"x": {"$ref": "https://schemas.invalid/missing"}},
+                "properties": {"n": {"type": "integer"}},
+            }),
+            json!({"n": 1}),
+            None,
+        ),
+        (
+            "unknown-dialect-in-an-embedded-resource",
+            json!({"properties": {"n": {
+                "$id": "https://roomkit.invalid/n.json",
+                "$schema": "https://schemas.invalid/unknown",
+                "type": "integer",
+            }}}),
+            json!({"n": 1}),
+            None,
+        ),
+        (
+            "draft-7-format-not-checked",
+            json!({"$schema": D7, "properties": {"e": {"type": "string", "format": "email"}}}),
+            json!({"e": "not an email"}),
+            None,
+        ),
+        (
+            "draft-7-content-media-type-annotation",
+            json!({"$schema": D7, "properties": {"n": {"contentMediaType": "application/json"}}}),
+            json!({"n": "not json"}),
+            None,
+        ),
+        (
+            "draft-7-content-encoding-annotation",
+            json!({"$schema": D7, "properties": {"n": {"contentEncoding": "base64"}}}),
+            json!({"n": "!!!"}),
+            None,
+        ),
+        (
+            "draft-7-if-alone-reference-names-nothing",
+            json!({"$schema": D7, "if": {"$ref": "#/definitions/absent"}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "if-alone-document-not-held-reached",
+            json!({"if": {"$ref": "https://schemas.invalid/missing"}}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "if-alone-annotates-for-unevaluated",
+            json!({"if": {"properties": {"x": true}}, "unevaluatedProperties": false}),
+            json!({"x": 1}),
+            None,
+        ),
+        (
+            "recursive-ref-in-an-unused-definition",
+            json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$defs": {"x": {"$recursiveRef": "#/nope"}},
+            }),
+            json!({}),
+            None,
+        ),
+        (
+            "keyword-of-the-placeholder-written-by-the-schema",
+            json!({"properties": {"n": {"x-roomkit-unresolvable": ["0", "https://a.invalid/"]}}}),
+            json!({"n": 1}),
+            None,
+        ),
+    ]
+}
+
+#[test]
+fn an_output_schema_is_read_as_the_reference_implementation_reads_it() {
+    let mut wrong = Vec::new();
+    for (case, schema, content, expected) in readings().into_iter().chain(review_cases()) {
+        let checked = OutputSchema::new(schema).check("count", Some(&content));
+        let kept = match (&checked, expected) {
+            (Ok(()), None) => true,
+            (Err(error), Some(start)) => error.starts_with(start),
+            (Ok(()), Some(_)) | (Err(_), None) => false,
+        };
+        if !kept {
+            wrong.push(format!("{case}: expected {expected:?}, got {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A schema whose `n` is an object whose `x` holds the schema again,
+/// through `length` references.
+fn looping(length: usize) -> Value {
+    let mut schema = chain(length);
+    let last = format!("d{length}");
+    schema["$defs"][last] = json!({"properties": {"x": {"$ref": "#/$defs/d0"}}});
+    schema
+}
+
+/// A result whose `n` nests `depth` objects in `x`.
+fn nested(depth: usize) -> Value {
+    let mut nested = json!({});
+    for _ in 0..depth {
+        nested = json!({ "x": nested });
+    }
+    json!({ "n": nested })
+}
+
+/// A reference chain the engine would build too deep for any stack is an
+/// invalid schema, never read: a server's schema cannot overflow the stack
+/// of the host's thread, which would end the process.
+#[test]
+fn a_reference_chain_past_the_bound_is_an_invalid_schema() {
+    let checked = OutputSchema::new(chain(40_000)).check("count", Some(&json!({})));
+    assert_eq!(
+        checked,
+        Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
+    );
+}
+
+/// A chain within the bound, deeper than a thread's stack holds, is read,
+/// checked and dropped on a thread with a stack of its own: reached or not,
+/// the result keeps it.
+#[test]
+fn a_long_reference_chain_is_read_on_a_stack_of_its_own() {
+    let schema = OutputSchema::new(chain(8_000));
+    assert_eq!(schema.check("count", Some(&json!({}))), Ok(()));
+    assert_eq!(schema.check("count", Some(&json!({"n": 1}))), Ok(()));
+    drop(schema);
+}
+
+/// A schema applied again at each level of a result goes as deep as the
+/// result nests: a result nesting past the bound fails as the schema does,
+/// never overflowing the stack; one within it is checked.
+#[test]
+fn a_result_nesting_past_the_bound_of_a_recursive_schema_fails() {
+    let schema = OutputSchema::new(looping(300));
+    assert_eq!(schema.check("count", Some(&nested(3))), Ok(()));
+    assert_eq!(
+        schema.check("count", Some(&nested(120))),
+        Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
+    );
+}

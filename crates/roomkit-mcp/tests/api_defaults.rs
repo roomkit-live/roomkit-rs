@@ -7,7 +7,7 @@ use roomkit_mcp::AsToolHandlerOptions;
 use roomkit_mcp::FromCommandOptions;
 #[cfg(feature = "http")]
 use roomkit_mcp::FromUrlOptions;
-use roomkit_mcp::{CallToolOptions, ReadResourceOptions, RequestOptions};
+use roomkit_mcp::{CallToolOptions, CallToolResultOptions, ReadResourceOptions, RequestOptions};
 use std::time::Duration;
 
 #[test]
@@ -21,6 +21,13 @@ fn as_tool_handler_options_defaults_as_python() {
 fn call_tool_options_defaults_as_python() {
     let defaults = CallToolOptions::default();
     // roomkit.tools.MCPToolProvider.call_tool(timeout) = 30.0
+    assert_eq!(defaults.timeout, Duration::from_secs(30));
+}
+
+#[test]
+fn call_tool_result_options_defaults_as_python() {
+    let defaults = CallToolResultOptions::default();
+    // roomkit.tools.MCPToolProvider.call_tool_result(timeout) = 30.0
     assert_eq!(defaults.timeout, Duration::from_secs(30));
 }
 

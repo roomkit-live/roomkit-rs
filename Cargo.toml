@@ -75,6 +75,7 @@ scrypt = { version = "0.12", default-features = false }
 # The secrets themselves, from the system's random source: already in the
 # graph through uuid.
 getrandom = "0.4"
+jsonschema = { version = "0.64", default-features = false }
 thiserror = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }

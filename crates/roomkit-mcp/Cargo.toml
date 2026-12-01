@@ -34,6 +34,10 @@ roomkit-core.workspace = true
 # process is started here, so that it is released before a failed
 # connection reports.
 rmcp.workspace = true
+# A result's structured content checked against the output schema its tool
+# was listed with (RFC §21.2, RK-21.2-062): no default features, so nothing
+# is fetched over the network or from files and no TLS stack comes with it.
+jsonschema.workspace = true
 serde_json.workspace = true
 # Lossless host requests and the Python resource URI contract.
 serde.workspace = true

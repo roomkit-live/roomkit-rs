@@ -91,6 +91,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TransportProvider::discord` hands a transport channel's deliveries to
   it, any keyword refused as Python's `TypeError`. The conformance runner
   builds the discord platform channel.
+- An MCP tool's output schema is kept from the listing and checks each
+  successful result, as Python does (RFC §21.2, RK-21.2-022, RK-21.2-030,
+  RK-21.2-062; RMK-2255, RMK-1732): `call_tool`, the tool handler and the new
+  `McpToolProvider::call_tool_result`, Python's, which answers the SDK's
+  `CallToolResult` as JSON, fail a result without structured content, one
+  that breaks the schema, or every result of an invalid schema, with
+  `McpError::OutputSchema` in the MCP SDK's words (a `RuntimeError` to the
+  handler). The schema is read by the rule both implementations keep, with
+  the `jsonschema` crate: its dialect by the exact URI `$schema` names (an
+  unknown one read as 2020-12, with a warning; Draft 3 refused), formats
+  unchecked, nothing fetched, a reference naming nothing invalid where the
+  dialect applies it, a whole document not held failing only the result
+  that reaches it; once per listing, at the tool's first result.
+
 - The webhook channel over its provider (RFC §6.3, RMK-2326):
   `roomkit::providers::http`, Python's `roomkit.providers.http`, holds
   `HttpProvider` (`name`, `send(event, to)`, `close`) and its public mock

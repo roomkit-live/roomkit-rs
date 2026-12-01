@@ -1272,14 +1272,6 @@ rust = "roomkit_ai::turn_report_claim"
 python = "roomkit.tools.turn_report_claim"
 py_spec = "sha256:6765d26373e63029a54e07f8583e556ee714dcb6428e55bbe8ee258d9787012c"
 
-[[missing]]
-python = "roomkit.tools.MCPToolProvider"
-members = [
-    "call_tool_result",
-]
-scope = "text"
-reason = "call_tool_result and MCP outputSchema validation are deferred beyond the first public release (RMK-1732)"
-
 [[exception]]
 rust = "roomkit_ai::MockAiProvider"
 members = ["calls"]

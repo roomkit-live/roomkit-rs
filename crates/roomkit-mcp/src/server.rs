@@ -21,6 +21,7 @@ use crate::command::McpCommand;
 use crate::error::{McpError, stderr_ending};
 use crate::freshness::Freshness;
 use crate::listing::{self, Listed, ToolFilter};
+use crate::output_schema::OutputSchema;
 use crate::process::{ServerProcess, Started, Stderr};
 use crate::protocol::Protocol;
 use crate::raw::Capture;
@@ -330,6 +331,7 @@ async fn failed(error: McpError, process: ServerProcess, stderr: Stderr) -> McpE
         | McpError::AlreadyConnected
         | McpError::Call { .. }
         | McpError::CallTimeout { .. }
+        | McpError::OutputSchema { .. }
         | McpError::Validation { .. }) => error,
     }
 }
@@ -408,6 +410,12 @@ impl McpServer {
     /// them.
     pub(crate) fn listed(&self) -> Vec<AiTool> {
         self.held().tools.clone()
+    }
+
+    /// The output schema the listing held gave the tool `name`, as the
+    /// server names it, when it gave one.
+    pub(crate) fn output_schema(&self, name: &str) -> Option<Arc<OutputSchema>> {
+        self.held().output_schemas.get(name).cloned()
     }
 
     /// Whether a definition the server listed gives `name` to its MCP App
