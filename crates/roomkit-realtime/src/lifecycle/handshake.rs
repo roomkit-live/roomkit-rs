@@ -57,6 +57,10 @@ impl Inner {
             "system_prompt".into(),
             serde_json::json!(config.system_prompt),
         );
+        crate::tools::validate(&self.id, config.tools.as_deref())?;
+        if !self.provider.supports_tools() {
+            config.tools = None;
+        }
         Ok(config)
     }
 
@@ -66,50 +70,42 @@ impl Inner {
         connection: crate::SessionConnection,
     ) -> Result<(), ChannelError> {
         let _guard = entry.connection.lock().await;
-        let mut ending = entry.ending.subscribe();
-        let connect = async {
-            let config = self.configuration(&entry.session)?;
-            let provider = async {
-                stamp(&entry.session, "provider_connect_started_at");
-                self.provider
-                    .connect(Arc::clone(&entry.session), &config)
-                    .await?;
-                stamp(&entry.session, "provider_ready_at");
-                Ok::<(), ChannelError>(())
-            };
-            let accept = async |handle| {
-                self.transport.accept(&entry.session, handle).await?;
-                stamp(&entry.session, "transport_ready_at");
-                Ok::<(), ChannelError>(())
-            };
-            match connection {
-                crate::SessionConnection::Ready(handle) => {
-                    accept(handle).await?;
-                    provider.await?;
-                }
-                crate::SessionConnection::Deferred(handle) => {
-                    let transport = async { accept(handle.await?).await };
-                    tokio::try_join!(transport, provider)?;
-                }
-            }
-            let mut sessions = lock(&self.sessions);
-            entry.session.set_state(VoiceSessionState::Active)?;
-            if let Some(index) = sessions
-                .entries
-                .iter()
-                .position(|item| std::ptr::eq(Arc::as_ptr(item), entry))
-            {
-                let published = sessions.entries.remove(index);
-                sessions.entries.push(published);
-            }
-            entry.active.store(true, Ordering::Release);
-            Ok(())
+        let config = self.configuration(&entry.session)?;
+        let provider = async {
+            stamp(&entry.session, "provider_connect_started_at");
+            self.provider
+                .connect(Arc::clone(&entry.session), &config)
+                .await?;
+            stamp(&entry.session, "provider_ready_at");
+            Ok::<(), ChannelError>(())
         };
-        tokio::select! {
-            biased;
-            _ = ending.wait_for(|end| *end) => Err(lock(&entry.failure).take().unwrap_or_else(|| "voice session ended during connection".into()).into()),
-            result = connect => result,
+        let accept = async |handle| {
+            self.transport.accept(&entry.session, handle).await?;
+            stamp(&entry.session, "transport_ready_at");
+            Ok::<(), ChannelError>(())
+        };
+        match connection {
+            crate::SessionConnection::Ready(handle) => {
+                accept(handle).await?;
+                provider.await?;
+            }
+            crate::SessionConnection::Deferred(handle) => {
+                let transport = async { accept(handle.await?).await };
+                tokio::try_join!(transport, provider)?;
+            }
         }
+        let mut sessions = lock(&self.sessions);
+        entry.session.set_state(VoiceSessionState::Active)?;
+        if let Some(index) = sessions
+            .entries
+            .iter()
+            .position(|item| std::ptr::eq(Arc::as_ptr(item), entry))
+        {
+            let published = sessions.entries.remove(index);
+            sessions.entries.push(published);
+        }
+        entry.active.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub(crate) async fn reconfigure(
@@ -122,6 +118,9 @@ impl Inner {
             return Ok(());
         }
         let mut effective = options.clone();
+        if !self.provider.supports_tools() {
+            effective.tools = None;
+        }
         if effective.system_prompt.is_none() {
             effective.system_prompt = lock(&entry.session.metadata)
                 .get("system_prompt")

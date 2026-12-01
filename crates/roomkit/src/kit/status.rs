@@ -580,7 +580,13 @@ impl<S: ConversationStore> Inner<S> {
             session.participant_id.to_string(),
         );
         event.session = Some(session);
-        self.observe(observers, event, context, async {});
+        let bodies = self.ordered_observers(observers, event, &context, None);
+        within_kit(
+            &self.telemetry,
+            None,
+            self.run_observers(bodies, &context.room.id),
+        )
+        .await;
     }
 
     /// Starts the `ON_SPEAK_QUEUE` hooks on one change of a room's queue, and
@@ -690,23 +696,8 @@ impl<S: ConversationStore> Inner<S> {
         let bodies = self.ordered_observers(observers, payload, &context, started.as_ref());
         let inner = Arc::clone(self);
         let observing = async move {
-            // Dropped with the task the kit's close cuts, the set aborts
-            // the observers it still runs.
-            let mut running = JoinSet::new();
-            for body in bodies {
-                running.spawn(ExecutionContext::current().scope(body));
-            }
-            // Every body told or gone, a panic's first poll among them, the
-            // announcement waiting on them goes on.
             drop(started);
-            while let Some(ended) = running.join_next().await {
-                match ended {
-                    Ok((spec, outcome)) => inner.observed(&context.room.id, &spec, outcome).await,
-                    Err(error) => {
-                        tracing::warn!(target: "roomkit::hooks", %error, "an observer failed");
-                    }
-                }
-            }
+            inner.run_observers(bodies, &context.room.id).await;
             then.await;
         };
         // Under the kit's telemetry, whoever fired it: its hooks report there.
@@ -714,6 +705,26 @@ impl<S: ConversationStore> Inner<S> {
         let task = ExecutionContext::default().at_least(floor).scope(observing);
         if self.tasks.spawn_alone(Kind::Observer, task).is_none() {
             tracing::debug!(target: "roomkit::hooks", "the kit is shut down: an observer is not run");
+        }
+    }
+
+    /// Dropping the operation also cancels the observer bodies it is waiting for.
+    async fn run_observers<P: ObservedPayload>(
+        &self,
+        bodies: Vec<BoxFuture<'static, (HookSpec, HookOutcome<P>)>>,
+        room: &RoomId,
+    ) {
+        let mut running = JoinSet::new();
+        for body in bodies {
+            running.spawn(ExecutionContext::current().scope(body));
+        }
+        while let Some(ended) = running.join_next().await {
+            match ended {
+                Ok((spec, outcome)) => self.observed(room, &spec, outcome).await,
+                Err(error) => {
+                    tracing::warn!(target: "roomkit::hooks", %error, "an observer failed")
+                }
+            }
         }
     }
 

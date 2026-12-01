@@ -146,7 +146,8 @@ impl Fixture {
             Arc::<Provider>::clone(&provider),
             Arc::<MockRealtimeTransport>::clone(&transport),
             RealtimeVoiceChannelOptions::default(),
-        );
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Arc::new(Self {
             channel,
             provider,

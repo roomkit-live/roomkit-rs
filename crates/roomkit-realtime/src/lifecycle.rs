@@ -35,6 +35,13 @@ impl Entry {
             ended: watch::Sender::new(false),
         })
     }
+    fn owns_teardown(&self) -> bool {
+        ENDING
+            .try_with(|id| *id == self.session.id)
+            .unwrap_or(false)
+            || self.session.in_end_handler()
+    }
+
     pub(crate) fn live(&self) -> bool {
         self.active.load(Ordering::Acquire) && !*self.ending.borrow()
     }
@@ -76,22 +83,48 @@ impl Inner {
             sessions.entries.push(Arc::clone(&entry));
         }
         let mut starting = Starting(Some((Arc::clone(self), Arc::clone(&entry))));
-        let connected = self.connect(&entry, connection).await;
-        if let Err(error) = connected {
+        let mut ending = entry.ending.subscribe();
+        let result = tokio::select! {
+            biased;
+            _ = ending.wait_for(|end| *end) => Err("voice session ended during connection".into()),
+            ready = self.open_and_publish(&entry, connection) => ready,
+        };
+        if result.is_err() || *entry.ending.borrow() {
             self.end(&entry).await;
-            return Err(error);
+            if let Some(reason) = lock(&entry.failure).take() {
+                return Err(reason.into());
+            }
+            result?;
+            return Err("voice session ended during connection".into());
         }
+        starting.0.take();
+        Ok(Arc::clone(&entry.session))
+    }
+
+    async fn open_and_publish(
+        &self,
+        entry: &Entry,
+        connection: crate::SessionConnection,
+    ) -> Result<(), ChannelError> {
+        self.connect(entry, connection).await?;
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = wiring {
             wiring
                 .voice_session_started(&entry.session, self.provider.name())
                 .await;
         }
-        if entry.live() {
-            self.notify_client(&entry.session, "session_started").await;
+        if !entry.live() {
+            return Err("voice session ended during connection".into());
         }
-        starting.0.take();
-        Ok(Arc::clone(&entry.session))
+        self.notify_client(&entry.session, "session_started").await
+    }
+
+    pub(crate) fn entry(&self, session: &VoiceSession) -> Option<Arc<Entry>> {
+        lock(&self.sessions)
+            .entries
+            .iter()
+            .find(|entry| std::ptr::eq(Arc::as_ptr(&entry.session), session))
+            .cloned()
     }
 
     pub(crate) fn provider_error(
@@ -100,17 +133,14 @@ impl Inner {
         code: String,
         message: String,
     ) {
-        let entry = lock(&self.sessions)
-            .entries
-            .iter()
-            .find(|e| Arc::ptr_eq(&e.session, session))
-            .cloned();
-        let Some(entry) = entry else {
+        let Some(entry) = self.entry(session) else {
             return;
         };
-        if !entry.active.load(Ordering::Acquire) && session.state() == VoiceSessionState::Ended {
+        if session.state() == VoiceSessionState::Ended {
             *lock(&entry.failure) = Some(format!("Provider connection failed [{code}]: {message}"));
         }
+        // Provider callbacks can originate on the audio device's own thread.
+        let _runtime = entry.runtime.enter();
         if let Some(wiring) = lock(&self.wiring).as_ref() {
             wiring.voice_provider_error(session, self.provider.name(), code, message);
         }
@@ -120,12 +150,7 @@ impl Inner {
     }
 
     pub(crate) fn client_disconnected(self: &Arc<Self>, session: &Arc<VoiceSession>) {
-        let entry = lock(&self.sessions)
-            .entries
-            .iter()
-            .find(|e| Arc::ptr_eq(&e.session, session))
-            .cloned();
-        if let Some(entry) = entry {
+        if let Some(entry) = self.entry(session) {
             self.begin_end(&entry);
         }
     }
@@ -144,28 +169,25 @@ impl Inner {
 
     pub(crate) async fn end(self: &Arc<Self>, entry: &Arc<Entry>) {
         self.begin_end(entry);
-        if ENDING
-            .try_with(|id| *id == entry.session.id)
-            .unwrap_or(false)
-        {
+        if entry.owns_teardown() {
             return;
         }
         let mut ended = entry.ended.subscribe();
         drop(ended.wait_for(|done| *done).await);
     }
 
-    async fn notify_client(&self, session: &VoiceSession, kind: &str) {
+    async fn notify_client(&self, session: &VoiceSession, kind: &str) -> Result<(), ChannelError> {
         let message = Metadata::from_iter([("type".into(), serde_json::json!(kind))]);
-        if let Err(error) = self.transport.send_message(session, message).await {
-            tracing::debug!(%error, kind, "voice client notification failed");
-        }
+        self.transport.send_message(session, message).await
     }
 
     async fn disconnect(&self, entry: &Entry) {
         {
             let _guard = entry.connection.lock().await;
-            if entry.active.load(Ordering::Acquire) {
-                self.notify_client(&entry.session, "session_ended").await;
+            if entry.active.load(Ordering::Acquire)
+                && let Err(error) = self.notify_client(&entry.session, "session_ended").await
+            {
+                tracing::debug!(%error, "voice client end notification failed");
             }
             if let Err(error) = self.provider.disconnect(&entry.session).await {
                 tracing::warn!(%error, "voice provider disconnect failed");
@@ -175,45 +197,54 @@ impl Inner {
             }
             drop(entry.session.set_state(VoiceSessionState::Ended));
         }
-        lock(&self.sessions)
-            .entries
-            .retain(|other| other.session.id != entry.session.id);
         let wiring = lock(&self.wiring).clone();
         if entry.active.load(Ordering::Acquire)
             && let Some(wiring) = wiring
         {
             wiring.voice_session_ended(&entry.session).await;
         }
+        lock(&self.sessions)
+            .entries
+            .retain(|other| other.session.id != entry.session.id);
         entry.ended.send_replace(true);
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>) {
-        self.closed
-            .get_or_init(|| async {
-                let unsubscribe = lock(&self.unsubscribe).take();
-                if let Some(unsubscribe) = unsubscribe {
-                    unsubscribe();
-                }
-                let entries: Vec<_> = {
-                    let mut sessions = lock(&self.sessions);
-                    sessions.closing = true;
-                    sessions.entries.clone()
-                };
-                for entry in &entries {
-                    self.begin_end(entry);
-                }
-                for entry in &entries {
-                    self.end(entry).await;
-                }
-                if let Err(error) = self.provider.close().await {
-                    tracing::warn!(%error, "voice provider close failed");
-                }
-                if self.options.owns_transport
-                    && let Err(error) = self.transport.close().await
-                {
-                    tracing::warn!(%error, "voice transport close failed");
-                }
-            })
-            .await;
+        let mut done = self.closed.subscribe();
+        let reentrant = {
+            let mut sessions = lock(&self.sessions);
+            if !sessions.closing {
+                sessions.closing = true;
+                let entries = sessions.entries.clone();
+                let owner = Arc::clone(self);
+                tokio::spawn(async move { owner.finish_shutdown(entries).await });
+            }
+            sessions.entries.iter().any(|entry| entry.owns_teardown())
+        };
+        if !reentrant {
+            drop(done.wait_for(|closed| *closed).await);
+        }
+    }
+
+    async fn finish_shutdown(self: Arc<Self>, entries: Vec<Arc<Entry>>) {
+        let unsubscribe = lock(&self.unsubscribe).take();
+        if let Some(unsubscribe) = unsubscribe {
+            unsubscribe();
+        }
+        for entry in &entries {
+            self.begin_end(entry);
+        }
+        for entry in &entries {
+            self.end(entry).await;
+        }
+        if let Err(error) = self.provider.close().await {
+            tracing::warn!(%error, "voice provider close failed");
+        }
+        if self.options.owns_transport
+            && let Err(error) = self.transport.close().await
+        {
+            tracing::warn!(%error, "voice transport close failed");
+        }
+        self.closed.send_replace(true);
     }
 }

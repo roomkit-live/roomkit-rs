@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 roomkit.workspace = true
+roomkit-ai.workspace = true
 bytes.workspace = true
 roomkit-core.workspace = true
 serde.workspace = true

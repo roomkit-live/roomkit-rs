@@ -10,6 +10,7 @@ pub use events::{
 };
 mod mock;
 mod provider;
+mod tools;
 
 pub use channel::{RealtimeVoiceChannel, RealtimeVoiceChannelOptions, StartSessionOptions};
 pub use mock::{

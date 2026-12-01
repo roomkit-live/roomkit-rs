@@ -197,10 +197,8 @@ fn payload(cx: &mut Cx<'_>, room_id: &RoomId, report: &change::Report) -> RoomEv
 /// (RFC §5.5): the primary channel first, the rest in their order of first
 /// sight; `None` when the record lists them all already. Python's
 /// `channels_reached`.
-pub(crate) fn channels_reached(
-    existing: &Participant,
-    channel_id: &ChannelId,
-) -> Option<Vec<ChannelId>> {
+#[doc(hidden)]
+pub fn channels_reached(existing: &Participant, channel_id: &ChannelId) -> Option<Vec<ChannelId>> {
     let mut channels = vec![existing.channel_id.clone()];
     for reached in existing
         .connected_via

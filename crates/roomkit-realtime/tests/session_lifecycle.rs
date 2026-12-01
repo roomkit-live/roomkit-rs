@@ -34,7 +34,8 @@ fn channel(
             Arc::<MockRealtimeProvider>::clone(&provider),
             Arc::<MockRealtimeTransport>::clone(&transport),
             options,
-        ),
+        )
+        .unwrap(),
         provider,
         transport,
     )

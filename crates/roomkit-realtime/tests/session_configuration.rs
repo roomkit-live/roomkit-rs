@@ -1,0 +1,201 @@
+//! Provider declarations and failed client publication across the channel's public API.
+#![expect(clippy::unwrap_used, reason = "a failed fixture should fail the test")]
+use bytes::Bytes;
+use roomkit::model::{ChannelId, Metadata, ParticipantId, RoomId};
+use roomkit::voice::{VoiceAudio, VoiceBackend, VoiceFuture, VoiceSession};
+use roomkit_realtime::{
+    ConnectOptions, InjectTextOptions, MockRealtimeProvider, MockRealtimeTransport,
+    RealtimeErrorCallback, RealtimeVoiceChannel, RealtimeVoiceChannelOptions,
+    RealtimeVoiceProvider, ReconfigureOptions, StartSessionOptions, VoiceInjectionResult,
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+fn room() -> RoomId {
+    RoomId::new("room").unwrap()
+}
+
+async fn start(
+    channel: &RealtimeVoiceChannel,
+    metadata: Metadata,
+) -> Result<Arc<VoiceSession>, roomkit::ChannelError> {
+    channel
+        .start_session(
+            room(),
+            ParticipantId::new("alice")?,
+            Arc::new(()),
+            StartSessionOptions {
+                metadata,
+                ..Default::default()
+            },
+        )
+        .await
+}
+
+struct BrokenNotification(MockRealtimeTransport);
+impl VoiceBackend for BrokenNotification {
+    fn name(&self) -> &str {
+        "broken"
+    }
+    fn send_audio<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        audio: VoiceAudio<'a>,
+    ) -> VoiceFuture<'a> {
+        self.0.send_audio(session, audio)
+    }
+    fn send_message<'a>(&'a self, session: &'a VoiceSession, message: Metadata) -> VoiceFuture<'a> {
+        if message["type"] == "session_started" {
+            return Box::pin(async { Err("cannot notify client".into()) });
+        }
+        self.0.send_message(session, message)
+    }
+    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.0.disconnect(session)
+    }
+}
+
+// Python: tests/test_realtime_voice.py::test_start_notification_failure_rolls_back_live_session.
+#[tokio::test]
+async fn start_notification_failure_rolls_back_live_session() {
+    let provider = Arc::new(MockRealtimeProvider::default());
+    let transport = Arc::new(BrokenNotification(MockRealtimeTransport::default()));
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("voice").unwrap(),
+        Arc::<MockRealtimeProvider>::clone(&provider),
+        Arc::<BrokenNotification>::clone(&transport),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(
+        start(&channel, Metadata::new())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cannot notify client")
+    );
+    assert!(channel.get_room_sessions(&room()).is_empty());
+    for calls in [provider.calls(), transport.0.calls()] {
+        assert_eq!(calls.iter().filter(|c| c.method == "disconnect").count(), 1);
+    }
+    channel.close().await;
+}
+
+#[derive(Default)]
+struct Toolless {
+    mock: MockRealtimeProvider,
+    declarations: Mutex<Vec<Option<Vec<Value>>>>,
+}
+
+impl RealtimeVoiceProvider for Toolless {
+    fn name(&self) -> &str {
+        "toolless"
+    }
+    fn supports_tools(&self) -> bool {
+        false
+    }
+    fn connect<'a>(
+        &'a self,
+        session: Arc<VoiceSession>,
+        options: &'a ConnectOptions,
+    ) -> VoiceFuture<'a> {
+        self.declarations
+            .lock()
+            .unwrap()
+            .push(options.tools.clone());
+        self.mock.connect(session, options)
+    }
+    fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
+        self.mock.send_audio(session, audio)
+    }
+    fn inject_text<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        text: &'a str,
+        options: &'a InjectTextOptions,
+    ) -> VoiceFuture<'a, Option<VoiceInjectionResult>> {
+        self.mock.inject_text(session, text, options)
+    }
+    fn submit_tool_result<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        result: &'a str,
+    ) -> VoiceFuture<'a> {
+        self.mock.submit_tool_result(session, call_id, result)
+    }
+    fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.mock.interrupt(session)
+    }
+    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.mock.disconnect(session)
+    }
+    fn on_error(&self, callback: RealtimeErrorCallback) {
+        self.mock.on_error(callback);
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_call_tools_is_declared_none() {
+    let provider = Arc::new(Toolless::default());
+    let make = |tools| {
+        RealtimeVoiceChannel::new(
+            ChannelId::new("voice").unwrap(),
+            Arc::<Toolless>::clone(&provider),
+            Arc::new(MockRealtimeTransport::new()),
+            RealtimeVoiceChannelOptions {
+                tools: Some(tools),
+                ..Default::default()
+            },
+        )
+    };
+    let lookup = json!({"name":"lookup"});
+    assert!(
+        make(vec![lookup.clone(), lookup.clone()])
+            .unwrap_err()
+            .to_string()
+            .contains("given twice")
+    );
+    let invalid = json!({"name":"look up"});
+    assert!(
+        make(vec![invalid.clone()])
+            .unwrap_err()
+            .to_string()
+            .contains("accepted by no provider")
+    );
+    let channel = make(vec![lookup.clone(), json!({"type":"native"})]).unwrap();
+    let bad = Metadata::from_iter([("tools".into(), json!([invalid]))]);
+    assert!(
+        start(&channel, bad)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("accepted by no provider")
+    );
+    let session = start(&channel, Metadata::new()).await.unwrap();
+    channel
+        .reconfigure_session(
+            &session,
+            &ReconfigureOptions {
+                tools: Some(vec![lookup]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(*provider.declarations.lock().unwrap(), [None, None]);
+    channel.end_session(&session).await;
+    let bad = ReconfigureOptions {
+        tools: Some(vec![invalid]),
+        ..Default::default()
+    };
+    assert!(
+        channel
+            .reconfigure_session(&session, &bad)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("accepted by no provider")
+    );
+    channel.close().await;
+}

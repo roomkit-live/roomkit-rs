@@ -5,7 +5,7 @@ mod capabilities;
 pub use capabilities::{VoiceCapability, VoiceInfo};
 mod session;
 mod wiring;
-pub(crate) use wiring::observe;
+pub(crate) use wiring::{admit, observe, within_event};
 
 pub use audio::{AudioChunk, AudioFormat, AudioFrame, AudioFrameError, AudioFrameOptions};
 pub use session::{VoiceSession, VoiceSessionEndedError, VoiceSessionOptions, VoiceSessionState};

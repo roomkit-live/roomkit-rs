@@ -1,5 +1,7 @@
 //! Session admission and notifications through a registered channel's kit.
 use super::VoiceSession;
+use crate::model::{ChannelId, ParticipantId};
+
 use crate::model::{ChannelType, EventSource, Metadata, RoomEvent, RoomId, TextContent};
 use crate::store::ConversationStore;
 use crate::turns::{EmitOptions, TurnWiring};
@@ -8,16 +10,49 @@ use roomkit_core::ops::Notice;
 use serde_json::json;
 use std::sync::Arc;
 
+tokio::task_local! {
+    static END_HANDLER: Option<(ChannelId, String)>;
+}
+
+impl VoiceSession {
+    /// Whether the current framework handler is observing this session's teardown.
+    #[doc(hidden)]
+    pub fn in_end_handler(&self) -> bool {
+        END_HANDLER
+            .try_with(|current| {
+                current
+                    .as_ref()
+                    .is_some_and(|(channel, id)| *channel == self.channel_id && *id == self.id)
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// Handlers run on a kit-owned task and must retain their caller's teardown context.
+pub(crate) fn within_event<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    END_HANDLER.scope(
+        END_HANDLER.try_with(Clone::clone).unwrap_or_default(),
+        future,
+    )
+}
+
 impl TurnWiring {
     /// Check kit shutdown and the caller's room scope before opening audio (RFC §12.4, §17.2).
     #[doc(hidden)]
     pub async fn admit_voice_session(
         &self,
         room: &RoomId,
+        participant: &ParticipantId,
+        channel: &ChannelId,
         organization: Option<String>,
     ) -> Result<(), RoomKitError> {
         self.kit
-            .admit_voice_session(room.clone(), organization)
+            .admit_voice_session(
+                room.clone(),
+                participant.clone(),
+                channel.clone(),
+                organization,
+            )
             .await
     }
 
@@ -43,7 +78,12 @@ impl TurnWiring {
     /// Publish the teardown of a realtime voice session (RFC §12.4).
     #[doc(hidden)]
     pub async fn voice_session_ended(&self, session: &VoiceSession) {
-        self.voice_event("voice_session_ended", session, session_data(session))
+        let ending = Some((session.channel_id.clone(), session.id.clone()));
+        END_HANDLER
+            .scope(
+                ending,
+                self.voice_event("voice_session_ended", session, session_data(session)),
+            )
             .await;
     }
 
@@ -85,6 +125,43 @@ impl TurnWiring {
         self.kit
             .spawn_observer(self.kit.voice_observers(HookTrigger::OnError, event));
     }
+}
+
+pub(crate) async fn admit<S: ConversationStore>(
+    inner: Arc<crate::kit::Inner<S>>,
+    room: &RoomId,
+    participant: &ParticipantId,
+    channel: &ChannelId,
+    organization: Option<String>,
+) -> Result<(), RoomKitError> {
+    inner.open()?;
+    if organization.is_some() {
+        crate::RoomKit {
+            inner: Arc::clone(&inner),
+        }
+        .get_room(
+            room,
+            crate::GetRoomOptions {
+                organization_id: organization,
+            },
+        )
+        .await?;
+    }
+    let held = inner.locks.lock(room).await?;
+    let recorded = async {
+        if let Some(mut existing) = inner.store.get_participant(room, participant).await?
+            && let Some(reached) = roomkit_core::ops::channels_reached(&existing, channel)
+        {
+            existing.connected_via = reached;
+            inner.store.update_participant(existing).await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = held.release().await {
+        tracing::warn!(target: "roomkit::locks", %error, %room, "releasing a room lock failed");
+    }
+    recorded
 }
 
 fn source(session: &VoiceSession, provider: &str) -> EventSource {

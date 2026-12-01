@@ -73,6 +73,8 @@ pub use lifecycle::{
     ResumeRoom, SetAgentResponsePolicy, SetRoomTimers, TimersChecked, UpdateBinding,
     UpdateRoomMetadata,
 };
+#[doc(hidden)]
+pub use members::channels_reached;
 pub use members::{ChangeMember, MemberChange, MemberError, Membered, RecipientAnswer};
 pub use protocol::{
     AfterDelivery, AnswerOf, CHANNEL_NOT_REGISTERED, ChannelOutcome, ChannelRequest, Decided,

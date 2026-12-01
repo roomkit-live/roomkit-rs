@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use roomkit_core::model::ChannelBinding;
 use roomkit_core::model::{
     ChannelId, ChannelOutput, ChannelType, DirectEvent, EventContent, EventId, HookAction,
-    Metadata, Observation, Room, RoomContext, RoomEvent, RoomId, Timestamp, ToolCall,
-    ToolCallContent, ToolCallOutcome,
+    Metadata, Observation, ParticipantId, Room, RoomContext, RoomEvent, RoomId, Timestamp,
+    ToolCall, ToolCallContent, ToolCallOutcome,
 };
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use roomkit_core::rules::hook_chain::HookOutcome;
@@ -1478,6 +1478,8 @@ pub(crate) trait TurnKit: Send + Sync {
     fn admit_voice_session(
         &self,
         room: RoomId,
+        participant: ParticipantId,
+        channel: ChannelId,
         organization: Option<String>,
     ) -> BoxFuture<'static, Result<(), RoomKitError>>;
     fn voice_started(&self, session: Arc<crate::voice::VoiceSession>) -> BoxFuture<'static, ()>;
@@ -1694,23 +1696,14 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
     fn admit_voice_session(
         &self,
         room: RoomId,
+        participant: ParticipantId,
+        channel: ChannelId,
         organization: Option<String>,
     ) -> BoxFuture<'static, Result<(), RoomKitError>> {
         let kit = self.upgrade();
         Box::pin(async move {
             let inner = kit.ok_or(RoomKitError::KitClosed)?;
-            inner.open()?;
-            if let Some(organization) = organization {
-                RoomKit { inner }
-                    .get_room(
-                        &room,
-                        crate::GetRoomOptions {
-                            organization_id: Some(organization),
-                        },
-                    )
-                    .await?;
-            }
-            Ok(())
+            crate::voice::admit(inner, &room, &participant, &channel, organization).await
         })
     }
 

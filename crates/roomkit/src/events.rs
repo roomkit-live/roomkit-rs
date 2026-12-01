@@ -286,7 +286,10 @@ impl Handlers {
             }
             ended.send_replace(true);
         };
-        tasks.spawn_alone(Kind::Observer, self.starts.in_turn(running))?;
+        tasks.spawn_alone(
+            Kind::Observer,
+            self.starts.in_turn(crate::voice::within_event(running)),
+        )?;
         Some(Handled(end))
     }
 }

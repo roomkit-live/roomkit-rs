@@ -69,7 +69,7 @@ pub(crate) struct Inner {
     pub(crate) sessions: Mutex<Sessions>,
     pub(crate) wiring: Mutex<Option<TurnWiring>>,
     pub(crate) unsubscribe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    pub(crate) closed: tokio::sync::OnceCell<()>,
+    pub(crate) closed: tokio::sync::watch::Sender<bool>,
 }
 
 /// A room channel hosting independent realtime voice sessions (RFC §12.4).
@@ -86,12 +86,16 @@ impl std::fmt::Debug for RealtimeVoiceChannel {
 
 impl RealtimeVoiceChannel {
     /// Construct a channel with its provider and transport.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported or duplicate host tool names.
     pub fn new(
         channel_id: ChannelId,
         provider: Arc<dyn RealtimeVoiceProvider>,
         transport: Arc<dyn VoiceBackend>,
         options: RealtimeVoiceChannelOptions,
-    ) -> Self {
+    ) -> Result<Self, ChannelError> {
+        crate::tools::validate_defaults(&channel_id, options.tools.as_deref())?;
         let inner = Arc::new(Inner {
             id: channel_id,
             provider,
@@ -100,7 +104,7 @@ impl RealtimeVoiceChannel {
             sessions: Mutex::default(),
             wiring: Mutex::default(),
             unsubscribe: Mutex::default(),
-            closed: tokio::sync::OnceCell::new(),
+            closed: tokio::sync::watch::Sender::new(false),
         });
         let weak = Arc::downgrade(&inner);
         inner
@@ -119,7 +123,7 @@ impl RealtimeVoiceChannel {
                         inner.client_disconnected(&session);
                     }
                 }));
-        Self(inner)
+        Ok(Self(inner))
     }
 
     /// Connect a participant (RFC §12.4). Organization scope is enforced before either connection opens.
@@ -133,10 +137,18 @@ impl RealtimeVoiceChannel {
         connection: impl Into<crate::SessionConnection> + Send,
         options: StartSessionOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
+        if lock(&self.0.sessions).closing {
+            return Err("Realtime voice channel is closing".into());
+        }
         let wiring = lock(&self.0.wiring).clone();
         if let Some(wiring) = wiring {
             wiring
-                .admit_voice_session(&room_id, options.organization_id)
+                .admit_voice_session(
+                    &room_id,
+                    &participant_id,
+                    &self.0.id,
+                    options.organization_id,
+                )
                 .await?;
         } else if options.organization_id.is_some() {
             return Err(RoomKitError::RoomNotFound(room_id).into());
@@ -191,12 +203,7 @@ impl RealtimeVoiceChannel {
 
     /// End a session, joining any disconnection already under way (RFC §12.4).
     pub async fn end_session(&self, session: &VoiceSession) {
-        let entry = lock(&self.0.sessions)
-            .entries
-            .iter()
-            .find(|entry| std::ptr::eq(Arc::as_ptr(&entry.session), session))
-            .cloned();
-        if let Some(entry) = entry {
+        if let Some(entry) = self.0.entry(session) {
             self.0.end(&entry).await;
         }
     }
@@ -210,12 +217,8 @@ impl RealtimeVoiceChannel {
         session: &VoiceSession,
         options: &crate::ReconfigureSessionOptions,
     ) -> Result<(), ChannelError> {
-        let entry = lock(&self.0.sessions)
-            .entries
-            .iter()
-            .find(|entry| std::ptr::eq(Arc::as_ptr(&entry.session), session))
-            .cloned();
-        if let Some(entry) = entry {
+        crate::tools::validate(&self.0.id, options.tools.as_deref())?;
+        if let Some(entry) = self.0.entry(session) {
             self.0.reconfigure(&entry, options).await?;
         }
         Ok(())
