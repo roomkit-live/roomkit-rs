@@ -2,22 +2,31 @@
 //! "Scripted agents", `mcp_servers`): each one served in process over
 //! streamable HTTP, or as the runner's fixture process over stdio
 //! (`process`), and reached through roomkit-mcp's own provider, connected
-//! before the run, its tools listed then, and closed after it.
+//! before the run, its tools listed then, and closed after it. A server
+//! in process answers a `subscriptions/listen` with an event stream it
+//! keeps open, and announces a change of its tools to a client that shook
+//! hands in the response of the call that made it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use axum::serve::ListenerExt;
 use std::path::PathBuf;
 
-use roomkit_ai::{AiTool, ToolEntry, ToolHandler};
+use roomkit_ai::{AiTool, ToolEntry, ToolHandler, ToolSource};
 use roomkit_mcp::{AsToolHandlerOptions, FromCommandOptions, FromUrlOptions, McpToolProvider};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::processes::ProcessReports;
@@ -29,10 +38,19 @@ mod mcp_wire;
 /// The `tools/call` requests a server in process received.
 type Calls = Arc<Mutex<Vec<Value>>>;
 
-/// Where a server's `tools/call` requests are read: in process, or in its
-/// fixture process's report.
+/// What a server in process serves from: its wire, the calls it received,
+/// and its open listen streams, by the id of the request that opened each.
+#[derive(Clone)]
+struct Served {
+    wire: Arc<Mutex<mcp_wire::Wire>>,
+    calls: Calls,
+    streams: Arc<Mutex<HashMap<String, UnboundedSender<Frame>>>>,
+}
+
+/// Where a server's `tools/call` requests and listings are read: in
+/// process, or in its fixture process's report.
 enum Recorded {
-    Memory(Calls),
+    Memory(Served),
     Report(PathBuf),
 }
 
@@ -50,6 +68,7 @@ pub(crate) struct Server {
 pub(crate) struct McpServers {
     by_channel: Mutex<HashMap<String, Vec<Arc<Server>>>>,
     calls: Mutex<BTreeMap<String, Vec<Value>>>,
+    listings: Mutex<BTreeMap<String, u64>>,
 }
 
 impl McpServers {
@@ -90,11 +109,17 @@ impl McpServers {
                 task.abort();
             }
             if let Some(label) = server.spec["label"].as_str() {
-                let calls = match &server.calls {
-                    Recorded::Memory(calls) => lock(calls).clone(),
-                    Recorded::Report(path) => crate::processes::calls(path),
+                let (calls, listings) = match &server.calls {
+                    Recorded::Memory(served) => {
+                        (lock(&served.calls).clone(), lock(&served.wire).listings())
+                    }
+                    Recorded::Report(path) => (
+                        crate::processes::calls(path),
+                        crate::processes::listings(path),
+                    ),
                 };
                 lock(&self.calls).insert(label.to_owned(), calls);
+                lock(&self.listings).insert(label.to_owned(), listings);
             }
         }
     }
@@ -103,15 +128,26 @@ impl McpServers {
     pub(crate) fn calls(&self) -> BTreeMap<String, Vec<Value>> {
         lock(&self.calls).clone()
     }
+
+    /// `expect.mcp_listings`, once the servers are closed.
+    pub(crate) fn listings(&self) -> BTreeMap<String, u64> {
+        lock(&self.listings).clone()
+    }
 }
 
-/// The definitions the agent declares for `servers`, as each `declare`
-/// says: the provider's own, under their aliases, or none.
+/// What the agent is given for `servers`, in their order, as each
+/// `declare` says: the provider's own definitions as listed when it
+/// connected, under their aliases, none, or the provider itself, a tool
+/// source the agent reads at the start of each turn (`source`).
 pub(crate) fn declared(servers: &[Arc<Server>]) -> Result<Vec<ToolEntry>, String> {
     let mut declared = Vec::new();
     for server in servers {
         let tools = server.provider.get_tools().map_err(|e| e.to_string())?;
         match server.spec["declare"].as_str().unwrap_or("bare") {
+            "source" => {
+                let source: Arc<dyn ToolSource> = Arc::new(server.provider.clone());
+                declared.push(ToolEntry::Source(source));
+            }
             "bare" => declared.extend(tools.into_iter().map(ToolEntry::from)),
             "aliases" => {
                 let label = server.spec["label"].as_str().unwrap_or_default();
@@ -131,10 +167,12 @@ pub(crate) fn declared(servers: &[Arc<Server>]) -> Result<Vec<ToolEntry>, String
     Ok(declared)
 }
 
-/// Each server's tool handler, in the chain's order.
+/// Each server's tool handler, in the chain's order: a tool source's is
+/// the agent's to compose.
 pub(crate) fn handlers(servers: &[Arc<Server>]) -> Result<Vec<ToolHandler>, String> {
     servers
         .iter()
+        .filter(|server| server.spec["declare"] != "source")
         .map(|server| {
             let options = AsToolHandlerOptions {
                 gate_discovery: server.spec["gate_discovery"] != false,
@@ -154,10 +192,14 @@ async fn serve(spec: &Value, reports: &ProcessReports) -> Result<Server, String>
     if let Some(fixture) = spec.get("process") {
         return serve_fixture(spec, fixture, reports).await;
     }
-    let calls = Calls::default();
+    let served = Served {
+        wire: Arc::new(Mutex::new(mcp_wire::Wire::new(spec))),
+        calls: Calls::default(),
+        streams: Arc::default(),
+    };
     let app = Router::new()
         .route("/mcp", any(answer))
-        .with_state((Arc::new(spec.clone()), Arc::clone(&calls)));
+        .with_state(served.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -166,11 +208,17 @@ async fn serve(spec: &Value, reports: &ProcessReports) -> Result<Server, String>
         listener.local_addr().map_err(|e| e.to_string())?
     );
     let task = tokio::spawn(async move {
+        // Each frame of a listen stream goes out as it is written, ahead of
+        // the answer of the call that made it (no Nagle delay).
+        let listener = listener.tap_io(|stream| {
+            let _set = stream.set_nodelay(true);
+        });
         let _served = axum::serve(listener, app).await;
     });
     let options = FromUrlOptions {
         label: spec["label"].as_str().map(str::to_owned),
         propagate_trace_context: spec["propagate_trace_context"] == true,
+        protocol: protocol(spec),
         ..FromUrlOptions::default()
     };
     let provider = McpToolProvider::from_url(&url, options).map_err(|e| e.to_string())?;
@@ -182,8 +230,13 @@ async fn serve(spec: &Value, reports: &ProcessReports) -> Result<Server, String>
         spec: spec.clone(),
         provider,
         task: Some(task),
-        calls: Recorded::Memory(calls),
+        calls: Recorded::Memory(served),
     })
+}
+
+/// The provider's `protocol`: the spec's, `auto` when absent.
+fn protocol(spec: &Value) -> String {
+    spec["protocol"].as_str().unwrap_or("auto").to_owned()
 }
 
 /// `spec`'s server as the runner's fixture process, started by the
@@ -211,6 +264,7 @@ async fn serve_fixture(
         args,
         label: Some(label.to_owned()),
         propagate_trace_context: spec["propagate_trace_context"] == true,
+        protocol: protocol(spec),
         ..FromCommandOptions::default()
     };
     let provider = McpToolProvider::from_command(crate::processes::FIXTURE, options)
@@ -227,13 +281,11 @@ async fn serve_fixture(
     })
 }
 
-/// The server's answer to one request (`mcp_wire::answer`), each
-/// `tools/call` recorded first.
-async fn answer(
-    State((spec, calls)): State<(Arc<Value>, Calls)>,
-    method: Method,
-    body: Bytes,
-) -> Response {
+/// The server's answer to one message (`mcp_wire::Wire::answer`), each
+/// `tools/call` recorded first: a listen stream it opens, kept open; what
+/// it writes back, one message as JSON, several as an event stream; and
+/// each frame for an open listen stream sent on it.
+async fn answer(State(served): State<Served>, method: Method, body: Bytes) -> Response {
     if method == Method::DELETE {
         return StatusCode::NO_CONTENT.into_response();
     }
@@ -245,14 +297,94 @@ async fn answer(
     };
     if request["method"] == "tools/call" {
         let params = &request["params"];
-        lock(&calls).push(json!({
+        lock(&served.calls).push(json!({
             "name": params["name"],
             "arguments": params.get("arguments").cloned().unwrap_or_else(|| json!({})),
             "_meta": params.get("_meta").cloned().unwrap_or_else(|| json!({})),
         }));
     }
-    match mcp_wire::answer(&spec, &request) {
-        Some(body) => ([("content-type", "application/json")], body.to_string()).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
+    let sent = lock(&served.wire).answer(&request);
+    let (opened, announced) = stream_frames(&served, &request, sent.streamed, &sent.closed);
+    // A change announced on a listen stream goes out before the answer of
+    // the call that made it, as it does on a fixture process's one pipe:
+    // the answer waits until the stream took it, a second at most.
+    for waiting in announced {
+        let _taken = tokio::time::timeout(Duration::from_secs(1), waiting).await;
+    }
+    if let Some(frames) = opened {
+        return event_stream(Body::from_stream(Frames(frames)));
+    }
+    match sent.replies.as_slice() {
+        [] => StatusCode::ACCEPTED.into_response(),
+        [reply] => ([("content-type", "application/json")], reply.to_string()).into_response(),
+        replies => {
+            let events: Vec<String> = replies
+                .iter()
+                .map(|reply| format!("data: {reply}\n\n"))
+                .collect();
+            event_stream(Body::from(events.concat()))
+        }
+    }
+}
+
+/// Sends each of `streamed` on its listen stream, `request`'s own opened
+/// first when it is a listen request, and forgets the streams `closed`:
+/// the stream `request` opens, and who waits until each of the others took
+/// its frame.
+fn stream_frames(
+    served: &Served,
+    request: &Value,
+    streamed: Vec<(Value, Value)>,
+    closed: &[Value],
+) -> (Option<UnboundedReceiver<Frame>>, Vec<oneshot::Receiver<()>>) {
+    let mut streams = lock(&served.streams);
+    for closed in closed {
+        streams.remove(&closed.to_string());
+    }
+    let mut opened = None;
+    let mut announced = Vec::new();
+    for (id, frame) in streamed {
+        let key = id.to_string();
+        if Some(&id) == request.get("id") && request["method"] == "subscriptions/listen" {
+            let (stream, frames) = unbounded_channel();
+            let _sent = stream.send((frame, None));
+            streams.insert(key, stream);
+            opened = Some(frames);
+        } else if let Some(stream) = streams.get(&key) {
+            let (taken, waiting) = oneshot::channel();
+            if stream.send((frame, Some(taken))).is_ok() {
+                announced.push(waiting);
+            } else {
+                streams.remove(&key);
+            }
+        }
+    }
+    (opened, announced)
+}
+
+/// `body` as an event stream.
+fn event_stream(body: Body) -> Response {
+    ([("content-type", "text/event-stream")], body).into_response()
+}
+
+/// A frame of a listen stream, and who waits until the stream took it.
+type Frame = (Value, Option<oneshot::Sender<()>>);
+
+/// The frames of an open listen stream, each an event, until the stream
+/// is closed.
+struct Frames(UnboundedReceiver<Frame>);
+
+impl futures_core::Stream for Frames {
+    type Item = Result<Bytes, std::convert::Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(context).map(|frame| {
+            frame.map(|(frame, taken)| {
+                if let Some(taken) = taken {
+                    let _told = taken.send(());
+                }
+                Ok(Bytes::from(format!("data: {frame}\n\n")))
+            })
+        })
     }
 }

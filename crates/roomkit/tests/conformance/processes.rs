@@ -123,6 +123,15 @@ pub(crate) fn calls(path: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// How many listings a fixture MCP server was asked for from the start.
+pub(crate) fn listings(path: &Path) -> u64 {
+    let listed = lines(path)
+        .into_iter()
+        .filter(|line| line["event"] == "list")
+        .count();
+    u64::try_from(listed).unwrap_or(u64::MAX)
+}
+
 /// Whether each start of the process is followed by its exit.
 fn ended(lines: &[Value]) -> bool {
     let mut open = 0_usize;

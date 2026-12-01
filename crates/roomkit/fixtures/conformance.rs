@@ -20,8 +20,9 @@
 //! It appends to its report, one JSON line each: its start, with the
 //! arguments it received after its own and the variables of its
 //! environment the spec's `env` names; each `tools/call` it was sent, with
-//! its `_meta` (`mcp`), or each message it received (`acp`); and its exit,
-//! once its input ended.
+//! its `_meta`, and each listing it was asked for from the start (`mcp`),
+//! or each message it received (`acp`); and its exit, once its input
+//! ended.
 
 #![expect(
     clippy::indexing_slicing,
@@ -92,6 +93,7 @@ impl Report {
 /// Answers each message of the input until it ends.
 fn serve(spec: &Value, report: &Report) -> io::Result<()> {
     let mut sessions = 0_u64;
+    let mut server = mcp_wire::Wire::new(&spec["server"]);
     let mut stdout = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -119,9 +121,15 @@ fn serve(spec: &Value, report: &Report) -> io::Result<()> {
                     "_meta": params.get("_meta").cloned().unwrap_or_else(|| json!({})),
                 }));
             }
-            mcp_wire::answer(&spec["server"], &message)
-                .into_iter()
-                .collect()
+            let listings = server.listings();
+            let sent = server.answer(&message);
+            if server.listings() > listings {
+                report.write(&json!({ "event": "list" }));
+            }
+            // A change announced on a listen stream goes out before the
+            // answer of the call that made it.
+            let streamed = sent.streamed.into_iter().map(|(_, frame)| frame);
+            streamed.chain(sent.replies).collect()
         };
         for answer in answers {
             writeln!(stdout, "{answer}")?;

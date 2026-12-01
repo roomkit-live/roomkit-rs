@@ -403,6 +403,7 @@ impl Comparison<'_> {
         self.continuations();
         self.speaking();
         self.acp();
+        self.mcp_listings();
     }
 
     fn external_handlers(&mut self) {
@@ -477,6 +478,23 @@ impl Comparison<'_> {
                     &format!("{kind}.{channel}"),
                 );
             }
+        }
+    }
+
+    /// `expect.mcp_listings`: how many listings each labelled server was
+    /// asked for from the start.
+    fn mcp_listings(&mut self) {
+        for (label, expected) in self.expect["mcp_listings"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            let actual = self
+                .observed
+                .mcp_listings
+                .get(label)
+                .map(|count| json!(count));
+            self.check(expected, actual.as_ref(), &format!("mcp_listings.{label}"));
         }
     }
 

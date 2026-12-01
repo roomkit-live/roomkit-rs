@@ -103,6 +103,9 @@ pub(crate) struct Observed {
     pub(crate) processes: BTreeMap<String, Vec<Value>>,
     /// Each labelled MCP server's `tools/call` requests (README, `mcp_calls`).
     pub(crate) mcp_calls: BTreeMap<String, Vec<Value>>,
+    /// How many listings each labelled MCP server was asked for from the
+    /// start (README, `mcp_listings`).
+    pub(crate) mcp_listings: BTreeMap<String, u64>,
     pub(crate) acp_handlers: BTreeMap<String, Vec<Value>>,
     pub(crate) external_handlers: BTreeMap<String, Vec<Value>>,
     pub(crate) acp_permissions: BTreeMap<String, Vec<Value>>,

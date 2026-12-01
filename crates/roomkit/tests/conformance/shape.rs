@@ -319,6 +319,9 @@ const MCP_SERVER: &[&str] = &[
     "server_name",
     "instructions",
     "propagate_trace_context",
+    "protocol",
+    "ttl_ms",
+    "list_changed",
     "process",
 ];
 const MCP_TOOL: &[&str] = &[
@@ -330,6 +333,7 @@ const MCP_TOOL: &[&str] = &[
     "output_schema",
     "content",
     "structured_content",
+    "changes_tools",
 ];
 const MEMORY: &[&str] = &[
     "max_events",
@@ -531,6 +535,7 @@ const EXPECT: &[&str] = &[
     "acp_wire",
     "processes",
     "mcp_calls",
+    "mcp_listings",
     "acp_permissions",
     "acp_handlers",
     "acp_prompts",

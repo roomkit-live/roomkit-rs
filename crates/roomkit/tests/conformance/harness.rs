@@ -330,10 +330,11 @@ pub(crate) async fn run_with(
 
 /// Closes the agents' MCP servers, then reads what they were sent and
 /// what the fixture processes reported, once each ended (README,
-/// `mcp_calls`, `processes`).
+/// `mcp_calls`, `mcp_listings`, `processes`).
 async fn close_fixtures(run: &Run, observed: &mut Observed) {
     run.mcp.close().await;
     observed.mcp_calls = run.mcp.calls();
+    observed.mcp_listings = run.mcp.listings();
     observed.processes = run.fixtures.observe().await;
     run.fixtures.close();
 }
