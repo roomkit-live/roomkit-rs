@@ -1,0 +1,94 @@
+//! Voice sessions and the audio transport shared by voice channels (RFC §12.2).
+
+mod audio;
+mod capabilities;
+pub use capabilities::{VoiceCapability, VoiceInfo};
+mod session;
+mod wiring;
+pub(crate) use wiring::observe;
+
+pub use audio::{AudioChunk, AudioFormat, AudioFrame, AudioFrameError, AudioFrameOptions};
+pub use session::{VoiceSession, VoiceSessionEndedError, VoiceSessionOptions, VoiceSessionState};
+
+use std::any::Any;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use crate::ChannelError;
+use bytes::Bytes;
+use futures_core::Stream;
+
+/// The connection supplied by the application to its voice transport.
+/// A transport can recover its concrete connection with `downcast`.
+pub type VoiceConnection = Arc<dyn Any + Send + Sync>;
+
+/// A transport operation whose completion or error is observed by the channel.
+pub type VoiceFuture<'a, T = ()> =
+    Pin<Box<dyn Future<Output = Result<T, ChannelError>> + Send + 'a>>;
+
+/// The two inputs to Python's `VoiceBackend.send_audio` (RFC §12.2).
+pub enum VoiceAudio<'a> {
+    /// A complete block of audio.
+    Bytes(Bytes),
+    /// A stream of decoded audio chunks; a failure ends the stream.
+    Stream(Pin<Box<dyn Stream<Item = Result<AudioChunk, ChannelError>> + Send + 'a>>),
+}
+
+impl std::fmt::Debug for VoiceAudio<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bytes(data) => f.debug_tuple("Bytes").field(&data.len()).finish(),
+            Self::Stream(_) => f.write_str("Stream(..)"),
+        }
+    }
+}
+
+/// A notification from a transport whose client disconnected.
+pub type TransportDisconnectCallback = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
+
+/// The application transport for a voice session (RFC §12.2, §12.4).
+pub trait VoiceBackend: Send + Sync + 'static {
+    /// The transport's name.
+    fn name(&self) -> &str;
+    /// Optional capabilities provided by this backend.
+    fn capabilities(&self) -> VoiceCapability {
+        VoiceCapability::NONE
+    }
+    /// Bind an existing connection to a session.
+    fn accept<'a>(
+        &'a self,
+        _session: &'a VoiceSession,
+        _connection: VoiceConnection,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Send a PCM block or play a stream of chunks.
+    fn send_audio<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        audio: VoiceAudio<'a>,
+    ) -> VoiceFuture<'a>;
+    /// Notify transports supporting application messages of a lifecycle change.
+    fn send_message<'a>(
+        &'a self,
+        _session: &'a VoiceSession,
+        _message: crate::model::Metadata,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Register a remote-disconnect observer. A transport may provide an
+    /// unsubscribe operation for channels sharing its lifetime.
+    fn on_client_disconnected(
+        &self,
+        _callback: TransportDisconnectCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+    /// Disconnect one session.
+    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
+    /// Release the transport's resources.
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}

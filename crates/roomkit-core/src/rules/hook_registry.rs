@@ -60,10 +60,9 @@ pub enum HookTrigger {
     OnChannelMuted,
     /// A channel was unmuted in a room (RFC §7.2).
     OnChannelUnmuted,
-    /// A session started: the inbound pipeline created a room for a
-    /// channel other than `VOICE` and `REALTIME_VOICE` (RFC §10.1 step 2).
+    /// A first inbound message created a room (§10.1), or a realtime voice session became ready (§12.4).
     OnSessionStarted,
-    /// A turn failed.
+    /// A channel or turn reported an error.
     OnError,
     /// A task a hook or a channel filed was stored (RFC §10.1 steps 10, 11
     /// and 15).

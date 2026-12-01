@@ -13,6 +13,14 @@ the mapping and its tests. The check does not generate or update this document.
 
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
+| `roomkit::voice::VoiceAudio` | `VoiceBackend.send_audio` | One method takes a block of `Bytes` or a stream of PCM chunks. |
+| `roomkit::voice::VoiceConnection`, `roomkit_realtime::SessionConnection` | `RealtimeVoiceChannel.start_session(connection)` | The application owns the connection type. A deferred handle is awaited concurrently with the provider connection. |
+| `roomkit::voice::VoiceFuture`, `TransportDisconnectCallback`, `roomkit_realtime::RealtimeErrorCallback` | `VoiceBackend`, `RealtimeVoiceProvider` | Boxed futures and shared callbacks preserve asynchronous dispatch through trait objects. |
+| `roomkit::voice::AudioFrameError` | `AudioFrame` | Constructor validation returns the equivalent of Python’s `ValueError`. |
+| `roomkit::voice::VoiceSession::set_state` | `VoiceSession.state` | The setter returns an error for transitions out of the ended state. The constructor initializes private usage storage. |
+| `roomkit::voice::VoiceBackend::send_message` | `MockRealtimeTransport.send_message` | The default method accepts lifecycle notifications for transports implementing the optional Python method. |
+| `roomkit_realtime::MockRealtimeProvider`, `MockRealtimeTransport` | `MockRealtimeProvider`, `MockRealtimeTransport` | Accessors read synchronized snapshots of the mocks’ observed calls, audio, text, tool results and messages. |
+| `roomkit_realtime::InjectionStatus`, `TranscriptionRole`, `SpeechEventType`, `DelegationTarget` | `VoiceInjectionResult.status`, `RealtimeTranscriptionEvent.role`, `RealtimeSpeechEvent.type`, `RealtimeDelegationEvent.target` | Each enum represents the Python field’s literal values. |
 | `roomkit::TransportProvider`, `TransportChannelOptions::provider` | `roomkit.TransportChannel(provider=...)` | Python's provider is any object with a `send(event, to, **defaults)`. The Rust handle is built from a provider of a kind, `TransportProvider::email`, which reads the channel's defaults as its send's options: `from_` and `subject`, a `null` one `None`, a text as it is, any other value as its JSON text; another keyword fails the delivery, as Python refuses an unexpected keyword (HITL f8aa4e53). Clones share the provider. |
 | `roomkit::email_channel`, `roomkit::EmailChannelOptions` | `roomkit.EmailChannel(channel_id, *, provider=None, from_address=None)` | A factory function named as a class in Python is a snake case function; its keywords are the options' fields, `provider` the handle above. |
 | `roomkit::providers::email::MockEmailProvider::sent`, `roomkit::providers::email::SentEmail` | `MockEmailProvider.sent` | Python's instance attribute, a list of `{event, to, from, subject}` dicts, is read through a method that returns the records in order; clones of the mock share them. |

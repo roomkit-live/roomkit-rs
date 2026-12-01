@@ -1,0 +1,298 @@
+use roomkit::model::{
+    ChannelCapabilities, ChannelCategory, ChannelId, ChannelMediaType, ChannelType, InboundMessage,
+    Metadata, ParticipantId, RoomContext, RoomEvent, RoomId,
+};
+use roomkit::turns::TurnWiring;
+use roomkit::voice::{VoiceBackend, VoiceSession};
+use roomkit::{Channel, ChannelError, RoomKitError};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use crate::RealtimeVoiceProvider;
+use crate::lifecycle::Entry;
+use crate::mock::lock;
+
+/// Settings shared by this channel's sessions (RFC §12.4).
+#[derive(Clone, Debug)]
+pub struct RealtimeVoiceChannelOptions {
+    /// Whether closing the channel also closes the transport; true by default.
+    pub owns_transport: bool,
+    /// Default system instructions.
+    pub system_prompt: Option<String>,
+    /// Default voice identifier.
+    pub voice: Option<String>,
+    /// Default tool declarations.
+    pub tools: Option<Vec<serde_json::Value>>,
+    /// Default temperature.
+    pub temperature: Option<f64>,
+    /// Input PCM sample rate in Hz.
+    pub input_sample_rate: u32,
+    /// Output PCM sample rate in Hz.
+    pub output_sample_rate: u32,
+}
+
+impl Default for RealtimeVoiceChannelOptions {
+    fn default() -> Self {
+        Self {
+            owns_transport: true,
+            system_prompt: None,
+            voice: None,
+            tools: None,
+            temperature: None,
+            input_sample_rate: 16_000,
+            output_sample_rate: 24_000,
+        }
+    }
+}
+
+/// Optional arguments to a session start (RFC §12.4).
+#[derive(Clone, Debug, Default)]
+pub struct StartSessionOptions {
+    /// Session-specific settings.
+    pub metadata: Metadata,
+    /// The organization the caller represents.
+    pub organization_id: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Sessions {
+    pub(crate) closing: bool,
+    pub(crate) entries: Vec<Arc<Entry>>,
+}
+
+pub(crate) struct Inner {
+    pub(crate) id: ChannelId,
+    pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
+    pub(crate) transport: Arc<dyn VoiceBackend>,
+    pub(crate) options: RealtimeVoiceChannelOptions,
+    pub(crate) sessions: Mutex<Sessions>,
+    pub(crate) wiring: Mutex<Option<TurnWiring>>,
+    pub(crate) unsubscribe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) closed: tokio::sync::OnceCell<()>,
+}
+
+/// A room channel hosting independent realtime voice sessions (RFC §12.4).
+#[derive(Clone)]
+pub struct RealtimeVoiceChannel(pub(crate) Arc<Inner>);
+
+impl std::fmt::Debug for RealtimeVoiceChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RealtimeVoiceChannel")
+            .field("channel_id", &self.0.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RealtimeVoiceChannel {
+    /// Construct a channel with its provider and transport.
+    pub fn new(
+        channel_id: ChannelId,
+        provider: Arc<dyn RealtimeVoiceProvider>,
+        transport: Arc<dyn VoiceBackend>,
+        options: RealtimeVoiceChannelOptions,
+    ) -> Self {
+        let inner = Arc::new(Inner {
+            id: channel_id,
+            provider,
+            transport,
+            options,
+            sessions: Mutex::default(),
+            wiring: Mutex::default(),
+            unsubscribe: Mutex::default(),
+            closed: tokio::sync::OnceCell::new(),
+        });
+        let weak = Arc::downgrade(&inner);
+        inner
+            .provider
+            .on_error(Arc::new(move |session, code, message| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.provider_error(&session, code, message);
+                }
+            }));
+        let weak = Arc::downgrade(&inner);
+        *lock(&inner.unsubscribe) =
+            inner
+                .transport
+                .on_client_disconnected(Arc::new(move |session| {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.client_disconnected(&session);
+                    }
+                }));
+        Self(inner)
+    }
+
+    /// Connect a participant (RFC §12.4). Organization scope is enforced before either connection opens.
+    ///
+    /// # Errors
+    /// A closed channel, an unreadable room or a failed handshake refuses the start.
+    pub async fn start_session(
+        &self,
+        room_id: RoomId,
+        participant_id: ParticipantId,
+        connection: impl Into<crate::SessionConnection> + Send,
+        options: StartSessionOptions,
+    ) -> Result<Arc<VoiceSession>, ChannelError> {
+        let wiring = lock(&self.0.wiring).clone();
+        if let Some(wiring) = wiring {
+            wiring
+                .admit_voice_session(&room_id, options.organization_id)
+                .await?;
+        } else if options.organization_id.is_some() {
+            return Err(RoomKitError::RoomNotFound(room_id).into());
+        }
+        self.0
+            .start(room_id, participant_id, connection.into(), options.metadata)
+            .await
+    }
+
+    /// Accept a connection handed to the channel by its host.
+    ///
+    /// # Errors
+    /// Returns any error opening the provider or transport.
+    pub async fn connect_session(
+        &self,
+        session: Arc<VoiceSession>,
+        room_id: RoomId,
+        _binding: &roomkit::model::ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        let options = StartSessionOptions {
+            metadata: lock(&session.metadata).clone(),
+            ..Default::default()
+        };
+        let participant = session.participant_id.clone();
+        self.start_session(room_id, participant, session, options)
+            .await?;
+        Ok(())
+    }
+
+    /// Bind the channel to the host kit. Registration does this automatically.
+    pub fn set_framework<S: roomkit::ConversationStore>(&self, framework: &roomkit::RoomKit<S>) {
+        self.set_turn_wiring(framework.turn_executor().wiring());
+    }
+
+    /// Provider used by this channel.
+    pub fn provider(&self) -> Arc<dyn RealtimeVoiceProvider> {
+        Arc::clone(&self.0.provider)
+    }
+    /// Transport used by this channel.
+    pub fn transport(&self) -> Arc<dyn VoiceBackend> {
+        Arc::clone(&self.0.transport)
+    }
+    /// The room of every published session.
+    pub fn session_rooms(&self) -> BTreeMap<String, RoomId> {
+        lock(&self.0.sessions)
+            .entries
+            .iter()
+            .filter(|e| e.live())
+            .map(|e| (e.session.id.clone(), e.session.room_id.clone()))
+            .collect()
+    }
+
+    /// End a session, joining any disconnection already under way (RFC §12.4).
+    pub async fn end_session(&self, session: &VoiceSession) {
+        let entry = lock(&self.0.sessions)
+            .entries
+            .iter()
+            .find(|entry| std::ptr::eq(Arc::as_ptr(&entry.session), session))
+            .cloned();
+        if let Some(entry) = entry {
+            self.0.end(&entry).await;
+        }
+    }
+
+    /// Update the upstream configuration of an active session.
+    ///
+    /// # Errors
+    /// The provider's reconfiguration failure is returned to the caller.
+    pub async fn reconfigure_session(
+        &self,
+        session: &VoiceSession,
+        options: &crate::ReconfigureSessionOptions,
+    ) -> Result<(), ChannelError> {
+        let entry = lock(&self.0.sessions)
+            .entries
+            .iter()
+            .find(|entry| std::ptr::eq(Arc::as_ptr(&entry.session), session))
+            .cloned();
+        if let Some(entry) = entry {
+            self.0.reconfigure(&entry, options).await?;
+        }
+        Ok(())
+    }
+
+    /// Live sessions of this channel in a room, in their publication order.
+    pub fn get_room_sessions(&self, room_id: &RoomId) -> Vec<Arc<VoiceSession>> {
+        lock(&self.0.sessions)
+            .entries
+            .iter()
+            .filter(|entry| entry.live() && entry.session.room_id == *room_id)
+            .map(|entry| Arc::clone(&entry.session))
+            .collect()
+    }
+
+    /// Release the sessions in a room after its host reports a disconnect.
+    pub async fn disconnect_session(&self, _session: &VoiceSession, room_id: &RoomId) {
+        for session in self.get_room_sessions(room_id) {
+            self.end_session(&session).await;
+        }
+    }
+
+    /// Close every session, the provider, and the transport owned by this channel.
+    pub async fn close(&self) {
+        self.0.shutdown().await;
+    }
+}
+
+impl Channel for RealtimeVoiceChannel {
+    fn channel_id(&self) -> ChannelId {
+        self.0.id.clone()
+    }
+    fn channel_type(&self) -> ChannelType {
+        ChannelType::REALTIME_VOICE
+    }
+    fn category(&self) -> ChannelCategory {
+        ChannelCategory::Transport
+    }
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities {
+            media_types: BTreeSet::from([ChannelMediaType::Audio, ChannelMediaType::Text]),
+            supports_audio: true,
+            custom: Metadata::from_iter([
+                ("realtime".into(), json!(true)),
+                ("server_vad".into(), json!(true)),
+            ]),
+            ..Default::default()
+        }
+    }
+    fn provider_name(&self) -> Option<String> {
+        Some(self.0.provider.name().to_owned())
+    }
+    fn set_turn_wiring(&self, wiring: TurnWiring) {
+        *lock(&self.0.wiring) = Some(wiring);
+    }
+    fn turn_wiring(&self) -> Option<TurnWiring> {
+        lock(&self.0.wiring).clone()
+    }
+    fn handle_inbound(
+        &self,
+        message: InboundMessage,
+        context: RoomContext,
+    ) -> impl Future<Output = Result<RoomEvent, ChannelError>> + Send {
+        let mut source = roomkit::model::EventSource::new(self.channel_id(), self.channel_type());
+        source.participant_id = ParticipantId::new(message.sender_id).ok();
+        source.provider = self.provider_name();
+        std::future::ready(Ok(RoomEvent::new(context.room.id, source, message.content)))
+    }
+    fn deliver(
+        &self,
+        _event: RoomEvent,
+        _binding: roomkit::model::ChannelBinding,
+        _context: RoomContext,
+    ) -> impl Future<Output = Result<roomkit::model::ChannelOutput, ChannelError>> + Send {
+        std::future::ready(Ok(roomkit::model::ChannelOutput::empty()))
+    }
+    async fn close(&self) {
+        Self::close(self).await;
+    }
+}

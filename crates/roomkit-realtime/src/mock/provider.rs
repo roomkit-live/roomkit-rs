@@ -1,0 +1,189 @@
+//! In-memory provider implementing the upstream realtime contract.
+use super::{MockCall, lock, record};
+use crate::{ConnectOptions, RealtimeErrorCallback, RealtimeVoiceProvider};
+use bytes::Bytes;
+use roomkit::model::Metadata;
+use roomkit::voice::{VoiceFuture, VoiceSession, VoiceSessionState};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+/// Scriptable speech-to-speech provider with in-memory observations.
+#[derive(Default)]
+pub struct MockRealtimeProvider {
+    model: Option<String>,
+    full_duplex: bool,
+    calls: Mutex<Vec<MockCall>>,
+    sent_audio: Mutex<Vec<(String, Bytes)>>,
+    errors: Mutex<Vec<RealtimeErrorCallback>>,
+    injected_texts: Mutex<Vec<(String, String, String)>>,
+    tool_results: Mutex<Vec<(String, String, String)>>,
+}
+
+/// Constructor keywords for the in-memory provider.
+#[derive(Clone, Debug, Default)]
+pub struct MockRealtimeProviderOptions {
+    /// The model name the mock reports.
+    pub model: Option<String>,
+    /// Whether this model works in full duplex.
+    pub full_duplex: bool,
+}
+
+impl std::fmt::Debug for MockRealtimeProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockRealtimeProvider")
+            .field("model", &self.model)
+            .field("full_duplex", &self.full_duplex)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MockRealtimeProvider {
+    /// Create a mock with an optional model name and full-duplex support.
+    pub fn new(options: MockRealtimeProviderOptions) -> Self {
+        Self {
+            model: options.model,
+            full_duplex: options.full_duplex,
+            ..Self::default()
+        }
+    }
+    /// Recorded method calls in observation order.
+    pub fn calls(&self) -> Vec<MockCall> {
+        lock(&self.calls).clone()
+    }
+    /// Audio sent to the upstream provider, by session.
+    pub fn sent_audio(&self) -> Vec<(String, Bytes)> {
+        lock(&self.sent_audio).clone()
+    }
+    /// Texts submitted to the upstream session, with their roles.
+    pub fn injected_texts(&self) -> Vec<(String, String, String)> {
+        lock(&self.injected_texts).clone()
+    }
+    /// Tool results submitted to the upstream session, by call identifier.
+    pub fn tool_results(&self) -> Vec<(String, String, String)> {
+        lock(&self.tool_results).clone()
+    }
+    /// Report a recoverable or terminal error to every subscriber.
+    pub fn simulate_error(&self, session: &Arc<VoiceSession>, code: &str, message: &str) {
+        let callbacks = lock(&self.errors).clone();
+        for callback in callbacks {
+            callback(Arc::clone(session), code.to_owned(), message.to_owned());
+        }
+    }
+}
+
+impl RealtimeVoiceProvider for MockRealtimeProvider {
+    fn name(&self) -> &'static str {
+        "MockRealtimeProvider"
+    }
+    fn model_name(&self) -> &str {
+        self.model
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.name())
+    }
+    fn full_duplex(&self) -> bool {
+        self.full_duplex
+    }
+    fn connect<'a>(
+        &'a self,
+        session: Arc<VoiceSession>,
+        options: &'a ConnectOptions,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            session.set_state(VoiceSessionState::Active)?;
+            *lock(&session.provider_session_id) = Some(format!("mock-{}", session.id));
+            if let Value::Object(mut args) = serde_json::to_value(options)? {
+                args.shift_remove("provider_config");
+                record(&self.calls, "connect", &session, args);
+            }
+            Ok(())
+        })
+    }
+    fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            let size = audio.len();
+            lock(&self.sent_audio).push((session.id.clone(), audio));
+            record(
+                &self.calls,
+                "send_audio",
+                session,
+                Metadata::from_iter([("size".into(), json!(size))]),
+            );
+            Ok(())
+        })
+    }
+    fn supports_integrator_delegation(&self) -> bool {
+        true
+    }
+    fn inject_text<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        text: &'a str,
+        options: &'a crate::InjectTextOptions,
+    ) -> VoiceFuture<'a, Option<crate::VoiceInjectionResult>> {
+        Box::pin(async move {
+            lock(&self.injected_texts).push((
+                session.id.clone(),
+                text.into(),
+                options.role.clone(),
+            ));
+            record(
+                &self.calls,
+                "inject_text",
+                session,
+                Metadata::from_iter([
+                    ("text".into(), json!(text)),
+                    ("role".into(), json!(options.role)),
+                ]),
+            );
+            Ok(Some(crate::VoiceInjectionResult::new(
+                crate::InjectionStatus::Sent,
+            )))
+        })
+    }
+    fn submit_tool_result<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        result: &'a str,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            lock(&self.tool_results).push((session.id.clone(), call_id.into(), result.into()));
+            record(
+                &self.calls,
+                "submit_tool_result",
+                session,
+                Metadata::from_iter([
+                    ("call_id".into(), json!(call_id)),
+                    ("result".into(), json!(result)),
+                ]),
+            );
+            Ok(())
+        })
+    }
+    fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            record(&self.calls, "interrupt", session, Metadata::new());
+            Ok(())
+        })
+    }
+    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            session.set_state(VoiceSessionState::Ended)?;
+            record(&self.calls, "disconnect", session, Metadata::new());
+            Ok(())
+        })
+    }
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async move {
+            lock(&self.calls).push(MockCall {
+                method: "close".into(),
+                args: Metadata::new(),
+            });
+            Ok(())
+        })
+    }
+    fn on_error(&self, callback: RealtimeErrorCallback) {
+        lock(&self.errors).push(callback);
+    }
+}

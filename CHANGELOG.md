@@ -17,6 +17,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   binding names none. `TransportProvider::http` hands a transport
   channel's deliveries to it, any keyword refused as Python's
   `TypeError`. The conformance runner builds the webhook platform channel.
+- Realtime voice session startup, scoped admission, reconfiguration and teardown with public provider and transport mocks (RFC §12.4, RMK-2332).
 - A channel reads an MCP server's tools again at each turn (RFC §21.2,
   RK-21.2-060, RK-21.2-061; RMK-2318): `roomkit_ai::ToolSource`, Python's
   `roomkit.ToolSource`, given among a channel's tools as

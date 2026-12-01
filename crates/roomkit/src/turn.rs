@@ -1475,6 +1475,13 @@ pub(crate) struct OwnerCall {
 }
 
 pub(crate) trait TurnKit: Send + Sync {
+    fn admit_voice_session(
+        &self,
+        room: RoomId,
+        organization: Option<String>,
+    ) -> BoxFuture<'static, Result<(), RoomKitError>>;
+    fn voice_started(&self, session: Arc<crate::voice::VoiceSession>) -> BoxFuture<'static, ()>;
+    fn voice_observers(&self, trigger: HookTrigger, event: RoomEvent) -> BoxFuture<'static, ()>;
     fn error_classes(&self) -> crate::turns::ErrorClasses {
         crate::turns::ErrorClasses::default()
     }
@@ -1684,6 +1691,47 @@ pub(crate) trait TurnKit: Send + Sync {
 }
 
 impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
+    fn admit_voice_session(
+        &self,
+        room: RoomId,
+        organization: Option<String>,
+    ) -> BoxFuture<'static, Result<(), RoomKitError>> {
+        let kit = self.upgrade();
+        Box::pin(async move {
+            let inner = kit.ok_or(RoomKitError::KitClosed)?;
+            inner.open()?;
+            if let Some(organization) = organization {
+                RoomKit { inner }
+                    .get_room(
+                        &room,
+                        crate::GetRoomOptions {
+                            organization_id: Some(organization),
+                        },
+                    )
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn voice_started(&self, session: Arc<crate::voice::VoiceSession>) -> BoxFuture<'static, ()> {
+        let kit = self.upgrade();
+        Box::pin(async move {
+            if let Some(kit) = kit {
+                kit.observe_voice_start(session).await;
+            }
+        })
+    }
+
+    fn voice_observers(&self, trigger: HookTrigger, event: RoomEvent) -> BoxFuture<'static, ()> {
+        let kit = self.upgrade();
+        Box::pin(async move {
+            if let Some(kit) = kit {
+                crate::voice::observe(&kit, trigger, event).await;
+            }
+        })
+    }
+
     fn error_classes(&self) -> crate::turns::ErrorClasses {
         self.upgrade()
             .map(|kit| kit.turns.error_classes())

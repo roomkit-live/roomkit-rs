@@ -319,6 +319,16 @@ trait ObservedPayload: Clone + Send + Sync + 'static {
     fn handler(kept: &Kept) -> Option<Arc<dyn HookHandler<Self>>>;
 }
 
+impl ObservedPayload for crate::SessionStartedEvent {
+    fn handler(kept: &Kept) -> Option<Arc<dyn HookHandler<Self>>> {
+        if let Kept::Session(handler) = kept {
+            Some(Arc::clone(handler))
+        } else {
+            None
+        }
+    }
+}
+
 impl ObservedPayload for StatusEntry {
     fn handler(kept: &Kept) -> Option<Arc<dyn HookHandler<Self>>> {
         match kept {
@@ -549,6 +559,28 @@ impl<S: ConversationStore> Inner<S> {
         if let Some(handled) = self.events.emit(&self.tasks, event) {
             handled.wait().await;
         }
+    }
+
+    /// Deliver the same session handle the transport and provider received (RFC §12.4).
+    pub(crate) async fn observe_voice_start(
+        self: &Arc<Self>,
+        session: Arc<crate::voice::VoiceSession>,
+    ) {
+        let observers = self.observers(HookTrigger::OnSessionStarted, &session.room_id);
+        if observers.is_empty() {
+            return;
+        }
+        let Some(context) = self.observed_context(&session.room_id).await else {
+            return;
+        };
+        let mut event = crate::SessionStartedEvent::new(
+            session.room_id.clone(),
+            session.channel_id.clone(),
+            ChannelType::REALTIME_VOICE,
+            session.participant_id.to_string(),
+        );
+        event.session = Some(session);
+        self.observe(observers, event, context, async {});
     }
 
     /// Starts the `ON_SPEAK_QUEUE` hooks on one change of a room's queue, and

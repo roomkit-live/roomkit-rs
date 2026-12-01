@@ -81,6 +81,18 @@ fn four_workers() -> tokio::runtime::Runtime {
 /// (roomkit-ai `skills::frontmatter`, RFC §24.1).
 const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines", "transport_provider"];
 
+/// Shared cases runnable with the public realtime session lifecycle (§12.2, §12.4).
+const REALTIME_SESSION_CASES: &[&str] = &[
+    "realtime/a-provider-error-reaches-the-room",
+    "realtime/a-reconfiguration-that-reconnects-the-provider-returns-the-session-to-connecting",
+    "realtime/a-session-ended-while-paused-is-ended",
+    "realtime/a-session-is-connecting-until-its-provider-is-ready-then-active-until-it-ends",
+    "realtime/a-start-for-another-organization-s-room-creates-no-session",
+    "realtime/a-start-whose-provider-fails-to-connect-ends-its-session",
+    "realtime/an-ended-session-takes-no-other-state",
+    "realtime/ending-a-session-disconnects-its-provider-and-its-transport",
+];
+
 const NO_EXECUTOR: &str = "§10.6.7: this pass has no turn executor beside the kit";
 
 pub(crate) type ExecutorPass = fn(&Value, fn() -> tokio::runtime::Runtime) -> Option<Vec<String>>;
@@ -178,12 +190,15 @@ pub(crate) fn run(
 
 /// The features `scenario` requires that this runner does not provide.
 fn missing_features(scenario: &Value) -> Vec<&str> {
+    let realtime = scenario["id"]
+        .as_str()
+        .is_some_and(|id| REALTIME_SESSION_CASES.contains(&id));
     scenario["requires_features"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|name| !PROVIDED_FEATURES.contains(name))
+        .filter(|name| !(PROVIDED_FEATURES.contains(name) || *name == "realtime" && realtime))
         .collect()
 }
 

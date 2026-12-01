@@ -370,11 +370,11 @@ impl HookRegistration {
 
 /// `ON_SESSION_STARTED`'s payload, Python's `SessionStartedEvent(room_id,
 /// channel_id, channel_type, participant_id, session=None,
-/// timestamp=<factory>)`: the inbound pipeline created a room for a first
-/// message on a channel other than a voice one (RFC §10.1 step 2).
+/// timestamp=<factory>)`. A first inbound message can open a room (§10.1),
+/// and a realtime voice channel publishes the session that became ready (§12.4).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionStartedEvent {
-    /// The room created.
+    /// The room the session belongs to.
     pub room_id: RoomId,
     /// The channel the message came on.
     pub channel_id: ChannelId,
@@ -382,6 +382,8 @@ pub struct SessionStartedEvent {
     pub channel_type: ChannelType,
     /// The message's sender.
     pub participant_id: String,
+    /// Live voice connection, when a voice channel started the session.
+    pub session: Option<Arc<crate::voice::VoiceSession>>,
     /// When the session started.
     pub timestamp: Timestamp,
 }
@@ -401,6 +403,7 @@ impl SessionStartedEvent {
             channel_id,
             channel_type,
             participant_id: participant_id.into(),
+            session: None,
             timestamp: SystemEnvironment.now(),
         }
     }
@@ -417,6 +420,7 @@ impl SessionStartedEvent {
             channel_id: ChannelId::new(text("channel_id")?).ok()?,
             channel_type: serde_json::from_value(content.data.get("channel_type")?.clone()).ok()?,
             participant_id: text("participant_id").unwrap_or_default().to_owned(),
+            session: None,
             timestamp: payload.created_at,
         })
     }

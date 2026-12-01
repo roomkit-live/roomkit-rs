@@ -1,0 +1,148 @@
+//! Handshake ordering, timing and provider configuration (RFC §12.4).
+use super::Entry;
+use crate::ConnectOptions;
+use crate::channel::Inner;
+use crate::mock::lock;
+use roomkit::ChannelError;
+use roomkit::voice::{VoiceSession, VoiceSessionState};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
+use tokio::time::Instant;
+
+/// Both sides use the same monotonic epoch for setup measurements.
+fn stamp(session: &VoiceSession, name: &str) {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let seconds = EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64();
+    let mut metadata = lock(&session.metadata);
+    let timings = metadata
+        .entry("connection_timing")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(timings) = timings.as_object_mut() {
+        timings.insert(name.into(), serde_json::json!(seconds));
+    }
+}
+
+impl Inner {
+    fn configuration(&self, session: &VoiceSession) -> Result<ConnectOptions, ChannelError> {
+        let defaults = &self.options;
+        let mut config = ConnectOptions {
+            system_prompt: defaults.system_prompt.clone(),
+            voice: defaults.voice.clone(),
+            tools: defaults.tools.clone(),
+            temperature: defaults.temperature,
+            input_sample_rate: defaults.input_sample_rate,
+            output_sample_rate: defaults.output_sample_rate,
+            ..ConnectOptions::default()
+        };
+        let mut meta = lock(&session.metadata);
+        meta.insert("connection_timing".into(), serde_json::json!({}));
+        for (field, target) in [
+            ("system_prompt", &mut config.system_prompt),
+            ("voice", &mut config.voice),
+        ] {
+            if let Some(value) = meta.get(field) {
+                *target = serde_json::from_value(value.clone())?;
+            }
+        }
+        if let Some(value) = meta.get("tools") {
+            config.tools = serde_json::from_value(value.clone())?;
+        }
+        if let Some(value) = meta.get("temperature") {
+            config.temperature = serde_json::from_value(value.clone())?;
+        }
+        if let Some(value) = meta.get("provider_config") {
+            config.provider_config = serde_json::from_value(value.clone())?;
+        }
+        meta.insert(
+            "system_prompt".into(),
+            serde_json::json!(config.system_prompt),
+        );
+        Ok(config)
+    }
+
+    pub(super) async fn connect(
+        &self,
+        entry: &Entry,
+        connection: crate::SessionConnection,
+    ) -> Result<(), ChannelError> {
+        let _guard = entry.connection.lock().await;
+        let mut ending = entry.ending.subscribe();
+        let connect = async {
+            let config = self.configuration(&entry.session)?;
+            let provider = async {
+                stamp(&entry.session, "provider_connect_started_at");
+                self.provider
+                    .connect(Arc::clone(&entry.session), &config)
+                    .await?;
+                stamp(&entry.session, "provider_ready_at");
+                Ok::<(), ChannelError>(())
+            };
+            let accept = async |handle| {
+                self.transport.accept(&entry.session, handle).await?;
+                stamp(&entry.session, "transport_ready_at");
+                Ok::<(), ChannelError>(())
+            };
+            match connection {
+                crate::SessionConnection::Ready(handle) => {
+                    accept(handle).await?;
+                    provider.await?;
+                }
+                crate::SessionConnection::Deferred(handle) => {
+                    let transport = async { accept(handle.await?).await };
+                    tokio::try_join!(transport, provider)?;
+                }
+            }
+            let mut sessions = lock(&self.sessions);
+            entry.session.set_state(VoiceSessionState::Active)?;
+            if let Some(index) = sessions
+                .entries
+                .iter()
+                .position(|item| std::ptr::eq(Arc::as_ptr(item), entry))
+            {
+                let published = sessions.entries.remove(index);
+                sessions.entries.push(published);
+            }
+            entry.active.store(true, Ordering::Release);
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = ending.wait_for(|end| *end) => Err(lock(&entry.failure).take().unwrap_or_else(|| "voice session ended during connection".into()).into()),
+            result = connect => result,
+        }
+    }
+
+    pub(crate) async fn reconfigure(
+        &self,
+        entry: &Entry,
+        options: &crate::ReconfigureOptions,
+    ) -> Result<(), ChannelError> {
+        let _guard = entry.connection.lock().await;
+        if !entry.live() || entry.session.state() == VoiceSessionState::Ended {
+            return Ok(());
+        }
+        let mut effective = options.clone();
+        if effective.system_prompt.is_none() {
+            effective.system_prompt = lock(&entry.session.metadata)
+                .get("system_prompt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+        }
+        let mut ending = entry.ending.subscribe();
+        tokio::select! {
+            biased;
+            _ = ending.wait_for(|end| *end) => return Ok(()),
+            result = self.provider.reconfigure(Arc::clone(&entry.session), &effective) => result?,
+        }
+        if entry.live() && entry.session.state() != VoiceSessionState::Ended {
+            let mut metadata = lock(&entry.session.metadata);
+            if let Some(prompt) = &options.system_prompt {
+                metadata.insert("system_prompt".into(), serde_json::json!(prompt));
+            }
+            if let Some(tools) = &options.tools {
+                metadata.insert("tools".into(), serde_json::json!(tools));
+            }
+        }
+        Ok(())
+    }
+}

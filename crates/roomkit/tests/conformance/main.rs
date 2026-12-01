@@ -57,6 +57,7 @@ mod normalize;
 mod platform;
 mod process_tests;
 mod processes;
+mod realtime_session;
 mod report_claims;
 mod room_calls;
 mod room_queries;

@@ -1,0 +1,143 @@
+use crate::model::{ChannelId, Metadata, ParticipantId, RoomId, Timestamp};
+use roomkit_core::ops::{Environment, SystemEnvironment};
+use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, PoisonError};
+use thiserror::Error;
+
+/// The state of a participant's voice connection (RFC §12.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceSessionState {
+    /// The provider or transport is connecting.
+    #[default]
+    Connecting,
+    /// Both ends are ready.
+    Active,
+    /// The participant's session is paused.
+    Paused,
+    /// The connection has ended.
+    Ended,
+}
+
+/// A participant cannot reopen an ended session (RFC §12.1).
+#[derive(Debug, Error)]
+#[error("Voice session {0} has ended")]
+pub struct VoiceSessionEndedError(pub String);
+
+/// Optional initial state of a voice session (RFC §12.2).
+#[derive(Clone, Debug, Default)]
+pub struct VoiceSessionOptions {
+    /// Initial connection state.
+    pub state: VoiceSessionState,
+    /// Upstream session identifier, if known.
+    pub provider_session_id: Option<String>,
+    /// Creation time. An omitted value reads the system clock.
+    pub created_at: Option<Timestamp>,
+    /// Application and transport metadata.
+    pub metadata: Metadata,
+}
+/// The session shared by a realtime channel, its transport and its provider (RFC §12.2).
+#[derive(Debug)]
+pub struct VoiceSession {
+    /// Session identifier.
+    pub id: String,
+    /// The session's room.
+    pub room_id: RoomId,
+    /// The participant on the connection.
+    pub participant_id: ParticipantId,
+    /// The channel hosting the session.
+    pub channel_id: ChannelId,
+    /// The upstream service's identifier, once known.
+    pub provider_session_id: Mutex<Option<String>>,
+    /// The instant the session was created.
+    pub created_at: Timestamp,
+    /// Application and transport metadata of this session.
+    pub metadata: Mutex<Metadata>,
+    state: Mutex<VoiceSessionState>,
+    last_usage: Mutex<Metadata>,
+}
+
+fn snapshot<T: Clone>(value: &Mutex<T>) -> T {
+    value.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+impl PartialEq for VoiceSession {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+            || (self.id == other.id
+                && self.channel_id == other.channel_id
+                && self.room_id == other.room_id
+                && self.participant_id == other.participant_id
+                && self.created_at == other.created_at
+                && self.state() == other.state()
+                && snapshot(&self.provider_session_id) == snapshot(&other.provider_session_id)
+                && snapshot(&self.metadata) == snapshot(&other.metadata)
+                && self.last_usage() == other.last_usage())
+    }
+}
+
+impl VoiceSession {
+    /// Create a connecting session (RFC §12.2).
+    pub fn new(
+        id: String,
+        room_id: RoomId,
+        participant_id: ParticipantId,
+        channel_id: ChannelId,
+        options: VoiceSessionOptions,
+    ) -> Self {
+        Self {
+            id,
+            room_id,
+            participant_id,
+            channel_id,
+            created_at: options
+                .created_at
+                .unwrap_or_else(|| SystemEnvironment.now()),
+            provider_session_id: Mutex::new(options.provider_session_id),
+            metadata: Mutex::new(options.metadata),
+            state: Mutex::new(options.state),
+            last_usage: Mutex::default(),
+        }
+    }
+
+    /// Snapshot of the last upstream usage record.
+    pub fn last_usage(&self) -> Metadata {
+        self.last_usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The provider and channel observe the same connection state.
+    pub fn state(&self) -> VoiceSessionState {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Change the connection state (RFC §12.2). Unusual live transitions are logged.
+    ///
+    /// # Errors
+    /// An ended participant session can only be replaced by a new session.
+    pub fn set_state(&self, next: VoiceSessionState) -> Result<(), VoiceSessionEndedError> {
+        use VoiceSessionState::{Active, Connecting, Ended, Paused};
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state == next {
+            return Ok(());
+        }
+        if *state == Ended {
+            return Err(VoiceSessionEndedError(self.id.clone()));
+        }
+        if !matches!(
+            (*state, next),
+            (Connecting | Paused, Active | Ended) | (Active, Paused | Connecting | Ended)
+        ) {
+            tracing::warn!(session = %self.id, from = ?*state, to = ?next, "undocumented voice session transition");
+        }
+        *state = next;
+        Ok(())
+    }
+
+    /// Mark an upstream connection that the framework is rebuilding (RFC §12.2).
+    pub fn renegotiate(&self) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = VoiceSessionState::Connecting;
+    }
+}

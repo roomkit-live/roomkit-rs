@@ -27,9 +27,10 @@ conformance scenarios and the [API mapping](api/PYTHON_API.md) track behavior an
 language-specific differences; support for one feature does not imply every
 Python provider or media integration is available in Rust.
 
-Realtime voice (RFC §12.4) is currently available in the Python SDK. In Rust,
-the conformance runner reports scenarios requiring `realtime` as skipped,
-including duplex audio and hosted or integrator reasoning delegation (§12.4.1).
+Realtime voice sessions (RFC §12.4) can connect, reconfigure and disconnect
+through the public provider and transport mocks in `roomkit-realtime`. The
+shared runner exercises eight lifecycle scenarios. Duplex audio, reasoning
+delegation and live network providers are still available through the Python SDK.
 
 MCP result validation against a tool's `outputSchema` and the raw
 `MCPToolProvider.call_tool_result` API are deferred beyond the first public
@@ -122,6 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | [`roomkit`](crates/roomkit) | Tokio runtime, rooms, channels, hooks, routing and orchestration |
 | [`roomkit-ai`](crates/roomkit-ai) | Provider-independent AI channel, tool loop, skills and policies |
 | [`roomkit-mcp`](crates/roomkit-mcp) | MCP client and tools; enable `http` for remote servers |
+| [`roomkit-realtime`](crates/roomkit-realtime) | Realtime voice sessions, providers and transport mocks |
 | [`roomkit-acp`](crates/roomkit-acp) | Agent Client Protocol adapter |
 | [`roomkit-core`](crates/roomkit-core) | Models, rules and operations without I/O |
 

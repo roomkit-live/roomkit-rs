@@ -33,6 +33,17 @@ Hosts supply credentials and decide which providers, tools, transports and store
 to expose. The framework does not read an application's secret files implicitly.
 Closing the kit and adapters is part of the host's resource lifecycle.
 
+## Realtime voice
+
+`roomkit::voice` defines the shared session, PCM formats and transport interface.
+`roomkit-realtime` implements `RealtimeVoiceChannel` as a registered channel.
+One session owns the lifetime of a provider connection and a transport connection.
+A scoped start checks the room before opening either connection. Ending or
+cancelling a start releases both. The channel closes its transport when
+`owns_transport` is set. The runtime delivers session notifications and provider
+errors through the kit's existing event and hook mechanisms. Audio stays between
+the provider and the transport, outside the core's operation driver.
+
 ## Speaking and thinking
 
 AI channels and agents can ask a `SpeakPolicy` before ingesting an ordinary

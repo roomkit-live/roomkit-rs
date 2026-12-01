@@ -1,0 +1,22 @@
+[package]
+name = "roomkit-realtime"
+description = "Realtime speech-to-speech sessions, provider contracts and mocks for RoomKit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+roomkit.workspace = true
+bytes.workspace = true
+roomkit-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

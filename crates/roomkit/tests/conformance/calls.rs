@@ -385,6 +385,9 @@ async fn other_call(
         return crate::host_verbs::call(run, name, spec).await;
     }
 
+    if crate::realtime_session::arguments(name).is_some() {
+        return crate::realtime_session::call(run, name, spec).await;
+    }
     if name == "agent.direct_prompt" {
         return agents::direct_prompt::call(run, spec).await;
     }
@@ -849,7 +852,14 @@ pub(crate) fn register_channel_with_skills(
         crate::run::lock(&run.identity_blocks)
             .insert(id.to_string(), agents::identity_block(channel)?);
     }
-    let registered = if channel["type"] == "host" {
+    let registered = if let Some(config) = channel.get("realtime") {
+        let fixture = crate::realtime_session::Fixture::new(id.clone(), config, run)?;
+        let registration = register_built(run.kit(), declared, fixture.channel.clone());
+        if registration.is_ok() {
+            crate::run::lock(&run.voice_channels).insert(id.to_string(), fixture);
+        }
+        registration
+    } else if channel["type"] == "host" {
         let host = HostChannel::new(roomkit::HostChannelOptions {
             channel_id: id.clone(),
         });

@@ -108,6 +108,7 @@ const DELIVERY_BACKEND: &[&str] = &[
     "max_dead_letter_size",
 ];
 const CHANNEL: &[&str] = &[
+    "realtime",
     "declared",
     "takes_owner_tools",
     "id",
@@ -660,6 +661,9 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "set_room_timers" => &["room_id", "timers"],
         "set_agent_response_policy" => &["room_id", "policy"],
         "send_greeting" => &["room_id", "channel_id", "agent_id", "greeting"],
+        name if crate::realtime_session::arguments(name).is_some() => {
+            crate::realtime_session::arguments(name).unwrap_or_default()
+        }
         "register_channel" => &["channel"],
         "unregister_channel" | "acp.close" | "release_channel" => &["channel_id"],
         "register_hook" | "kit_executor.hook" | "kit_executor.room_hook" => &["hook"],
@@ -1180,6 +1184,7 @@ fn channel(channel: &Value, path: &str, found: &mut Vec<String>) {
     }
 
     members(channel, CHANNEL, path, found);
+    crate::realtime_session::validate(channel, path, found);
     crate::channel_declarations::check(channel, path, found);
     planning(channel, path, found);
     binding_update(channel, path, found);

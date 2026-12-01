@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes.workspace = true
 # The model's filling constructors, which read the system clock (step 5,
 # lot 2).
 roomkit-core = { workspace = true, features = ["system-environment"] }
@@ -38,6 +39,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+roomkit-realtime.workspace = true
 agent-client-protocol-schema.workspace = true
 pretty_assertions.workspace = true
 # The conformance runner's scripted agent (roomkit-specs conformance/README.md,

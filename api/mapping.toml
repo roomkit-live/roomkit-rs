@@ -59,6 +59,8 @@ roomkit_ai = ["roomkit.providers.ai", "roomkit", "roomkit.tools", "roomkit.skill
 "roomkit_ai::classifiers" = ["roomkit.classifiers", "roomkit"]
 roomkit_mcp = ["roomkit.tools"]
 roomkit_acp = ["roomkit"]
+"roomkit::voice" = ["roomkit.voice", "roomkit"]
+roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
 "roomkit::providers::rcs" = ["roomkit.providers.rcs"]
@@ -143,6 +145,10 @@ roomkit_acp = ["roomkit"]
 # values, read from the Python source (the snapshot holds none), each a
 # variant's snake_case name.
 [rules.literals]
+"roomkit_realtime::InjectionStatus" = { field = "roomkit.VoiceInjectionResult.__init__(status)", values = ["sent", "not_sent", "unknown"] }
+"roomkit_realtime::TranscriptionRole" = { field = "roomkit.voice.realtime.RealtimeTranscriptionEvent.__init__(role)", values = ["user", "assistant"] }
+"roomkit_realtime::SpeechEventType" = { field = "roomkit.voice.realtime.RealtimeSpeechEvent.__init__(type)", values = ["start", "end"] }
+"roomkit_realtime::DelegationTarget" = { field = "roomkit.voice.realtime.RealtimeDelegationEvent.__init__(target)", values = ["hosted", "integrator"] }
 "roomkit_ai::speaking::SpeakMode" = { field = "roomkit.SpeakDecision.__init__(mode)", values = ["speak", "offer", "silent"] }
 "roomkit_ai::RoleOverrideMode" = { field = "roomkit.RoleOverride.__init__(mode)", values = ["restrict", "replace"] }
 "roomkit::model::HookAction" = { field = "roomkit.HookResult.__init__(action)", values = ["allow", "block", "modify"] }
@@ -990,12 +996,6 @@ reason = "not in 0.x: protocol traces (tier 1b, RMK-1544)"
 
 [[missing]]
 python = "roomkit.InboundMessage.__init__"
-params = ["session"]
-scope = "media"
-reason = "not in 0.x: voice and video"
-
-[[missing]]
-python = "roomkit.SessionStartedEvent.__init__"
 params = ["session"]
 scope = "media"
 reason = "not in 0.x: voice and video"
@@ -1992,3 +1992,130 @@ reason = "language: an entry of Python's MockTeamsProvider.sent, a dict {event, 
 rust = "roomkit::telemetry::current_telemetry"
 approved = "2026-11-29"
 reason = "the Rust form of the _telemetry attribute Python's kit sets on each channel and provider: a provider outside the crate reads the kit's telemetry provider during the call (HITL fd4423b1)"
+
+# RFC 12.2 and 12.4: the public realtime session lifecycle (RMK-2332).
+
+[[exception]]
+rust = "roomkit::voice::VoiceAudio"
+approved = "2026-12-01"
+reason = "language: the approved bytes or async iterator union accepted by VoiceBackend.send_audio."
+
+[[exception]]
+rust = "roomkit::voice::VoiceConnection"
+approved = "2026-12-01"
+reason = "language: the opaque application object a transport accepts is a shared, downcastable handle."
+
+[[exception]]
+rust = "roomkit_realtime::SessionConnection"
+approved = "2026-12-01"
+reason = "language: Python start_session accepts an application connection or an awaitable that resolves to one."
+
+[[exception]]
+rust = "roomkit::voice::VoiceFuture"
+approved = "2026-12-01"
+reason = "language: a boxed future makes an asynchronous provider or transport method callable through a trait object."
+
+[[exception]]
+rust = "roomkit::voice::AudioFrameError"
+approved = "2026-12-01"
+reason = "language: the error returned for the constructor validation that raises ValueError in Python."
+
+[[exception]]
+rust = "roomkit::voice::VoiceSession"
+members = ["set_state"]
+approved = "2026-12-01"
+reason = "language: a guarded state assignment becomes a fallible method on the shared session."
+
+[[exception]]
+python = "roomkit.voice.VoiceSession.__init__"
+params = ["state", "_last_usage"]
+approved = "2026-12-01"
+reason = "language: the shared state is private, initialized through VoiceSessionOptions.state and read with state(). The private _last_usage storage is initialized empty."
+
+[[exception]]
+rust = "roomkit::voice::TransportDisconnectCallback"
+approved = "2026-12-01"
+reason = "language: names the callable passed to the optional VoiceBackend.on_client_disconnected hook."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeErrorCallback"
+approved = "2026-12-01"
+reason = "language: names the callable passed to RealtimeVoiceProvider.on_error."
+
+[[exception]]
+rust = "roomkit::voice::VoiceBackend"
+members = ["send_message"]
+approved = "2026-12-01"
+reason = "language: a default transport method represents the optional send_message method discovered by the Python realtime channel."
+
+[[exception]]
+rust = "roomkit_realtime::MockRealtimeProvider"
+members = ["calls", "sent_audio", "injected_texts", "tool_results"]
+approved = "2026-12-01"
+reason = "language: synchronized accessors return observations held in Python mock instance attributes."
+
+[[exception]]
+rust = "roomkit_realtime::MockRealtimeTransport"
+members = ["calls", "sent_audio", "sent_messages"]
+approved = "2026-12-01"
+reason = "language: synchronized accessors return observations held in Python mock instance attributes."
+
+[[missing]]
+python = "roomkit.voice.VoiceBackend"
+members = ["audio_received_callback", "cancel_audio", "end_of_response", "feeds_aec_reference", "interrupt", "is_playing", "on_aec_tap", "on_audio_played", "on_audio_received", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "send_transcription", "set_input_gated", "set_input_muted", "supports_playback_callback", "wait_playback"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.VoiceBackend"
+members = ["auto_connect", "connect", "get_session", "list_sessions", "send_dtmf", "set_trace_emitter"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Transport-managed sessions, telephony and traces remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.realtime.MockRealtimeProvider"
+members = ["simulate_audio", "simulate_response_end", "simulate_response_start", "simulate_speech_end", "simulate_speech_start", "simulate_transcription", "simulate_usage"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Scripted audio, transcripts and usage reports remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.realtime.MockRealtimeProvider"
+members = ["simulate_delegation", "simulate_tool_call", "simulate_tool_call_cancellation"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Tool and reasoning callbacks remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.realtime.MockRealtimeTransport"
+members = ["simulate_client_audio"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Client audio frames remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.RealtimeVoiceChannel.__init__"
+params = ["transport_sample_rate", "emit_transcription_events", "tool_handler", "human_input_handler", "mute_on_tool_call", "tool_result_max_length", "tool_timeout_seconds", "tool_timeouts", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "tool_search", "tool_search_pinned", "tool_search_threshold", "reasoning_backend", "reasoning_timeout_s", "tool_policy"]
+scope = "media"
+reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
+
+[[missing]]
+python = "roomkit.RealtimeVoiceChannel"
+members = ["configure", "inject_image", "inject_text", "realtime_model_plugged", "start_audio_stream", "tool_handler", "wait_idle"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Channel delivery, tool configuration and streaming remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.realtime.RealtimeVoiceProvider"
+members = ["on_audio", "on_response_end", "on_response_start", "on_speech_end", "on_speech_start", "on_transcription", "on_usage", "send_activity_end", "send_activity_start", "start_audio_stream", "truncate_audio", "is_responding"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Audio flow, speech activity and usage remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.realtime.RealtimeVoiceProvider"
+members = ["available_models", "available_voices", "list_voices", "send_event", "inject_image"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Provider catalogs and extended media delivery remain outside this slice of the media port."
+
+[[missing]]
+python = "roomkit.voice.realtime.RealtimeVoiceProvider"
+members = ["on_delegation", "on_tool_call", "on_tool_call_cancelled", "submit_delegation_output", "submit_tool_error"]
+scope = "media"
+reason = "Realtime session lifecycle is implemented. Tool orchestration and reasoning delegation remain outside this slice of the media port."

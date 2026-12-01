@@ -1,0 +1,99 @@
+//! Constructor and provider defaults from the pinned Python API.
+use roomkit_realtime::*;
+
+#[test]
+fn realtime_voice_channel_options_matches_python() {
+    let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(input_sample_rate) = 16000
+    assert_eq!(defaults.input_sample_rate, 16000);
+    // roomkit.RealtimeVoiceChannel.__init__(output_sample_rate) = 24000
+    assert_eq!(defaults.output_sample_rate, 24000);
+    // roomkit.RealtimeVoiceChannel.__init__(owns_transport) = True
+    assert!(defaults.owns_transport);
+    // roomkit.RealtimeVoiceChannel.__init__(system_prompt) = None
+    assert!(defaults.system_prompt.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(temperature) = None
+    assert!(defaults.temperature.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tools) = None
+    assert!(defaults.tools.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(voice) = None
+    assert!(defaults.voice.is_none());
+}
+
+#[test]
+fn reconfigure_session_options_matches_python() {
+    let defaults = ReconfigureSessionOptions::default();
+    // roomkit.RealtimeVoiceChannel.reconfigure_session(provider_config) = None
+    assert!(defaults.provider_config.is_none());
+    // roomkit.RealtimeVoiceChannel.reconfigure_session(system_prompt) = None
+    assert!(defaults.system_prompt.is_none());
+    // roomkit.RealtimeVoiceChannel.reconfigure_session(temperature) = None
+    assert!(defaults.temperature.is_none());
+    // roomkit.RealtimeVoiceChannel.reconfigure_session(tools) = None
+    assert!(defaults.tools.is_none());
+    // roomkit.RealtimeVoiceChannel.reconfigure_session(voice) = None
+    assert!(defaults.voice.is_none());
+}
+
+#[test]
+fn start_session_options_matches_python() {
+    let defaults = StartSessionOptions::default();
+    // roomkit.RealtimeVoiceChannel.start_session(metadata) = None
+    assert!(defaults.metadata.is_empty());
+    // roomkit.RealtimeVoiceChannel.start_session(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+}
+
+#[test]
+fn mock_realtime_provider_options_matches_python() {
+    let defaults = MockRealtimeProviderOptions::default();
+    // roomkit.voice.realtime.MockRealtimeProvider.__init__(full_duplex) = False
+    assert!(!defaults.full_duplex);
+    // roomkit.voice.realtime.MockRealtimeProvider.__init__(model) = None
+    assert!(defaults.model.is_none());
+}
+
+#[test]
+fn connect_options_matches_python() {
+    let defaults = ConnectOptions::default();
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(input_sample_rate) = 16000
+    assert_eq!(defaults.input_sample_rate, 16000);
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(output_sample_rate) = 24000
+    assert_eq!(defaults.output_sample_rate, 24000);
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(provider_config) = None
+    assert!(defaults.provider_config.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(server_vad) = True
+    assert!(defaults.server_vad);
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(system_prompt) = None
+    assert!(defaults.system_prompt.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(temperature) = None
+    assert!(defaults.temperature.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(tools) = None
+    assert!(defaults.tools.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.connect(voice) = None
+    assert!(defaults.voice.is_none());
+}
+
+#[test]
+fn reconfigure_options_matches_python() {
+    let defaults = ReconfigureOptions::default();
+    // roomkit.voice.realtime.RealtimeVoiceProvider.reconfigure(provider_config) = None
+    assert!(defaults.provider_config.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.reconfigure(system_prompt) = None
+    assert!(defaults.system_prompt.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.reconfigure(temperature) = None
+    assert!(defaults.temperature.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.reconfigure(tools) = None
+    assert!(defaults.tools.is_none());
+    // roomkit.voice.realtime.RealtimeVoiceProvider.reconfigure(voice) = None
+    assert!(defaults.voice.is_none());
+}
+
+#[test]
+fn inject_text_options_match_python() {
+    let defaults = InjectTextOptions::default();
+    // roomkit.voice.realtime.RealtimeVoiceProvider.inject_text(role) = 'user'
+    assert_eq!(defaults.role, "user");
+    // roomkit.voice.realtime.RealtimeVoiceProvider.inject_text(silent) = False
+    assert!(!defaults.silent);
+}

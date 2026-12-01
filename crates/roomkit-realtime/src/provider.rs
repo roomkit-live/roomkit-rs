@@ -1,0 +1,201 @@
+//! Realtime provider operations and session configuration (RFC §12.4).
+
+use bytes::Bytes;
+use roomkit::model::Metadata;
+use roomkit::voice::{VoiceFuture, VoiceSession};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// The keyword arguments of a provider connection (RFC §12.4).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnectOptions {
+    /// Prompt for the model.
+    pub system_prompt: Option<String>,
+    /// Provider-specific voice.
+    pub voice: Option<String>,
+    /// Tool declarations for this session.
+    pub tools: Option<Vec<serde_json::Value>>,
+    /// Sampling temperature.
+    pub temperature: Option<f64>,
+    /// Sample rate of incoming PCM.
+    pub input_sample_rate: u32,
+    /// Sample rate of outgoing PCM.
+    pub output_sample_rate: u32,
+    /// Whether to use server-side voice activity detection.
+    pub server_vad: bool,
+    /// Additional options passed through to the provider.
+    pub provider_config: Option<Metadata>,
+}
+
+impl Default for ConnectOptions {
+    fn default() -> Self {
+        Self {
+            system_prompt: None,
+            voice: None,
+            tools: None,
+            temperature: None,
+            input_sample_rate: 16000,
+            output_sample_rate: 24000,
+            server_vad: true,
+            provider_config: None,
+        }
+    }
+}
+
+/// Keyword arguments shared by the provider and channel reconfiguration calls (§12.4).
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ReconfigureOptions {
+    /// Updated system instructions.
+    pub system_prompt: Option<String>,
+    /// Upstream voice identifier.
+    pub voice: Option<String>,
+    /// Updated tool declarations.
+    pub tools: Option<Vec<serde_json::Value>>,
+    /// Updated sampling temperature.
+    pub temperature: Option<f64>,
+    /// Provider-specific settings.
+    pub provider_config: Option<Metadata>,
+}
+
+/// The channel passes the same five settings to its provider.
+pub use ReconfigureOptions as ReconfigureSessionOptions;
+
+impl From<&ReconfigureOptions> for ConnectOptions {
+    fn from(value: &ReconfigureOptions) -> Self {
+        Self {
+            system_prompt: value.system_prompt.clone(),
+            voice: value.voice.clone(),
+            tools: value.tools.clone(),
+            temperature: value.temperature,
+            provider_config: value.provider_config.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Provider-reported outcome of text submission (RFC §12.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceInjectionResult {
+    /// Submission status: `sent`, `not_sent` or `unknown`.
+    pub status: InjectionStatus,
+    /// Provider-reported explanation.
+    pub reason: Option<String>,
+    /// Whether the application can retry.
+    #[serde(default)]
+    pub retryable: bool,
+}
+impl VoiceInjectionResult {
+    /// A submission result with no reason or retry hint.
+    pub fn new(status: InjectionStatus) -> Self {
+        Self {
+            status,
+            reason: None,
+            retryable: false,
+        }
+    }
+}
+/// The three wire values of a realtime submission result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InjectionStatus {
+    /// The provider completed the send.
+    Sent,
+    /// The provider guarantees it submitted nothing.
+    NotSent,
+    /// Submission could not be established.
+    Unknown,
+}
+/// Keyword arguments to a provider text injection.
+#[derive(Clone, Debug)]
+pub struct InjectTextOptions {
+    /// User, system or assistant intent.
+    pub role: String,
+    /// Add context without requesting a response.
+    pub silent: bool,
+}
+impl Default for InjectTextOptions {
+    fn default() -> Self {
+        Self {
+            role: "user".into(),
+            silent: false,
+        }
+    }
+}
+
+/// An observer of provider errors, receiving the session, the code and the message.
+pub type RealtimeErrorCallback = Arc<dyn Fn(Arc<VoiceSession>, String, String) + Send + Sync>;
+
+/// A speech-to-speech model connection (RFC §12.4). Each session is independent.
+pub trait RealtimeVoiceProvider: Send + Sync + 'static {
+    /// Name reported to the framework.
+    fn name(&self) -> &str;
+    /// Model identifier if available, otherwise the provider name.
+    fn model_name(&self) -> &str {
+        self.name()
+    }
+    /// Whether the service models both sides of the conversation simultaneously.
+    fn full_duplex(&self) -> bool {
+        false
+    }
+    /// Whether the provider can safely apply a mid-session configuration.
+    fn supports_mid_session_reconfigure(&self) -> bool {
+        true
+    }
+    /// Whether the service can call tools.
+    fn supports_tools(&self) -> bool {
+        true
+    }
+    /// Whether this mode supports integrator reasoning handoffs.
+    fn supports_integrator_delegation(&self) -> bool {
+        false
+    }
+    /// Whether configurations requesting verbatim context can be honored.
+    fn supports_context_preservation(&self) -> bool {
+        false
+    }
+    /// Open the upstream connection.
+    fn connect<'a>(
+        &'a self,
+        session: Arc<VoiceSession>,
+        options: &'a ConnectOptions,
+    ) -> VoiceFuture<'a>;
+    /// Send one block of input audio.
+    fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a>;
+    /// Submit text to the upstream session with its role and response preference.
+    fn inject_text<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        text: &'a str,
+        options: &'a InjectTextOptions,
+    ) -> VoiceFuture<'a, Option<VoiceInjectionResult>>;
+    /// Return a tool result to the provider.
+    fn submit_tool_result<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        result: &'a str,
+    ) -> VoiceFuture<'a>;
+    /// Interrupt the upstream session's response.
+    fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
+    /// Disconnect one upstream session.
+    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
+    /// Subscribe to errors reported by the provider.
+    fn on_error(&self, callback: RealtimeErrorCallback);
+    /// Apply a new configuration, reconnecting by default (RFC §12.2).
+    fn reconfigure<'a>(
+        &'a self,
+        session: Arc<VoiceSession>,
+        options: &'a ReconfigureOptions,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            self.disconnect(&session).await?;
+            session.renegotiate();
+            self.connect(session, &ConnectOptions::from(options)).await
+        })
+    }
+    /// Release resources owned by the provider.
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}
