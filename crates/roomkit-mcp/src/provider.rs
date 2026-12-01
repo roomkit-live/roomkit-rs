@@ -94,8 +94,10 @@ enum Target {
 /// ([`close`](Self::close)), and dropping the last clone of a connected
 /// provider stops a command's process group all the same. An AI channel
 /// serves its tools through [`get_tools`](Self::get_tools) and
-/// [`as_tool_handler`](Self::as_tool_handler); its close does not close the
-/// provider.
+/// [`as_tool_handler`](Self::as_tool_handler), the tools as listed when it
+/// connected; or, given the provider itself among its tools as a
+/// [`roomkit_ai::ToolSource`], reads [`current_tools`](Self::current_tools)
+/// at the start of each turn. Its close does not close the provider.
 #[derive(Clone)]
 pub struct McpToolProvider {
     inner: Arc<Inner>,
@@ -327,6 +329,43 @@ impl McpToolProvider {
         Ok(self.catalogue(&self.connected_server()?))
     }
 
+    /// The tools a model may be offered now, as [`get_tools`](Self::get_tools)
+    /// gives them, the server's listing taken again first when the one held
+    /// is stale (RFC §21.2): Python's `current_tools`, what a channel given
+    /// the provider as a [`roomkit_ai::ToolSource`] reads at the start of
+    /// each turn.
+    ///
+    /// A listing is stale once a change the server announced arrived
+    /// (`notifications/tools/list_changed`), one arriving while it was read
+    /// included, or, on MCP 2026-07-28, once its `ttlMs` elapsed. A `ttlMs`
+    /// of 0 makes it stale as soon as it is taken, unless the provider was
+    /// listening for the server's announcements when it took it and still
+    /// is: with a server that declares `tools.listChanged` it opens a
+    /// `subscriptions/listen` stream at its first read, which therefore
+    /// lists once more (the listing taken at connect came before the
+    /// stream), then lists again on an announcement alone. A stream lost is
+    /// opened again at the next read, which lists again; a stream the server
+    /// refuses, ends, leaves unacknowledged within `connect_timeout` or
+    /// acknowledges without the tools' changes is not asked for again, the
+    /// listing then read by its time. On an earlier revision a listing stays
+    /// as taken until the server announces a change. A listing taken again
+    /// is bounded by `connect_timeout`; one that fails keeps the tools held,
+    /// with a warning, and is tried again at the next read. With `discover`
+    /// false there are none. The stream closes with the provider, before its
+    /// connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`McpError::NotConnected`] for a provider not connected.
+    pub async fn current_tools(&self) -> Result<Vec<AiTool>, McpError> {
+        let server = self.connected_server()?;
+        if !self.inner.discover {
+            return Ok(Vec::new());
+        }
+        server.refresh().await;
+        Ok(self.catalogue(&server))
+    }
+
     /// The names of [`get_tools`](Self::get_tools): Python's `tool_names`.
     ///
     /// # Errors
@@ -439,6 +478,14 @@ impl McpToolProvider {
                 legacy,
             },
         })
+    }
+
+    /// Whether the listing held is stale (RFC §21.2): for a test that
+    /// waits for what the server sent on its own stream.
+    #[doc(hidden)]
+    pub fn listing_is_stale(&self) -> bool {
+        self.server()
+            .is_some_and(|server| server.listing_is_stale())
     }
 
     /// The server's process id, while it runs: for a test of its lifetime.

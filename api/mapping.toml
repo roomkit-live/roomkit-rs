@@ -1192,6 +1192,12 @@ approved = "2026-11-01"
 reason = "the constructor of Python's `Tool` protocol: a trait has none (architecture: Tools)"
 
 [[exception]]
+python = "roomkit.ToolSource.__init__"
+params = ["args", "kwargs"]
+approved = "2026-12-01"
+reason = "the constructor of Python's `ToolSource` protocol: a trait has none (architecture: Tools; RMK-2318)"
+
+[[exception]]
 rust = "roomkit_ai::AiChannel"
 members = ["set_tool_handler"]
 approved = "2026-11-02"

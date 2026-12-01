@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A channel reads an MCP server's tools again at each turn (RFC §21.2,
+  RK-21.2-060, RK-21.2-061; RMK-2318): `roomkit_ai::ToolSource`, Python's
+  `roomkit.ToolSource`, given among a channel's tools as
+  `ToolEntry::Source`, is read as each turn starts, its tools declared where
+  it stands and served by its own handler; `McpToolProvider` is one, and
+  `McpToolProvider::current_tools` lists the server's tools again when the
+  listing held is stale (an announced `notifications/tools/list_changed`,
+  on a `subscriptions/listen` stream on MCP 2026-07-28, or its `ttlMs`
+  elapsed).
 - The Teams channel over its provider (RFC Appendix A.6, RMK-2310):
   `roomkit::providers::teams`, Python's `roomkit.providers.teams`, holds
   `TeamsProvider` (`name`, `send(event, to)`, `verify_signature` refused by

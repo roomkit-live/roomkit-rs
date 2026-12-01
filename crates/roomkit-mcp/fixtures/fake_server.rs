@@ -20,7 +20,8 @@
 //! whose message carries escapes, a forged log line and bidi controls),
 //! `listing-error`, `pages:<n>`, `same-cursor`, `endless`, `endless-same`,
 //! `empty-page`, `many`, `names`, `skill-names`, `scripted` (answers as
-//! `--plan <json>` says, every line read appended to `--log <path>`).
+//! `--plan <json>` says, every line read appended to `--log <path>`),
+//! `source` (a server whose tools change, as `--source <json>` says).
 //!
 //! The tools of `normal`: `echo` answers its `text`; `fails` says
 //! `isError` with two texts; `content` answers every kind of content;
@@ -36,6 +37,7 @@
 
 mod host;
 mod scripted;
+mod source;
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -53,6 +55,7 @@ struct Options {
     stubborn_pid_file: Option<String>,
     log: Option<String>,
     plan: Option<String>,
+    source: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -100,6 +103,8 @@ fn main() -> ExitCode {
     }
     if matches!(options.mode.as_str(), "host" | "host-modern") {
         host::serve(options.mode == "host-modern");
+    } else if options.mode == "source" {
+        source::serve(options.source.as_deref().unwrap_or("{}"));
     } else if options.mode == "scripted" {
         scripted::serve(
             options.log.as_deref().unwrap_or_default(),
@@ -135,6 +140,7 @@ fn options() -> Option<Options> {
     let mut stubborn_pid_file = None;
     let mut log = None;
     let mut plan = None;
+    let mut source = None;
     while let Some(flag) = args.next() {
         let value = args.next()?;
         match flag.as_str() {
@@ -144,6 +150,7 @@ fn options() -> Option<Options> {
             "--stubborn-pid-file" => stubborn_pid_file = Some(value),
             "--log" => log = Some(value),
             "--plan" => plan = Some(value),
+            "--source" => source = Some(value),
             _ => return None,
         }
     }
@@ -154,6 +161,7 @@ fn options() -> Option<Options> {
         stubborn_pid_file,
         log,
         plan,
+        source,
     })
 }
 

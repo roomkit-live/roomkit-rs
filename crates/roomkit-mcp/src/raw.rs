@@ -46,7 +46,14 @@ struct State {
     opening_trace: Metadata,
     /// The arguments each listed tool mirrors into headers, by tool.
     tool_headers: HashMap<String, HeaderMap>,
+    /// The changes to its tools the server announced (RFC §21.2): each
+    /// `notifications/tools/list_changed` on an earlier revision's
+    /// connection, each one its listen stream heard on 2026-07-28.
+    announced: u64,
 }
+
+/// The notification a server announces a change to its tools with.
+const TOOLS_CHANGED: &str = "notifications/tools/list_changed";
 
 /// The fields of which a `tools/call` result carries at least one.
 const CALL_RESULT_FIELDS: [&str; 3] = ["content", "structuredContent", "isError"];
@@ -105,6 +112,25 @@ impl Capture {
     /// Whether a discovery agreed on MCP 2026-07-28.
     pub(crate) fn modern(&self) -> bool {
         lock(&self.0).modern
+    }
+
+    /// How many changes to its tools the server announced so far: read
+    /// before a listing is asked for, which records it.
+    pub(crate) fn announcements(&self) -> u64 {
+        lock(&self.0).announced
+    }
+
+    /// The server announced a change to its tools on the listen stream.
+    pub(crate) fn announce(&self) {
+        lock(&self.0).announced += 1;
+    }
+
+    /// Whether the server's negotiated result declares `tools.listChanged`.
+    pub(crate) fn announces_tool_changes(&self) -> bool {
+        lock(&self.0)
+            .handshake
+            .pointer("/capabilities/tools/listChanged")
+            == Some(&Value::Bool(true))
     }
 
     /// Keeps what each listed tool mirrors into headers, a tool listed
@@ -228,6 +254,16 @@ impl Capture {
     /// explicitly untyped request. Ordinary tools and protocol messages retain
     /// their normal SDK parsing.
     pub(crate) fn incoming(&self, mut message: Value) -> Value {
+        // On an earlier revision the server announces a change to its tools
+        // on the connection; on 2026-07-28 the listen stream counts its own.
+        if message.get("method").and_then(Value::as_str) == Some(TOOLS_CHANGED)
+            && message.get("id").is_none()
+        {
+            let mut state = lock(&self.0);
+            if !state.modern {
+                state.announced += 1;
+            }
+        }
         // Request ids belong to each direction independently. A server ping
         // may reuse a live client id and must not consume its response ticket.
         if message.get("method").is_some()

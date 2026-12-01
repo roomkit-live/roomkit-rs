@@ -4,9 +4,10 @@
 //! policy that says which tools the model may call.
 //!
 //! - [`AiTool`]: what the model is told of a tool.
-//! - [`ToolHandler`], [`Tool`] and [`ToolEntry`]: a handler serving tools
-//!   by name, a tool serving itself, and either of them in a channel's
-//!   tools; [`compose_tool_handlers`] chains handlers.
+//! - [`ToolHandler`], [`Tool`], [`ToolSource`] and [`ToolEntry`]: a
+//!   handler serving tools by name, a tool serving itself, tools read again
+//!   at each turn, and any of them in a channel's tools;
+//!   [`compose_tool_handlers`] chains handlers.
 //! - [`ToolResult`] and [`ToolError`]: a call's answer, text or JSON, and
 //!   how it fails, which the model reads by its rule (RFC §9.3).
 //! - [`ToolCallContext`] and [`current_tool_call`]: the call a handler
@@ -29,6 +30,7 @@ mod result;
 mod row_bound;
 mod row_text;
 pub(crate) mod schema;
+pub(crate) mod source;
 mod structured;
 pub(crate) mod toolbox;
 
@@ -77,6 +79,7 @@ pub use self::policy::{
 pub use self::policy::{alias_server, served_tool_name};
 pub(crate) use self::result::read as read_tool_result;
 pub use self::result::{ToolResult, ToolResultPart};
+pub use self::source::ToolSource;
 pub use self::structured::ToolStructuredContent;
 use crate::error::AiError;
 use crate::texts::error_envelope;

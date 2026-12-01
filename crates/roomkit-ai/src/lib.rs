@@ -11,10 +11,11 @@
 //!   The vendors' providers implement it outside this repository
 //!   (roomkit-providers); [`MockAiProvider`], Python's `MockAIProvider`,
 //!   answers from a list.
-//! - [`AiTool`], [`ToolHandler`], [`Tool`] and [`ToolEntry`]: the tools a
-//!   channel declares, the handler serving them by name, and the tools that
-//!   serve themselves; an MCP server gives its tools and its handler
-//!   (`roomkit-mcp`).
+//! - [`AiTool`], [`ToolHandler`], [`Tool`], [`ToolSource`] and
+//!   [`ToolEntry`]: the tools a channel declares, the handler serving them
+//!   by name, the tools that serve themselves, and the sources it reads
+//!   again at each turn; an MCP server gives its tools and its handler, or
+//!   is a source itself (`roomkit-mcp`).
 //! - [`ToolPolicy`]: which tools the model may call (RFC §21.1).
 //! - [`AiRouter`]: what picks each turn's provider, for a channel built with
 //!   [`AiChannel::routed`] (RFC §6.4); [`FallbackRouter`] hands a
@@ -198,11 +199,11 @@ pub use self::tools::{
     OnToolRefusedOptions, OnToolResultOptions, PolicyExternalToolHandler,
     PolicyExternalToolHandlerOptions, ProcessToolCallOptions, RoleOverride, RoleOverrideMode,
     RoleOverrideOptions, Tool, ToolCallContext, ToolDecision, ToolEntry, ToolError, ToolFuture,
-    ToolHandler, ToolPolicy, ToolPolicyOptions, ToolResult, ToolResultPart, ToolStructuredContent,
-    ToolTurnContextOptions, compose_tool_handlers, current_response_metadata,
-    current_tool_actor_id, current_tool_allowed_names, current_tool_call, current_tool_chain_depth,
-    current_tool_requester, current_tool_room, current_tool_room_id, extract_tools,
-    tool_turn_context, turn_report_claim,
+    ToolHandler, ToolPolicy, ToolPolicyOptions, ToolResult, ToolResultPart, ToolSource,
+    ToolStructuredContent, ToolTurnContextOptions, compose_tool_handlers,
+    current_response_metadata, current_tool_actor_id, current_tool_allowed_names,
+    current_tool_call, current_tool_chain_depth, current_tool_requester, current_tool_room,
+    current_tool_room_id, extract_tools, tool_turn_context, turn_report_claim,
 };
 #[doc(hidden)]
 pub use self::tools::{

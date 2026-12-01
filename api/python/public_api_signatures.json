@@ -2468,6 +2468,11 @@
     "add_message": ["def", "text"],
     "withdraw": ["def", "*names"]
   },
+  "roomkit.ToolSource": {
+    "__init__": ["def", "*args", "**kwargs"],
+    "as_tool_handler": ["def"],
+    "current_tools": ["async def"]
+  },
   "roomkit.ToolTimeoutError": {
     "__init__": ["def", "name", "timeout"]
   },
@@ -4752,10 +4757,9 @@
     "conversation_store": ["property"],
     "create_channel_conversation": ["async def", "service_url", "channel_id", "*", "tenant_id=None"],
     "create_personal_conversation": ["async def", "service_url", "user_id", "*", "tenant_id=None"],
-    "get_member": ["async def", "turn_context", "member_id"],
-    "list_members": ["async def", "turn_context", "*", "max_count=None"],
+    "get_member": ["async def", "activity", "member_id"],
+    "list_members": ["async def", "activity", "*", "max_count=None"],
     "name": ["property"],
-    "process_inbound": ["async def", "payload", "auth_header", "on_turn"],
     "save_conversation_reference": ["async def", "activity_dict"],
     "send": ["async def", "event", "to"],
     "verify_signature": ["def", "payload", "signature"]
@@ -5773,6 +5777,7 @@
     "call_tool": ["async def", "name", "arguments", "*", "timeout=30.0"],
     "call_tool_result": ["async def", "name", "arguments", "*", "timeout=30.0"],
     "connected": ["property"],
+    "current_tools": ["async def"],
     "from_command": ["classmethod", "command", "args=()", "*", "env=None", "cwd=None", "tool_filter=None", "discover=True", "label=None", "connect_timeout=60.0", "protocol='auto'", "propagate_trace_context=False", "client_extensions=None"],
     "from_url": ["classmethod", "url", "*", "transport='streamable_http'", "tool_filter=None", "headers=None", "discover=True", "label=None", "connect_timeout=60.0", "protocol='auto'", "propagate_trace_context=False", "client_extensions=None"],
     "get_tools": ["def"],

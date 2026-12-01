@@ -273,6 +273,8 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit_mcp::McpToolProvider` | — | `connect`, `close` |
 | `roomkit_mcp::McpToolProvider` | `roomkit.tools.MCPToolProvider` | `request(method, params: Option<&Metadata>, RequestOptions)`, `read_resource(uri, ReadResourceOptions)`; timeout defaults to 30 s. Host snapshots are owned values returned by methods (HITL 70a4bdc7). |
 | `roomkit_mcp::McpToolProvider::read_resource` | `MCPToolProvider.read_resource` | `Metadata` keeps the SDK model's complete resource JSON, including extensions and explicit nulls; URI validation/normalization is preserved (HITL 3de23e53). |
+| `roomkit_mcp::McpToolProvider::current_tools` | `MCPToolProvider.current_tools` | `async fn` returning `Result<Vec<AiTool>, McpError>`, `McpError::NotConnected` where Python raises `RuntimeError` (RMK-2318). |
+| `roomkit_ai::ToolSource`, `roomkit_ai::ToolEntry::Source` | `roomkit.ToolSource`, a source among `AIChannel(tools=)` | Two-method trait, no constructor: `current_tools` returns a boxed future of `Result<Vec<AiTool>, ChannelError>`, `as_tool_handler` a `Result<ToolHandler, ChannelError>`, where Python's raise; a channel's `tools` hold it as `ToolEntry::Source(Arc<dyn ToolSource>)`. `McpToolProvider` implements it with its handler's defaults (RMK-2318). |
 | `roomkit_ai::MockAiProvider` | — | `calls` |
 | `roomkit_ai::memory::MockMemoryProvider` | — | `retrieve_calls`, `ingest_calls`, `clear_calls`, `closed` |
 | `roomkit_ai::knowledge::MockKnowledgeSource` | — | `search_calls`, `index_calls`, `closed` |

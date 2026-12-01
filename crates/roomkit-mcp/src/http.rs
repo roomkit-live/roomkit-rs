@@ -37,6 +37,10 @@ pub(crate) struct McpHttp {
 /// a started server's: Python's `from_url(connect_timeout=60.0)` (RMK-1108).
 #[cfg(test)]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The bound on a listing taken again of an endpoint configured with none,
+/// Python's default `connect_timeout`.
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// `connecting`, within `bound` when there is one.
 async fn bounded<T>(
     bound: Option<Duration>,
@@ -164,9 +168,18 @@ impl McpHttp {
                 .await;
         }
         drop(cleanup);
+        let opened = crate::server::Opened {
+            program: "http".into(),
+            filter,
+            connect_timeout: self.timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT),
+        };
         match connected {
             Ok((service, tools)) => Ok(McpServer::from_http(
-                service, tools, capture, finished, None,
+                service,
+                (tools, opened),
+                capture,
+                finished,
+                None,
             )),
             Err(error) => {
                 stop.cancel();

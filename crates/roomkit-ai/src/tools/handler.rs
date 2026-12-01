@@ -14,7 +14,9 @@ use serde_json::Value;
 use roomkit::model::ToolCall;
 
 use super::context::within_call;
-use super::{AiTool, BoxFuture, DynToolset, ToolContext, ToolError, ToolResult, extract_tools};
+use super::{
+    AiTool, BoxFuture, DynToolset, ToolContext, ToolError, ToolResult, ToolSource, extract_tools,
+};
 use crate::error::AiError;
 
 /// What a tool handler's call is: a future of its answer.
@@ -73,8 +75,10 @@ pub trait Tool: Send + Sync + 'static {
     fn handler(&self, name: String, arguments: Metadata) -> ToolFuture;
 }
 
-/// One of the tools an AI channel declares: Python's `AITool | Tool | dict`,
-/// a definition or raw schema its tool handler serves, or a tool serving itself.
+/// One of the tools an AI channel declares: Python's
+/// `AITool | Tool | ToolSource | dict`, a definition or raw schema its tool
+/// handler serves, a tool serving itself, or a source of tools the channel
+/// reads at the start of each turn.
 #[derive(Clone)]
 pub enum ToolEntry {
     /// A definition, which the channel's tool handler serves.
@@ -83,6 +87,9 @@ pub enum ToolEntry {
     Tool(Arc<dyn Tool>),
     /// A raw schema, converted as Python's `extract_tools` converts a dict.
     Schema(Metadata),
+    /// Tools the channel reads at the start of each turn, served by the
+    /// source's own handler (RFC §21.2).
+    Source(Arc<dyn ToolSource>),
 }
 
 impl From<AiTool> for ToolEntry {
@@ -103,6 +110,12 @@ impl From<Metadata> for ToolEntry {
     }
 }
 
+impl From<Arc<dyn ToolSource>> for ToolEntry {
+    fn from(source: Arc<dyn ToolSource>) -> Self {
+        Self::Source(source)
+    }
+}
+
 impl std::fmt::Debug for ToolEntry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -115,6 +128,7 @@ impl std::fmt::Debug for ToolEntry {
                 .field(&tool.definition())
                 .finish(),
             Self::Schema(schema) => formatter.debug_tuple("Schema").field(schema).finish(),
+            Self::Source(_) => formatter.write_str("Source(..)"),
         }
     }
 }
@@ -235,6 +249,12 @@ pub(crate) fn served_by(
     };
     let toolset: Arc<dyn DynToolset> = Arc::new(ServedBy { handler });
     Ok(Some((toolset, definitions)))
+}
+
+/// `handler` as a toolset: what serves the names a tool source gives a
+/// turn (RFC §21.2), as the host's handler serves its definitions.
+pub(crate) fn serving(handler: ToolHandler) -> Arc<dyn DynToolset> {
+    Arc::new(ServedBy { handler })
 }
 
 /// What serves a channel's tools: its one handler, as a toolset, and the

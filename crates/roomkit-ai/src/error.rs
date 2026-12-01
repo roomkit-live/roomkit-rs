@@ -31,6 +31,19 @@ pub enum AiError {
         #[source]
         error: crate::ToolError,
     },
+    /// A tool source among the channel's tools gave no handler for its
+    /// tools (RFC §21.2): Python's constructor raises what the source's
+    /// `as_tool_handler` raised, in its words.
+    #[error("{reason}")]
+    ToolSourceHandler {
+        /// What the source failed with.
+        reason: String,
+    },
+    /// `extract_tools` was given a tool source, which a channel reads at the
+    /// start of each turn rather than extracts (RFC §21.2): Python's
+    /// `TypeError`.
+    #[error("Expected Tool, AITool, or dict, got a tool source")]
+    ToolSourceExtracted,
     /// A raw schema or tool object's definition cannot be read as an `AITool`.
     #[error("invalid tool definition field {field}: {reason}")]
     ToolDefinition {

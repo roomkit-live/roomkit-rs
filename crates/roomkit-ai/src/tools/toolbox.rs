@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use roomkit::model::{ToolCall, ToolCallOutcome};
 
+use super::source::TurnHostTools;
 use super::{AiTool, DynToolset, ToolContext, ToolPolicy};
 use crate::error::AiError;
 use crate::planning::{PLAN_TOOL, TaskPlanner};
@@ -32,6 +33,10 @@ pub(crate) struct Toolbox {
     /// The constructor's host definitions occupy the first slots, even when
     /// a person's handler intercepts a name.
     host_count: usize,
+    /// The toolsets of the tool sources the turn read, each serving the
+    /// names the turn declares from it (RFC §21.2): host tools, as the
+    /// handler's are.
+    host_sources: Vec<usize>,
     interceptors: HashMap<String, usize>,
     /// The names of the tools the agent may serve itself in a turn, which no
     /// other tool may take (RFC §21.1): Tool Search's, and the skill tools'
@@ -77,12 +82,16 @@ impl std::fmt::Debug for Toolbox {
 }
 
 impl Toolbox {
-    /// Refreshes the constructor's host definitions before preparing a turn.
-    /// Mutable names follow Python's `declared_once`: the last wins, and a
-    /// channel-owned name retains its own definition (RFC §21.1).
+    /// The toolbox with `host`, the host's tools for a turn, at the head of
+    /// its tools: the constructor's definitions as their handles read now,
+    /// and the tools of each tool source the turn read where the source
+    /// stands, served by that source's own toolset (RFC §21.2). Names follow
+    /// Python's `declared_once`: the last wins, and a channel-owned name
+    /// retains its own definition (RFC §21.1). A person's tool keeps its
+    /// name before the host's (RFC §9.3).
     pub(crate) fn with_host_tools(
         &self,
-        definitions: Vec<AiTool>,
+        host: TurnHostTools,
         channel: &str,
         collisions: &Collisions,
     ) -> Self {
@@ -94,42 +103,48 @@ impl Toolbox {
             turn.served.remove(&old.name);
         }
         turn.tools = self.tools.iter().skip(self.host_count).cloned().collect();
-        let kept = turn.keep_host_definitions(definitions, channel, collisions);
+        let first = turn.toolsets.len();
+        turn.host_sources = (first..first + host.sources.len()).collect();
+        turn.toolsets.extend(host.sources);
+        let kept = turn.keep_host_definitions(host.tools, channel, collisions);
         turn.host_count = kept.len();
         turn.injected_at = kept.len() + self.injected_at.saturating_sub(self.host_count);
-        let mut host = Vec::with_capacity(kept.len());
-        for tool in kept {
-            let at = self
-                .interceptors
-                .get(&tool.name)
-                .copied()
-                .unwrap_or(handler);
+        let mut tools = Vec::with_capacity(kept.len());
+        for (tool, source) in kept {
+            let own = source.map_or(handler, |index| first + index);
+            let at = self.interceptors.get(&tool.name).copied().unwrap_or(own);
             turn.served.insert(tool.name.clone(), at);
-            host.push((tool, at));
+            tools.push((tool, at));
         }
-        turn.tools.splice(0..0, host);
+        turn.tools.splice(0..0, tools);
         turn
     }
 
     fn keep_host_definitions(
         &self,
-        definitions: Vec<AiTool>,
+        definitions: Vec<(AiTool, Option<usize>)>,
         channel: &str,
         collisions: &Collisions,
-    ) -> Vec<AiTool> {
-        let mut kept: Vec<AiTool> = Vec::new();
-        for tool in definitions {
+    ) -> Vec<(AiTool, Option<usize>)> {
+        let mut kept: Vec<(AiTool, Option<usize>)> = Vec::new();
+        for (tool, source) in definitions {
             if self.reserved.contains(&tool.name) || self.served.contains_key(&tool.name) {
                 collisions.served(channel, &tool.name);
                 continue;
             }
-            if let Some(earlier) = kept.iter().position(|kept| kept.name == tool.name) {
+            if let Some(earlier) = kept.iter().position(|(kept, _)| kept.name == tool.name) {
                 collisions.duplicate(channel, &tool.name);
                 kept.remove(earlier);
             }
-            kept.push(tool);
+            kept.push((tool, source));
         }
         kept
+    }
+
+    /// Whether the toolset at `at` serves the host's tools: its handler's,
+    /// or a tool source's the turn read.
+    fn serves_host(&self, at: usize) -> bool {
+        self.handler == Some(at) || self.host_sources.contains(&at)
     }
 
     /// Takes `toolset`, the host's tool handler's, whose tools join the
@@ -385,7 +400,7 @@ impl Toolbox {
         for tool in left {
             let served = self.served.get(&tool.name).copied();
             match (served, self.handler) {
-                (Some(at), Some(handler)) if at == handler => {
+                (Some(at), Some(_)) if self.serves_host(at) => {
                     for (own, _) in adopted
                         .tools
                         .iter_mut()
@@ -443,7 +458,9 @@ impl Toolbox {
                 continue;
             }
             match self.served.get(&tool.name) {
-                Some(&served) if served == at => collisions.duplicate(channel, &tool.name),
+                Some(&served) if self.serves_host(served) => {
+                    collisions.duplicate(channel, &tool.name);
+                }
                 Some(_) => collisions.served(channel, &tool.name),
                 None => {
                     if let Some(earlier) = kept.iter().position(|kept| kept.name == tool.name) {

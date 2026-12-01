@@ -15,6 +15,7 @@ mod host;
 mod lifecycle;
 mod listing;
 mod skill_server;
+mod source;
 mod structured;
 mod support;
 mod tool_dicts;

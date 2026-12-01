@@ -39,6 +39,11 @@ pub(super) async fn connect(
 ) -> Result<crate::server::McpServer, crate::McpError> {
     let capture = crate::raw::Capture::opening(protocol.propagate_trace_context);
     let listing = capture.clone();
+    let opened = crate::server::Opened {
+        program: "http".into(),
+        filter: filter.clone(),
+        connect_timeout: timeout.unwrap_or(std::time::Duration::from_secs(60)),
+    };
     let config = protocol.client();
     let (client, finished, failure) = Client::new(capture.clone())?;
     let interrupted = Arc::new(Notify::new());
@@ -89,7 +94,7 @@ pub(super) async fn connect(
     match connected {
         Ok((service, tools)) => Ok(crate::server::McpServer::from_http(
             service,
-            tools,
+            (tools, opened),
             capture,
             finished,
             Some(queue),

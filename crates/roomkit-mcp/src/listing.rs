@@ -1,6 +1,7 @@
-//! A server's tools, listed once when it connects (RFC §21.2): every page
-//! its cursor leads to, within bounds, each tool a definition the model
-//! can be handed, a tool an MCP App alone calls kept apart from the model's.
+//! A server's tools, listed when it connects and again when a tool source
+//! finds the listing stale (RFC §21.2): every page its cursor leads to,
+//! within bounds, each tool a definition the model can be handed, a tool an
+//! MCP App alone calls kept apart from the model's.
 //!
 //! Each page is read off the wire, as Python's provider reads it: rmcp's
 //! model of a listing would refuse a page whose cache hints a 2026-07-28
@@ -10,8 +11,10 @@
 use roomkit::model::Metadata;
 use std::collections::{BTreeMap, HashSet};
 
-use rmcp::model::{ClientRequest, CustomRequest, ListToolsResult, Tool};
-use rmcp::service::{Peer, RoleClient};
+use std::future::Future;
+
+use rmcp::model::{ClientRequest, CustomRequest, ListToolsResult, ServerResult, Tool};
+use rmcp::service::{Peer, RoleClient, ServiceError};
 use roomkit_ai::AiTool;
 use serde_json::Value;
 
@@ -70,6 +73,35 @@ pub(crate) async fn tools(
     program: &str,
     filter: Option<&ToolFilter>,
 ) -> Result<Listed, McpError> {
+    tools_by(
+        |request| peer.send_request(request),
+        capture,
+        program,
+        filter,
+    )
+    .await
+}
+
+/// [`tools`], each page's request sent by `send`.
+///
+/// The listing records the least `ttlMs` of its pages, and the
+/// announcements the server had made before it was asked for (RFC §21.2).
+///
+/// # Errors
+///
+/// As [`tools`].
+pub(crate) async fn tools_by<F, Sent>(
+    send: F,
+    capture: &Capture,
+    program: &str,
+    filter: Option<&ToolFilter>,
+) -> Result<Listed, McpError>
+where
+    F: Fn(ClientRequest) -> Sent,
+    Sent: Future<Output = Result<ServerResult, ServiceError>>,
+{
+    let announcements = capture.announcements();
+    let mut ttl_ms: Option<u64> = None;
     let modern = capture.modern();
     let mut kept = Catalogue::new(program);
     let mut seen: HashSet<String> = HashSet::new();
@@ -79,12 +111,14 @@ pub(crate) async fn tools(
     // the server lists it, as Python reads the whole listing.
     let mut full = false;
     for _ in 0..PAGE_LIMIT {
-        let page = page(peer, capture, cursor.take())
+        let (page, ttl) = page(&send, capture, cursor.take())
             .await
             .map_err(|message| McpError::Listing {
                 program: program.to_owned(),
                 message: bounded_message(&message),
             })?;
+        // A listing is as fresh as its least fresh page.
+        ttl_ms = Some(ttl_ms.map_or(ttl, |least| least.min(ttl)));
         let brought = !page.tools.is_empty();
         if modern {
             capture.keep_tool_headers(mirrored(&page.tools));
@@ -100,7 +134,7 @@ pub(crate) async fn tools(
             }
         }
         let Some(next) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
-            return Ok(kept.listed());
+            return Ok(kept.listed(ttl_ms.unwrap_or(0), announcements));
         };
         if !brought || !seen.insert(next.clone()) {
             break;
@@ -113,16 +147,21 @@ pub(crate) async fn tools(
         tools = kept.names.len(),
         "an MCP server pages tools/list without end; the tools read are kept"
     );
-    Ok(kept.listed())
+    Ok(kept.listed(ttl_ms.unwrap_or(0), announcements))
 }
 
-/// One page of `tools/list`, after `cursor`, read off the wire: its
-/// envelope left out, the rest read as rmcp models a listing.
-async fn page(
-    peer: &Peer<RoleClient>,
+/// One page of `tools/list`, after `cursor`, sent by `send` and read off
+/// the wire: its envelope left out, the rest read as rmcp models a
+/// listing; and its `ttlMs`.
+async fn page<F, Sent>(
+    send: &F,
     capture: &Capture,
     cursor: Option<String>,
-) -> Result<ListToolsResult, String> {
+) -> Result<(ListToolsResult, u64), String>
+where
+    F: Fn(ClientRequest) -> Sent,
+    Sent: Future<Output = Result<ServerResult, ServiceError>>,
+{
     let params = cursor.map(|cursor| Metadata::from_iter([("cursor".into(), cursor.into())]));
     let params = if capture.propagates() {
         crate::trace::stamped(params, &crate::trace::host_context())
@@ -132,14 +171,17 @@ async fn page(
     let ticket = capture.ticket();
     let mut request = CustomRequest::new("tools/list", params.clone().map(Value::Object));
     request.extensions.insert(ticket.marker(params));
-    peer.send_request(ClientRequest::CustomRequest(request))
+    send(ClientRequest::CustomRequest(request))
         .await
         .map_err(|error| error.to_string())?;
     let Some(Value::Object(mut result)) = ticket.take() else {
         return Err("expected an MCP result object".to_owned());
     };
+    let ttl = crate::freshness::listing_ttl_ms(&result);
     result.retain(|name, _| !ENVELOPE.contains(&name.as_str()));
-    serde_json::from_value(Value::Object(result)).map_err(|error| error.to_string())
+    serde_json::from_value(Value::Object(result))
+        .map(|page| (page, ttl))
+        .map_err(|error| error.to_string())
 }
 
 /// Whether `tool`'s `x-mcp-header` annotations are valid, as MCP
@@ -174,14 +216,18 @@ fn mirrored(tools: &[Tool]) -> Vec<(String, HeaderMap)> {
         .collect()
 }
 
-/// The one catalogue read at connection: the tools a model may be offered,
-/// the names of those an MCP App alone calls, and the metadata of every tool
-/// kept.
+/// A catalogue read off the server: the tools a model may be offered, the
+/// names of those an MCP App alone calls, and the metadata of every tool
+/// kept; and what says when it is stale (RFC §21.2), its pages' least
+/// `ttlMs` and the announcements the server had made before it was asked
+/// for.
 #[derive(Default)]
 pub(crate) struct Listed {
     pub(crate) tools: Vec<AiTool>,
     pub(crate) app_only: HashSet<String>,
     pub(crate) metadata: BTreeMap<String, Metadata>,
+    pub(crate) ttl_ms: u64,
+    pub(crate) announcements: u64,
 }
 
 /// The tools kept so far: those a model may be offered and the names of
@@ -206,12 +252,15 @@ impl<'a> Catalogue<'a> {
         }
     }
 
-    /// What the catalogue kept, as the connection holds it.
-    fn listed(self) -> Listed {
+    /// What the catalogue kept, as the connection holds it, a listing
+    /// carrying `ttl_ms` asked for after `announcements`.
+    fn listed(self, ttl_ms: u64, announcements: u64) -> Listed {
         Listed {
             tools: self.tools,
             app_only: self.app_only,
             metadata: self.metadata,
+            ttl_ms,
+            announcements,
         }
     }
 
@@ -435,7 +484,7 @@ mod tests {
         }
         assert!(!offer(listed("late", &json!({}))));
         catalogue.note(&listed("past_the_bound", &app_only));
-        let kept = catalogue.listed();
+        let kept = catalogue.listed(0, 0);
         let offered: Vec<&str> = kept.tools.iter().map(|tool| tool.name.as_str()).collect();
         assert_eq!(offered, ["board"]);
         assert_eq!(kept.metadata.len(), TOOL_LIMIT);

@@ -17,7 +17,9 @@ use crate::AiError;
 ///
 /// A raw schema or tool object's invalid definition returns
 /// [`AiError::ToolDefinition`] or [`AiError::ToolName`]. Existing typed
-/// definitions are not revalidated at this boundary.
+/// definitions are not revalidated at this boundary. A tool source, which
+/// a channel reads at each turn, returns [`AiError::ToolSourceExtracted`],
+/// as Python's raises `TypeError`.
 ///
 /// ```
 /// use roomkit::model::Metadata;
@@ -43,6 +45,8 @@ pub fn extract_tools(tools: Vec<ToolEntry>) -> Result<(Vec<AiTool>, Option<ToolH
                     tool.handler(name, arguments)
                 }));
             }
+            // A channel reads a source at each turn; nothing extracts it.
+            ToolEntry::Source(_) => return Err(AiError::ToolSourceExtracted),
         }
     }
     let handler = match handlers.len() {

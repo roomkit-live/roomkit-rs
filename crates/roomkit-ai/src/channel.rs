@@ -58,6 +58,7 @@ use crate::tool_search::{
     ToolSearch, TurnSearch,
 };
 use crate::tool_usage::{ToolUsageMemory, TurnMedia, used_tools};
+use crate::tools::source::{Given, HostTools, TurnHostTools};
 use crate::tools::toolbox::Toolbox;
 use crate::tools::{
     AiTool, DynToolset, ExternalToolHandler, ToolContext, ToolEntry, ToolError, ToolHandler,
@@ -156,8 +157,9 @@ pub struct AiChannelOptions {
     pub memory: Option<Arc<dyn MemoryProvider>>,
     /// The handler serving the calls of the tools `tools` defines.
     pub tool_handler: Option<ToolHandler>,
-    /// The tools the model may call: definitions the handler serves, and
-    /// tools serving themselves.
+    /// The tools the model may call: definitions the handler serves, tools
+    /// serving themselves, and tool sources, read at the start of each turn
+    /// and serving the tools they give (RFC §21.2).
     pub tools: Vec<ToolEntry>,
     /// The most rounds of calls a turn runs (Appendix A.9).
     pub max_tool_rounds: u32,
@@ -477,7 +479,10 @@ pub struct AiChannel<P> {
     /// sits in `resilience`.
     provider: Option<Arc<P>>,
     toolbox: Arc<Toolbox>,
-    extra_tools: Vec<crate::AiToolHandle>,
+    /// The host's tools in the order given: its definitions' handles
+    /// (`extra_tools`), and its tool sources, read at the start of each
+    /// turn (RFC §21.2).
+    host_tools: Arc<HostTools>,
     /// The host's handler, which the setter replaces.
     tool_handler: Arc<RwLock<Option<ToolHandler>>>,
     policy: ToolPolicy,
@@ -613,7 +618,7 @@ impl<P> Clone for AiChannel<P> {
             capabilities: self.capabilities.clone(),
             provider: self.provider.clone(),
             toolbox: Arc::clone(&self.toolbox),
-            extra_tools: self.extra_tools.clone(),
+            host_tools: Arc::clone(&self.host_tools),
             wiring: Arc::clone(&self.wiring),
             tool_handler: Arc::clone(&self.tool_handler),
             policy: self.policy.clone(),
@@ -764,7 +769,8 @@ impl<P: AiProvider> AiChannel<P> {
     /// given twice; [`AiError::ResponseSchema`] for a response schema outside
     /// the portable subset (RFC §6.7); [`AiError::ToolTimeout`] for a tool's call bounded by zero
     /// (RFC §21.6); [`AiError::DuplicateTool`] for a tool given twice, or one
-    /// under a skill tool's name (RFC §21.1).
+    /// under a skill tool's name (RFC §21.1); [`AiError::ToolSourceHandler`]
+    /// for a tool source that gives no handler (RFC §21.2).
     pub fn new(
         channel_id: ChannelId,
         provider: P,
@@ -822,7 +828,7 @@ impl<P: AiProvider> AiChannel<P> {
             channel_id,
             provider,
             toolbox: Arc::new(surface.toolbox),
-            extra_tools: surface.extra_tools,
+            host_tools: Arc::new(surface.host_tools),
             wiring: Arc::default(),
             tool_handler: surface.tool_handler,
             policy,
@@ -977,19 +983,23 @@ impl<P: AiProvider> AiChannel<P> {
 
     /// The host's tool definitions, in constructor order (RFC §10.6.5).
     /// The returned vector is independent; its handles share their definitions
-    /// with this channel and its clones. Owner and infrastructure tools are absent.
+    /// with this channel and its clones. Owner and infrastructure tools are
+    /// absent, and so are a tool source's, read at the start of each turn
+    /// (RFC §21.2).
     pub fn extra_tools(&self) -> Vec<crate::AiToolHandle> {
-        self.extra_tools.clone()
+        self.host_tools.handles()
     }
 
+    /// `base` with the host's definitions as their handles read now: what
+    /// the channel serves outside a turn, no tool source read.
     fn host_toolbox(&self, base: &Toolbox) -> Arc<Toolbox> {
-        let definitions = self
-            .extra_tools
-            .iter()
-            .map(crate::AiToolHandle::get)
-            .collect();
+        self.with_host(base, self.host_tools.definitions())
+    }
+
+    /// `base` with `host`, the host's tools for a turn (RFC §21.1, §21.2).
+    fn with_host(&self, base: &Toolbox, host: TurnHostTools) -> Arc<Toolbox> {
         Arc::new(base.with_host_tools(
-            definitions,
+            host,
             self.channel_id.as_str(),
             self.turn_configs.collisions(),
         ))
@@ -1704,8 +1714,9 @@ fn refuse_tool_names(tools: &[ToolEntry]) -> Result<(), AiError> {
     tools.iter().try_for_each(|entry| match entry {
         ToolEntry::Definition(definition) => AiTool::checked(&definition.name),
         // Python reads a `Tool`'s definition in its constructor's tool
-        // surface, as `served_by` does here.
-        ToolEntry::Tool(_) | ToolEntry::Schema(_) => Ok(()),
+        // surface, as `served_by` does here; a source's tools are read at
+        // each turn.
+        ToolEntry::Tool(_) | ToolEntry::Schema(_) | ToolEntry::Source(_) => Ok(()),
     })
 }
 
@@ -1714,7 +1725,7 @@ fn refuse_tool_names(tools: &[ToolEntry]) -> Result<(), AiError> {
 struct ToolSurface {
     toolbox: Toolbox,
     tool_handler: Arc<RwLock<Option<ToolHandler>>>,
-    extra_tools: Vec<crate::AiToolHandle>,
+    host_tools: HostTools,
     human_input: Option<(HumanInputToolHandler, Arc<AtomicU64>)>,
     skills: Option<Arc<SkillTools>>,
     planner: Option<Arc<TaskPlanner>>,
@@ -1757,6 +1768,9 @@ fn tool_surface(
     // Always a slot for the host's handler: it serves the tools a
     // generation hook adds, a handler set later included (RFC §6.4).
     let serving = Some(host_handler(&tool_handler));
+    // A tool source is kept for each turn to read, each serving the names
+    // the turn declares from it, outside the host's handler (RFC §21.2).
+    let (given, tools) = host_entries(tools);
     let mut extra_tools = Vec::new();
     if let Some(served) = served_by(serving, tools)? {
         extra_tools = served
@@ -1767,6 +1781,7 @@ fn tool_surface(
             .collect();
         toolbox.add_handler(served.0, served.1)?;
     }
+    let host_tools = HostTools::new(channel_id.as_str(), given, &extra_tools)?;
     // A registry given, an empty one too, reserves the skill tools' names
     // against the host's tools, then a person's, as Python's constructor does.
     if skills.is_some() {
@@ -1786,12 +1801,30 @@ fn tool_surface(
     Ok(ToolSurface {
         toolbox,
         tool_handler,
-        extra_tools,
+        host_tools,
         human_input,
         skills,
         planner,
         eviction,
     })
+}
+
+/// The host's `tools` as given, each a definition or a tool source at its
+/// place, and the definitions and tools serving themselves alone, which
+/// the host's handler serves (Python's `host_tools`).
+fn host_entries(tools: Vec<ToolEntry>) -> (Vec<Given>, Vec<ToolEntry>) {
+    let mut given = Vec::with_capacity(tools.len());
+    let mut others = Vec::with_capacity(tools.len());
+    for (position, entry) in tools.into_iter().enumerate() {
+        match entry {
+            ToolEntry::Source(source) => given.push(Given::Source(position, source)),
+            ToolEntry::Definition(_) | ToolEntry::Tool(_) | ToolEntry::Schema(_) => {
+                given.push(Given::Definition);
+                others.push(entry);
+            }
+        }
+    }
+    (given, others)
 }
 
 /// Refuses a pattern of `policy` holding a bracket, which a pattern reads
@@ -1892,7 +1925,10 @@ impl<P: AiProvider> AiChannel<P> {
         let owned = crate::tools::owner::with_owner_tools(&live, turn.as_ref())?;
         let configured = self.turn_configs.resolve(&binding, &context).await?;
         let context = self.wired_rows(&event, context, turn.as_ref()).await;
-        let owned = self.host_toolbox(&owned);
+        // The host's tools, its tool sources read as the turn starts
+        // (RFC §21.2).
+        let host = self.host_tools.for_turn().await;
+        let owned = self.with_host(&owned, host);
         let configured = configured.as_ref();
         let mut settings = self.turn_settings(&binding, configured)?;
         let (toolbox, skills) = self.turn_toolbox(owned, configured, &binding)?;

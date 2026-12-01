@@ -4,7 +4,8 @@
 mod requests;
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
 
 use rmcp::ClientCacheConfig;
 use rmcp::model::{
@@ -18,6 +19,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::command::McpCommand;
 use crate::error::{McpError, stderr_ending};
+use crate::freshness::Freshness;
 use crate::listing::{self, Listed, ToolFilter};
 use crate::process::{ServerProcess, Started, Stderr};
 use crate::protocol::Protocol;
@@ -32,15 +34,16 @@ pub(crate) const MESSAGE_LIMIT: usize = 4 * 1024 * 1024;
 
 /// How long a closing server is given to end, as Python's MCP SDK gives
 /// it: two seconds.
-pub(crate) const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 /// A connected MCP server over stdio or Streamable HTTP (RFC §21.2), behind
 /// an [`McpToolProvider`](crate::McpToolProvider): its process, its
 /// connection, its tools as it names them, its instructions.
 ///
 /// A connection starts the command's process, runs the MCP handshake and
-/// lists the server's tools once, following the listing's cursor; no call
-/// lists them again. A connection that fails part-way stops the process
+/// lists the server's tools, following the listing's cursor; no call lists
+/// them again, a tool source's read does when the listing is stale
+/// ([`refresh`](Self::refresh)). A connection that fails part-way stops the process
 /// and waits for it before the error is returned. What the server sends is
 /// bounded:
 /// - a message, one line, at 4 MiB: a longer answer fails the call it
@@ -68,13 +71,31 @@ struct Inner {
     #[cfg(feature = "http")]
     legacy: Option<crate::http::legacy::Queue>,
     peer: Peer<RoleClient>,
-    tools: Listed,
+    /// The listing held, which a tool source's read takes again when stale.
+    tools: RwLock<Arc<Listed>>,
+    /// When the listing held is stale (RFC §21.2).
+    freshness: Freshness,
+    /// One listing taken again at a time: reads at once take one.
+    relisting: Mutex<()>,
+    /// Which tools of the server the provider keeps.
+    filter: Option<ToolFilter>,
+    /// The bound on a listing taken again, and on the stream's
+    /// acknowledgment: the connection's own.
+    connect_timeout: Duration,
     capture: Capture,
     instructions: Option<String>,
     pid: Option<u32>,
-    close_grace: std::time::Duration,
+    close_grace: Duration,
     connection: Mutex<Option<Connection>>,
     closed: OnceCell<()>,
+}
+
+/// What a connection keeps of how it was opened: the program it names in
+/// what it logs, the filter of its listing and its bound.
+pub(crate) struct Opened {
+    pub(crate) program: String,
+    pub(crate) filter: Option<ToolFilter>,
+    pub(crate) connect_timeout: Duration,
 }
 
 /// What a connection holds until it is closed.
@@ -138,13 +159,17 @@ impl McpServer {
             tools = tools.tools.len(),
             "connected to an MCP server"
         );
+        let freshness = freshness(&program, &capture, &tools);
         Ok(Self {
             inner: Arc::new(Inner {
-                program,
                 #[cfg(feature = "http")]
                 legacy: None,
                 peer: service.peer().clone(),
-                tools,
+                tools: RwLock::new(Arc::new(tools)),
+                freshness,
+                relisting: Mutex::new(()),
+                filter,
+                connect_timeout: command.connect_timeout,
                 capture,
                 instructions,
                 pid: process.id(),
@@ -156,6 +181,7 @@ impl McpServer {
                     http_finished: None,
                 })),
                 closed: OnceCell::new(),
+                program,
             }),
         })
     }
@@ -163,7 +189,7 @@ impl McpServer {
     #[cfg(feature = "http")]
     pub(crate) fn from_http(
         service: RunningService<RoleClient, ClientConfig>,
-        tools: Listed,
+        (tools, opened): (Listed, Opened),
         capture: Capture,
         finished: tokio::sync::oneshot::Receiver<()>,
         legacy: Option<crate::http::legacy::Queue>,
@@ -171,16 +197,21 @@ impl McpServer {
         let instructions = service
             .peer_info()
             .and_then(|info| info.instructions.clone());
+        let freshness = freshness(&opened.program, &capture, &tools);
         Self {
             inner: Arc::new(Inner {
-                program: "http".into(),
+                program: opened.program,
                 legacy,
                 peer: service.peer().clone(),
-                tools,
+                tools: RwLock::new(Arc::new(tools)),
+                freshness,
+                relisting: Mutex::new(()),
+                filter: opened.filter,
+                connect_timeout: opened.connect_timeout,
                 capture,
                 instructions,
                 pid: None,
-                close_grace: std::time::Duration::from_secs(10),
+                close_grace: Duration::from_secs(10),
                 connection: Mutex::new(Some(Connection {
                     service,
                     process: None,
@@ -224,6 +255,8 @@ impl McpServer {
         self.inner
             .closed
             .get_or_init(|| async {
+                // The listen stream first, then the connection it runs on.
+                self.inner.freshness.close().await;
                 let connection = self.inner.connection.lock().await.take();
                 let Some(connection) = connection else {
                     return;
@@ -246,6 +279,19 @@ impl McpServer {
             })
             .await;
     }
+}
+
+/// The freshness of the listing `tools` a connection took, as `capture`
+/// says the connection was agreed on (RFC §21.2).
+fn freshness(program: &str, capture: &Capture, tools: &Listed) -> Freshness {
+    let freshness = Freshness::new(
+        capture.modern(),
+        capture.announces_tool_changes(),
+        program,
+        capture.clone(),
+    );
+    freshness.listed(tools.ttl_ms, tools.announcements);
+    freshness
 }
 
 /// Stops the server of a connection that failed with `error`, and returns
@@ -349,19 +395,85 @@ impl McpServer {
     }
 
     pub(crate) fn tool_meta(&self) -> std::collections::BTreeMap<String, Metadata> {
-        self.inner.tools.metadata.clone()
+        self.held().metadata.clone()
     }
 
     /// The tools the server listed that a model may be offered, as it names
     /// them.
     pub(crate) fn listed(&self) -> Vec<AiTool> {
-        self.inner.tools.tools.clone()
+        self.held().tools.clone()
     }
 
     /// Whether a definition the server listed gives `name` to its MCP App
     /// alone, whatever the filter says.
     pub(crate) fn app_only(&self, name: &str) -> bool {
-        self.inner.tools.app_only.contains(name)
+        self.held().app_only.contains(name)
+    }
+
+    /// The listing held.
+    fn held(&self) -> Arc<Listed> {
+        Arc::clone(
+            &self
+                .inner
+                .tools
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Whether the listing held is stale.
+    pub(crate) fn listing_is_stale(&self) -> bool {
+        self.inner.freshness.stale()
+    }
+
+    /// Takes the server's listing again when the one held is stale (RFC
+    /// §21.2), opening the stream the server's announcements come on first
+    /// when it speaks 2026-07-28 and announces them: what a tool source's
+    /// read does as a turn starts. One read at a time lists.
+    pub(crate) async fn refresh(&self) {
+        let _relisting = self.inner.relisting.lock().await;
+        self.inner
+            .freshness
+            .listen(&self.inner.peer, self.inner.connect_timeout)
+            .await;
+        if self.inner.freshness.stale() {
+            self.list_again().await;
+        }
+    }
+
+    /// Takes the server's listing again, within the connection's bound,
+    /// keeping the one held when it fails: MCP lets a client serve a stale
+    /// response when a re-fetch fails, and it is tried again at the next
+    /// read.
+    async fn list_again(&self) {
+        let listing = listing::tools_by(
+            |request| self.host_request(request),
+            &self.inner.capture,
+            &self.inner.program,
+            self.inner.filter.as_ref(),
+        );
+        let failed = match tokio::time::timeout(self.inner.connect_timeout, listing).await {
+            Ok(Ok(listed)) => {
+                self.inner
+                    .freshness
+                    .listed(listed.ttl_ms, listed.announcements);
+                *self
+                    .inner
+                    .tools
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = Arc::new(listed);
+                return;
+            }
+            Ok(Err(error)) => error.to_string(),
+            Err(_elapsed) => format!("timed out after {:?}", self.inner.connect_timeout),
+        };
+        tracing::warn!(
+            target: "roomkit::mcp",
+            server = self.inner.program,
+            error = %bounded_message(&failed),
+            kept = self.listed().len(),
+            "an MCP server: listing its tools again failed; the tools held are kept"
+        );
     }
 
     /// Calls the tool `name`, as the server names it, with `arguments`: the
@@ -388,13 +500,8 @@ impl McpServer {
 
 impl fmt::Debug for McpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self
-            .inner
-            .tools
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect();
+        let held = self.held();
+        let names: Vec<&str> = held.tools.iter().map(|tool| tool.name.as_str()).collect();
         f.debug_struct("McpServer")
             .field("program", &self.inner.program)
             .field("tools", &names)
