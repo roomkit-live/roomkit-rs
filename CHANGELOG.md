@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The webhook channel over its provider (RFC §6.3, RMK-2326):
+  `roomkit::providers::http`, Python's `roomkit.providers.http`, holds
+  `HttpProvider` (`name`, `send(event, to)`, `close`) and its public mock
+  `MockHttpProvider`; `http_channel` and `HttpChannelOptions` are Python's
+  `HTTPChannel` factory: text and rich, no length limit, and a recipient
+  forwarded from a binding's `recipient_id`, as written, empty when the
+  binding names none. `TransportProvider::http` hands a transport
+  channel's deliveries to it, any keyword refused as Python's
+  `TypeError`. The conformance runner builds the webhook platform channel.
 - A channel reads an MCP server's tools again at each turn (RFC §21.2,
   RK-21.2-060, RK-21.2-061; RMK-2318): `roomkit_ai::ToolSource`, Python's
   `roomkit.ToolSource`, given among a channel's tools as

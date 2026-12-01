@@ -284,10 +284,10 @@ pub use self::tool_calls::ToolCallEvent;
 pub use self::tool_calls::ToolCallReport;
 pub use self::tool_verdict::ToolCallVerdict;
 pub use self::transport::{
-    EmailChannelOptions, MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions,
-    TeamsChannelOptions, TelegramChannelOptions, TransportChannel, TransportChannelOptions,
-    TransportProvider, email_channel, messenger_channel, rcs_channel, sms_channel, teams_channel,
-    telegram_channel,
+    EmailChannelOptions, HttpChannelOptions, MessengerChannelOptions, RcsChannelOptions,
+    SmsChannelOptions, TeamsChannelOptions, TelegramChannelOptions, TransportChannel,
+    TransportChannelOptions, TransportProvider, email_channel, http_channel, messenger_channel,
+    rcs_channel, sms_channel, teams_channel, telegram_channel,
 };
 #[doc(hidden)]
 pub use self::turn::TurnChain;

@@ -22,6 +22,7 @@ use roomkit::HasHooksOptions;
 use roomkit::HookExecution;
 use roomkit::HookOptions;
 use roomkit::HostChannelOptions;
+use roomkit::HttpChannelOptions;
 use roomkit::IdentityHookOptions;
 use roomkit::InMemoryStore;
 use roomkit::ListBindingsOptions;
@@ -743,6 +744,12 @@ fn sms_send_options_defaults_as_python() {
     assert!(SmsSendOptions::default().from_.is_none());
     // roomkit.providers.sms.SMSProvider.verify_signature(timestamp) = None
     assert!(VerifySignatureOptions::default().timestamp.is_none());
+}
+
+#[test]
+fn http_channel_options_defaults_as_python() {
+    // roomkit.HTTPChannel(provider) = None
+    assert!(HttpChannelOptions::default().provider.is_none());
 }
 
 #[test]

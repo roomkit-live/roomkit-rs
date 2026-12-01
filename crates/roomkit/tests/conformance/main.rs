@@ -306,7 +306,7 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
     ),
     (
         "transports/a-platform-channel-declares-its-row-of-the-reference-capabilities",
-        "RFC RK-6.3-003, RK-6.3-005, RK-6.3-007: the scenario binds the webhook, whatsapp and \
+        "RFC RK-6.3-003, RK-6.3-005, RK-6.3-007: the scenario binds the whatsapp and \
          whatsapp_personal platform channels, not ported to roomkit-rs yet, whose contracts come \
          with their lots (RMK-2240)",
     ),
