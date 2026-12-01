@@ -105,7 +105,10 @@ impl<S: ConversationStore> RoomKit<S> {
     /// it. Made from the body of a hook whose section holds the room's lock
     /// (a `SYNC` hook run under it, as `BEFORE_BROADCAST`), it goes so too:
     /// the agents' turn starts while the body runs, and their answers commit
-    /// once the section released the lock, after the hook's event.
+    /// once the section released the lock, after the hook's event. A hook
+    /// on an agent's answer is the work of the set that answer came from:
+    /// there the turn starts once the hook's section is over, as Python's
+    /// lane ends that set's round, its answers included, first.
     ///
     /// A discussion queues one turn of its own for each agent that answered
     /// the trigger, falling back to the agents it originally asked. Those

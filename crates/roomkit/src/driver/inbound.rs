@@ -632,7 +632,7 @@ pub(super) struct Caller {
     /// A lease on the room's lock its caller holds until after this call
     /// returns: a host's, or one a section lent the code that made a
     /// regeneration, which the run's context lends it no more.
-    held_lease: Option<Lease>,
+    lock_held: Option<Lease>,
     /// Whether the call is decided (`Step::decided`).
     decided: bool,
     /// Whether the run saw that its caller stopped waiting.
@@ -763,9 +763,9 @@ pub(super) enum Under {
     /// of the room, so the sets the call places run in the room's lane
     /// while the host holds the lock (RFC §22.1, §10.2). A regeneration
     /// made there nests so too, and so does one made by code a section
-    /// lends its lock to, a locked hook's body, on that lease
-    /// ([`lent_under`]); a release's answer nests as [`Under::Lease`]
-    /// instead ([`WhileHeld`]).
+    /// lends its lock to, a locked hook's body, on that lease, unless the
+    /// section follows a set its run placed ([`lent_under`]); a release's
+    /// answer nests as [`Under::Lease`] instead ([`WhileHeld`]).
     Host(Lease),
 }
 
@@ -788,7 +788,8 @@ pub(crate) enum WhileHeld {
     /// regeneration's under either lock, as the Python implementation
     /// places a regeneration's plan under no hold whatever lock its caller
     /// holds (`_enqueue_regeneration`; no RFC unit says when its turn
-    /// starts).
+    /// starts), but under a section that follows a set its run placed in
+    /// the room ([`lent_under`]).
     Runs,
     /// Once the hold is over: a release's answer, as Python's waits for
     /// any hold of the lock (`held_lease`), and as RFC §11.7.6 has it wait
@@ -824,7 +825,7 @@ impl Caller {
             deadline: crate::deadline::CallDeadline::default(),
             answer: Some(answer),
             defer,
-            held_lease: None,
+            lock_held: None,
             decided: false,
             gone: false,
             departure: Departure::default(),
@@ -919,7 +920,7 @@ impl Caller {
         if let Ok(result) = &decided.result {
             self.record.decide(result);
         }
-        let detaches = self.held_lease.as_ref().is_some_and(Lease::is_live)
+        let detaches = self.lock_held.as_ref().is_some_and(Lease::is_live)
             || self.defer
             || decided
                 .room_id
@@ -1192,7 +1193,7 @@ async fn run_leased<S: ConversationStore>(
     // A regeneration nested on a section's lease returns at its decision
     // while that section holds the lock, as under a host's: its run's
     // context lends that lease no more.
-    let held_lease = match &hand {
+    let lock_held = match &hand {
         Some(Under::Host(lease)) => Some(lease.clone()),
         _ => host_lease,
     };
@@ -1209,7 +1210,7 @@ async fn run_leased<S: ConversationStore>(
     let kit = Arc::clone(inner);
     let mut caller = Caller::new(answer, defer, Arc::clone(&record), kit.telemetry.clone());
     caller.hand = hand;
-    caller.held_lease = held_lease;
+    caller.lock_held = lock_held;
     caller.deadline = deadline;
     // The key names the delivery until the run is over, or until the call's
     // caller is answered before the entries it adopted.
@@ -1461,8 +1462,11 @@ fn under_host(lease: Lease, held: WhileHeld) -> Under {
 /// run lets the lock go and takes it again as any section does, as the
 /// Python implementation places a regeneration's plan under no hold
 /// (`_enqueue_regeneration`) and runs its lane apart from every lock its
-/// creator held. A release's answer is granted the lock on the lease
-/// instead, its set waiting for that section's work (RFC §11.7.6).
+/// creator held. Not a section that follows a set its run placed in the
+/// room, as an answer of that set re-entering does: Python's lane runs
+/// that section in the set's round, which the regeneration's waits for,
+/// and so does it here, granted the lock on the lease, its set waiting for
+/// that section's work, as a release's answer's does (RFC §11.7.6).
 fn lent_under(
     room_id: Option<&RoomId>,
     context: &ExecutionContext,
@@ -1472,7 +1476,9 @@ fn lent_under(
     if leases != Leases::Granted || held != WhileHeld::Runs {
         return None;
     }
-    context.lease(room_id?)
+    context
+        .lease(room_id?)
+        .filter(|lease| !lease.follows_a_set())
 }
 
 /// `inbound`, nested on a lease of `room_id`'s lock, charged to the budget

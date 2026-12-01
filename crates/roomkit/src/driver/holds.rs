@@ -24,7 +24,9 @@
 //! waits for the host's release (`take_lease`). Nor is a regeneration a
 //! locked hook's body makes: taken on the lease the section lent the body,
 //! as on a host's, its place runs in the lane while the body runs
-//! (`take_host_lease`), as Python's.
+//! (`take_host_lease`), as Python's, unless that section follows a set its
+//! run placed in the room, as an answer of that set does: Python's lane
+//! runs that section in the set's round, which the regeneration waits for.
 //!
 //! The run reads the execution context of the task that runs it:
 //!
@@ -182,7 +184,9 @@ enum LockHold {
     /// Granted on its context's lease.
     Granted(Lease),
     /// Granted on the lease of a host that holds the lock outside any
-    /// pass: the places taken under it wait for no end of that hold.
+    /// pass, or on the lease a section lent a locked hook's body that made
+    /// a regeneration: the places taken under it wait for no end of that
+    /// hold.
     Hosted,
 }
 
@@ -314,6 +318,7 @@ impl<'kit> Held<'kit> {
                 if rooms.lanes.is_first(&place) {
                     self.running.insert(key.clone());
                 }
+                self.shared.took_a_place(key.0.clone());
                 if let Some(LockHold::Granted(lease)) = self.locks.get(&key.0) {
                     self.leased.insert(key.clone(), lease.clone());
                 }
