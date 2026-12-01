@@ -53,58 +53,71 @@ async fn redirects_keep_the_origin_method_and_custom_headers() {
 
 #[tokio::test]
 async fn refused_redirects_do_not_egress_or_rewrite_a_post() {
-    for (method, status) in [(Method::GET, 307), (Method::POST, 307), (Method::POST, 302)] {
-        let outside = Peer::start(Mode::Normal).await;
-        let peer = Peer::start(Mode::Redirect {
-            method: method.clone(),
-            status: StatusCode::from_u16(status).unwrap(),
-            outside: (status == 307).then(|| outside.url.clone()),
-        })
-        .await;
-        // A refused GET fails the connection at once, whatever the load: its
-        // bound is never reached. A refused POST leaves the connection to
-        // its bound, which is the outcome observed, so it can be short.
-        let bound = if method == Method::GET {
-            Duration::from_secs(3)
-        } else {
-            Duration::from_millis(50)
-        };
-        let provider = peer.provider(None, bound);
-        let error = provider.connect().await.unwrap_err();
-        if method == Method::GET {
-            assert!(
-                matches!(
-                    error,
-                    McpError::Http {
-                        status: Some(307),
-                        ..
-                    }
-                ),
-                "{error:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    error,
-                    McpError::Http {
-                        reason: "connection timed out",
-                        ..
-                    }
-                ),
-                "{error:?}"
-            );
-        }
-        assert!(!provider.connected());
-        peer.closed().await;
-        assert_eq!(outside.shared.seen.lock().unwrap().requests.len(), 0);
-        let seen = peer.shared.seen.lock().unwrap();
+    // Each case waits out its bound: they run at once.
+    tokio::join!(
+        refused_redirect(Method::GET, 307),
+        refused_redirect(Method::POST, 307),
+        refused_redirect(Method::POST, 302),
+    );
+}
+
+/// A `method` the peer redirects with `status` is refused: the connection
+/// fails, nothing goes to the redirect's target, a POST is not sent again
+/// as a GET. The bound is one no load overruns: a refused GET fails the
+/// connection at once, before it; a refused POST leaves the connection to
+/// it, the outcome observed, once the peer has seen the POST.
+async fn refused_redirect(method: Method, status: u16) {
+    let outside = Peer::start(Mode::Normal).await;
+    let peer = Peer::start(Mode::Redirect {
+        method: method.clone(),
+        status: StatusCode::from_u16(status).unwrap(),
+        outside: (status == 307).then(|| outside.url.clone()),
+    })
+    .await;
+    let provider = peer.provider(None, Duration::from_secs(3));
+    let error = provider.connect().await.unwrap_err();
+    if method == Method::GET {
         assert!(
-            seen.requests
-                .iter()
-                .all(|(_, target, _)| target != "/accepted")
+            matches!(
+                error,
+                McpError::Http {
+                    status: Some(307),
+                    ..
+                }
+            ),
+            "{error:?}"
         );
-        assert_eq!(seen.messages, Vec::<serde_json::Value>::new());
+    } else {
+        assert!(
+            matches!(
+                error,
+                McpError::Http {
+                    reason: "connection timed out",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
     }
+    assert!(!provider.connected());
+    peer.closed().await;
+    assert_eq!(outside.shared.seen.lock().unwrap().requests.len(), 0);
+    let seen = peer.shared.seen.lock().unwrap();
+    // The request redirected reached the peer: what follows is no vacuous
+    // pass.
+    assert!(
+        seen.requests
+            .iter()
+            .any(|(verb, target, _)| *verb == method && target != "/accepted"),
+        "{method} {status}: {:?}",
+        seen.requests
+    );
+    assert!(
+        seen.requests
+            .iter()
+            .all(|(_, target, _)| target != "/accepted")
+    );
+    assert_eq!(seen.messages, Vec::<serde_json::Value>::new());
 }
 
 #[tokio::test]
