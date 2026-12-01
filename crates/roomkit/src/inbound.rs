@@ -457,8 +457,9 @@ impl Shared {
     /// the context is work of the event's room that the delivery waits for,
     /// or the calling task holds the room's lock as a host (RFC §13.5), as
     /// Python's `waiter_would_deadlock` reads it with `_has_room_lock`: the
-    /// delivery of a call that host made waits for its release in the
-    /// room's lane.
+    /// delivery of a call that host made runs in the room's lane while it
+    /// holds the lock, but its later passes, its agents' answers among them,
+    /// wait for its release (RFC §22.1).
     fn waits_for_itself(&self) -> bool {
         self.decided.event.as_ref().is_some_and(|event| {
             ExecutionContext::current().waits_for_itself(&event.room_id)
