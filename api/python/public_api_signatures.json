@@ -3813,6 +3813,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -3950,6 +3951,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -4048,6 +4050,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -4138,6 +4141,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -4484,6 +4488,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -4524,6 +4529,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -4603,6 +4609,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -5095,6 +5102,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -7729,6 +7737,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -7780,6 +7789,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -7860,6 +7870,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -7908,6 +7919,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -7963,6 +7975,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
@@ -8006,6 +8019,7 @@
     "submit_tool_error": ["async def", "session", "call_id", "result"],
     "submit_tool_result": ["async def", "session", "call_id", "result"],
     "supports_context_preservation": ["property"],
+    "supports_integrator_delegation": ["property"],
     "supports_mid_session_reconfigure": ["property"],
     "supports_tools": ["property"],
     "truncate_audio": ["async def", "session", "audio_end_ms"]
