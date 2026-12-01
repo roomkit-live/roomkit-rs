@@ -1416,7 +1416,8 @@ fn placed(
 /// behind a hook the lock is lent to alone (`lending_hook`), and a host
 /// lends it to none, and its regeneration's waits for no hold. A release's
 /// answer waits for the host's release ([`Under::Lease`]), as Python's
-/// waits for the lock's hold (`held_lease`, RFC §11.7.6).
+/// waits for any hold of the lock (`held_lease`), and as RFC §11.7.6 has it
+/// wait for a hook's section.
 fn under_host(lease: Lease, host: HostHold) -> Under {
     match host {
         HostHold::Runs => Under::Host(lease),

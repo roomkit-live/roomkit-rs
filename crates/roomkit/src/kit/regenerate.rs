@@ -99,8 +99,10 @@ impl<S: ConversationStore> RoomKit<S> {
     /// the caller's, before the call. Made by a host holding the room's
     /// lock outside any pass (RFC §13.5), the call returns once the message
     /// is chosen, naming it with no answer: its set waits in the lane for
-    /// the sets ahead of it only, never for the host's release, and the
-    /// agents' answers commit once the host released the lock.
+    /// the sets ahead of it only, never for the host's release itself, so
+    /// unless one of those waits for the release, the agents' turn starts
+    /// while the host holds the lock; their answers commit once it released
+    /// it.
     ///
     /// A discussion queues one turn of its own for each agent that answered
     /// the trigger, falling back to the agents it originally asked. Those
