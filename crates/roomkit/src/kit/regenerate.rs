@@ -102,7 +102,10 @@ impl<S: ConversationStore> RoomKit<S> {
     /// the sets ahead of it only, never for the host's release itself, so
     /// unless one of those waits for the release, the agents' turn starts
     /// while the host holds the lock; their answers commit once it released
-    /// it.
+    /// it. Made from the body of a hook whose section holds the room's lock
+    /// (a `SYNC` hook run under it, as `BEFORE_BROADCAST`), it goes so too:
+    /// the agents' turn starts while the body runs, and their answers commit
+    /// once the section released the lock, after the hook's event.
     ///
     /// A discussion queues one turn of its own for each agent that answered
     /// the trigger, falling back to the agents it originally asked. Those
@@ -173,10 +176,11 @@ impl<S: ConversationStore> RoomKit<S> {
         if let Some(draw) = work {
             regenerate = regenerate.drawing_on(draw);
         }
-        // Made under a host's lock, its turn runs while the host holds it,
-        // as Python's, whose plan waits for no hold: no RFC unit says when
-        // it starts (RMK-2311).
-        let runs = driver::HostHold::Runs;
+        // Made under a host's lock, or a section's lent to a hook's body,
+        // its turn runs while the lock is held, as Python's, whose plan
+        // waits for no hold: no RFC unit says when it starts (RMK-2311,
+        // RMK-2322).
+        let runs = driver::WhileHeld::Runs;
         let ran = driver::run_rerun(&self.inner, REGENERATE, room_id, regenerate, None, runs).await;
         let result = ran.output??;
         // A call that found no message to answer names no event and is no

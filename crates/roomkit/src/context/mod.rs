@@ -408,6 +408,37 @@ impl ExecutionContext {
         }
     }
 
+    /// The same context, its frames holding no lease on `room_id`'s lock:
+    /// the context of the run of a regeneration nested on the lock a
+    /// section lent this context's code (a locked hook's body), which holds
+    /// that lock from its start on the section's lease. Once its own section
+    /// has planned its set, its later sections wait for the lock as any
+    /// section's, and a call its turns make into the room is a new arrival,
+    /// as the Python implementation's delivery lane runs in a context of its
+    /// own, a stranger to every lock its creator held (RFC §13.5, §9.5.1
+    /// Reentrance).
+    pub(crate) fn without_lease(&self, room_id: &RoomId) -> Self {
+        let frames: Vec<Frame> = self
+            .frames
+            .iter()
+            .cloned()
+            .map(|mut frame| {
+                if frame
+                    .lease
+                    .as_ref()
+                    .is_some_and(|lease| lease.room_id() == room_id)
+                {
+                    frame.lease = None;
+                }
+                frame
+            })
+            .collect();
+        Self {
+            frames: frames.into(),
+            ..self.clone()
+        }
+    }
+
     /// Whether this context's code holds `room_id`'s lock and hands it to
     /// the run of the call it makes: that call is nested under it.
     pub(crate) fn hands(&self, room_id: &RoomId) -> bool {

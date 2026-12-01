@@ -21,7 +21,10 @@
 //! such work: a place an inbound call (RFC §22.1) or a regeneration takes
 //! on its lease runs in the lane while the host holds the lock, as the
 //! Python implementation's; a release's answer made on that lease still
-//! waits for the host's release (`take_lease`).
+//! waits for the host's release (`take_lease`). Nor is a regeneration a
+//! locked hook's body makes: taken on the lease the section lent the body,
+//! as on a host's, its place runs in the lane while the body runs
+//! (`take_host_lease`), as Python's.
 //!
 //! The run reads the execution context of the task that runs it:
 //!
@@ -249,7 +252,9 @@ impl<'kit> Held<'kit> {
     /// made: held as [`take_lease`](Self::take_lease) holds one, but the
     /// host's code is no work of the room, so a place the run takes under it
     /// runs in the lane while the host holds the lock, as an inbound call's
-    /// does (RFC §22.1, §10.2).
+    /// does (RFC §22.1, §10.2). Also the lease a section lent a locked
+    /// hook's body, for a regeneration the body made: its place runs in
+    /// the lane while the body runs.
     pub(super) fn take_host_lease(&mut self, lease: Lease) {
         self.locks.insert(lease.room_id().clone(), LockHold::Hosted);
         self.shared.granted(lease);

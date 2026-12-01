@@ -107,9 +107,9 @@ impl<S: ConversationStore> RoomKit<S> {
         let floor = ExecutionContext::current().turn_depth().unwrap_or(0);
         let rerun = Inbound::rerun(self.config(), room_id.clone(), last.id.clone(), floor);
         // Made under a host's lock, the answer waits for its release, as
-        // Python's waits for any hold of the lock (`held_lease`), and as
-        // RFC §11.7.6 has it wait for a hook's section.
-        let waits = driver::HostHold::Waits;
+        // Python's waits for any hold of the lock (`held_lease`), and under
+        // a hook's section for that section's work (RFC §11.7.6).
+        let waits = driver::WhileHeld::Waits;
         let ran = driver::run_rerun(&self.inner, RELEASE, room_id, rerun, named, waits).await;
         ran.output??;
         Ok(())

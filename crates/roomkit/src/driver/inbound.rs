@@ -629,8 +629,10 @@ pub(super) struct Caller {
     /// Whether the call returns at its decision whatever its context: its
     /// delivery deferred (RFC §10.1 step 18, `defer_delivery`).
     defer: bool,
-    /// A host holds the lock until after this call returns.
-    host_lease: Option<Lease>,
+    /// A lease on the room's lock its caller holds until after this call
+    /// returns: a host's, or one a section lent the code that made a
+    /// regeneration, which the run's context lends it no more.
+    held_lease: Option<Lease>,
     /// Whether the call is decided (`Step::decided`).
     decided: bool,
     /// Whether the run saw that its caller stopped waiting.
@@ -760,8 +762,10 @@ pub(super) enum Under {
     /// lease to an inbound call its code made: the host's code is no work
     /// of the room, so the sets the call places run in the room's lane
     /// while the host holds the lock (RFC §22.1, §10.2). A regeneration
-    /// made there nests so too; a release's answer nests as
-    /// [`Under::Lease`] instead ([`HostHold`]).
+    /// made there nests so too, and so does one made by code a section
+    /// lends its lock to, a locked hook's body, on that lease
+    /// ([`lent_under`]); a release's answer nests as [`Under::Lease`]
+    /// instead ([`WhileHeld`]).
     Host(Lease),
 }
 
@@ -775,18 +779,21 @@ impl Under {
 }
 
 /// When the set a run places in a room's lane runs, the run made by code
-/// under that room's lock a host holds outside any pass (RFC §13.5).
+/// under that room's lock: a host's, outside any pass (RFC §13.5), or, for
+/// a rerun, one a section lends that code (a locked hook's body).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HostHold {
-    /// While the host holds the lock ([`Under::Host`]): an inbound call's,
-    /// whose code is no work of the room (RFC §22.1), and a regeneration's,
-    /// as the Python implementation places a regeneration's plan under no
-    /// hold (`_enqueue_regeneration`; no RFC unit says when its turn
+pub(crate) enum WhileHeld {
+    /// While the lock is held ([`Under::Host`]): an inbound call's under a
+    /// host's lock, whose code is no work of the room (RFC §22.1), and a
+    /// regeneration's under either lock, as the Python implementation
+    /// places a regeneration's plan under no hold whatever lock its caller
+    /// holds (`_enqueue_regeneration`; no RFC unit says when its turn
     /// starts).
     Runs,
-    /// Once the host released the lock ([`Under::Lease`]): a release's
-    /// answer, as Python's waits for any hold of the lock (`held_lease`),
-    /// and as RFC §11.7.6 has it wait for a hook's section.
+    /// Once the hold is over: a release's answer, as Python's waits for
+    /// any hold of the lock (`held_lease`), and as RFC §11.7.6 has it wait
+    /// for a hook's section; under a host's lock, nested as
+    /// [`Under::Lease`].
     Waits,
 }
 
@@ -817,7 +824,7 @@ impl Caller {
             deadline: crate::deadline::CallDeadline::default(),
             answer: Some(answer),
             defer,
-            host_lease: None,
+            held_lease: None,
             decided: false,
             gone: false,
             departure: Departure::default(),
@@ -912,7 +919,7 @@ impl Caller {
         if let Ok(result) = &decided.result {
             self.record.decide(result);
         }
-        let detaches = self.host_lease.as_ref().is_some_and(Lease::is_live)
+        let detaches = self.held_lease.as_ref().is_some_and(Lease::is_live)
             || self.defer
             || decided
                 .room_id
@@ -1120,7 +1127,7 @@ pub(crate) async fn run_inbound<S: ConversationStore>(
     if inner.open().is_err() {
         return Ran::ended(Ok(Ok(cut_before_its_commit())));
     }
-    let nesting = (Leases::Refused, HostHold::Runs);
+    let nesting = (Leases::Refused, WhileHeld::Runs);
     run_leased(inner, call, room_id, inbound, defer, named, nesting).await
 }
 
@@ -1130,8 +1137,8 @@ pub(crate) async fn run_inbound<S: ConversationStore>(
 /// granted to it at once, as to any separate operation (RFC §13.5): a
 /// rerun is no call the section holding the lock adopts. Called under the
 /// lock, its caller is answered once its set is planned, the set running
-/// in the room's lane after that section; under a host's lock, when `host`
-/// says (RFC §13.5).
+/// in the room's lane after that section, or while the lock is held, a
+/// host's or a section's, when `held` says (RFC §13.5).
 ///
 /// # Errors
 ///
@@ -1142,7 +1149,7 @@ pub(crate) async fn run_rerun<S: ConversationStore>(
     room_id: &RoomId,
     rerun: Inbound,
     named: Option<NamedGuard>,
-    host: HostHold,
+    held: WhileHeld,
 ) -> Ran {
     run_leased(
         inner,
@@ -1151,13 +1158,14 @@ pub(crate) async fn run_rerun<S: ConversationStore>(
         (rerun, crate::deadline::CallDeadline::default()),
         false,
         named,
-        (Leases::Granted, host),
+        (Leases::Granted, held),
     )
     .await
 }
 
 /// [`run_inbound`], a lock its context holds a lease on treated as
-/// `leases` says, and a host's lock as `host` says.
+/// `leases` says, and the sets it places under a lock its caller holds as
+/// `held` says.
 async fn run_leased<S: ConversationStore>(
     inner: &Arc<Inner<S>>,
     call: &'static str,
@@ -1165,7 +1173,7 @@ async fn run_leased<S: ConversationStore>(
     inbound: (Inbound, crate::deadline::CallDeadline),
     defer: bool,
     named: Option<NamedGuard>,
-    (leases, host): (Leases, HostHold),
+    (leases, held): (Leases, WhileHeld),
 ) -> Ran {
     if let Err(error) = inner.open() {
         return Ran::ended(Err(error));
@@ -1173,14 +1181,21 @@ async fn run_leased<S: ConversationStore>(
     let (inbound, deadline) = inbound;
     let host_lease =
         room_id.and_then(|room| crate::host_locks::lease(&**inner.locks.manager(), room));
-    let hosted = host_lease.clone().map(|lease| under_host(lease, host));
+    let hosted = host_lease.clone().map(|lease| under_host(lease, held));
     let (inbound, context, hand) = placed(
         inbound,
         room_id,
         ExecutionContext::current(),
-        leases,
+        (leases, held),
         hosted,
     );
+    // A regeneration nested on a section's lease returns at its decision
+    // while that section holds the lock, as under a host's: its run's
+    // context lends that lease no more.
+    let held_lease = match &hand {
+        Some(Under::Host(lease)) => Some(lease.clone()),
+        _ => host_lease,
+    };
     // Nested on the lease of a run that did not adopt it, the call's later
     // sections are granted the lock while that lease lives, as a separate
     // operation's are (RFC §13.5).
@@ -1194,7 +1209,7 @@ async fn run_leased<S: ConversationStore>(
     let kit = Arc::clone(inner);
     let mut caller = Caller::new(answer, defer, Arc::clone(&record), kit.telemetry.clone());
     caller.hand = hand;
-    caller.host_lease = host_lease;
+    caller.held_lease = held_lease;
     caller.deadline = deadline;
     // The key names the delivery until the run is over, or until the call's
     // caller is answered before the entries it adopted.
@@ -1378,21 +1393,29 @@ fn by_close(error: &ErrorRecord) -> bool {
 /// does (RFC §9.5.1 Reentrance): a pass of the cascade an admission order
 /// or a delivery works for, or a hook call of the cascade whose hook body
 /// it runs within; and its run stands in no admission order of the room
-/// ([`ExecutionContext::nested_run`]). Else nested on a host's lock, as
-/// `hosted` nests it ([`under_host`]). Otherwise [`charged`], in `context`.
+/// ([`ExecutionContext::nested_run`]). Else, a regeneration nested on a
+/// section's lease its code holds ([`lent_under`]), the same, but its run's
+/// context lends that lease no more ([`ExecutionContext::without_lease`]).
+/// Else nested on a host's lock, as `hosted` nests it ([`under_host`]).
+/// Otherwise [`charged`], in `context`.
 fn placed(
     inbound: Inbound,
     room_id: Option<&RoomId>,
     context: ExecutionContext,
-    leases: Leases,
+    (leases, held): (Leases, WhileHeld),
     hosted: Option<Under>,
 ) -> (Inbound, ExecutionContext, Option<Under>) {
     let hand = room_id
         .filter(|room_id| context.hands(room_id))
         .and_then(|_| context.take_hand())
         .map(|(room_id, guard)| Under::Hand(room_id, guard));
+    let lent = match hand {
+        None => lent_under(room_id, &context, leases, held),
+        Some(_) => None,
+    };
     let Some(under) = hand
         .or_else(|| declined_under(room_id, &context, leases))
+        .or_else(|| lent.clone().map(Under::Host))
         .or(hosted)
     else {
         return (charged(inbound, room_id, &context), context, None);
@@ -1407,10 +1430,14 @@ fn placed(
         Under::Lease(_) | Under::Host(_) => drawing_under_lease(inbound, &room_id, &context),
     };
     let context = context.nested_run(&room_id);
+    let context = match lent {
+        Some(_) => context.without_lease(&room_id),
+        None => context,
+    };
     (inbound, context, Some(under))
 }
 
-/// The call nested on `lease`, a host's lock, its sets running as `host`
+/// The call nested on `lease`, a host's lock, its sets running as `held`
 /// says. An inbound call's and a regeneration's run while the host holds
 /// the lock ([`Under::Host`]), as the Python implementation's plan waits
 /// behind a hook the lock is lent to alone (`lending_hook`), and a host
@@ -1418,11 +1445,34 @@ fn placed(
 /// answer waits for the host's release ([`Under::Lease`]), as Python's
 /// waits for any hold of the lock (`held_lease`), and as RFC §11.7.6 has it
 /// wait for a hook's section.
-fn under_host(lease: Lease, host: HostHold) -> Under {
-    match host {
-        HostHold::Runs => Under::Host(lease),
-        HostHold::Waits => Under::Lease(lease),
+fn under_host(lease: Lease, held: WhileHeld) -> Under {
+    match held {
+        WhileHeld::Runs => Under::Host(lease),
+        WhileHeld::Waits => Under::Lease(lease),
     }
+}
+
+/// The lease `context` holds on `room_id`'s lock, which the section holding
+/// it lends the code that made a rerun whose sets run while the lock is
+/// held (`leases` granted, `held` runs): a regeneration made by a locked
+/// hook's body (RFC §9.5.1 Reentrance). It nests on that lease as on a
+/// host's lock ([`Under::Host`]): its set's place in the lane waits for no
+/// end of the section, and once its own section has planned the set, its
+/// run lets the lock go and takes it again as any section does, as the
+/// Python implementation places a regeneration's plan under no hold
+/// (`_enqueue_regeneration`) and runs its lane apart from every lock its
+/// creator held. A release's answer is granted the lock on the lease
+/// instead, its set waiting for that section's work (RFC §11.7.6).
+fn lent_under(
+    room_id: Option<&RoomId>,
+    context: &ExecutionContext,
+    leases: Leases,
+    held: WhileHeld,
+) -> Option<Lease> {
+    if leases != Leases::Granted || held != WhileHeld::Runs {
+        return None;
+    }
+    context.lease(room_id?)
 }
 
 /// `inbound`, nested on a lease of `room_id`'s lock, charged to the budget
