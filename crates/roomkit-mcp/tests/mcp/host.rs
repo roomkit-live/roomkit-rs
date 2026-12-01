@@ -4,7 +4,8 @@ use pretty_assertions::assert_eq;
 use roomkit::model::Metadata;
 use roomkit_ai::ToolError;
 use roomkit_mcp::{
-    AsToolHandlerOptions, CallToolOptions, McpError, ReadResourceOptions, RequestOptions,
+    AsToolHandlerOptions, CallToolOptions, CallToolResultOptions, McpError, ReadResourceOptions,
+    RequestOptions,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -439,7 +440,7 @@ async fn a_tool_listed_for_the_app_alone_never_reaches_the_model() {
         answers.push(handler.call("move_card".into(), card.clone()).await);
     }
     let relayed = provider
-        .call_tool("move_card", card, CallToolOptions::default())
+        .call_tool_result("move_card", card, CallToolResultOptions::default())
         .await;
     provider.close().await;
 
@@ -453,7 +454,7 @@ async fn a_tool_listed_for_the_app_alone_never_reaches_the_model() {
             .all(|answer| matches!(answer, Err(ToolError::UnservedToolCall(_)))),
         "{answers:?}"
     );
-    assert_eq!(relayed.unwrap(), "moved c1");
+    assert_eq!(relayed.unwrap()["content"][0]["text"], "moved c1");
     let calls = scripted
         .methods()
         .into_iter()
@@ -495,6 +496,47 @@ async fn a_tool_for_its_app_alone_is_refused_whatever_the_filter_says() {
         "{refused:?}"
     );
     assert!(forwarded.is_ok(), "{forwarded:?}");
+}
+
+// Python: tests/test_mcp_host_access.py::test_the_raw_result_reaches_a_tool_the_filter_hid_from_the_model
+/// The host relays the result of a tool the filter hid from the model; a
+/// refusal is the result's `isError`, not an error.
+#[tokio::test]
+async fn the_raw_result_reaches_a_tool_the_filter_hid_from_the_model() {
+    let tools = json!({"result":{"tools":[
+        listed("show_board", &json!({})),
+        listed("app_only_save", &json!({})),
+        listed("refuse", &json!({})),
+    ]}});
+    let saved = json!({"result":{"content":[{"type":"text","text":"saved s1"}]}});
+    let refused =
+        json!({"result":{"content":[{"type":"text","text":"not allowed"}],"isError":true}});
+    let scripted = Scripted::new();
+    let plan = json!({"initialize":handshake(),"tools/list":tools,
+        "tools/call":{"by_name":{"app_only_save":saved,"refuse":refused}}});
+    let provider = scripted
+        .server(&plan)
+        .protocol("legacy")
+        .tools(&["show_board", "refuse"])
+        .connect()
+        .await
+        .unwrap();
+    let names = provider.tool_names().unwrap();
+    let state = json!({"state":"s1"}).as_object().unwrap().clone();
+    let saved = provider
+        .call_tool_result("app_only_save", state, CallToolResultOptions::default())
+        .await
+        .unwrap();
+    let refused = provider
+        .call_tool_result("refuse", Metadata::new(), CallToolResultOptions::default())
+        .await
+        .unwrap();
+    provider.close().await;
+
+    assert_eq!(names, ["show_board", "refuse"]);
+    assert_eq!(saved["isError"], json!(false));
+    assert_eq!(saved["content"][0]["text"], "saved s1");
+    assert_eq!(refused["isError"], json!(true));
 }
 
 // Python: tests/test_mcp_host_access.py::test_the_server_sees_the_extensions_the_host_declares
