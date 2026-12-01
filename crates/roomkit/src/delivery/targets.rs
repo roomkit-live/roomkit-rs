@@ -499,7 +499,7 @@ mod tests {
     };
     use crate::{
         AttachChannelOptions, Channel, ChannelError, CreateRoomOptions, DeliverOptions,
-        RoomKitOptions,
+        ProcessInboundOptions, RegenerateResponseOptions, RoomKitOptions,
     };
 
     // Python: tests/test_proactive_delivery.py::TestAKeyNamesOnePublicationInItsRoom::test_a_room_lock_held_past_process_timeout_refuses_the_publication
@@ -624,6 +624,77 @@ mod tests {
     #[tokio::test]
     async fn an_agent_s_answer_to_a_host_s_delivery_commits_once_the_host_released_the_lock() {
         let (kit, other, _received) = two_rooms().await;
+        attach_agent(&kit).await;
+        let held = kit.lock_manager().locked(&room("r1")).await.unwrap();
+
+        kit.deliver(&room("r1"), "under the lock", DeliverOptions::default())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), lock_waited_for(&kit))
+            .await
+            .expect("the agent's answer never waited for the host's lock");
+        let under_the_lock = messages(&kit).await;
+        held.release().await.unwrap();
+        crate::testing::idle(&kit).await;
+
+        assert_eq!(under_the_lock, ["under the lock"]);
+        assert_eq!(messages(&kit).await, ["under the lock", "the answer"]);
+        assert_eq!(other.texts(), ["under the lock", "the answer"]);
+        kit.close().await.unwrap();
+    }
+
+    // RFC §13.6, §13.5: a host holding a room's lock regenerates its last
+    // answer. The call returns once the message is chosen, and the agent's
+    // turn runs in the room's lane while the host holds the lock, as
+    // Python's, whose plan waits for no hold (RMK-2311); its answer waits
+    // for the host's release, as an answer to the host's delivery does.
+    // The conformance scenario
+    // regenerate/a-caller-holding-a-room-s-lock-has-its-regenerated-turn-start-while-it-holds-it
+    // pins the turn under the lock.
+    #[tokio::test]
+    async fn a_host_s_regeneration_answers_while_it_holds_the_lock_and_commits_once_released() {
+        let (kit, _other, _received) = two_rooms().await;
+        attach_agent(&kit).await;
+        let message = InboundMessage::new(
+            ChannelId::new("text").unwrap(),
+            "alice",
+            TextContent::new("hello"),
+        );
+        let into_r1 = ProcessInboundOptions {
+            room_id: Some(room("r1")),
+            ..ProcessInboundOptions::default()
+        };
+        kit.process_inbound(message, into_r1).await.unwrap();
+        crate::testing::idle(&kit).await;
+        let r1 = room("r1");
+        let held = kit.lock_manager().locked(&r1).await.unwrap();
+
+        let regenerating = kit.regenerate_response(&r1, RegenerateResponseOptions::default());
+        let result = tokio::time::timeout(Duration::from_secs(2), regenerating)
+            .await
+            .expect("the regeneration waited for the host's release")
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), lock_waited_for(&kit))
+            .await
+            .expect("the regenerated answer never waited for the host's lock");
+        let under_the_lock = messages(&kit).await;
+        held.release().await.unwrap();
+        crate::testing::idle(&kit).await;
+
+        let answered = (result.event.is_some(), result.response_events.len());
+        assert_eq!(answered, (true, 0));
+        assert_eq!(under_the_lock, ["hello", "the answer"]);
+        assert_eq!(messages(&kit).await, ["hello", "the answer", "the answer"]);
+        kit.close().await.unwrap();
+    }
+
+    fn room(id: &str) -> RoomId {
+        RoomId::new(id).unwrap()
+    }
+
+    /// Binds `agent`, an agent answering "the answer", to `r1`.
+    async fn attach_agent(kit: &RoomKit) {
         let agent_id = ChannelId::new("agent").unwrap();
         let agent = EchoAgent::new(agent_id.clone(), "the answer", EchoAgentOptions::default());
         kit.register_channel(agent).unwrap();
@@ -634,45 +705,29 @@ mod tests {
         kit.attach_channel(&room("r1"), &agent_id, options)
             .await
             .unwrap();
-        let stored = || async {
-            let options = crate::store::ListEventsOptions::default();
-            let events = kit.store().list_events(&room("r1"), options).await;
-            let messages = events.unwrap().into_iter();
-            let messages = messages.filter(|event| event.r#type == EventType::Message);
-            let texts = messages.filter_map(|event| {
-                if let EventContent::Text(text) = event.content {
-                    Some(text.body)
-                } else {
-                    None
-                }
-            });
-            texts.collect::<Vec<_>>()
-        };
-        let held = kit.lock_manager().locked(&room("r1")).await.unwrap();
-
-        kit.deliver(&room("r1"), "under the lock", DeliverOptions::default())
-            .await
-            .unwrap();
-        let answer_waits = async {
-            while crate::testing::room_lock_waiters(&kit, &room("r1")) == 0 {
-                tokio::task::yield_now().await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(2), answer_waits)
-            .await
-            .expect("the agent's answer never waited for the host's lock");
-        let under_the_lock = stored().await;
-        held.release().await.unwrap();
-        crate::testing::idle(&kit).await;
-
-        assert_eq!(under_the_lock, ["under the lock"]);
-        assert_eq!(stored().await, ["under the lock", "the answer"]);
-        assert_eq!(other.texts(), ["under the lock", "the answer"]);
-        kit.close().await.unwrap();
     }
 
-    fn room(id: &str) -> RoomId {
-        RoomId::new(id).unwrap()
+    /// Once a call waits for `r1`'s lock.
+    async fn lock_waited_for(kit: &RoomKit) {
+        while crate::testing::room_lock_waiters(kit, &room("r1")) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// The texts of `r1`'s stored messages, in order.
+    async fn messages(kit: &RoomKit) -> Vec<String> {
+        let options = crate::store::ListEventsOptions::default();
+        let events = kit.store().list_events(&room("r1"), options).await;
+        let messages = events.unwrap().into_iter();
+        let messages = messages.filter(|event| event.r#type == EventType::Message);
+        let texts = messages.filter_map(|event| {
+            if let EventContent::Text(text) = event.content {
+                Some(text.body)
+            } else {
+                None
+            }
+        });
+        texts.collect()
     }
 
     /// A recording transport whose delivery yields once before it records:

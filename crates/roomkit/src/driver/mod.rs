@@ -64,8 +64,8 @@ use self::holds::{Answer, Held, Hold, Leases, Rooms, Waited, Waiting};
 use self::in_flight::InFlight;
 use self::inbound::Caller;
 pub(crate) use self::inbound::{
-    CALLER_CANCELLED, EntryCleanup, InboundOutput, Ran, Record, StoredAnswers, cancelled_end,
-    ended, own_end, run_inbound, run_rerun,
+    CALLER_CANCELLED, EntryCleanup, HostHold, InboundOutput, Ran, Record, StoredAnswers,
+    cancelled_end, ended, own_end, run_inbound, run_rerun,
 };
 use self::indexes::Indexes;
 use crate::context::{Adoption, ExecutionContext, Frame, Reply, RunShared, Work};

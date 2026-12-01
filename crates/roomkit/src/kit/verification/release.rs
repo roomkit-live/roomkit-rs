@@ -106,7 +106,10 @@ impl<S: ConversationStore> RoomKit<S> {
         }
         let floor = ExecutionContext::current().turn_depth().unwrap_or(0);
         let rerun = Inbound::rerun(self.config(), room_id.clone(), last.id.clone(), floor);
-        let ran = driver::run_rerun(&self.inner, RELEASE, room_id, rerun, named).await;
+        // Made under a host's lock, the answer waits for its release, as
+        // under a hook's section (RFC §11.7.6).
+        let waits = driver::HostHold::Waits;
+        let ran = driver::run_rerun(&self.inner, RELEASE, room_id, rerun, named, waits).await;
         ran.output??;
         Ok(())
     }

@@ -781,8 +781,11 @@ impl<S: ConversationStore> RoomKit<S> {
         named: NamedGuard,
     ) -> Result<InboundResult, RoomKitError> {
         let turn = Inbound::discussion_turn(self.config(), room_id.clone());
-        let ran =
-            driver::run_rerun(&self.inner, "discussion_turn", room_id, turn, Some(named)).await;
+        // Its driver gives it on a task of its own, which holds no host's
+        // lock: the choice is never read.
+        let host = driver::HostHold::Waits;
+        let call = "discussion_turn";
+        let ran = driver::run_rerun(&self.inner, call, room_id, turn, Some(named), host).await;
         Ok(ran.output??.into())
     }
 }

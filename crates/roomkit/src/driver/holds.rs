@@ -18,8 +18,8 @@
 //! ahead of what that section commits after it, but its turn comes once
 //! the section is over: the set never runs while the work that placed it
 //! still holds the room. A host holding the lock outside any pass is no
-//! such work: a place an inbound call takes on its lease runs in the lane
-//! while the host holds the lock (RFC §22.1).
+//! such work: a place an inbound call or a regeneration takes on its lease
+//! runs in the lane while the host holds the lock (RFC §22.1, §13.6).
 //!
 //! The run reads the execution context of the task that runs it:
 //!
@@ -243,10 +243,10 @@ impl<'kit> Held<'kit> {
     }
 
     /// Takes `lease`, the lease of a host holding its room's lock outside
-    /// any pass (RFC §13.5), for an inbound call its code made: held as
-    /// [`take_lease`](Self::take_lease) holds one, but the host's code is no
-    /// work of the room, so a place the run takes under it runs in the lane
-    /// while the host holds the lock (RFC §22.1, §10.2).
+    /// any pass (RFC §13.5), for an inbound call or a regeneration its code
+    /// made: held as [`take_lease`](Self::take_lease) holds one, but the
+    /// host's code is no work of the room, so a place the run takes under it
+    /// runs in the lane while the host holds the lock (RFC §22.1, §10.2).
     pub(super) fn take_host_lease(&mut self, lease: Lease) {
         self.locks.insert(lease.room_id().clone(), LockHold::Hosted);
         self.shared.granted(lease);

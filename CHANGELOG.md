@@ -422,6 +422,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on it there too; their answers commit once the host released the lock.
   A release's answer made under a host's lock still waits for it (RFC
   §11.7.6).
+- A host holding a room's lock that regenerates its last answer
+  (`regenerate_response`) has the agent's turn start while it still holds
+  the lock, as Python's (RFC §13.6, §13.5, RMK-2311): the turn waited in
+  the room's lane for the host's release. Its answer commits once the host
+  released the lock. A release's answer made under a host's lock still
+  waits for the release, then takes the room's lock to commit, as every
+  answer does: it committed with no lock taken.
 
 - An ACP channel's `context_contributor` is handed the room whole, as host
   code reads it and as Python's is (RFC §7.5 rule 8, RMK-2271): a row the

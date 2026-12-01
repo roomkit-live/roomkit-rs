@@ -489,6 +489,12 @@ impl Machine {
             }
             Ok(Reran::Planned(planned)) => {
                 self.trigger.note_error(ended.release_error);
+                // Before its decision and its set, as a call's trigger pass
+                // does: its agents' answers take the room's lock as any pass
+                // does, never on the lock its caller handed it, as Python's
+                // `_plan_regeneration` leaves the lock once the plan is
+                // queued (RFC §13.5).
+                self.release_hand(cx);
                 self.queue_rerun(cx, *planned);
             }
             Ok(Reran::Stopped(stopped, context)) => {

@@ -317,6 +317,60 @@ async fn a_code_reply_whose_caller_goes_still_answers_its_release() {
     kit.close().await.unwrap();
 }
 
+// RFC §11.7.6, §13.5: a release's answer made under a host's lock waits
+// for the host's release, then takes the room's lock to commit, as every
+// answer does: a caller that took the lock meanwhile keeps the answer
+// waiting, as Python's answer takes the lock (RMK-2311). The answer was
+// committed on the lock the host had handed the release's run, though the
+// host had let it go, with no lock taken.
+#[tokio::test]
+async fn a_release_s_answer_made_under_a_host_s_lock_takes_the_lock_to_commit() {
+    let (go, wait) = watch::channel(false);
+    let (asked, mut was_asked) = watch::channel(false);
+    let agent = Gated {
+        inner: EchoAgent::new(channel("ai"), "answer", EchoAgentOptions::default()),
+        asked: Arc::new(asked),
+        go: wait,
+    };
+    let kit = kit_with(Arc::new(InMemoryStore::new()), agent).await;
+    let held = send(&kit, message("Wire 500 to Bob", None), false).await;
+    let options = RequestVerificationOptions {
+        window_start: Some(held.event.as_ref().unwrap().created_at),
+        ..RequestVerificationOptions::default()
+    };
+    let (request, secret) = kit
+        .request_verification(&alice(), &room(), &channel("sms"), options)
+        .await
+        .unwrap();
+    let host = kit.lock_manager().locked(&room()).await.unwrap();
+    kit.complete_verification(&request.id, &secret, CompleteVerificationOptions::default())
+        .await
+        .unwrap();
+    host.release().await.unwrap();
+    tokio::time::timeout(BOUND, was_asked.wait_for(|asked| *asked))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let holder = kit.lock_manager().locked(&room()).await.unwrap();
+    go.send_replace(true);
+    let answer_waits = async {
+        while roomkit::testing::room_lock_waiters(&kit, &room()) == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let waited = tokio::time::timeout(BOUND, answer_waits).await.is_ok();
+    let under_the_holder = answers(&kit).await;
+    holder.release().await.unwrap();
+    roomkit::testing::idle(&kit).await;
+
+    assert_eq!(
+        (waited, under_the_holder, answers(&kit).await),
+        (true, 0, 1)
+    );
+    kit.close().await.unwrap();
+}
+
 /// A WebSocket transport whose delivery of Alice's message waits until `go`
 /// opens: the message's delivery set runs meanwhile (Python's slow
 /// `AFTER_BROADCAST` hook, which holds Python's set).
