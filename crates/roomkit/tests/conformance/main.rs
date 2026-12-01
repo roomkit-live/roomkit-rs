@@ -274,6 +274,27 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          the schema or carries none succeeds (RMK-2255)",
     ),
     (
+        "mcp/an-output-schema-is-read-in-the-dialect-its-schema-names",
+        "RFC §21.2 (RK-21.2-022, RK-21.2-030, RK-21.2-062): roomkit-mcp reads no tool's output \
+         schema, in any dialect, so a result its dialect fails succeeds (RMK-2255)",
+    ),
+    (
+        "mcp/an-output-schema-reference-resolves-within-the-schema-and-the-held-meta-schemas",
+        "RFC §21.2 (RK-21.2-022, RK-21.2-030, RK-21.2-062): roomkit-mcp resolves no output \
+         schema's references, so a result that breaks what they name succeeds (RMK-2255)",
+    ),
+    (
+        "mcp/an-output-schema-reference-to-a-document-not-held-fails-only-where-the-result-reaches-it",
+        "RFC §21.2 (RK-21.2-022, RK-21.2-030, RK-21.2-062): roomkit-mcp reads no output \
+         schema, so a result reaching a reference to a document it does not hold succeeds \
+         (RMK-2255)",
+    ),
+    (
+        "mcp/an-output-schema-reference-whose-fragment-names-nothing-fails-the-call-reached-or-not",
+        "RFC §21.2 (RK-21.2-022, RK-21.2-030, RK-21.2-062): roomkit-mcp reads no output \
+         schema, so a reference whose fragment names nothing fails no result (RMK-2255)",
+    ),
+    (
         "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
         "RFC RK-11.6-010: the scenario binds the whatsapp and whatsapp_personal platform \
          channels, not ported to roomkit-rs yet, whose contracts come with their lots (RMK-2240)",
