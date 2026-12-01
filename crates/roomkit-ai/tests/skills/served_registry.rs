@@ -245,6 +245,37 @@ async fn a_file_is_read_from_its_server_naming_its_origin_by_uri() {
 }
 
 // Python: tests/test_mcp_skills_text_door.py::
+// test_a_file_of_a_skill_not_active_is_refused, by URI.
+// A skill not active, named by its SKILL.md's URI, is refused as not active
+// under its name, never as a skill not found.
+#[tokio::test]
+async fn a_file_of_a_skill_not_active_named_by_its_uri_is_refused_as_not_active() {
+    let registry = SkillRegistry::default();
+    registry
+        .add_mcp_server(
+            Arc::new(Server::new()),
+            "docs",
+            AddMcpServerOptions::default(),
+        )
+        .await
+        .unwrap();
+    let read =
+        json!({ "skill_name": "docs:skill://guide/SKILL.md", "filename": "notes.txt" }).to_string();
+    let model = ScriptedProvider::new([
+        ScriptedRound::calling("", [("read", "read_skill_reference", read.as_str())]),
+        ScriptedRound::answering("done"),
+    ]);
+    let room = Room::new(model.clone(), registry, |options| options).await;
+    room.says("Read the notes").await;
+    let results = tool_results(&model);
+    let refusal = results.last().unwrap().last().unwrap();
+    assert!(
+        refusal.contains("Skill 'docs:guide' is not active: activate it before reading its files"),
+        "{refusal}"
+    );
+}
+
+// Python: tests/test_mcp_skills_text_door.py::
 // test_a_second_activation_is_acknowledged_where_the_content_is, by URI.
 // The URI a server's instructions point to the skill by activates the skill
 // under its name, so the second activation finds it active.
