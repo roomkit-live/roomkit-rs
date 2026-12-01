@@ -562,7 +562,7 @@ const STEPS: &[(&str, &[&str])] = &[
     ("lock_releases", &["lock_releases"]),
     ("acp_disconnect", &["acp_disconnect"]),
     ("restart_process", &["restart_process"]),
-    ("under_lock", &["under_lock", "do"]),
+    ("under_lock", &["under_lock", "do", "until"]),
     (
         "store_fault",
         &["store_fault", "fail", "gate", "in_place", "room_id"],

@@ -689,8 +689,8 @@ async fn arm_store_fault(run: &Arc<Run>, step: &Value, path: &str) {
 
 /// Makes an `under_lock` step's calls under the room lock the host takes
 /// from the kit's lock manager, outside any pass (README, "Steps", RFC
-/// §13.5), each waited for, then releases the lock: their outcomes, in
-/// order.
+/// §13.5), each waited for, then releases the lock, once a call reached
+/// the step's `until` gate when it names one: their outcomes, in order.
 async fn under_lock(run: &Arc<Run>, step: &Value, path: &str) -> Vec<Value> {
     let room = run
         .resolve(step["under_lock"].clone(), &Scope::default())
@@ -712,6 +712,13 @@ async fn under_lock(run: &Arc<Run>, step: &Value, path: &str) -> Vec<Value> {
     let mut outcomes = Vec::new();
     for call in step["do"].as_array().into_iter().flatten() {
         outcomes.push(run.invoke(call.clone(), Scope::default()).await);
+    }
+    if let Some(gate) = step["until"].as_str()
+        && !run.gates.wait_for(gate).await
+    {
+        run.problem(format!(
+            "{path}: no call reached the gate {gate} while the host held {room_id}'s lock"
+        ));
     }
     if let Err(error) = lock.release().await {
         run.problem(format!(
