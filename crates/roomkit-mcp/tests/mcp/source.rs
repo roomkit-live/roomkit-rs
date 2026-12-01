@@ -265,3 +265,58 @@ async fn an_agent_offers_a_tool_its_server_adds_from_the_next_turn() {
     room.kit.close().await.unwrap();
     mcp.close().await;
 }
+
+// RFC §21.2, RK-21.2-061, as Python's provider: a server gone after a read
+// leaves the provider connected for its tool source, which serves the
+// tools held (MCP lets a client serve a stale response on a server's
+// downtime): the listing taken again fails, with a warning, and the
+// channel's next turn still declares the tools held.
+#[tokio::test]
+async fn a_server_gone_after_a_read_leaves_the_tools_held() {
+    let (warnings, _capture) = warnings::Warnings::capture();
+    let pid = PidFile::new();
+    let mcp = pid
+        .on(server(&json!({ "listen": "serve" })))
+        .connect()
+        .await
+        .unwrap();
+    let model = ScriptedProvider::new([
+        ScriptedRound::answering("First."),
+        ScriptedRound::answering("Second."),
+    ]);
+    let source: Arc<dyn ToolSource> = Arc::new(mcp.clone());
+    let options = AiChannelOptions {
+        tools: vec![ToolEntry::Source(source)],
+        ..AiChannelOptions::default()
+    };
+    let agent = AiChannel::new(channel("assistant"), model.clone(), options).unwrap();
+    let room = Room::with(agent).await;
+    room.says("Hello.").await;
+    let held = current(&mcp).await;
+    let process = pid.pid();
+    let arguments = Metadata::new();
+    let crashed = mcp
+        .call_tool("crash", arguments, CallToolOptions::default())
+        .await;
+    assert!(crashed.is_err(), "{crashed:?}");
+    assert!(gone_within(process, Duration::from_secs(5)).await);
+    assert_eq!(current(&mcp).await, held);
+    room.says("Hello again.").await;
+    let declared: Vec<Vec<String>> = model
+        .requests()
+        .iter()
+        .map(|request| request.tools.iter().map(|tool| tool.name.clone()).collect())
+        .collect();
+    assert_eq!(declared[1], declared[0]);
+    assert!(declared[1].contains(&"grow".to_owned()), "{declared:?}");
+    let failed = warnings.containing("listing its tools again failed");
+    assert!(
+        !failed.is_empty()
+            && failed
+                .iter()
+                .all(|line| line.contains(&format!("keeping the {} held", held.len()))),
+        "{failed:?}"
+    );
+    room.kit.close().await.unwrap();
+    mcp.close().await;
+}

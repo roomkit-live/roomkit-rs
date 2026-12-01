@@ -12,7 +12,7 @@
 //! sends each later listing 300 ms after taking it; `drop_stream` cancels
 //! the last stream, as a server does that drops it; `hang_up` ends every
 //! stream with its final result; `count` answers the listings and the
-//! listen requests received so far.
+//! listen requests received so far; `crash` exits at once.
 
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -61,6 +61,7 @@ pub(super) fn serve(spec: &str) {
         "drop_stream",
         "hang_up",
         "count",
+        "crash",
     ];
     let mut state = State {
         names: names.iter().map(|name| (*name).to_owned()).collect(),
@@ -181,6 +182,7 @@ fn call(params: &Value, state: &mut State, out: &Out) -> Value {
                 }
             }
         }
+        "crash" => std::process::exit(1),
         "slow_listing" => state.slow = true,
         "fail_listing" => state.failing = true,
         "mend_listing" => state.failing = false,

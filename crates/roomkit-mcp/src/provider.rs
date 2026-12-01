@@ -350,15 +350,22 @@ impl McpToolProvider {
     /// listing then read by its time. On an earlier revision a listing stays
     /// as taken until the server announces a change. A listing taken again
     /// is bounded by `connect_timeout`; one that fails keeps the tools held,
-    /// with a warning, and is tried again at the next read. With `discover`
-    /// false there are none. The stream closes with the provider, before its
-    /// connection.
+    /// with a warning, and is tried again at the next read: a server gone
+    /// since it connected leaves the tools held, as MCP lets a client serve
+    /// a stale response on a server's downtime. With `discover` false there
+    /// are none. The stream closes with the provider, before its connection.
     ///
     /// # Errors
     ///
-    /// Returns [`McpError::NotConnected`] for a provider not connected.
+    /// Returns [`McpError::NotConnected`] for a provider never connected, or
+    /// closed.
     pub async fn current_tools(&self) -> Result<Vec<AiTool>, McpError> {
-        let server = self.connected_server()?;
+        // Not `connected_server`: a server gone keeps the listing held,
+        // where Python's provider stays connected until its exit.
+        let server = self
+            .server()
+            .filter(|server| !server.is_closed())
+            .ok_or(McpError::NotConnected)?;
         if !self.inner.discover {
             return Ok(Vec::new());
         }

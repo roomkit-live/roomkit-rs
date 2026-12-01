@@ -238,7 +238,8 @@ impl HostTools {
                         channel = %self.channel,
                         position,
                         error = %error,
-                        "the tool source at this position of the channel's tools gave no tools for the turn"
+                        "Channel {}: the tool source at tools[{position}] gave no tools for the turn ({error})",
+                        self.channel
                     ),
                     None => {}
                 },

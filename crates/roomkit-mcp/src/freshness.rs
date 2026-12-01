@@ -145,11 +145,13 @@ impl Freshness {
             Ok(Ok(true)) => {}
             Ok(Ok(false) | Err(_)) => lock(&self.state).given_up = true,
             Err(_elapsed) => {
+                let within = timeout.as_secs_f64();
                 tracing::warn!(
                     target: "roomkit::mcp",
                     server = self.target,
-                    within = ?timeout,
-                    "an MCP server did not acknowledge subscriptions/listen in time; its tool listing is read by its time alone"
+                    within,
+                    "MCP server {} did not acknowledge subscriptions/listen within {within} s; its tool listing is read by its time alone",
+                    self.target
                 );
                 lock(&self.state).given_up = true;
                 self.close().await;
@@ -240,7 +242,8 @@ impl Hearing {
             tracing::info!(
                 target: "roomkit::mcp",
                 server = self.target,
-                "an MCP server's tools-list subscription was lost"
+                "MCP server {}: the tools-list subscription was lost",
+                self.target
             );
         } else {
             // The server ended the stream itself: it is not asked again.
@@ -248,27 +251,39 @@ impl Hearing {
         }
     }
 
-    /// Warns that the server did not take the stream, as `error` says.
+    /// Warns that the server did not take the stream, as `error` says, in
+    /// Python's words: a refusal, or a connection closed before the
+    /// acknowledgment, is the server refusing it.
     fn refused(&self, error: &ServiceError) {
-        if let ServiceError::McpError(refusal) = error {
-            tracing::warn!(
-                target: "roomkit::mcp",
-                server = self.target,
-                error = %bounded_message(&refusal.message),
-                "an MCP server refused subscriptions/listen; its tool listing is read by its time alone"
-            );
-            return;
-        }
         // A result before any acknowledgment: a stream that opened closed,
         // acknowledging nothing.
         if matches!(error, ServiceError::UnexpectedResponse) {
+            return;
+        }
+        let refusal = if let ServiceError::McpError(refusal) = error {
+            Some(refusal.message.to_string())
+        } else if matches!(error, ServiceError::TransportClosed) {
+            Some("Connection closed".to_owned())
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            let refusal = bounded_message(&refusal);
+            tracing::warn!(
+                target: "roomkit::mcp",
+                server = self.target,
+                error = %refusal,
+                "MCP server {} refused subscriptions/listen ({refusal}); its tool listing is read by its time alone",
+                self.target
+            );
             return;
         }
         tracing::warn!(
             target: "roomkit::mcp",
             server = self.target,
             error = %bounded_message(&error.to_string()),
-            "an MCP server's tools-list subscription failed; its tool listing is read by its time alone"
+            "MCP server {}: the tools-list subscription failed; its tool listing is read by its time alone",
+            self.target
         );
     }
 }

@@ -173,7 +173,7 @@ where
     request.extensions.insert(ticket.marker(params));
     send(ClientRequest::CustomRequest(request))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| failure_words(&error))?;
     let Some(Value::Object(mut result)) = ticket.take() else {
         return Err("expected an MCP result object".to_owned());
     };
@@ -182,6 +182,15 @@ where
     serde_json::from_value(Value::Object(result))
         .map(|page| (page, ttl))
         .map_err(|error| error.to_string())
+}
+
+/// What a page's request failed with, in Python's SDK's words for a
+/// connection that closed: `Connection closed`.
+fn failure_words(error: &ServiceError) -> String {
+    if matches!(error, ServiceError::TransportClosed) {
+        return "Connection closed".to_owned();
+    }
+    error.to_string()
 }
 
 /// Whether `tool`'s `x-mcp-header` annotations are valid, as MCP

@@ -238,6 +238,12 @@ impl McpServer {
         self.inner.pid
     }
 
+    /// Whether the host closed the connection: a server gone on its own is
+    /// not.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.closed.initialized()
+    }
+
     /// Whether the transport is still open. An exited server is reported as
     /// disconnected without waiting for an explicit close (RFC §21.2).
     pub(crate) fn is_connected(&self) -> bool {
@@ -464,15 +470,35 @@ impl McpServer {
                     .unwrap_or_else(PoisonError::into_inner) = Arc::new(listed);
                 return;
             }
-            Ok(Err(error)) => error.to_string(),
-            Err(_elapsed) => format!("timed out after {:?}", self.inner.connect_timeout),
+            Ok(Err(error)) => error,
+            Err(_elapsed) => {
+                // Python's `asyncio.timeout` raises `TimeoutError` with no words.
+                self.relisting_failed("TimeoutError", "");
+                return;
+            }
         };
+        let message = if let McpError::Listing { message, .. } = &failed {
+            message.clone()
+        } else {
+            failed.to_string()
+        };
+        self.relisting_failed("MCPError", &message);
+    }
+
+    /// Warns that listing the server's tools again failed with `kind`
+    /// saying `message`, as Python's provider words it: the tools held are
+    /// kept.
+    fn relisting_failed(&self, kind: &str, message: &str) {
+        let kept = self.listed().len();
+        let error = bounded_message(message);
         tracing::warn!(
             target: "roomkit::mcp",
             server = self.inner.program,
-            error = %bounded_message(&failed),
-            kept = self.listed().len(),
-            "an MCP server: listing its tools again failed; the tools held are kept"
+            kind,
+            error = %error,
+            kept,
+            "MCP server {}: listing its tools again failed ({kind}: {error}); keeping the {kept} held",
+            self.inner.program
         );
     }
 
