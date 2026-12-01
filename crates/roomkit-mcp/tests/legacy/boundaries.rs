@@ -61,7 +61,15 @@ async fn refused_redirects_do_not_egress_or_rewrite_a_post() {
             outside: (status == 307).then(|| outside.url.clone()),
         })
         .await;
-        let provider = peer.provider(None, Duration::from_millis(50));
+        // A refused GET fails the connection at once, whatever the load: its
+        // bound is never reached. A refused POST leaves the connection to
+        // its bound, which is the outcome observed, so it can be short.
+        let bound = if method == Method::GET {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_millis(50)
+        };
+        let provider = peer.provider(None, bound);
         let error = provider.connect().await.unwrap_err();
         if method == Method::GET {
             assert!(
