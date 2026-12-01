@@ -118,7 +118,10 @@ fn part(sent: &Value) -> Value {
 }
 
 /// A part's annotations with the members the model has; the priority rmcp
-/// reads as a 32-bit float written back as the decimal it was sent as.
+/// reads as a 32-bit float written back as that float's shortest decimal:
+/// the decimal the server sent when it has 7 significant digits at most,
+/// else rounded there. A call is read through rmcp's model of a result,
+/// which keeps no other copy of the priority.
 fn annotated(annotations: &Map<String, Value>) -> Value {
     let mut modelled = with_members(annotations, ANNOTATIONS);
     if let Some(priority) = annotations.get("priority").and_then(Value::as_f64) {

@@ -18,16 +18,25 @@
 //!   invalidates it wherever a subschema writes it; one naming a whole
 //!   document not held fails only a result that reaches it.
 //!
+//! Three readings the rule leaves to each engine (HITL 1e1a9117): a format
+//! the Draft 4 to 7 meta-schemas give `$id` or a nested `$schema`, which
+//! this engine checks; a subschema or an embedded resource naming another
+//! dialect than the root's; whether a document not held is reached under
+//! `not`, `anyOf` or `contains`.
+//!
 //! The engine is `jsonschema`, which resolves every reference it compiles
 //! as it builds a validator, so a fragment naming nothing fails the build.
 //! Adapters bring it to the rule:
 //! - a document not held is retrieved as a placeholder, whose keyword marks
 //!   the schema invalid for the result that visits it ([`unresolvable`]);
 //! - what the engine does not refuse itself (Draft 3 in a subschema, a
-//!   reference it does not crawl) is read first ([`written`]);
+//!   reference it does not crawl) is read first ([`written`]), in every
+//!   subschema the dialect writes and those the references reach, which the
+//!   engine's own resolver finds ([`reach`]);
 //! - where the engine reads a keyword otherwise than the rule (an `if`
-//!   alone, a 2019-09 `$recursiveRef`), it is given a copy that reads the
-//!   same ([`adapted`]); the members the rule reads as annotations
+//!   alone, a 2019-09 `$recursiveRef`, a 2020-12 `$dynamicRef` naming a
+//!   document), it is given a copy that reads the same ([`adapted`]); the
+//!   members the rule reads as annotations
 //!   (`dependencies` since 2019-09, Draft 7's `contentMediaType` and
 //!   `contentEncoding`) are no keyword to it.
 //!
@@ -39,16 +48,20 @@
 
 mod adapted;
 mod depth;
+mod reach;
 mod subschemas;
 mod unresolvable;
 mod written;
 
 use std::sync::OnceLock;
 
+use depth::Depth;
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::{Draft, Keyword, ReferencingError, ValidationError, Validator};
+use reach::Reach;
 use roomkit_core::rules::python_repr;
 use serde_json::Value;
+use subschemas::Keywords;
 
 /// The Draft 3 meta-schema's URI, which `$schema` or a reference may end
 /// with an empty fragment.
@@ -79,6 +92,9 @@ const SHOWN: usize = 256;
 /// past its stack.
 const TOO_DEEP: &str = "it nests too deep to be read";
 
+/// What a reading that could not run says, before why.
+const UNREAD: &str = "it could not be read";
+
 /// A tool's output schema as its listing gave it, read at the tool's first
 /// result and kept with the listing (Python's `SchemaReading`, kept per
 /// tool by the provider).
@@ -89,11 +105,11 @@ pub(crate) struct OutputSchema {
 }
 
 /// An output schema as read: the validator a result is checked with and
-/// how deep its reading went, or why the schema is invalid.
+/// how deep the engine goes, or why the schema is invalid.
 enum Reading {
     Read {
         validator: Box<Validator>,
-        levels: usize,
+        depth: Depth,
     },
     Invalid(String),
 }
@@ -101,7 +117,7 @@ enum Reading {
 impl std::fmt::Debug for Reading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Read { levels, .. } => f.debug_struct("Read").field("levels", levels).finish(),
+            Self::Read { depth, .. } => f.debug_struct("Read").field("depth", depth).finish(),
             Self::Invalid(why) => f.debug_tuple("Invalid").field(why).finish(),
         }
     }
@@ -111,8 +127,12 @@ impl Drop for OutputSchema {
     /// A validator is dropped by recursion as deep as it was built: a deep
     /// one on a thread with the stack it was built with.
     fn drop(&mut self) {
-        if let Some(Reading::Read { validator, levels }) = self.reading.take() {
-            depth::within(levels, move || drop(validator));
+        if let Some(Reading::Read { validator, depth }) = self.reading.take() {
+            // A drop that cannot run there leaks the validator: never a
+            // stack the drop would overflow.
+            if depth::within(depth.reading(), move || drop(validator)).is_err() {
+                tracing::warn!(target: "roomkit::mcp", "an output schema's validator is left undropped");
+            }
         }
     }
 }
@@ -142,13 +162,14 @@ impl OutputSchema {
         };
         match self.reading.get_or_init(|| read(name, &self.schema)) {
             Reading::Invalid(why) => Err(format!("Invalid schema for tool {name}: {why}")),
-            Reading::Read { validator, levels } => {
-                let levels = depth::of_check(*levels, structured);
+            Reading::Read { validator, depth } => {
+                let levels = depth.check(structured);
                 if levels > depth::LIMIT {
                     return Err(format!("Invalid schema for tool {name}: {TOO_DEEP}"));
                 }
-                depth::within(levels, || checked(name, validator, structured))
-                    .unwrap_or_else(|| Err(format!("Invalid schema for tool {name}: {TOO_DEEP}")))
+                depth::within(levels, || checked(name, validator, structured)).unwrap_or_else(
+                    |why| Err(format!("Invalid schema for tool {name}: {UNREAD}: {why}")),
+                )
             }
         }
     }
@@ -180,20 +201,31 @@ fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), 
 }
 
 /// `schema`, the output schema the tool `name` was listed with, as read:
-/// the engine's build on a thread of its own when it goes deep.
+/// the subschemas it writes and those its references reach checked, then
+/// built by the engine, on a thread of its own when it goes deep.
 fn read(name: &str, schema: &Value) -> Reading {
-    let levels = depth::of_schema(schema);
     let reading = dialect(name, schema).and_then(|draft| {
-        written::check(draft, schema)?;
-        if levels > depth::LIMIT {
+        let reach = Reach::of(draft, schema);
+        let keywords = Keywords::of(draft);
+        let subschemas = reach.subschemas(&keywords);
+        let written = subschemas
+            .iter()
+            .filter_map(|node| reach.value(*node).and_then(Value::as_object));
+        written::check(written, keywords.references)?;
+        let depth = Depth::of(&reach.graph());
+        if depth.reading() > depth::LIMIT {
             return Err(TOO_DEEP.to_owned());
         }
-        depth::within(levels, || built(draft, schema)).unwrap_or_else(|| Err(TOO_DEEP.to_owned()))
+        let pointers: Vec<String> = subschemas.iter().map(|node| reach.pointer(*node)).collect();
+        let built = depth::within(depth.reading(), || built(draft, schema, &pointers))
+            .map_err(|why| format!("{UNREAD}: {why}"))?;
+        let validator = built.map_err(|error| invalid(&error, &reach))?;
+        Ok((validator, depth))
     });
     match reading {
-        Ok(validator) => Reading::Read {
+        Ok((validator, depth)) => Reading::Read {
             validator: Box::new(validator),
-            levels,
+            depth,
         },
         Err(why) => Reading::Invalid(why),
     }
@@ -239,9 +271,13 @@ fn dialect(name: &str, schema: &Value) -> Result<Draft, String> {
 /// # Errors
 ///
 /// Why the schema is invalid, in words naming what made it so.
-fn built(draft: Draft, schema: &Value) -> Result<Validator, String> {
+fn built(
+    draft: Draft,
+    schema: &Value,
+    subschemas: &[String],
+) -> Result<Validator, ValidationError<'static>> {
     let secret = unresolvable::secret();
-    let adapted = adapted::adapted(draft, schema, &secret);
+    let adapted = adapted::adapted(draft, schema, subschemas, &secret);
     let schema = adapted.as_ref().unwrap_or(schema);
     let mut options = jsonschema::options()
         .with_draft(draft)
@@ -258,7 +294,7 @@ fn built(draft: Draft, schema: &Value) -> Result<Validator, String> {
             });
         }
     }
-    options.build(schema).map_err(|error| invalid(&error))
+    options.build(schema)
 }
 
 /// The members the engine checks a result against where the reference
@@ -286,11 +322,14 @@ impl<'i> Keyword<'i> for NoKeyword {
 }
 
 /// Why the engine refused a schema, in the reference implementation's
-/// words where it names a reference, bounded.
-fn invalid(error: &ValidationError<'_>) -> String {
+/// words where it names a reference, the reference as written when `reach`
+/// met its failure, bounded.
+fn invalid(error: &ValidationError<'_>, reach: &Reach<'_>) -> String {
     let ValidationErrorKind::Referencing(error) = error.kind() else {
         return bounded(&error.to_string());
     };
+    let written = reach.failed_reference(&error.to_string());
+    let named = |fallback: String| shown(written.map_or(&fallback, |reference| reference));
     match error {
         ReferencingError::Unretrievable { uri, .. } if is_draft_3(uri) => {
             format!("JSON Schema Draft 3 is not read ({})", shown(uri))
@@ -300,13 +339,13 @@ fn invalid(error: &ValidationError<'_>) -> String {
         | ReferencingError::InvalidArrayIndex { pointer, .. } => {
             format!(
                 "a reference names nothing ({})",
-                shown(&format!("#{pointer}"))
+                named(format!("#{pointer}"))
             )
         }
         ReferencingError::NoSuchAnchor { anchor } | ReferencingError::InvalidAnchor { anchor } => {
             format!(
                 "a reference names nothing ({})",
-                shown(&format!("#{anchor}"))
+                named(format!("#{anchor}"))
             )
         }
         ReferencingError::InvalidUri(_) => {

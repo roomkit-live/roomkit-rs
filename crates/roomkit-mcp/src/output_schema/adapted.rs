@@ -1,6 +1,8 @@
 //! An output schema as the engine is given it where the engine reads a
 //! keyword otherwise than the rule (RFC §21.2, RK-21.2-062): a copy, the
-//! schema the server listed kept as written.
+//! schema the server listed kept as written. It is changed in each
+//! subschema the reading reads: those the dialect writes and those its
+//! references reach ([`super::reach`]).
 //!
 //! - An `if` without `then` or `else` is applied to a result: a document
 //!   not held it reaches fails that result, a reference in it whose fragment
@@ -8,35 +10,42 @@
 //!   given `then: true`, which every result keeps.
 //! - A 2019-09 `$recursiveRef` other than `#` names a schema, which the rule
 //!   resolves, where the engine reads it as `#`, the only value 2019-09
-//!   defines: what it names is also referenced as a dependent schema of a
-//!   member no result has (named by the reading's secret), which the engine
-//!   compiles and never applies.
+//!   defines; and the engine's registry retrieves no document a 2020-12
+//!   `$dynamicRef` names, so that one naming a document not held fails the
+//!   schema, reached or not. What either names is also referenced as a
+//!   dependent schema of a member no result has (named by the reading's
+//!   secret), which the engine resolves when it builds and never applies.
 
 use jsonschema::Draft;
 use serde_json::{Map, Value, json};
 
-use super::subschemas::Keywords;
-
 /// `schema`, read in `draft`, as the engine is given it, or `None` when the
-/// engine reads it as written; `secret` names the member no result has.
-pub(super) fn adapted(draft: Draft, schema: &Value, secret: &str) -> Option<Value> {
-    if matches!(draft, Draft::Draft4 | Draft::Draft6) {
-        // Neither `if` nor `$recursiveRef` is a keyword there.
-        return None;
-    }
-    let keywords = Keywords::of(draft);
+/// engine reads it as written; `subschemas` are the JSON pointers of the
+/// subschemas the reading reads, `secret` names the member no result has.
+pub(super) fn adapted(
+    draft: Draft,
+    schema: &Value,
+    subschemas: &[String],
+    secret: &str,
+) -> Option<Value> {
+    let hidden = match draft {
+        // Neither `if` nor these references are keywords there.
+        Draft::Draft4 | Draft::Draft6 => return None,
+        Draft::Draft201909 => Some("$recursiveRef"),
+        Draft::Draft202012 => Some("$dynamicRef"),
+        // Draft 7, and a dialect the reading never names.
+        Draft::Draft7 | _ => None,
+    };
     let mut adapted = schema.clone();
     let mut changed = false;
-    let mut pending = vec![&mut adapted];
-    while let Some(contents) = pending.pop() {
-        let Some(subschema) = contents.as_object_mut() else {
+    for pointer in subschemas {
+        let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) else {
             continue;
         };
         changed |= applied_if(subschema);
-        if draft == Draft::Draft201909 {
-            changed |= resolved_recursive_reference(subschema, secret);
+        if let Some(keyword) = hidden {
+            changed |= hidden_reference(subschema, keyword, secret);
         }
-        keywords.push_subschemas_mut(subschema, &mut pending);
     }
     changed.then_some(adapted)
 }
@@ -53,13 +62,17 @@ fn applied_if(subschema: &mut Map<String, Value>) -> bool {
     alone
 }
 
-/// References what a `$recursiveRef` other than `#` names, where the engine
-/// compiles it and never applies it; whether it did.
-fn resolved_recursive_reference(subschema: &mut Map<String, Value>, secret: &str) -> bool {
+/// References what `keyword` names where the engine resolves it and never
+/// applies it, when the engine would not: a `$recursiveRef` other than
+/// `#`, a `$dynamicRef` naming a document; whether it did.
+fn hidden_reference(subschema: &mut Map<String, Value>, keyword: &str, secret: &str) -> bool {
     let Some(reference) = subschema
-        .get("$recursiveRef")
+        .get(keyword)
         .and_then(Value::as_str)
-        .filter(|reference| *reference != "#")
+        .filter(|reference| match keyword {
+            "$recursiveRef" => *reference != "#",
+            _ => !reference.starts_with('#'),
+        })
         .map(str::to_owned)
     else {
         return false;

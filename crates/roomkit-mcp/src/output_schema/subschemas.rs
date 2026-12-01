@@ -146,29 +146,6 @@ impl Keywords {
             }
         }
     }
-
-    /// Pushes onto `pending` the subschemas `subschema` writes, to change.
-    pub(super) fn push_subschemas_mut<'a>(
-        &self,
-        subschema: &'a mut Map<String, Value>,
-        pending: &mut Vec<&'a mut Value>,
-    ) {
-        for (key, value) in subschema.iter_mut() {
-            match (self.holding(key), value) {
-                (Some(Holding::Value), value)
-                | (Some(Holding::Either), value @ Value::Object(_)) => {
-                    pending.push(value);
-                }
-                (Some(Holding::Items | Holding::Either), Value::Array(items)) => {
-                    pending.extend(items.iter_mut());
-                }
-                (Some(Holding::Values), Value::Object(values)) => {
-                    pending.extend(values.values_mut());
-                }
-                _ => {}
-            }
-        }
-    }
 }
 
 /// How a member holds subschemas.

@@ -41,7 +41,12 @@
 //!   [`call_tool_result`](McpToolProvider::call_tool_result), which answers
 //!   the result itself for a host relaying it (an MCP App's frame). A result
 //!   that breaks the schema, or carries no structured content, fails the
-//!   call ([`McpError::OutputSchema`]).
+//!   call ([`McpError::OutputSchema`]). Three readings are left to the
+//!   schema engine and may differ from the reference implementation's (RFC
+//!   RK-21.2-062): a format the Draft 4 to 7 meta-schemas give `$id` or a
+//!   nested `$schema`, a subschema or an embedded resource naming another
+//!   dialect than the root's, and whether a document not held is reached
+//!   under `not`, `anyOf` or `contains`.
 //!
 //! A server's process stops, with the processes it started (its process
 //! group, on Unix), when the host closes the provider, or when the last

@@ -399,6 +399,76 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
             json!({}),
             None,
         ),
+        // A reference reaches a target where the dialect writes no
+        // subschema: the target is read all the same (RK-21.2-062).
+        (
+            "draft-7-if-alone-in-a-definition-a-reference-reaches",
+            json!({
+                "$schema": D7,
+                "$defs": {"x": {"if": {"$ref": "#/nope"}}},
+                "properties": {"n": {"$ref": "#/$defs/x"}},
+            }),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "draft-7-if-alone-reaching-a-document-not-held-through-a-reference",
+            json!({
+                "$schema": D7,
+                "$defs": {"x": {"if": {"$ref": "https://schemas.invalid/missing"}}},
+                "properties": {"n": {"$ref": "#/$defs/x"}},
+            }),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "if-alone-under-an-unknown-keyword-a-reference-reaches",
+            json!({
+                "x-ext": {"x": {"if": {"$ref": "https://schemas.invalid/missing"}}},
+                "properties": {"n": {"$ref": "#/x-ext/x"}},
+            }),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "recursive-ref-under-an-unknown-keyword-a-reference-reaches",
+            json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "x-ext": {"x": {"$recursiveRef": "#/nope"}},
+                "properties": {"n": {"$ref": "#/x-ext/x"}},
+            }),
+            json!({}),
+            Some(INVALID),
+        ),
+        // A `$dynamicRef` naming a whole document not held fails only the
+        // result that reaches it.
+        (
+            "dynamic-ref-to-a-document-not-held-unreached",
+            json!({"properties": {"n": {"$dynamicRef": "https://x.invalid/a"}}}),
+            json!({}),
+            None,
+        ),
+        (
+            "dynamic-ref-to-a-document-not-held-reached",
+            json!({"properties": {"n": {"$dynamicRef": "https://x.invalid/a"}}}),
+            json!({"n": 1}),
+            Some(INVALID),
+        ),
+        (
+            "remote-pointer-named-whole",
+            json!({"properties": {"n": {"$ref": "https://schemas.invalid/a#/$defs/x"}}}),
+            json!({}),
+            Some(
+                "Invalid schema for tool count: a reference names nothing \
+                 ('https://schemas.invalid/a#/$defs/x')",
+            ),
+        ),
+        (
+            "a-root-referencing-itself",
+            json!({"$ref": "#"}),
+            json!({"n": 1}),
+            None,
+        ),
         (
             "keyword-of-the-placeholder-written-by-the-schema",
             json!({"properties": {"n": {"x-roomkit-unresolvable": ["0", "https://a.invalid/"]}}}),
@@ -448,7 +518,7 @@ fn nested(depth: usize) -> Value {
 /// of the host's thread, which would end the process.
 #[test]
 fn a_reference_chain_past_the_bound_is_an_invalid_schema() {
-    let checked = OutputSchema::new(chain(40_000)).check("count", Some(&json!({})));
+    let checked = OutputSchema::new(chain(60_000)).check("count", Some(&json!({})));
     assert_eq!(
         checked,
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
@@ -471,10 +541,71 @@ fn a_long_reference_chain_is_read_on_a_stack_of_its_own() {
 /// never overflowing the stack; one within it is checked.
 #[test]
 fn a_result_nesting_past_the_bound_of_a_recursive_schema_fails() {
-    let schema = OutputSchema::new(looping(300));
+    let schema = OutputSchema::new(looping(500));
     assert_eq!(schema.check("count", Some(&nested(3))), Ok(()));
     assert_eq!(
         schema.check("count", Some(&nested(120))),
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
     );
+}
+
+/// A schema of `models` models, each with five optional fields
+/// referencing the models after it, as Pydantic writes them.
+fn models(models: usize) -> Value {
+    let defs: Map<String, Value> = (0..models)
+        .map(|model| {
+            let fields: Map<String, Value> = (1..=5)
+                .map(|field| {
+                    let target = (model + field).min(models - 1);
+                    let any = json!([{"$ref": format!("#/$defs/M{target}")}, {"type": "null"}]);
+                    (
+                        format!("f{field}"),
+                        json!({ "anyOf": any, "default": null }),
+                    )
+                })
+                .collect();
+            (
+                format!("M{model}"),
+                json!({"type": "object", "properties": fields}),
+            )
+        })
+        .collect();
+    json!({"$defs": defs, "$ref": "#/$defs/M0"})
+}
+
+/// A result whose `f1` nests `depth` objects.
+fn fields(depth: usize) -> Value {
+    let mut nested = json!({});
+    for _ in 0..depth {
+        nested = json!({ "f1": nested });
+    }
+    nested
+}
+
+/// An ordinary large schema, 400 models of five references each, checks a
+/// result eight objects deep: its depth is its longest path, not every
+/// reference it writes.
+#[test]
+fn a_large_schema_of_many_references_checks_a_nested_result() {
+    let schema = OutputSchema::new(models(400));
+    assert_eq!(schema.check("count", Some(&fields(8))), Ok(()));
+    let properties: Map<String, Value> = (0..34_000)
+        .map(|n| (format!("p{n}"), json!({"$ref": "#/$defs/x"})))
+        .collect();
+    let wide = json!({"$defs": {"x": {"type": "integer"}}, "properties": properties});
+    assert_eq!(
+        OutputSchema::new(wide).check("count", Some(&json!({"p1": 1}))),
+        Ok(())
+    );
+}
+
+/// A schema of thirty models is read, and a nested result checked, on the
+/// caller's thread.
+#[test]
+fn a_schema_of_thirty_models_is_read_on_the_caller_s_thread() {
+    let schema = models(30);
+    let reach = super::reach::Reach::of(jsonschema::Draft::Draft202012, &schema);
+    let depth = super::depth::Depth::of(&reach.graph());
+    assert!(super::depth::inline(depth.reading()), "{depth:?}");
+    assert!(super::depth::inline(depth.check(&fields(8))), "{depth:?}");
 }
