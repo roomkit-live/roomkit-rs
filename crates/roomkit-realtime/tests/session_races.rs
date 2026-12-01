@@ -86,7 +86,7 @@ async fn a_provider_failure_while_the_ready_hook_waits_refuses_the_start() {
     session.set_state(VoiceSessionState::Ended).unwrap();
     let device = Arc::clone(&provider);
     std::thread::spawn(move || {
-        device.simulate_error(&session, "closed", "provider closed during startup")
+        device.simulate_error(&session, "closed", "provider closed during startup");
     })
     .join()
     .unwrap();

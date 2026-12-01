@@ -34,7 +34,7 @@ async fn start(
 
 struct BrokenNotification(MockRealtimeTransport);
 impl VoiceBackend for BrokenNotification {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "broken"
     }
     fn send_audio<'a>(
@@ -45,7 +45,7 @@ impl VoiceBackend for BrokenNotification {
         self.0.send_audio(session, audio)
     }
     fn send_message<'a>(&'a self, session: &'a VoiceSession, message: Metadata) -> VoiceFuture<'a> {
-        if message["type"] == "session_started" {
+        if message.get("type").and_then(Value::as_str) == Some("session_started") {
             return Box::pin(async { Err("cannot notify client".into()) });
         }
         self.0.send_message(session, message)
@@ -64,7 +64,7 @@ async fn start_notification_failure_rolls_back_live_session() {
         ChannelId::new("voice").unwrap(),
         Arc::<MockRealtimeProvider>::clone(&provider),
         Arc::<BrokenNotification>::clone(&transport),
-        Default::default(),
+        RealtimeVoiceChannelOptions::default(),
     )
     .unwrap();
     assert!(
@@ -74,7 +74,7 @@ async fn start_notification_failure_rolls_back_live_session() {
             .to_string()
             .contains("cannot notify client")
     );
-    assert!(channel.get_room_sessions(&room()).is_empty());
+    assert_eq!(channel.get_room_sessions(&room()), []);
     for calls in [provider.calls(), transport.0.calls()] {
         assert_eq!(calls.iter().filter(|c| c.method == "disconnect").count(), 1);
     }
@@ -88,7 +88,7 @@ struct Toolless {
 }
 
 impl RealtimeVoiceProvider for Toolless {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "toolless"
     }
     fn supports_tools(&self) -> bool {

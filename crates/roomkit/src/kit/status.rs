@@ -722,7 +722,7 @@ impl<S: ConversationStore> Inner<S> {
             match ended {
                 Ok((spec, outcome)) => self.observed(room, &spec, outcome).await,
                 Err(error) => {
-                    tracing::warn!(target: "roomkit::hooks", %error, "an observer failed")
+                    tracing::warn!(target: "roomkit::hooks", %error, "an observer failed");
                 }
             }
         }
