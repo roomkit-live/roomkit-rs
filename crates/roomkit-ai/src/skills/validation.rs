@@ -95,6 +95,12 @@ fn bracket_errors(fields: [(&str, Vec<String>); 2]) -> Vec<String> {
     reasons
 }
 
+/// Whether `name` is a skill name as SKILL.md spells one (RFC §24.1):
+/// kebab-case, at most 64 characters. Python's `valid_skill_name`.
+pub(super) fn valid_skill_name(name: &str) -> bool {
+    name.len() <= NAME_MAX && is_kebab_case(name)
+}
+
 /// Whether `name` is lowercase ASCII letters and digits in runs a hyphen
 /// separates.
 pub(super) fn is_kebab_case(name: &str) -> bool {

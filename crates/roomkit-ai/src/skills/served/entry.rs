@@ -108,7 +108,7 @@ impl SkillEntry {
 
     /// The root without its literal "skill://" prefix, if present.
     pub fn path(&self) -> &str {
-        self.root().strip_prefix("skill://").unwrap_or(self.root())
+        path_of(self.root())
     }
 
     /// The exact sum of listed sizes, or zero for a dynamic entry.
@@ -179,6 +179,11 @@ impl SkillEntry {
         (total > i128::from(MAX_TOTAL_SIZE))
             .then(|| format!("its files hold {total} bytes, past {MAX_TOTAL_SIZE}"))
     }
+}
+
+/// A skill directory's URI without its scheme when that is `skill://`.
+pub(super) fn path_of(root: &str) -> &str {
+    root.strip_prefix("skill://").unwrap_or(root)
 }
 
 pub(super) fn segments_ok(path: &str) -> bool {

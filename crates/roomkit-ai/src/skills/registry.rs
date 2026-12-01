@@ -261,10 +261,18 @@ impl SkillRegistry {
     pub fn skill_count(&self) -> usize {
         lock(&self.state).skills.len()
     }
-    /// Whether the model has an available skill or unavailable reason to read.
+    /// Whether the model has an available skill or unavailable reason to
+    /// read, or an MCP server this registry registered whole, which may serve
+    /// skills its listing does not hold (an empty listing included: RFC §24.7).
     pub fn has_entries(&self) -> bool {
         let state = lock(&self.state);
-        !state.skills.is_empty() || state.marks.has_entries()
+        !state.skills.is_empty() || state.marks.has_entries() || !state.owned_labels.is_empty()
+    }
+    /// Whether an activation may ask a server for a skill its listing did not
+    /// hold: a server this registry took whole, never a copy narrowed to some
+    /// names (RFC §24.7). Python's `_asks_unlisted`.
+    pub(crate) fn asks_unlisted(&self) -> bool {
+        !lock(&self.state).owned_labels.is_empty()
     }
 
     /// Copies the registry, optionally narrowed to `names` (RFC §24.3).

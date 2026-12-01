@@ -16,6 +16,7 @@ use super::{LoadedSkill, SkillError};
 mod execution;
 mod served;
 use super::registry::SkillRegistry;
+use super::served::catalog::served_name_for;
 use super::texts::{
     self, ACTIVATE_DESCRIPTION, ACTIVATE_SKILL, ACTIVE_HEADING, ALREADY_ACTIVE, NO_SCRIPTS_NOTE,
     PREAMBLE, READ_DESCRIPTION, READ_SKILL_REFERENCE, RUN_SKILL_SCRIPT, quoted_name,
@@ -228,18 +229,9 @@ impl SkillTools {
         }
         if self.listed {
             let before = prompt.unwrap_or_default();
-            let note = if self.executor.is_some() && turn.scripts_allowed {
-                ""
-            } else {
-                NO_SCRIPTS_NOTE
-            };
-            let served = if self.registry.has_served() {
-                served::PREAMBLE
-            } else {
-                ""
-            };
             prompt = Some(format!(
-                "{before}\n\n{PREAMBLE}{note}{served}\n\n{}",
+                "{before}\n\n{}\n\n{}",
+                self.preamble(turn.scripts_allowed),
                 self.registry.to_prompt_xml()
             ));
         }
@@ -250,6 +242,23 @@ impl SkillTools {
             Some(active) => Some(format!("{}\n\n{active}", prompt.unwrap_or_default())),
             None => prompt,
         })
+    }
+
+    /// The skills' preamble: the note that no script runs where none can,
+    /// then the served skills' notes where the registry has a server.
+    fn preamble(&self, scripts_allowed: bool) -> String {
+        let mut preamble = PREAMBLE.to_owned();
+        if self.executor.is_none() || !scripts_allowed {
+            preamble.push_str(NO_SCRIPTS_NOTE);
+        }
+        if self.registry.has_served() {
+            preamble.push_str(served::PREAMBLE);
+        }
+        if self.registry.asks_unlisted() {
+            // Only where an activation may ask a server for it (RFC §24.7).
+            preamble.push_str(served::BY_URI_NOTE);
+        }
+        preamble
     }
 
     /// Reads `turn`'s room's stored rows, when this process has not yet.
@@ -312,7 +321,8 @@ impl SkillTools {
         call: &ToolCall,
         context: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        let name = argument(call, "name");
+        // A served skill named by its SKILL.md's URI is tracked under its name.
+        let name = &*served_name_for(argument(call, "name"));
         let loaded = self.registry.load_skill(name).await;
         let skill = match loaded {
             Ok(Some(skill)) => skill,
@@ -386,7 +396,9 @@ impl SkillTools {
         call: &ToolCall,
         invocation: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        let (skill_name, filename) = (argument(call, "skill_name"), argument(call, "filename"));
+        // A served skill named by its SKILL.md's URI is read under its name.
+        let skill_name = &*served_name_for(argument(call, "skill_name"));
+        let filename = argument(call, "filename");
         if self.registry.is_served(skill_name) {
             return self.read_served(skill_name, filename, invocation).await;
         }

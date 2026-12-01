@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use roomkit::model::Metadata;
 use serde_json::Value;
 
-use super::entry::segments_ok;
+use super::entry::{path_of, segments_ok};
 use super::json_tree::copy_map;
 use super::{SkillEntry, SkillResource, SkillResources};
 use crate::SkillError;
 use crate::skills::frontmatter::FRONTMATTER_MAX;
 use crate::skills::texts::{fits_map, quoted_name};
-use crate::skills::validation::is_kebab_case;
+use crate::skills::validation::valid_skill_name;
 
 /// Parse one JSON entry, retaining its extra frontmatter as an owned copy.
 ///
@@ -70,6 +70,16 @@ fn skill_root(uri: &str) -> Result<&str, SkillError> {
     uri.strip_suffix("/SKILL.md").ok_or_else(bad_uri)
 }
 
+/// The path a registry names the skill whose SKILL.md is at `uri` by, after
+/// its label: `acme/refunds` for `skill://acme/refunds/SKILL.md`,
+/// `github://o/r/refunds` for `github://o/r/refunds/SKILL.md`. `None` when
+/// `uri` is not a SKILL.md's, its path not a plain path, or its last segment
+/// not a skill name. Python's `skill_path`.
+pub(super) fn skill_path(uri: &str) -> Option<&str> {
+    let root = skill_root(uri).ok()?;
+    valid_skill_name(root.rsplit('/').next()?).then(|| path_of(root))
+}
+
 fn valid_scheme(scheme: &str) -> bool {
     let mut characters = scheme.chars();
     characters.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -80,7 +90,7 @@ fn check_frontmatter(uri: &str, root: &str, fields: &Metadata) -> Result<(), Ski
     let name = fields
         .get("name")
         .and_then(Value::as_str)
-        .filter(|name| name.len() <= 64 && is_kebab_case(name))
+        .filter(|name| valid_skill_name(name))
         .ok_or_else(|| at(uri, "the frontmatter name is not a skill name"))?;
     if root.rsplit('/').next() != Some(name) {
         return Err(at(

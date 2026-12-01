@@ -1,9 +1,11 @@
 //! Shared server entries and retirement counters; registry projections commit separately.
 
+use super::parse::skill_path;
 use super::{ServedOrigin, SkillEntry, parse_entry};
 use crate::skills::registry::RegistryState;
 use crate::{Skill, SkillMetadata};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -146,6 +148,15 @@ pub(crate) fn from_entry(origin: &ServedOrigin, name: String, entry: SkillEntry)
 
 pub(crate) fn served_name(label: &str, entry: &SkillEntry) -> Option<String> {
     valid_path(entry.path()).then(|| format!("{label}:{}", entry.path()))
+}
+/// `name`, or, when it is `<label>:<URI of a SKILL.md>`, the name the
+/// registry holds that skill under (`hf:skill://refunds/SKILL.md` reads
+/// `hf:refunds`): a server's instructions point to a skill by that URI
+/// (RFC §24.7). Python's `served_name_for`.
+pub(crate) fn served_name_for(name: &str) -> Cow<'_, str> {
+    name.split_once(':')
+        .and_then(|(label, uri)| skill_path(uri).map(|path| format!("{label}:{path}")))
+        .map_or(Cow::Borrowed(name), Cow::Owned)
 }
 pub(crate) fn valid_path(path: &str) -> bool {
     let path = if let Some((scheme, path)) = path.split_once("://") {

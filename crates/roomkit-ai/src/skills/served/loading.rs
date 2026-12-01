@@ -1,5 +1,6 @@
 //! Verified content and shared file caches, never local executable files (RFC §24.7).
 
+use super::catalog::served_name_for;
 use super::{
     LoadedSkill, MAX_TOTAL_SIZE, McpSkill, McpSkillOptions, ServedOrigin, SkillEntry,
     verify_frontmatter, verify_skill_resource, wire,
@@ -12,11 +13,15 @@ use std::sync::{Arc, Mutex};
 
 impl SkillRegistry {
     /// Load a local skill snapshot or verify the served SKILL.md on demand.
+    /// `<label>:<URI of its SKILL.md>`, the URI a server's instructions point
+    /// to a skill by, names the skill `<label>:<path>` names
+    /// (`hf:skill://refunds/SKILL.md` loads `hf:refunds`).
     ///
     /// # Errors
     /// Preserves manifest and discovery failures. Invalid content refreshes the
     /// entry and returns a sanitized verification error without any instructions.
     pub async fn load_skill(&self, name: &str) -> Result<Option<LoadedSkill>, SkillError> {
+        let name = &*served_name_for(name);
         if !self.is_served(name) {
             return self.get_skill(name);
         }
@@ -65,11 +70,13 @@ impl SkillRegistry {
     }
 
     /// Read a local reference or a file in the loaded served entry, verified first.
+    /// A served skill is named as [`Self::load_skill`] reads it.
     ///
     /// # Errors
     /// Returns missing-skill, path, local I/O/encoding, manifest or changed-skill
     /// errors. A failed served-file check retires the skill in every shared copy.
     pub async fn read_file(&self, name: &str, filename: &str) -> Result<String, SkillError> {
+        let name = &*served_name_for(name);
         if !self.is_served(name) {
             let skill = self.get_skill(name)?.ok_or_else(|| missing(name))?;
             let filename = filename.to_owned();

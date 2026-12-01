@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use roomkit::model::Metadata;
+use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
 use roomkit_ai::{
     AddMcpServerOptions, CopyOptions, LoadedSkill, McpSkillServer, McpSkillServerError,
     McpSkillServerFuture, SKILLS_EXTENSION, SkillError, SkillRegistry,
@@ -11,6 +12,8 @@ use roomkit_ai::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
+
+use super::support::{Room, tool_results};
 
 const NAME: &str = "docs:guide";
 const URI: &str = "skill://guide/SKILL.md";
@@ -162,6 +165,122 @@ async fn owned_reads_do_not_alias_the_registry_but_copies_share_verified_files()
             .count(),
         1
     );
+}
+
+// Python: tests/test_mcp_skill_registry.py::test_a_server_that_lists_nothing_still_has_entries.
+// Its skills are reached by URI (RFC §24.7); a copy narrowed to some names
+// never asks for an unlisted one, so it has nothing to tell.
+#[tokio::test]
+async fn a_server_that_lists_nothing_still_has_entries() {
+    let server = Server::new();
+    lock(&server.listing).clear();
+    let registry = SkillRegistry::default();
+    registry
+        .add_mcp_server(Arc::new(server), "docs", AddMcpServerOptions::default())
+        .await
+        .unwrap();
+    assert!(registry.skill_names().is_empty() && registry.has_entries());
+    let copy = |names: Option<&[String]>| registry.copy(names, CopyOptions::default()).unwrap();
+    assert!(copy(None).has_entries() && !copy(Some(&[])).has_entries());
+}
+
+// Python: tests/test_mcp_skill_registry.py::test_a_name_no_skill_has_is_not_asked_of_the_server.
+// A path no SKILL.md's URI gives (its last segment no skill name, a dot
+// segment, the skill:// scheme the name drops) is refused locally.
+#[tokio::test]
+async fn a_name_no_skill_has_is_not_asked_of_the_server() {
+    for name in [
+        "docs:guide\n",
+        "docs:guide/SKILL.md",
+        "docs:skill://guide/SKILL.md/SKILL.md",
+        "docs:a/../guide",
+        "docs:./guide",
+        "docs:skill://guide",
+    ] {
+        let server = Arc::new(Server::new());
+        let registry = SkillRegistry::default();
+        registry
+            .add_mcp_server(
+                Arc::<Server>::clone(&server),
+                "docs",
+                AddMcpServerOptions::default(),
+            )
+            .await
+            .unwrap();
+        let error = registry.load_skill(name).await.unwrap_err();
+        assert!(error.to_string().contains("not found"), "{name:?}: {error}");
+        assert_eq!(*lock(&server.requests), ["skills/list"], "{name:?}");
+    }
+}
+
+// Python: tests/test_mcp_skills_text_door.py::
+// test_a_file_is_read_from_its_server_naming_its_origin, by URI.
+// A served skill named by its SKILL.md's URI is read under its name too.
+#[tokio::test]
+async fn a_file_is_read_from_its_server_naming_its_origin_by_uri() {
+    let registry = SkillRegistry::default();
+    registry
+        .add_mcp_server(
+            Arc::new(Server::new()),
+            "docs",
+            AddMcpServerOptions::default(),
+        )
+        .await
+        .unwrap();
+    let named = "docs:skill://guide/SKILL.md";
+    let activate = json!({ "name": named }).to_string();
+    let read = json!({ "skill_name": named, "filename": "notes.txt" }).to_string();
+    let model = ScriptedProvider::new([
+        ScriptedRound::calling("", [("activate", "activate_skill", activate.as_str())]),
+        ScriptedRound::calling("", [("read", "read_skill_reference", read.as_str())]),
+        ScriptedRound::answering("done"),
+    ]);
+    let room = Room::new(model.clone(), registry, |options| options).await;
+    room.says("Read the notes").await;
+    let results = tool_results(&model);
+    assert_eq!(
+        results.last().unwrap().last().unwrap(),
+        r#"{"filename": "notes.txt", "content": "Notes", "origin": "docs"}"#
+    );
+}
+
+// Python: tests/test_mcp_skills_text_door.py::
+// test_a_second_activation_is_acknowledged_where_the_content_is, by URI.
+// The URI a server's instructions point to the skill by activates the skill
+// under its name, so the second activation finds it active.
+#[tokio::test]
+async fn a_skill_activated_by_its_uri_is_found_active_by_its_name() {
+    let server = Arc::new(Server::new());
+    let registry = SkillRegistry::default();
+    registry
+        .add_mcp_server(
+            Arc::<Server>::clone(&server),
+            "docs",
+            AddMcpServerOptions::default(),
+        )
+        .await
+        .unwrap();
+    let activating = |name: &str| {
+        let arguments = json!({ "name": name }).to_string();
+        ScriptedRound::calling("", [("activate", "activate_skill", arguments.as_str())])
+    };
+    let model = ScriptedProvider::new([
+        activating("docs:skill://guide/SKILL.md"),
+        ScriptedRound::answering("done"),
+        activating(NAME),
+        ScriptedRound::answering("done"),
+    ]);
+    let room = Room::new(model.clone(), registry, |options| options).await;
+    room.says("Use the guide").await;
+    room.says("Use it again").await;
+    let results = tool_results(&model);
+    let again: Value = serde_json::from_str(results.last().unwrap().last().unwrap()).unwrap();
+    assert_eq!(
+        (again["name"].as_str(), again["already_active"].as_bool()),
+        (Some(NAME), Some(true)),
+        "{again}"
+    );
+    assert_eq!(*lock(&server.requests), ["skills/list", URI]);
 }
 
 // Python: test_following_a_shared_refusal_fails_closed_without_partial_local_changes.

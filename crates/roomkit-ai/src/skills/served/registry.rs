@@ -1,6 +1,7 @@
 //! Public registry transactions over shared MCP entries (RFC §24.7).
 
 use super::catalog::{self, Listed};
+use super::parse::skill_path;
 use super::{AddMcpServerOptions, McpSkillServer, SKILLS_EXTENSION, ServedOrigin, wire};
 use crate::skills::registry::lock;
 use crate::skills::texts::quoted_name;
@@ -177,6 +178,11 @@ impl SkillRegistry {
         } else {
             format!("skill://{path}/SKILL.md")
         };
+        // A path no SKILL.md's URI gives (its last segment no skill name, a
+        // dot segment, the skill:// scheme a name drops) is asked of no server.
+        if skill_path(&uri) != Some(path) {
+            return Err(not_found(name));
+        }
         let entry = wire::get(origin.server.as_ref(), name, &uri).await?;
         if catalog::served_name(&origin.label, &entry).as_deref() != Some(name) {
             return Err(not_found(name));

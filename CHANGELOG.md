@@ -389,6 +389,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A skill an MCP server points to by its URI is reached with nothing listed
+  (RFC §24.7, RMK-2312), as in Python: a registry that registered a server
+  keeps `activate_skill` on its channels when the server lists no skill
+  (`has_entries`), and `load_skill`, `read_file`, `activate_skill` and
+  `read_skill_reference` take the skill named by the URI the server's
+  instructions give, after the label (`hf:skill://refunds/SKILL.md` loads
+  `hf:refunds`); the served-skills preamble says so where the registry can
+  ask the server for it, not in a copy narrowed to some names. Before, an
+  empty listing left the model no skill tool, and that URI sent `skills/get`
+  for `.../SKILL.md/SKILL.md`. A name that is no skill's
+  (`hf:refunds/SKILL.md`, `hf:a/../refunds`, `hf:skill://refunds`) is now
+  refused without asking the server.
 - An MCP tool listed for its app alone no longer reaches the model (RFC
   §21.2, RMK-2298): a tool whose `_meta.ui.visibility` is a list naming no
   `"model"` is left out of `get_tools()` and `tool_names()`, and no tool
