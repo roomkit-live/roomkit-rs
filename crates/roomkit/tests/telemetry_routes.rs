@@ -239,7 +239,7 @@ async fn a_router_past_the_deadline_reads_its_timeout() {
 
 // Python: the span ends before `_prepare_event`: what a session's hook does
 // past the deadline is not the route's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_session_hook_past_the_deadline_leaves_the_route_found() {
     let (kit, mock) = kit_of(RoomKitOptions {
         process_timeout: Duration::from_millis(20),
