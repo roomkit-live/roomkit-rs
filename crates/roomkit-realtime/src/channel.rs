@@ -275,6 +275,18 @@ impl Channel for RealtimeVoiceChannel {
             ..Default::default()
         }
     }
+    fn update_binding(
+        &self,
+        room_id: &RoomId,
+        binding: &roomkit::model::ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        for entry in &lock(&self.0.sessions).entries {
+            if &entry.session.room_id == room_id {
+                entry.flows.update_binding(binding);
+            }
+        }
+        Ok(())
+    }
     fn provider_name(&self) -> Option<String> {
         Some(self.0.provider.name().to_owned())
     }

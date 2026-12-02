@@ -2,6 +2,7 @@
 mod input;
 mod rates;
 mod subscriptions;
+mod transcripts;
 use rates::Rates;
 mod playback;
 mod signals;
@@ -41,11 +42,15 @@ pub(crate) struct SessionFlows {
     rates: Mutex<Rates>,
     input: tokio::sync::Mutex<()>,
     playback: Mutex<playback::Playback>,
-    transcript: tokio::sync::Mutex<()>,
+    transcripts: transcripts::Transcripts,
     idle: watch::Sender<bool>,
     drained: watch::Sender<bool>,
     binding: Mutex<Option<roomkit::model::ChannelBinding>>,
     levels: Mutex<(Option<tokio::time::Instant>, Option<tokio::time::Instant>)>,
+}
+
+pub(crate) fn in_transcript(id: &str) -> bool {
+    transcripts::Transcripts::within(id)
 }
 
 impl SessionFlows {
@@ -61,7 +66,7 @@ impl SessionFlows {
             rates: Mutex::default(),
             input: tokio::sync::Mutex::default(),
             playback: Mutex::default(),
-            transcript: tokio::sync::Mutex::default(),
+            transcripts: transcripts::Transcripts::default(),
             idle: watch::Sender::new(true),
             drained: watch::Sender::new(true),
             binding: Mutex::default(),
@@ -71,8 +76,14 @@ impl SessionFlows {
 }
 
 impl SessionFlows {
+    pub(crate) async fn finish_transcripts(&self) {
+        self.transcripts.finish().await;
+    }
     fn output_muted(&self) -> bool {
         lock(&self.binding).as_ref().is_some_and(|b| b.output_muted)
+    }
+    pub(crate) fn update_binding(&self, binding: &roomkit::model::ChannelBinding) {
+        *lock(&self.binding) = Some(binding.clone());
     }
     fn input_muted(&self) -> bool {
         lock(&self.binding)
@@ -96,6 +107,11 @@ impl Inner {
         signal: Signal,
     ) -> Result<(), ChannelError> {
         if *entry.ending.borrow() {
+            if entry.published()
+                && let Signal::Transcription(text, role, true) = signal
+            {
+                self.retain_words(entry, text, role, true);
+            }
             return Ok(());
         }
         let size = match &signal {
@@ -127,7 +143,12 @@ impl Inner {
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = wiring {
             match wiring.env.context(&entry.session.room_id, None).await {
-                Ok(context) => *lock(&entry.flows.binding) = context.get_binding(&self.id).cloned(),
+                Ok(context) => {
+                    // A live binding update may have arrived during the store read.
+                    if let Some(binding) = context.get_binding(&self.id) {
+                        lock(&entry.flows.binding).get_or_insert_with(|| binding.clone());
+                    }
+                }
                 Err(roomkit::RoomKitError::RoomNotFound(_)) => {}
                 Err(error) => return Err(error.into()),
             }
@@ -208,10 +229,11 @@ impl RealtimeVoiceChannel {
         Ok(())
     }
 
-    /// Wait for already queued output without waiting for the model's next response.
+    /// Wait for queued transcripts and playback without waiting for the next provider response.
     #[doc(hidden)]
-    pub async fn drain_playback(&self, session: &VoiceSession) {
+    pub async fn drain_media(&self, session: &VoiceSession) {
         if let Some(entry) = self.0.entry(session) {
+            entry.flows.transcripts.wait().await;
             entry.flows.await_playback().await;
         }
     }

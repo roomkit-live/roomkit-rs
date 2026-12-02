@@ -177,3 +177,183 @@ async fn the_session_records_the_channel_that_reached_an_existing_participant() 
     );
     within(kit.close()).await.unwrap();
 }
+
+#[tokio::test]
+async fn live_binding_changes_control_the_client_microphone() {
+    let (kit, channel, provider, transport) = setup().await;
+    let id = ChannelId::new("rt").unwrap();
+    kit.attach_channel(&room(), &id, roomkit::AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let s = start(&channel).await.unwrap();
+    let frame = bytes::Bytes::from_static(b"ab");
+    kit.mute(&room(), &id, roomkit::MuteOptions::default())
+        .await
+        .unwrap();
+    transport
+        .simulate_client_audio(&s, frame.clone())
+        .await
+        .unwrap();
+    assert_eq!(provider.sent_audio(), []);
+    kit.unmute(&room(), &id, roomkit::UnmuteOptions::default())
+        .await
+        .unwrap();
+    kit.set_access(
+        &room(),
+        &id,
+        roomkit::model::Access::ReadOnly,
+        roomkit::SetAccessOptions::default(),
+    )
+    .await
+    .unwrap();
+    transport
+        .simulate_client_audio(&s, frame.clone())
+        .await
+        .unwrap();
+    assert_eq!(provider.sent_audio(), []);
+    kit.set_access(
+        &room(),
+        &id,
+        roomkit::model::Access::ReadWrite,
+        roomkit::SetAccessOptions::default(),
+    )
+    .await
+    .unwrap();
+    transport
+        .simulate_client_audio(&s, frame.clone())
+        .await
+        .unwrap();
+    assert_eq!(provider.sent_audio(), [(s.id.clone(), frame.clone())]);
+    kit.mute_output(&room(), &id, roomkit::MuteOutputOptions::default())
+        .await
+        .unwrap();
+    provider.simulate_audio(&s, frame.clone()).await.unwrap();
+    channel.drain_media(&s).await;
+    assert_eq!(transport.sent_audio(), []);
+    kit.unmute_output(&room(), &id, roomkit::UnmuteOutputOptions::default())
+        .await
+        .unwrap();
+    provider.simulate_audio(&s, frame.clone()).await.unwrap();
+    channel.drain_media(&s).await;
+    assert_eq!(transport.sent_audio(), [(s.id.clone(), frame)]);
+    kit.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_the_first_user_final_after_an_actual_interruption_is_marked() {
+    use roomkit_realtime::{
+        RealtimeTranscriptionEvent, SimulateTranscriptionOptions, TranscriptionRole,
+    };
+    let (kit, channel, provider, _) = setup().await;
+    let id = ChannelId::new("rt").unwrap();
+    kit.attach_channel(&room(), &id, roomkit::AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let (send, mut rx) = mpsc::unbounded_channel();
+    kit.hook(
+        HookTrigger::OnTranscription,
+        move |e: RealtimeTranscriptionEvent, _| {
+            send.send(e.was_barge_in).unwrap();
+            std::future::ready(Ok(roomkit::model::HookResult::allow(
+                roomkit::model::hook::AllowOptions::default(),
+            )))
+        },
+        HookOptions::default(),
+    )
+    .unwrap();
+    let s = start(&channel).await.unwrap();
+    let frame = bytes::Bytes::from_static(b"ab");
+    provider.simulate_response_start(&s).await.unwrap();
+    provider.simulate_audio(&s, frame.clone()).await.unwrap();
+    provider.simulate_response_end(&s).await.unwrap();
+    channel
+        .wait_idle(&room(), &roomkit_realtime::WaitIdleOptions::default())
+        .await
+        .unwrap();
+    provider.simulate_speech_start(&s).await.unwrap();
+    let user = SimulateTranscriptionOptions {
+        role: TranscriptionRole::User,
+        is_final: true,
+    };
+    provider
+        .simulate_transcription(&s, "one", user)
+        .await
+        .unwrap();
+    assert_eq!(within(rx.recv()).await, Some(false));
+    provider.simulate_speech_end(&s).await.unwrap();
+    provider.simulate_response_start(&s).await.unwrap();
+    provider.simulate_audio(&s, frame).await.unwrap();
+    provider.simulate_speech_start(&s).await.unwrap();
+    provider
+        .simulate_transcription(&s, "assistant", SimulateTranscriptionOptions::default())
+        .await
+        .unwrap();
+    provider
+        .simulate_transcription(&s, "two", user)
+        .await
+        .unwrap();
+    provider
+        .simulate_transcription(&s, "three", user)
+        .await
+        .unwrap();
+    assert_eq!(within(rx.recv()).await, Some(false));
+    assert_eq!(within(rx.recv()).await, Some(true));
+    assert_eq!(within(rx.recv()).await, Some(false));
+    kit.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_from_a_transcript_hook_drains_words_received_during_the_hook() {
+    use roomkit_realtime::{RealtimeTranscriptionEvent, SimulateTranscriptionOptions};
+    let (kit, channel, provider, transport) = setup().await;
+    let id = ChannelId::new("rt").unwrap();
+    kit.attach_channel(&room(), &id, roomkit::AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let session = start(&channel).await.unwrap();
+    let release = Arc::new(Notify::new());
+    let (entered, mut waiting) = mpsc::unbounded_channel();
+    let closing = channel.clone();
+    let gate = Arc::clone(&release);
+    kit.hook(
+        HookTrigger::OnTranscription,
+        move |e: RealtimeTranscriptionEvent, _| {
+            let (closing, gate, entered) = (closing.clone(), Arc::clone(&gate), entered.clone());
+            async move {
+                if e.text == "one" {
+                    entered.send(()).unwrap();
+                    gate.notified().await;
+                    closing.end_session(&e.session).await;
+                }
+                Ok(roomkit::model::HookResult::allow(
+                    roomkit::model::hook::AllowOptions::default(),
+                ))
+            }
+        },
+        HookOptions::default(),
+    )
+    .unwrap();
+    provider
+        .simulate_transcription(&session, "one", SimulateTranscriptionOptions::default())
+        .await
+        .unwrap();
+    within(waiting.recv()).await.unwrap();
+    provider
+        .simulate_transcription(&session, "two", SimulateTranscriptionOptions::default())
+        .await
+        .unwrap();
+    let external = channel.clone();
+    let s = Arc::clone(&session);
+    let close = tokio::spawn(async move {
+        external.end_session(&s).await;
+    });
+    release.notify_one();
+    within(close).await.unwrap();
+    let words: Vec<_> = transport
+        .sent_messages()
+        .into_iter()
+        .filter_map(|(_, m)| m.get("text")?.as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(words, ["one", "two"]);
+    kit.close().await.unwrap();
+}

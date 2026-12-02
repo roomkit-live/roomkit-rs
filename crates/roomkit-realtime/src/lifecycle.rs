@@ -42,8 +42,12 @@ impl Entry {
             .try_with(|id| *id == self.session.id)
             .unwrap_or(false)
             || self.session.in_end_handler()
+            || crate::flows::in_transcript(&self.session.id)
     }
 
+    pub(crate) fn published(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
     pub(crate) fn live(&self) -> bool {
         self.active.load(Ordering::Acquire) && !*self.ending.borrow()
     }
@@ -208,6 +212,7 @@ impl Inner {
             if let Err(error) = self.provider.disconnect(&entry.session).await {
                 tracing::warn!(%error, "voice provider disconnect failed");
             }
+            entry.flows.finish_transcripts().await;
             if let Err(error) = self.transport.disconnect(&entry.session).await {
                 tracing::warn!(%error, "voice transport disconnect failed");
             }

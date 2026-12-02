@@ -93,7 +93,7 @@ pub(super) async fn call(f: &Fixture, name: &str, spec: &Value) -> Result<Called
                         details: optional(spec, "details")?,
                     },
                 )
-                .await
+                .await;
         }
         "realtime.transcribe" => {
             let options = SimulateTranscriptionOptions {
@@ -129,7 +129,7 @@ impl Fixture {
     pub(crate) async fn drain_playback(&self) {
         let sessions = lock(&self.started).clone();
         for session in sessions {
-            self.channel.drain_playback(&session).await;
+            self.channel.drain_media(&session).await;
         }
     }
 }

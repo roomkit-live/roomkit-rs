@@ -10,7 +10,7 @@ use std::{collections::VecDeque, sync::Arc};
 #[derive(Debug)]
 enum Item {
     Audio(Bytes),
-    End,
+    End(u64),
 }
 #[derive(Debug, PartialEq, Eq, Default)]
 enum CallerSpeech {
@@ -24,6 +24,7 @@ pub(super) struct Playback {
     queue: VecDeque<(u64, Item)>,
     worker: bool,
     generation: u64,
+    output_index: u64,
     caller: CallerSpeech,
     responding: bool,
     forwarded: bool,
@@ -44,12 +45,16 @@ impl Playback {
         if starts {
             self.forwarded = false;
             self.generation = self.generation.wrapping_add(1);
-            self.queue.retain(|(_, item)| matches!(item, Item::End));
+            self.queue.retain(|(_, item)| matches!(item, Item::End(_)));
         }
-        self.barge_in()
-    }
-    pub(super) fn barge_in(&self) -> bool {
         self.caller == CallerSpeech::Interrupting
+    }
+    pub(super) fn take_barge_in(&mut self) -> bool {
+        if self.caller != CallerSpeech::Interrupting {
+            return false;
+        }
+        self.caller = CallerSpeech::Speaking;
+        true
     }
     pub(super) fn publish_idle(&self, entry: &Entry) {
         let drained = !self.worker && self.queue.is_empty();
@@ -76,7 +81,8 @@ impl Inner {
                     .session
                     .set_last_usage(roomkit::model::Metadata::new());
                 let generation = p.generation;
-                p.queue.push_back((generation, Item::End));
+                let end = p.output_index;
+                p.queue.push_back((generation, Item::End(end)));
                 p.publish_idle(entry);
             }
             if start {
@@ -100,6 +106,7 @@ impl Inner {
             }
             let generation = p.generation;
             p.forwarded = true;
+            p.output_index = p.output_index.wrapping_add(1);
             p.queue.push_back((generation, Item::Audio(data)));
             p.publish_idle(entry);
         }
@@ -153,20 +160,28 @@ impl Inner {
         item: Item,
         rate: Option<super::rates::Rate>,
     ) -> Result<(), ChannelError> {
-        let end = matches!(item, Item::End);
-        let chunk = match item {
-            Item::Audio(data) => Some(data),
-            Item::End => None,
+        let (chunk, end) = match item {
+            Item::Audio(data) => (Some(data), None),
+            Item::End(index) => (None, Some(index)),
         };
         let data = super::rates::Rate::convert(rate, chunk).await?;
-        if !data.is_empty() && lock(&entry.flows.playback).generation == generation {
+        if !data.is_empty()
+            && !entry.flows.output_muted()
+            && lock(&entry.flows.playback).generation == generation
+        {
             self.transport
                 .send_audio(&entry.session, VoiceAudio::Bytes(data.clone()))
                 .await?;
             self.audio_level(entry, &data, true).await;
         }
-        if end && lock(&entry.flows.playback).generation == generation {
+        if let Some(index) = end
+            && lock(&entry.flows.playback).generation == generation
+        {
             self.transport.end_of_response(&entry.session);
+            let mut p = lock(&entry.flows.playback);
+            if p.output_index == index && p.generation == generation {
+                p.forwarded = false;
+            }
         }
         Ok(())
     }

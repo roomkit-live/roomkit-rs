@@ -67,6 +67,9 @@ impl Inner {
             return Ok(());
         }
         self.audio_level(entry, &data, false).await;
+        if entry.flows.input_muted() {
+            return Ok(());
+        }
         let mut ending = entry.ending.subscribe();
         tokio::select! {
             biased;

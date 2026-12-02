@@ -36,14 +36,17 @@ impl Inner {
             }
             Signal::Speech(start) => self.speech(entry, start).await?,
             Signal::Transcription(text, role, done) => {
-                self.transcribe(entry, text, role, done).await?;
+                self.retain_words(entry, text, role, done);
             }
         }
         Ok(())
     }
     async fn message(&self, entry: &Entry, value: serde_json::Value) -> Result<(), ChannelError> {
         let map: Metadata = serde_json::from_value(value)?;
-        self.transport.send_message(&entry.session, map).await
+        if let Err(error) = self.transport.send_message(&entry.session, map).await {
+            tracing::debug!(%error, "voice client notification was not delivered");
+        }
+        Ok(())
     }
 
     async fn speech(&self, entry: &Entry, start: bool) -> Result<(), ChannelError> {
@@ -96,7 +99,7 @@ impl Inner {
         }
         Ok(())
     }
-    async fn transcribe(
+    pub(super) async fn transcribe(
         &self,
         entry: &Entry,
         text: String,
@@ -106,7 +109,6 @@ impl Inner {
         let Some(wiring) = lock(&self.wiring).clone() else {
             return Ok(());
         };
-        let _serial = entry.flows.transcript.lock().await;
         let s = &entry.session;
         let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
         if !done {
@@ -135,7 +137,8 @@ impl Inner {
             return Ok(());
         }
         let mut event = RealtimeTranscriptionEvent::new(Arc::clone(s), text, role, true);
-        event.was_barge_in = lock(&entry.flows.playback).barge_in();
+        event.was_barge_in =
+            role == TranscriptionRole::User && lock(&entry.flows.playback).take_barge_in();
         let decision = hooks.decide(event).await;
         if decision.blocked.is_some() {
             return Ok(());

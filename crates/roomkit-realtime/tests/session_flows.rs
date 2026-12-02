@@ -214,7 +214,7 @@ async fn a_pending_usage_observer_does_not_hold_reports_or_share_their_snapshots
 async fn deferred_provider_audio_is_discarded_on_startup_overflow() {
     let upstream = Arc::new(StartupProvider {
         mock: MockRealtimeProvider::default(),
-        input: None,
+        script: HandshakeScript::Overflow,
     });
     let transport = Arc::new(MockRealtimeTransport::default());
     let channel = RealtimeVoiceChannel::new(
@@ -253,13 +253,17 @@ async fn deferred_provider_audio_is_discarded_on_startup_overflow() {
     channel.close().await;
 }
 
-// Sends output from inside connect, while the client's deferred connection is pending.
+enum HandshakeScript {
+    Overflow,
+    CallerFrames {
+        transport: Arc<MockRealtimeTransport>,
+        active: std::sync::Mutex<Option<Arc<VoiceSession>>>,
+    },
+    ClosingWords(std::sync::Mutex<Option<Arc<VoiceSession>>>),
+}
 struct StartupProvider {
     mock: MockRealtimeProvider,
-    input: Option<(
-        Arc<MockRealtimeTransport>,
-        std::sync::Mutex<Option<Arc<VoiceSession>>>,
-    )>,
+    script: HandshakeScript,
 }
 impl RealtimeVoiceProvider for StartupProvider {
     fn name(&self) -> &'static str {
@@ -268,13 +272,20 @@ impl RealtimeVoiceProvider for StartupProvider {
     fn on_error(&self, cb: RealtimeErrorCallback) {
         self.mock.on_error(cb);
     }
+    fn on_transcription(&self, cb: roomkit_realtime::RealtimeTranscriptionCallback) {
+        self.mock.on_transcription(cb);
+    }
     fn on_audio(&self, cb: RealtimeAudioCallback) {
         self.mock.on_audio(cb);
     }
     fn connect<'a>(&'a self, s: Arc<VoiceSession>, options: &'a ConnectOptions) -> VoiceFuture<'a> {
         Box::pin(async move {
             self.mock.connect(Arc::clone(&s), options).await?;
-            if let Some((transport, active)) = &self.input {
+            if let HandshakeScript::ClosingWords(flush) = &self.script {
+                *flush.lock().unwrap() = Some(s);
+                return Ok(());
+            }
+            if let HandshakeScript::CallerFrames { transport, active } = &self.script {
                 *active.lock().unwrap() = Some(Arc::clone(&s));
                 transport
                     .simulate_client_audio(&s, Bytes::from(vec![1; 1024 * 1024 - 2]))
@@ -297,7 +308,7 @@ impl RealtimeVoiceProvider for StartupProvider {
     fn send_audio<'a>(&'a self, s: &'a VoiceSession, b: Bytes) -> VoiceFuture<'a> {
         Box::pin(async move {
             self.mock.send_audio(s, b).await?;
-            if let Some((transport, active)) = &self.input {
+            if let HandshakeScript::CallerFrames { transport, active } = &self.script {
                 let s = active.lock().unwrap().take();
                 if let Some(s) = s {
                     transport
@@ -328,7 +339,22 @@ impl RealtimeVoiceProvider for StartupProvider {
         self.mock.interrupt(s)
     }
     fn disconnect<'a>(&'a self, s: &'a VoiceSession) -> VoiceFuture<'a> {
-        self.mock.disconnect(s)
+        Box::pin(async move {
+            let active = match &self.script {
+                HandshakeScript::ClosingWords(state) => state.lock().unwrap().take(),
+                HandshakeScript::Overflow | HandshakeScript::CallerFrames { .. } => None,
+            };
+            if let Some(active) = active {
+                self.mock
+                    .simulate_transcription(
+                        &active,
+                        "Goodbye.",
+                        roomkit_realtime::SimulateTranscriptionOptions::default(),
+                    )
+                    .await?;
+            }
+            self.mock.disconnect(s).await
+        })
     }
 }
 
@@ -337,7 +363,10 @@ async fn the_handshake_drops_only_excess_input_and_drains_reentrant_frames_in_or
     let transport = Arc::new(MockRealtimeTransport::default());
     let provider = Arc::new(StartupProvider {
         mock: MockRealtimeProvider::default(),
-        input: Some((Arc::clone(&transport), std::sync::Mutex::default())),
+        script: HandshakeScript::CallerFrames {
+            transport: Arc::clone(&transport),
+            active: std::sync::Mutex::default(),
+        },
     });
     let channel = RealtimeVoiceChannel::new(
         ChannelId::new("rt").unwrap(),
@@ -354,4 +383,43 @@ async fn the_handshake_drops_only_excess_input_and_drains_reentrant_frames_in_or
     assert_eq!(received, [1024 * 1024 - 2, 2, 4]);
     assert_eq!(frames.last().unwrap().1, Bytes::from_static(b"late"));
     channel.end_session(&session).await;
+}
+
+#[tokio::test]
+async fn the_transport_receives_the_providers_closing_transcript() {
+    let provider = Arc::new(StartupProvider {
+        mock: MockRealtimeProvider::default(),
+        script: HandshakeScript::ClosingWords(std::sync::Mutex::default()),
+    });
+    let transport = Arc::new(MockRealtimeTransport::default());
+    let id = ChannelId::new("rt").unwrap();
+    let channel = RealtimeVoiceChannel::new(
+        id.clone(),
+        provider,
+        Arc::<MockRealtimeTransport>::clone(&transport),
+        RealtimeVoiceChannelOptions::default(),
+    )
+    .unwrap();
+    let kit = roomkit::RoomKit::new(roomkit::RoomKitOptions::default());
+    kit.register_channel(channel.clone()).unwrap();
+    kit.create_room(roomkit::CreateRoomOptions {
+        room_id: Some(room()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    kit.attach_channel(&room(), &id, roomkit::AttachChannelOptions::default())
+        .await
+        .unwrap();
+    start(&channel, Metadata::new()).await;
+    tokio::time::timeout(Duration::from_secs(3), kit.close())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        transport
+            .sent_messages()
+            .iter()
+            .any(|(_, msg)| msg.get("text") == Some(&json!("Goodbye.")))
+    );
 }

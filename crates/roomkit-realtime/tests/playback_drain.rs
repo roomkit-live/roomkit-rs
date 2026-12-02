@@ -36,6 +36,20 @@ impl VoiceBackend for SlowClient {
             Ok(())
         })
     }
+    fn send_message<'a>(
+        &'a self,
+        _: &'a VoiceSession,
+        message: roomkit::model::Metadata,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            match message.get("type").and_then(serde_json::Value::as_str) {
+                Some("clear_audio" | "transcription") => {
+                    Err("client rejects captions and interrupts".into())
+                }
+                _ => Ok(()),
+            }
+        })
+    }
     fn end_of_response(&self, _: &VoiceSession) {
         self.finished.lock().unwrap().push("end");
     }
@@ -132,4 +146,115 @@ async fn ending_a_session_cancels_a_blocked_transport_send_before_disconnect() {
     client.release.add_permits(1);
     assert_eq!(*client.finished.lock().unwrap(), ["disconnect"]);
     channel.close().await;
+}
+
+#[tokio::test]
+async fn muting_playback_suppresses_audio_already_queued_behind_a_blocked_send() {
+    use roomkit::Channel;
+    use roomkit::model::{ChannelBinding, ChannelType};
+    let (channel, provider, client, mut entered, s) = setup().await;
+    response(&provider, &s).await;
+    tokio::time::timeout(Duration::from_secs(2), entered.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    response(&provider, &s).await;
+    let mut binding = ChannelBinding::new(
+        s.channel_id.clone(),
+        s.room_id.clone(),
+        ChannelType::REALTIME_VOICE,
+    );
+    binding.output_muted = true;
+    channel.update_binding(&s.room_id, &binding).unwrap();
+    client.release.add_permits(2);
+    channel
+        .wait_idle(&s.room_id, &WaitIdleOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(*client.finished.lock().unwrap(), ["audio", "end", "end"]);
+    channel.close().await;
+}
+
+#[tokio::test]
+async fn a_client_that_rejects_indicators_still_fires_speech_and_partial_hooks() {
+    use roomkit::{
+        HookExecution, HookOptions, HookTrigger,
+        voice::{BargeInEvent, PartialTranscriptionEvent, SpeechBoundary},
+    };
+    let (channel, provider, _, mut started, s) = setup().await;
+    let kit = roomkit::RoomKit::new(roomkit::RoomKitOptions::default());
+    kit.register_channel(channel.clone()).unwrap();
+    kit.create_room(roomkit::CreateRoomOptions {
+        room_id: Some(s.room_id.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    kit.attach_channel(
+        &s.room_id,
+        &s.channel_id,
+        roomkit::AttachChannelOptions::default(),
+    )
+    .await
+    .unwrap();
+    let (tx, mut calls) = mpsc::unbounded_channel();
+    macro_rules! observe {
+        ($event:ty,$trigger:ident) => {{
+            let tx = tx.clone();
+            kit.hook(
+                HookTrigger::$trigger,
+                move |_: $event, _| {
+                    tx.send(HookTrigger::$trigger).unwrap();
+                    std::future::ready(Ok(roomkit::model::HookResult::allow(
+                        roomkit::model::hook::AllowOptions::default(),
+                    )))
+                },
+                HookOptions {
+                    execution: HookExecution::Async,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }};
+    }
+    observe!(BargeInEvent, OnBargeIn);
+    observe!(SpeechBoundary<true>, OnSpeechStart);
+    observe!(PartialTranscriptionEvent, OnPartialTranscription);
+    provider
+        .simulate_audio(&s, Bytes::from_static(b"ab"))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), started.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    provider.simulate_speech_start(&s).await.unwrap();
+    provider
+        .simulate_transcription(
+            &s,
+            "part",
+            roomkit_realtime::SimulateTranscriptionOptions {
+                is_final: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut observed = std::collections::BTreeSet::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for _ in 0..3 {
+            observed.insert(calls.recv().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        observed,
+        std::collections::BTreeSet::from([
+            HookTrigger::OnBargeIn,
+            HookTrigger::OnSpeechStart,
+            HookTrigger::OnPartialTranscription
+        ])
+    );
+    kit.close().await.unwrap();
 }
