@@ -88,7 +88,7 @@ pub(super) async fn call(f: &Fixture, name: &str, spec: &Value) -> Result<Called
                 );
                 match source.as_str() {
                     "provider" => provider.simulate_audio(&session, data).await,
-                    "transport" => f.transport.simulate_client_audio(&session, data).await,
+                    "transport" => f.transport.mock.simulate_client_audio(&session, data).await,
                     _ => return Err(format!("unsupported audio source: {source}")),
                 }
                 .map_err(|e| e.to_string())?;

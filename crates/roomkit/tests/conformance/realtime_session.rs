@@ -3,6 +3,7 @@ pub(crate) mod hooks;
 mod io;
 mod provider;
 mod tools;
+mod transport;
 use crate::calls::{Called, Unreadable, field, optional};
 use crate::errors::{error_of, named};
 use crate::run::{Run, lock};
@@ -13,11 +14,12 @@ use roomkit::RoomKitError;
 use roomkit::model::ChannelId;
 use roomkit::voice::{VoiceFuture, VoiceSession};
 use roomkit_realtime::{
-    ConnectOptions, MockCall, MockRealtimeProvider, MockRealtimeTransport, RealtimeErrorCallback,
-    RealtimeVoiceChannel, RealtimeVoiceChannelOptions, RealtimeVoiceProvider, StartSessionOptions,
+    ConnectOptions, MockRealtimeProvider, RealtimeErrorCallback, RealtimeVoiceChannel,
+    RealtimeVoiceChannelOptions, RealtimeVoiceProvider, StartSessionOptions,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, Weak};
+use transport::RecordingTransport;
 
 pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     let Some(config) = channel.get("realtime") else {
@@ -107,7 +109,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
 pub(crate) struct Fixture {
     pub(crate) channel: RealtimeVoiceChannel,
     provider: Arc<Provider>,
-    transport: Arc<MockRealtimeTransport>,
+    transport: Arc<RecordingTransport>,
     started: Mutex<Vec<Arc<VoiceSession>>>,
     tools: tools::Scripts,
     reports: Arc<Mutex<Vec<Value>>>,
@@ -140,11 +142,11 @@ impl Fixture {
         });
         let tools = tools::Scripts::new(config, run)?;
         let reports = io::observe_usage(&provider.mock, run, config)?;
-        let transport = Arc::new(MockRealtimeTransport::new());
+        let transport = Arc::new(RecordingTransport::default());
         let channel = RealtimeVoiceChannel::new(
             id,
             Arc::<Provider>::clone(&provider),
-            Arc::<MockRealtimeTransport>::clone(&transport),
+            Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
                 voice: optional(config, "voice")?,
                 tools: Some(tools.defaults()),
@@ -170,13 +172,6 @@ impl Fixture {
             .or_else(|| lock(&self.provider.connecting).clone())
     }
     fn read(&self) -> Value {
-        let disconnections = |calls: Vec<MockCall>| {
-            calls
-                .into_iter()
-                .filter(|call| call.method == "disconnect")
-                .map(|call| json!({"call": call.method}))
-                .collect::<Vec<_>>()
-        };
         let calls = self.provider.mock.calls();
         let delegation_outputs: Vec<_> = calls
             .iter()
@@ -197,12 +192,12 @@ impl Fixture {
             "inject_calls": *lock(&self.provider.inject_calls),
             "usage_reports": *lock(&self.reports),
             "last_usage": self.session().map(|s| s.last_usage()).filter(|map| !map.is_empty()),
-            "transport_audio": self.transport.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),
+            "transport_audio": self.transport.mock.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),
             "state": self.session().map(|session| session.state()),
             "connects": *lock(&self.provider.connects),
             "provider_audio": self.provider.mock.sent_audio().into_iter().map(|(_, audio)| BASE64_STANDARD.encode(&audio)).collect::<Vec<_>>(),
-            "provider_calls": disconnections(calls),
-            "transport_calls": disconnections(self.transport.calls()),
+            "provider_calls": transport::provider_calls(&calls),
+            "transport_calls": self.transport.calls(),
         });
         // Without an installed reasoning backend there is no recipient for requests.
         if self.provider.config.get("reasoning").is_none() {
