@@ -158,6 +158,7 @@ pub(crate) struct Sessions {
 pub(crate) struct Inner {
     pub(crate) server_instructions: roomkit_ai::ServerInstructions,
     pub(crate) human: Option<crate::human::HumanTools>,
+    pub(crate) delegates: Mutex<Vec<roomkit::voice::tools::VoiceDelegate>>,
     pub(crate) pipeline: Mutex<Option<Arc<crate::pipeline::Pipeline>>>,
     pub(crate) id: ChannelId,
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
@@ -230,6 +231,7 @@ impl RealtimeVoiceChannel {
             server_instructions: instructions,
             human,
             pipeline: Mutex::default(),
+            delegates: Mutex::default(),
             backend,
             skills,
             id: channel_id,

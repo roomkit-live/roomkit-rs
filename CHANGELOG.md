@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime voice sessions can delegate a task or start a background review loop
+  or supervisor team. The result returns to the calling session as a system
+  instruction. A second caller in the same room can hear that work is already
+  running.
+
 - A realtime voice session follows its room’s active pipeline agent. Handoffs
   update its voice, prompt and tools, and can ask the new agent to introduce
   itself. Use `set_language_on` to update a specific voice channel.

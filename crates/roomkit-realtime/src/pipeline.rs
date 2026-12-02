@@ -71,6 +71,12 @@ impl Pipeline {
             .into());
         }
         let (stages, declarations) = Self::stage_tools(wiring.stages, &inner.id, channel_serves)?;
+        drop(defaults);
+        for name in declarations.names() {
+            if let Some(clash) = inner.strategy_clash(name) {
+                return Err(inner.collision(name, &clash).into());
+            }
+        }
         Ok(Self {
             active: wiring.active,
             handoff: wiring.handoff,

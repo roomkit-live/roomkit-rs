@@ -647,9 +647,11 @@ impl<S: ConversationStore> RoomKit<S> {
         let kit = self.downgrade();
         let post_status = options.post_status;
         let max_result_chars = options.max_result_chars;
+        let session = crate::get_current_voice_session();
         let user = options.on_complete.clone();
         let (hand_back, asked) = (task.hand_back.clone(), task.task.clone());
         Arc::new(move |result: DelegatedTaskResult| {
+            let session = session.clone();
             let kit = kit.upgrade();
             let (notify, hand_back, asked, user) = (
                 notify.clone(),
@@ -675,8 +677,9 @@ impl<S: ConversationStore> RoomKit<S> {
                 } else if hand_back == "post" {
                     kit.post_result(&result, &notify, chain_depth, &asked).await;
                 } else {
-                    kit.hand_back(&result, &notify, chain_depth, &asked, max_result_chars)
-                        .await;
+                    let delivery =
+                        kit.hand_back(&result, &notify, chain_depth, &asked, max_result_chars);
+                    crate::voice::within_voice_session(session, delivery).await;
                 }
                 if let Some(user) = user {
                     user(result).await;

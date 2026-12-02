@@ -80,6 +80,7 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::tasks" = ["roomkit.tasks"]
 "roomkit::telemetry" = ["roomkit.telemetry"]
 "roomkit_ai::tasks" = ["roomkit.tasks"]
+"roomkit_realtime::tasks" = ["roomkit.tasks"]
 "roomkit_ai::orchestration" = ["roomkit.orchestration"]
 
 # The Rust types a Python builtin stands for (decision 4; the architecture
@@ -881,16 +882,10 @@ scope = "tier1b"
 reason = "not in 0.x: protocol traces (tier 1b, RMK-1544)"
 
 [[missing]]
-python = "roomkit.Loop.__init__"
-params = ["async_delivery"]
-scope = "media"
-reason = "not in 0.x: the loop run in the background for a realtime voice session (left out of the orchestration lots with voice and realtime, HITL a9e5d1a3; RMK-1233)"
-
-[[missing]]
 python = "roomkit.Pipeline.__init__"
-params = ["voice_channel_id", "greet_on_handoff", "greeting_prompt", "farewell_prompt"]
+params = ["greet_on_handoff", "greeting_prompt", "farewell_prompt"]
 scope = "media"
-reason = "not in 0.x: a pipeline's voice channel, its voice map and its handoff greetings (left out of the orchestration lots with voice, HITL a9e5d1a3; RMK-1233)"
+reason = "The room-scoped pipeline does not configure greeting or farewell prompts for a traditional voice channel."
 
 [[missing]]
 python = "roomkit.ConversationPipeline.install"

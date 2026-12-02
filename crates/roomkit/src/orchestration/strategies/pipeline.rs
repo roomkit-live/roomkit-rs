@@ -16,13 +16,13 @@ use crate::orchestration::{
 use crate::store::ConversationStore;
 use crate::{HookExecution, HookTrigger};
 
-/// What [`Pipeline::new`] takes beside the agents: Python's
-/// `Pipeline(agents, *, supervisor_id=None)`. Its voice channel's options are
-/// not here yet.
+/// Supervisor and voice channel selection for a room's pipeline.
 #[derive(Clone, Debug, Default)]
 pub struct PipelineOptions {
     /// The supervisor every event also asks, where the room binds it.
     pub supervisor_id: Option<ChannelId>,
+    /// Voice channel named by this strategy. A realtime host requires a channel-wide conversation pipeline.
+    pub voice_channel_id: Option<ChannelId>,
 }
 
 /// The pipeline strategy (RFC §19.7.1): Python's `roomkit.Pipeline(agents)`.
@@ -51,6 +51,7 @@ pub struct PipelineOptions {
 pub struct Pipeline {
     agents: Vec<StrategyAgent>,
     supervisor_id: Option<ChannelId>,
+    voice_channel_id: Option<ChannelId>,
 }
 
 impl Pipeline {
@@ -62,6 +63,7 @@ impl Pipeline {
         Self {
             agents,
             supervisor_id: options.supervisor_id,
+            voice_channel_id: options.voice_channel_id,
         }
     }
 
@@ -70,6 +72,15 @@ impl Pipeline {
         kit: &RoomKit<S>,
         room_id: &RoomId,
     ) -> Result<(), RoomKitError> {
+        if let Some(id) = &self.voice_channel_id
+            && kit.get_channel(id).is_some_and(|ch| {
+                *ch.channel_type() == roomkit_core::model::ChannelType::REALTIME_VOICE
+            })
+        {
+            return Err(RoomKitError::Value(format!(
+                "voice_channel_id='{id}' is a realtime voice channel, whose sessions are wired for every room at once: wire it with ConversationPipeline.install(kit, agents, voice_channel_id=...)"
+            )));
+        }
         let Some(first) = self.agents.first() else {
             return Err(RoomKitError::Value(
                 "Pipeline needs at least one agent".to_owned(),

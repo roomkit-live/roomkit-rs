@@ -264,6 +264,7 @@ impl Inner {
                 accepted
             });
         }
+        self.add_strategy_tools(entry, &mut tools, &mut always);
         if let Some(human) = &self.human {
             always.extend(human.definitions.iter().filter_map(name).map(str::to_owned));
             tools.extend(human.definitions.iter().cloned());

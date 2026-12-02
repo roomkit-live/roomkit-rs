@@ -26,6 +26,9 @@ impl Declarations {
     pub(super) fn agent_tool(&mut self, name: String, tool: AiToolHandle) {
         self.agents.entry(name).or_default().push(tool);
     }
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(HANDOFF).chain(self.agents.keys().map(String::as_str))
+    }
     pub(super) fn serves(&self, name: &str) -> bool {
         name == HANDOFF || self.agents.contains_key(name)
     }

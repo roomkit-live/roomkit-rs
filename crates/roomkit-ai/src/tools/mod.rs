@@ -23,6 +23,8 @@ mod extract;
 mod handle;
 mod handler;
 pub(crate) mod owner;
+#[doc(hidden)]
+pub use owner::owner_tool_result;
 mod policy;
 pub(crate) use policy::{alias_admitted, glob_matches};
 pub(crate) mod repair;

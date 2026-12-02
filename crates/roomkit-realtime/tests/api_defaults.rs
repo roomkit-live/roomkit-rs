@@ -276,3 +276,10 @@ fn ai_provider_reasoning_backend_options_matches_python() {
     // roomkit.AIProviderReasoningBackend.__init__(spoken_progress) = False
     assert!(!options.spoken_progress);
 }
+
+#[test]
+fn setup_realtime_delegation_defaults_as_python() {
+    let defaults = roomkit_realtime::tasks::SetupRealtimeDelegationOptions::default();
+    // roomkit.tasks.setup_realtime_delegation(tool) = None
+    assert!(defaults.tool.is_none());
+}

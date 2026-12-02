@@ -32,6 +32,7 @@ pub mod strategies;
 mod strategy;
 mod text;
 mod tool_audit;
+mod voice_work;
 mod worker_run;
 
 #[doc(hidden)]

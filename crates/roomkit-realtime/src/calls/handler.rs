@@ -15,6 +15,7 @@ pub(super) enum Handled {
 pub(super) struct StageCall {
     pub(super) policy: Option<roomkit_ai::ToolPolicy>,
     pub(super) handler: Option<roomkit_ai::ToolHandler>,
+    waits: bool,
 }
 impl Inner {
     /// Pin the handler and its policy together before any hook can change stages.
@@ -25,13 +26,22 @@ impl Inner {
     ) -> Result<StageCall, ChannelError> {
         let (agent, handler) = self.call_agent(entry, name).await?;
         let policy = self.policy_for(&entry.session, agent.as_deref()).await?;
-        Ok(StageCall { policy, handler })
+        let (handler, waits) = match self.strategy_tool(&entry.session.room_id, name) {
+            Some((owner, waits)) => (Some(owner), waits),
+            None => (handler, false),
+        };
+        Ok(StageCall {
+            policy,
+            handler,
+            waits,
+        })
     }
 
     fn tool_handler(
         &self,
         name: &str,
         agent_handler: Option<roomkit_ai::ToolHandler>,
+        waits: bool,
     ) -> (Option<roomkit_ai::ToolHandler>, Option<std::time::Duration>) {
         let options = lock(&self.options);
         let bound = options
@@ -44,7 +54,11 @@ impl Inner {
         }
         (
             agent_handler.or_else(|| options.tool_handler.clone()),
-            bound.unwrap_or(options.tool_timeout_seconds),
+            if waits {
+                bound.flatten()
+            } else {
+                bound.unwrap_or(options.tool_timeout_seconds)
+            },
         )
     }
 
@@ -58,7 +72,7 @@ impl Inner {
         stage: StageCall,
     ) -> Result<Handled, ChannelError> {
         let policy = stage.policy.as_ref();
-        let (handler, timeout) = self.tool_handler(&event.name, stage.handler);
+        let (handler, timeout) = self.tool_handler(&event.name, stage.handler, stage.waits);
         let call = ToolCallContext {
             room_id: event.room_id.clone(),
             tool_call_id: event.tool_call_id.clone(),
@@ -69,7 +83,7 @@ impl Inner {
             return Ok(Handled::Unserved);
         }
         let options = context(entry, wiring, carrying, depth, call.clone(), policy).await?;
-        let result = roomkit_ai::tool_turn_context(
+        let serving = roomkit_ai::tool_turn_context(
             options,
             roomkit::without_turn_record(async {
                 if let Some(policy) = policy {
@@ -101,8 +115,9 @@ impl Inner {
                 };
                 within_timeout(&event.name, timeout, answer).await
             }),
-        )
-        .await?;
+        );
+        let result =
+            roomkit::voice::within_voice_session(Some(Arc::clone(&entry.session)), serving).await?;
         let from_person = self
             .human
             .as_ref()

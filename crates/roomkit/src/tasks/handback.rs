@@ -86,9 +86,10 @@ pub(crate) async fn hand_back<S: ConversationStore>(
         tracing::info!(target: "roomkit::tasks", "Result for {notify} not handed back: not attached to room {room_id}");
         return Ok(None);
     }
-    let intelligence = kit
-        .get_channel(notify)
-        .is_some_and(|channel| channel.category() == ChannelCategory::Intelligence);
+    let channel = kit.get_channel(notify);
+    let intelligence = channel
+        .as_ref()
+        .is_some_and(|ch| ch.category() == ChannelCategory::Intelligence);
     let text = handback_text(&text);
     let (text, options) = if intelligence {
         let options = DeliverOptions {
@@ -100,8 +101,18 @@ pub(crate) async fn hand_back<S: ConversationStore>(
         };
         (format!("{text}\n{RESULT_TURN_NOTE}"), options)
     } else {
+        let realtime = channel
+            .as_ref()
+            .is_some_and(|channel| crate::hosts_realtime_model(channel.as_ref()));
+        let session_id = if realtime {
+            crate::get_current_voice_session().map(|s| s.id.clone())
+        } else {
+            None
+        };
         let options = DeliverOptions {
             channel_id: Some(notify.clone()),
+            session_id,
+            instruction: realtime,
             chain_depth,
             metadata,
             ..DeliverOptions::default()

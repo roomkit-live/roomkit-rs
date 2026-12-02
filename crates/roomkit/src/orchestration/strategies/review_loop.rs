@@ -25,7 +25,7 @@ use crate::store::ConversationStore;
 use crate::turn_runners::{Taken, TurnRunner};
 
 /// What [`Loop::new`] takes beside the producer: Python's `Loop(agent,
-/// reviewers=None, reviewer=None, max_iterations=3, *, strategy=None)`.
+/// reviewers=None, reviewer=None, max_iterations=3, *, strategy=None, async_delivery=False)`.
 #[derive(Clone, Debug)]
 pub struct LoopOptions {
     /// The reviewing agents, in the order they review.
@@ -34,6 +34,8 @@ pub struct LoopOptions {
     pub reviewer: Option<StrategyAgent>,
     /// The most produce-and-review cycles: 3 by default.
     pub max_iterations: u32,
+    /// Run the review in the background and return its outcome to the calling voice session.
+    pub async_delivery: bool,
     /// How several reviewers review: [`WorkerStrategy::Sequential`], each
     /// handed the feedback of those before it, or
     /// [`WorkerStrategy::Parallel`], all at once on the same output;
@@ -47,6 +49,7 @@ impl Default for LoopOptions {
             reviewers: Vec::new(),
             reviewer: None,
             max_iterations: 3,
+            async_delivery: false,
             strategy: None,
         }
     }
@@ -90,6 +93,7 @@ impl Default for LoopOptions {
 pub struct Loop {
     /// The producer, then the reviewers, as given.
     named: Vec<StrategyAgent>,
+    async_delivery: bool,
     max_iterations: u32,
     strategy: Option<WorkerStrategy>,
 }
@@ -110,6 +114,7 @@ impl Loop {
             reviewer,
             max_iterations,
             strategy,
+            async_delivery,
         } = options;
         let named = match (reviewer, reviewers.is_empty()) {
             (Some(_), false) => {
@@ -126,6 +131,7 @@ impl Loop {
             }
         };
         Ok(Self {
+            async_delivery,
             named: std::iter::once(agent.into()).chain(named).collect(),
             max_iterations,
             strategy,
@@ -152,8 +158,13 @@ impl Loop {
             .map(|agent| held(kit, agent))
             .collect::<Result<Vec<HeldAgent>, _>>()?;
         let producer = agents.remove(0);
-        // The reviewers are the kit's, never attached to the room.
-        kit.register_strategy_agents(self.reviewers())?;
+        // Async voice sessions keep all agents on the kit; a text room attaches its producer.
+        let unattached = if self.async_delivery {
+            &self.named
+        } else {
+            self.reviewers()
+        };
+        kit.register_strategy_agents(unattached)?;
         let run = LoopRun {
             producer: producer.clone(),
             reviewers: agents,
@@ -162,10 +173,14 @@ impl Loop {
         };
         // Kept by the room's owner, never on the shared producer (RFC
         // §10.6.1): the producer answers as itself in every other room.
-        let turns: Arc<dyn TurnRunner<S>> = Arc::new(LoopTurns { run: Arc::new(run) });
-        kit.inner
-            .turn_runners
-            .take(room_id, &producer.channel_id, turns, owner)?;
+        if self.async_delivery {
+            super::loop_run::install_voice_loop(kit, room_id, owner, Arc::new(run))?;
+        } else {
+            let turns: Arc<dyn TurnRunner<S>> = Arc::new(LoopTurns { run: Arc::new(run) });
+            kit.inner
+                .turn_runners
+                .take(room_id, &producer.channel_id, turns, owner)?;
+        }
         let mut state = ConversationState::new();
         state.phase = producer.channel_id.to_string();
         state.active_agent_id = Some(producer.channel_id);
@@ -184,7 +199,11 @@ impl Loop {
 impl<S: ConversationStore> Orchestration<S> for Loop {
     /// The producer: it presents the results to the room.
     fn agents(&self) -> Vec<StrategyAgent> {
-        self.named.first().cloned().into_iter().collect()
+        if self.async_delivery {
+            Vec::new()
+        } else {
+            self.named.first().cloned().into_iter().collect()
+        }
     }
 
     fn install<'call>(

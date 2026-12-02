@@ -81,6 +81,16 @@ impl Default for WaitIdleOptions {
 
 /// A channel whose live model accepts text in its sessions.
 pub trait RealtimeModelHost: Send + Sync {
+    /// Reserve a name while its owner installs a room-scoped strategy on all voice channels.
+    #[doc(hidden)]
+    fn reserve_voice_tool(
+        &self,
+        _name: &str,
+    ) -> Result<Box<dyn FnOnce() + '_>, crate::RoomKitError> {
+        Err(crate::RoomKitError::Value(
+            "This model host does not support room tools".to_owned(),
+        ))
+    }
     /// Install per-room session configuration and tool routing.
     #[doc(hidden)]
     fn prepare_pipeline(

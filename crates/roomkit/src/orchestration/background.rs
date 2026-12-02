@@ -41,6 +41,27 @@ pub(crate) type Told<T> = Box<dyn FnOnce(Option<&T>) -> String + Send>;
 /// What posts a run's terminal entry on the status bus.
 pub(crate) type PostEntry = Box<dyn Fn(StatusLevel, &str) + Send + Sync>;
 
+pub(super) fn lifecycle_poster<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    action: &'static str,
+    metadata: Metadata,
+) -> PostEntry {
+    let weak = kit.downgrade();
+    Box::new(move |level, detail| {
+        if let Some(kit) = weak.upgrade() {
+            let agent = ChannelId::new("orchestration").unwrap_or_else(|_| unreachable!());
+            super::lifecycle::post_agent_lifecycle(
+                &kit,
+                &agent,
+                level,
+                action,
+                detail,
+                metadata.clone(),
+            );
+        }
+    })
+}
+
 /// One background run of a strategy, and how its outcome reads: Python's
 /// `BackgroundRun`.
 pub(crate) struct BackgroundRun<T> {
@@ -83,11 +104,15 @@ where
 {
     kit.inner.open()?;
     let weak = kit.downgrade();
+    let run = crate::voice::within_voice_session(
+        crate::get_current_voice_session(),
+        run_in_background(weak, run, chain_depth),
+    );
     kit.inner
         .tasks
         // A run of its own, apart from the call that started it, which
         // ends before it.
-        .spawn_alone(Kind::Turn, run_in_background(weak, run, chain_depth))
+        .spawn_alone(Kind::Turn, run)
         .map(drop)
         .ok_or(RoomKitError::KitClosed)
 }

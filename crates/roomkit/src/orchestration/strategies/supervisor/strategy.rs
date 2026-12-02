@@ -241,13 +241,8 @@ impl Supervisor {
             max_revisions: self.options.max_revisions,
         });
         match self.options.strategy {
-            Some(_) if self.options.auto_delegate && self.options.async_delivery => {
-                // Python's tool for a realtime voice session, set up on every
-                // realtime voice channel of the kit: none here.
-                tracing::warn!(
-                    target: "roomkit::orchestration",
-                    "async_delivery=True but no RealtimeVoiceChannel found"
-                );
+            Some(strategy) if self.options.auto_delegate && self.options.async_delivery => {
+                team::install_voice_team(kit, room_id, owner, team, strategy)?;
             }
             Some(strategy) if self.options.auto_delegate => {
                 // Kept by the room's owner, never on the shared supervisor

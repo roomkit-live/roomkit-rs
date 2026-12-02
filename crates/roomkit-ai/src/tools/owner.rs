@@ -36,24 +36,7 @@ impl DynToolset for OwnerToolset {
                 .turn
                 .call_owner_tool(&call.name, call.arguments, &call.id, requester)
                 .await;
-            match answer {
-                OwnerToolAnswer::Served(serde_json::Value::String(text)) => {
-                    Ok(ToolResult::Text(text))
-                }
-                OwnerToolAnswer::Served(value) => Ok(ToolResult::Json(value)),
-                OwnerToolAnswer::Parts(parts) => {
-                    super::result::as_parts(&serde_json::Value::Array(parts))
-                        .map(ToolResult::Parts)
-                        .ok_or_else(|| {
-                            ToolError::failed("The owner returned invalid tool result parts")
-                        })
-                }
-                OwnerToolAnswer::Refused(words) => Err(ToolError::Refused(words)),
-                OwnerToolAnswer::Unserved(message) => Err(ToolError::UnservedToolCall(message)),
-                OwnerToolAnswer::Failed { kind, message } => {
-                    Err(ToolError::Raised { kind, message })
-                }
-            }
+            owner_tool_result(answer)
         })
     }
 
@@ -128,4 +111,19 @@ fn runs(declared: Vec<AiTool>, waiting: &[String]) -> Vec<(bool, Vec<AiTool>)> {
         }
     }
     runs
+}
+
+/// Convert an owner-served answer on either a text or a realtime channel.
+#[doc(hidden)]
+pub fn owner_tool_result(answer: OwnerToolAnswer) -> Result<ToolResult, ToolError> {
+    match answer {
+        OwnerToolAnswer::Served(serde_json::Value::String(text)) => Ok(ToolResult::Text(text)),
+        OwnerToolAnswer::Served(value) => Ok(ToolResult::Json(value)),
+        OwnerToolAnswer::Parts(parts) => super::result::as_parts(&serde_json::Value::Array(parts))
+            .map(ToolResult::Parts)
+            .ok_or_else(|| ToolError::failed("The owner returned invalid tool result parts")),
+        OwnerToolAnswer::Refused(words) => Err(ToolError::Refused(words)),
+        OwnerToolAnswer::Unserved(message) => Err(ToolError::UnservedToolCall(message)),
+        OwnerToolAnswer::Failed { kind, message } => Err(ToolError::Raised { kind, message }),
+    }
 }

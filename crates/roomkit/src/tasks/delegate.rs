@@ -448,7 +448,11 @@ impl<S: ConversationStore> DelegateHandler<S> {
         Ok(room.is_some_and(|room| room.metadata.get("task_id").is_some_and(truthy)))
     }
 
-    fn kit(&self) -> Result<RoomKit<S>, RoomKitError> {
+    pub(crate) fn registration_owner(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
+    pub(crate) fn kit(&self) -> Result<RoomKit<S>, RoomKitError> {
         self.inner.kit.upgrade().ok_or(RoomKitError::KitClosed)
     }
 
@@ -470,11 +474,7 @@ impl<S: ConversationStore> DelegateHandler<S> {
         agent: &StrategyAgent,
         definition: Option<Value>,
     ) -> Result<(), RoomKitError> {
-        let definition = served_tool(
-            definition.unwrap_or_else(|| delegate_tool_definition(&[])),
-            self.inner.max_conversation,
-        );
-        let serve = self.served_delegation(agent.channel_id().clone(), &definition)?;
+        let (definition, serve) = self.delegate_entry(agent.channel_id().clone(), definition)?;
         let kit = self.kit()?;
         kit.takes_handoff(agent)?;
         kit.refuse_own_tool_name(agent, DELEGATE_TOOL_NAME)?;
@@ -493,6 +493,19 @@ impl<S: ConversationStore> DelegateHandler<S> {
             owner: None,
         };
         kit.register_owner_tools(channel, vec![entry])
+    }
+
+    pub(crate) fn delegate_entry(
+        &self,
+        channel: ChannelId,
+        definition: Option<Value>,
+    ) -> Result<(Value, OwnerServe<S>), RoomKitError> {
+        let definition = served_tool(
+            definition.unwrap_or_else(|| delegate_tool_definition(&[])),
+            self.inner.max_conversation,
+        );
+        let serve = self.served_delegation(channel, &definition)?;
+        Ok((definition, serve))
     }
 
     /// What serves a call of the tool `definition`: refused when it names a

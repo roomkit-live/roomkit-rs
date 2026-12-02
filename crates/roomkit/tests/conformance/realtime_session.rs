@@ -1,5 +1,7 @@
 //! One scripted provider and transport behind a registered realtime voice channel (§12.4).
 mod agent;
+#[cfg(test)]
+mod delegation_tests;
 pub(crate) mod hooks;
 mod io;
 #[cfg(test)]
@@ -136,6 +138,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "realtime.configure" => &["channel_id", "system_prompt", "voice", "tools"],
         "realtime.tool_call" => &[
             "channel_id",
+            "session_id",
             "call_id",
             "name",
             "arguments",
@@ -417,11 +420,9 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
     let session = fixture
         .session()
         .ok_or_else(|| format!("{id} has no session"))?;
+    let session = fixture.named_session(run, spec, session)?;
     match name {
-        "realtime.end" => {
-            let selected = fixture.named_session(run, spec, session)?;
-            fixture.channel.end_session(&selected).await;
-        }
+        "realtime.end" => fixture.channel.end_session(&session).await,
         "realtime.cancel" => fixture.cancel(&session, spec).await?,
         "realtime.delegate" => fixture.delegate(&session, spec).await?,
         "realtime.set_state" => {

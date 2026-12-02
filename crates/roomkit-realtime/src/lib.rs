@@ -8,6 +8,7 @@ mod channel;
 mod flows;
 mod host;
 mod human;
+pub mod tasks;
 pub use flows::WaitIdleOptions;
 mod connection;
 pub use connection::SessionConnection;

@@ -130,6 +130,8 @@ mod tool_loop;
 mod tool_search;
 mod tool_usage;
 mod tools;
+#[doc(hidden)]
+pub use tools::owner_tool_result;
 mod transcript_content;
 mod turn_budget;
 mod turn_config;

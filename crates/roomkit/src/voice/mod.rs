@@ -6,6 +6,10 @@ pub use events::{
     AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
     SpeechBoundary,
 };
+mod context;
+#[doc(hidden)]
+pub mod tools;
+pub use context::{get_current_voice_session, within_voice_session};
 mod capabilities;
 mod host;
 #[doc(hidden)]

@@ -1528,6 +1528,8 @@ pub(crate) trait TurnKit: Send + Sync {
 
     /// The tools the owner serves the turns of `channel_id` in `room_id`
     /// (RFC §10.6.5), as a turn's request lists them.
+    fn voice_tool_clash(&self, channel: &ChannelId, name: &str) -> Option<String>;
+
     fn owner_tools(
         &self,
         channel_id: &ChannelId,
@@ -1845,6 +1847,10 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
         self.upgrade()
             .map(|inner| inner.media.clone())
             .unwrap_or_default()
+    }
+
+    fn voice_tool_clash(&self, channel: &ChannelId, name: &str) -> Option<String> {
+        self.upgrade()?.owner_tools.clash(channel, name)
     }
 
     fn owner_tools(

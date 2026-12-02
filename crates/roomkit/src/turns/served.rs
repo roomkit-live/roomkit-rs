@@ -217,39 +217,58 @@ impl<S> OwnerToolStore<S> {
         entries: Vec<OwnerToolEntry<S>>,
         owner: usize,
     ) -> Result<(), (String, String)> {
-        // One order for the two locks: `by_channel`, then `in_rooms`, as
-        // `register_all` takes them.
+        self.register_room_channels(room_id, [(channel_id.clone(), entries)].into(), owner)
+            .map_err(|(_, name, clash)| (name, clash))
+    }
+
+    /// Validate every channel before publishing any entry for this room's install.
+    pub(crate) fn register_room_channels(
+        &self,
+        room_id: &RoomId,
+        channels: Vec<(ChannelId, Vec<OwnerToolEntry<S>>)>,
+        owner: usize,
+    ) -> Result<(), (ChannelId, String, String)> {
         let by_channel = self.read();
-        let everywhere = by_channel
-            .get(channel_id)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
         let mut in_rooms = self
             .in_rooms
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        let scope = (channel_id.clone(), room_id.clone());
-        let held = in_rooms.get(&scope).map(Vec::as_slice).unwrap_or_default();
-        for entry in &entries {
-            let name = entry.name();
-            if everywhere.iter().any(|served| served.name() == name) {
-                return Err((name.to_owned(), "served by the channel".to_owned()));
-            }
-            let clashes = held
-                .iter()
-                .any(|served| served.name() == name && served.owner != Some(owner));
-            if clashes {
-                let clash = format!("served in room '{}'", room_id.as_str());
-                return Err((name.to_owned(), clash));
+        for (id, entries) in &channels {
+            let everywhere = by_channel.get(id).map(Vec::as_slice).unwrap_or_default();
+            let held = in_rooms
+                .get(&(id.clone(), room_id.clone()))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            for entry in entries {
+                let name = entry.name();
+                if everywhere.iter().any(|tool| tool.name() == name) {
+                    return Err((
+                        id.clone(),
+                        name.to_owned(),
+                        "served by the channel".to_owned(),
+                    ));
+                }
+                if held
+                    .iter()
+                    .any(|tool| tool.name() == name && tool.owner != Some(owner))
+                {
+                    return Err((
+                        id.clone(),
+                        name.to_owned(),
+                        format!("served in room '{room_id}'"),
+                    ));
+                }
             }
         }
-        let held = in_rooms.entry(scope).or_default();
-        for entry in entries {
-            held.retain(|served| served.name() != entry.name());
-            held.push(OwnerToolEntry {
-                owner: Some(owner),
-                ..entry
-            });
+        for (id, entries) in channels {
+            let held = in_rooms.entry((id, room_id.clone())).or_default();
+            for entry in entries {
+                held.retain(|previous| previous.name() != entry.name());
+                held.push(OwnerToolEntry {
+                    owner: Some(owner),
+                    ..entry
+                });
+            }
         }
         Ok(())
     }

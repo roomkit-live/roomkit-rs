@@ -225,3 +225,31 @@ async fn a_live_reviewer_the_kit_holds_is_not_registered_again() {
     assert_eq!(held, ["editor", "writer"]);
     kit.close().await.unwrap();
 }
+
+// Python: tests/orchestration/test_loop_strategy.py::TestLoopConstructor::test_agents_empty_when_async_delivery
+// Python: tests/orchestration/test_loop_strategy.py::TestLoopInstall::test_install_async_registers_producer
+#[tokio::test]
+async fn an_async_loop_registers_its_agents_without_attaching_them() {
+    let strategy = Loop::new(
+        StrategyAgent::channel(agent("writer", "Writer", &[])),
+        LoopOptions {
+            reviewer: Some(StrategyAgent::channel(reviewer("editor", "Editor", &[]))),
+            async_delivery: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let kit = room(Arc::new(strategy)).await;
+    assert!(kit.get_channel(&id("writer")).is_some());
+    assert!(kit.get_channel(&id("editor")).is_some());
+    let bound = kit
+        .list_bindings(&RoomId::new("r1").unwrap(), Default::default())
+        .await
+        .unwrap();
+    let ids: Vec<_> = bound
+        .into_iter()
+        .map(|binding| binding.channel_id)
+        .collect();
+    assert_eq!(ids, [id("sms")]);
+    kit.close().await.unwrap();
+}

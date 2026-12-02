@@ -10,6 +10,20 @@ use roomkit::{
 use std::sync::Arc;
 
 impl RealtimeModelHost for RealtimeVoiceChannel {
+    fn reserve_voice_tool(
+        &self,
+        name: &str,
+    ) -> Result<Box<dyn FnOnce() + '_>, roomkit::RoomKitError> {
+        let guard = crate::mock::lock(&self.0.pipeline);
+        self.0.check_voice_name(name, guard.as_deref())?;
+        if crate::mock::lock(&self.0.delegates)
+            .iter()
+            .any(|d| crate::search::name(&d.definition) == Some(name))
+        {
+            return Err(self.0.collision(name, "served by the channel"));
+        }
+        Ok(Box::new(move || drop(guard)))
+    }
     fn prepare_pipeline(
         &self,
         wiring: roomkit::voice::orchestration::VoicePipeline,

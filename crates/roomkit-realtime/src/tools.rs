@@ -32,6 +32,11 @@ impl crate::RealtimeVoiceChannel {
             )
             .into());
         }
+        for name in names(options.tools.as_deref()) {
+            if let Some(clash) = self.0.strategy_clash(name) {
+                return Err(self.0.collision(name, &clash).into());
+            }
+        }
         let mut defaults = crate::mock::lock(&self.0.options);
         validate_backend_names(
             &self.0.id,

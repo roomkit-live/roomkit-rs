@@ -40,13 +40,14 @@ pub(crate) const STRATEGY: &[&str] = &[
     "discussion",
 ];
 pub(crate) const SWARM: &[&str] = &["agents", "entry"];
-pub(crate) const PIPELINE: &[&str] = &["agents", "supervisor_id"];
+pub(crate) const PIPELINE: &[&str] = &["agents", "supervisor_id", "voice_channel_id"];
 pub(crate) const LOOP: &[&str] = &[
     "agent",
     "reviewer",
     "reviewers",
     "max_iterations",
     "strategy",
+    "async_delivery",
 ];
 pub(crate) const SUPERVISOR: &[&str] = &[
     "supervisor",
@@ -161,6 +162,7 @@ pub(crate) fn strategies(
             let agents = agents.into_iter().map(StrategyAgent::from).collect();
             let options = roomkit::orchestration::PipelineOptions {
                 supervisor_id: crate::calls::optional::<ChannelId>(pipeline, "supervisor_id")?,
+                voice_channel_id: crate::calls::optional(pipeline, "voice_channel_id")?,
             };
             strategies.insert(id, Arc::new(roomkit::Pipeline::new(agents, options)));
             continue;
@@ -204,6 +206,7 @@ fn review_loop(spec: &Value) -> Result<Strategy, Unreadable> {
             .map(StrategyAgent::from)
             .collect(),
         reviewer: crate::calls::optional::<ChannelId>(spec, "reviewer")?.map(StrategyAgent::from),
+        async_delivery: crate::calls::optional(spec, "async_delivery")?.unwrap_or(false),
         max_iterations: crate::calls::optional::<u32>(spec, "max_iterations")?
             .unwrap_or(defaults.max_iterations),
         strategy,

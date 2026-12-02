@@ -1617,6 +1617,8 @@ fn loop_options_defaults_as_python() {
     assert!(defaults.reviewer.is_none());
     // roomkit.Loop.__init__(max_iterations) = 3
     assert_eq!(defaults.max_iterations, 3);
+    // roomkit.Loop.__init__(async_delivery) = False
+    assert!(!defaults.async_delivery);
     // roomkit.Loop.__init__(strategy) = None
     assert!(defaults.strategy.is_none());
 }
@@ -1783,6 +1785,8 @@ fn discussion_options_defaults_as_python() {
 #[test]
 fn pipeline_options_defaults_as_python() {
     let defaults = orchestration::PipelineOptions::default();
+    // roomkit.Pipeline.__init__(voice_channel_id) = None
+    assert!(defaults.voice_channel_id.is_none());
     // roomkit.Pipeline.__init__(supervisor_id) = None
     assert!(defaults.supervisor_id.is_none());
 }

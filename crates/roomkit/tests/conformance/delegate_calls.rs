@@ -28,6 +28,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "wait_in_task_rooms",
         ]),
         "setup_delegation" => Some(&["agent_id", "handler", "targets"]),
+        "setup_realtime_delegation" => Some(&["channel_id", "handler", "targets"]),
         "delegate.handle" => Some(&["handler", "room_id", "calling_agent_id", "arguments"]),
         "task_cache.put" => Some(&[
             "handler", "room_id", "agent_id", "task", "result", "context",
@@ -100,6 +101,23 @@ pub(crate) async fn call(
                 tool: targets.map(|targets| build_delegate_tool(&targets)),
             };
             let outcome = setup_delegation(agent, &handler(run, spec)?, options);
+            (finish(run, name, outcome, |()| Value::Null), None)
+        }
+        "setup_realtime_delegation" => {
+            let id = field::<String>(spec, "channel_id")?;
+            let fixture = lock(&run.voice_channels)
+                .get(&(spec["kit"].as_str().map(str::to_owned), id.clone()))
+                .cloned()
+                .ok_or_else(|| format!("no scripted realtime channel {id}"))?;
+            let targets: Option<Vec<(String, Option<String>)>> = optional(spec, "targets")?;
+            let options = roomkit_realtime::tasks::SetupRealtimeDelegationOptions {
+                tool: targets.map(|t| build_delegate_tool(&t)),
+            };
+            let outcome = roomkit_realtime::tasks::setup_realtime_delegation(
+                &fixture.channel,
+                &handler(run, spec)?,
+                options,
+            );
             (finish(run, name, outcome, |()| Value::Null), None)
         }
         "task_cache.put" => {

@@ -3,6 +3,9 @@
 //! feedback of those who did not approve goes back to the producer, until
 //! all approve, the iterations run out or the producer's task fails.
 
+mod voice;
+pub(super) use voice::install_voice_loop;
+
 use roomkit_core::model::{
     ChannelId, ChannelOutput, ChannelType, ErrorRecord, EventSource, Metadata, RoomEvent, RoomId,
     TURNS_KEY, TaskStatus, TextContent,

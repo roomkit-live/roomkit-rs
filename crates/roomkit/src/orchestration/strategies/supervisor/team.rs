@@ -32,7 +32,6 @@ use crate::orchestration::background::{
     BackgroundRun, background_failure_text, start_background_run,
 };
 use crate::orchestration::gather::gather_or_cut;
-use crate::orchestration::lifecycle::post_agent_lifecycle;
 use crate::orchestration::worker_run::{WorkerStatus, completed_or_failed, run_worker};
 use crate::store::ConversationStore;
 use crate::tasks::TASK_STATUS_TOOL;
@@ -41,15 +40,15 @@ use crate::tasks::json::dumps_object;
 use crate::turn::{OwnerCall, OwnerToolAnswer};
 use crate::turns::served::OwnerToolEntry;
 
+mod voice;
+pub(super) use voice::install_voice_team;
+
 /// The team tool's name: Python's `_STRATEGY_TOOL_NAME`.
 pub(super) const TEAM_TOOL: &str = "delegate_workers";
 
 /// How long a room's answer is served again to a repeated call: Python's
 /// `_StrategyToolServer._DEDUP_WINDOW`.
 const DEDUP_WINDOW: Duration = Duration::from_secs(30);
-
-/// The agent a background team's run posts its terminal entry as.
-const ORCHESTRATION: &str = "orchestration";
 
 /// A delegated child room's segment: the supervised flow runs the
 /// supervisor there to frame and judge, where it must answer rather than
@@ -259,49 +258,19 @@ impl TeamServer {
         room_id: &RoomId,
         task: &str,
     ) -> BackgroundRun<Vec<Presented>> {
-        let workers: Vec<Value> = self
-            .team
-            .workers
-            .iter()
-            .map(|worker| json!(worker.channel_id.as_str()))
-            .collect();
-        let metadata = Metadata::from_iter([
-            ("room_id".to_owned(), json!(room_id.as_str())),
-            ("strategy".to_owned(), json!(self.strategy.as_str())),
-            ("workers".to_owned(), Value::Array(workers)),
-        ]);
-        let poster = kit.downgrade();
-        let post = move |level: StatusLevel, detail: &str| {
-            let Some(kit) = poster.upgrade() else {
-                return;
-            };
-            let orchestration = ChannelId::new(ORCHESTRATION).unwrap_or_else(|_| unreachable!());
-            post_agent_lifecycle(
-                &kit,
-                &orchestration,
-                level,
-                "pipeline",
-                detail,
-                metadata.clone(),
-            );
-        };
-        let (worker_kit, room, team) = (kit.clone(), room_id.clone(), Arc::clone(&self.team));
-        let (strategy, task) = (self.strategy, task.to_owned());
-        let work =
-            Box::pin(async move { run_workers(&worker_kit, &room, &team, strategy, &task).await });
         let (server, room) = (Arc::clone(self), room_id.clone());
-        BackgroundRun {
-            room_id: room_id.clone(),
-            notify: self.team.supervisor.channel_id.clone(),
-            work,
-            told: Box::new(outcome_text),
-            ended: pipeline_ended,
-            post: Box::new(post),
-            release: Box::new(move |_returned| {
+        voice::team_run(
+            kit,
+            room_id,
+            self.team.supervisor.channel_id.clone(),
+            &self.team,
+            self.strategy,
+            task.to_owned(),
+            Box::new(move |_| {
                 server.running().remove(&room);
                 server.forget(&room);
             }),
-        }
+        )
     }
 
     fn running(&self) -> std::sync::MutexGuard<'_, HashSet<RoomId>> {

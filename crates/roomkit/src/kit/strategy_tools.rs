@@ -40,6 +40,45 @@ impl<S: ConversationStore> RoomKit<S> {
             .map_err(|(name, clash)| collision(&name, &clash, agent))
     }
 
+    /// A voice strategy is installed before participants attach their transports.
+    /// All registered realtime channels receive the tool for this room alone.
+    pub(crate) fn install_voice_tool(
+        &self,
+        room: &RoomId,
+        owner: usize,
+        definition: &serde_json::Value,
+        serve: &crate::turns::served::OwnerServe<S>,
+    ) -> Result<(), RoomKitError> {
+        let name = definition["name"].as_str().unwrap_or_default();
+        let channels = self.channels();
+        let mut holds = Vec::new();
+        let mut entries = Vec::new();
+        for (id, channel) in &channels {
+            if *channel.channel_type() != roomkit_core::model::ChannelType::REALTIME_VOICE {
+                continue;
+            }
+            let Some(host) = channel.realtime_model_host() else {
+                continue;
+            };
+            holds.push(host.reserve_voice_tool(name)?);
+            let entry = OwnerToolEntry {
+                definition: definition.clone(),
+                serve: std::sync::Arc::clone(serve),
+                waits: true,
+                ends_turn: false,
+                owner: Some(owner),
+            };
+            entries.push((id.clone(), vec![entry]));
+        }
+        if entries.is_empty() {
+            tracing::warn!(target: "roomkit::orchestration", "async_delivery=True but no RealtimeVoiceChannel found");
+        }
+        self.inner
+            .owner_tools
+            .register_room_channels(room, entries, owner)
+            .map_err(|(id, name, clash)| collision(&name, &clash, &id))
+    }
+
     /// Refuses what [`register_room_tools`](Self::register_room_tools) would
     /// refuse of a tool `name`, nothing set up: all of a strategy's agents
     /// checked before any is served (Python's registry's `check`).
