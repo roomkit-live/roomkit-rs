@@ -272,19 +272,28 @@ impl Inner {
             })
         };
         let backend_result = self
-            .deliver_answer(entry, &reservation, &event, &mut answer, call.destination)
+            .deliver_answer(
+                entry,
+                &reservation,
+                &mut event,
+                &mut answer,
+                call.destination,
+            )
             .await;
         let outcome = answer.outcome;
-        if !execution.reported.load(Ordering::Acquire)
+        let reported = if !execution.reported.load(Ordering::Acquire)
             && let Some(wiring) = wiring
         {
             event.is_error = answer.is_error();
             event.result = Some(answer.text.into());
-            self.report_answer(&wiring, &event, execution).await?;
-        }
+            self.report_answer(&wiring, &event, execution).await
+        } else {
+            Ok(())
+        };
         if let Some(span) = span {
             span.finish(outcome, &event.name);
         }
+        reported?;
         if let Some((reply, result)) = backend_result {
             drop(reply.send(result));
         }

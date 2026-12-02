@@ -13,7 +13,7 @@ impl Inner {
         self: &std::sync::Arc<Self>,
         entry: &Entry,
         reservation: &Reservation,
-        event: &roomkit::ToolCallEvent,
+        event: &mut roomkit::ToolCallEvent,
         answer: &mut execute::Answer,
         destination: Destination,
     ) -> Option<BackendReply> {
@@ -90,8 +90,8 @@ impl Inner {
     async fn inject_recovered(
         self: &std::sync::Arc<Self>,
         entry: &Entry,
-        event: &roomkit::ToolCallEvent,
-        answer: &execute::Answer,
+        event: &mut roomkit::ToolCallEvent,
+        answer: &mut execute::Answer,
         execution: &Execution,
     ) {
         #[expect(
@@ -115,11 +115,23 @@ impl Inner {
         let channel = crate::RealtimeVoiceChannel(std::sync::Arc::clone(self));
         let sent = tokio::select! {
             biased;
-            _ = execution.interrupted() => return,
+            why = execution.interrupted() => {
+                if !answer.is_error() {
+                    *answer = super::cancelled(event, why);
+                }
+                return;
+            },
             sent = channel.inject_text(&entry.session, &text, &options) => sent,
         };
         if let Err(error) = sent {
             tracing::warn!(%error, tool = %event.name, "could not inject a recovered tool result");
+            if !answer.is_error() {
+                let kind = error
+                    .downcast_ref::<roomkit::ClassedError>()
+                    .map_or("RuntimeError", roomkit::ClassedError::class);
+                event.error_detail = Some(format!("{kind}: {error}"));
+                *answer = execute::Answer::failure(texts::failed(&event.name, kind));
+            }
         }
     }
 
