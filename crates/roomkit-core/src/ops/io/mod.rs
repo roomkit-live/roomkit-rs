@@ -297,6 +297,7 @@ impl Io {
             decides: None,
             answers: None,
             hook_injected,
+            in_lane_round: false,
         };
         let held_back_until = if let Request::Hold(
             HoldRequest::AcquireLock { room_id } | HoldRequest::AcquireLockForRecord { room_id },
@@ -336,6 +337,7 @@ impl Io {
             decides: None,
             answers: None,
             hook_injected: false,
+            in_lane_round: false,
         });
     }
 
@@ -442,6 +444,15 @@ impl Io {
     pub(crate) fn answers(&mut self, effect: EffectId, of: AnswerOf) {
         if let Some(issued) = self.issued.iter_mut().find(|issued| issued.id == effect) {
             issued.answers = Some(of);
+        }
+    }
+
+    /// Marks `effect`, a SYNC hook issued for the next step, as running on
+    /// the pass of a buffered answer of a set the room's lane ran
+    /// (`Effect::in_lane_round`).
+    pub(crate) fn in_lane_round(&mut self, effect: EffectId) {
+        if let Some(issued) = self.issued.iter_mut().find(|issued| issued.id == effect) {
+            issued.in_lane_round = true;
         }
     }
 

@@ -91,7 +91,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use roomkit_core::model::{ChannelCategory, RoomId};
-use roomkit_core::ops::{ChannelRequest, Effect, EffectId, HookRequest, Request};
+use roomkit_core::ops::{ChannelRequest, Effect, EffectId, Request};
 use roomkit_core::rules::chain_depth::{self, Draw, ReentryBudget};
 
 pub(crate) use self::adoption::{Adopting, Adoption, Completion, Reply, adopt, adopt_by_own_run};
@@ -136,10 +136,11 @@ pub(crate) struct Work {
     /// calls (gap G-070); the one its section works for, for a hook, a
     /// parse or a route under a lock or in an admission order (gap G-087).
     pub(crate) budget: Option<ReentryBudget>,
-    /// Whether the call is a hook run on an event that responds to another
-    /// (RFC §10.1 step 14): the section it runs under is taken for a
-    /// buffered answer's pass ([`ExecutionContext::hooks_an_answer`]).
-    pub(crate) on_an_answer: bool,
+    /// Whether the call is a hook on the pass of a buffered answer of a set
+    /// the room's lane ran (`Effect::in_lane_round`, RFC §10.1 step 14): the
+    /// section it runs under is taken in that set's round
+    /// ([`ExecutionContext::hooks_in_a_lane_round`]).
+    pub(crate) in_lane_round: bool,
 }
 
 /// The frames of the calls the current task runs within, the innermost
@@ -279,20 +280,9 @@ impl Work {
             delivering,
             response_depth,
             budget: effect.budget.clone(),
-            on_an_answer: on_an_answer(&effect.request),
+            in_lane_round: effect.in_lane_round,
         }
     }
-}
-
-/// Whether `request` runs hooks on an event that responds to another (RFC
-/// §10.1 step 14), an answer re-entering.
-fn on_an_answer(request: &Request) -> bool {
-    let Request::Hook(HookRequest::RunHook { event, .. } | HookRequest::RunObservers { event, .. }) =
-        request
-    else {
-        return false;
-    };
-    event.responds_to.is_some()
 }
 
 impl Frame {
@@ -520,17 +510,18 @@ impl ExecutionContext {
     }
 
     /// Whether a call of this context that runs under a live lease on
-    /// `room_id`'s lock is a hook on an event that responds to another: the
-    /// section holding the lock is then taken for a buffered answer's pass,
-    /// which the Python implementation's delivery lane runs in the round of
-    /// the set that answered (`_finish`). The test stops there: it also
-    /// holds for a streamed answer's row, whose hooks run here under the
-    /// lock and in Python off it (RMK-2172), for an event a hook injected
-    /// that names what it responds to, and for a delegated task's answer
-    /// re-entering its room, where Python's lane is idle.
-    pub(crate) fn hooks_an_answer(&self, room_id: &RoomId) -> bool {
+    /// `room_id`'s lock is a hook on the pass of a buffered answer of a set
+    /// the room's lane ran (`Effect::in_lane_round`): the section holding
+    /// the lock is then taken in that set's round, as the Python
+    /// implementation's delivery lane commits a set's buffered answers
+    /// (`_finish`). Not a hook on an event a hook injected, whatever it
+    /// names as what it responds to, nor on a delegated task's answer
+    /// re-entering its room, nor on a streamed answer's row: Python runs
+    /// those passes outside every round of the lane (a streamed row's hooks
+    /// off the lock, RMK-2172).
+    pub(crate) fn hooks_in_a_lane_round(&self, room_id: &RoomId) -> bool {
         self.frames.iter().any(|frame| {
-            frame.work.on_an_answer && frame.lease_on(room_id).is_some_and(Lease::is_live)
+            frame.work.in_lane_round && frame.lease_on(room_id).is_some_and(Lease::is_live)
         })
     }
 
@@ -1022,6 +1013,7 @@ mod tests {
             decides: None,
             answers: None,
             hook_injected: false,
+            in_lane_round: false,
         }
     }
 

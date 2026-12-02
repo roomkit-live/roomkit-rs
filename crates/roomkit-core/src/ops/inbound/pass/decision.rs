@@ -78,6 +78,9 @@ impl CommitPass {
     ) -> State {
         let locked = Some(&self.event.room_id);
         if let Some(effect) = run.ask_next(cx, &self.event, &context, self.bound, locked) {
+            if self.in_lane_round {
+                cx.io.in_lane_round(effect);
+            }
             return State::RunningHook {
                 effect,
                 run,

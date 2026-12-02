@@ -468,13 +468,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A locked hook's body that regenerates its room's last answer
   (`regenerate_response` from a `SYNC` `BEFORE_BROADCAST` hook) has the
   agent's turn start while the body still runs, as Python's (RFC §13.5,
-  RMK-2322): the turn waited in the room's lane for the hook's section to
-  end. Its answer takes the room's lock and commits after the hook's
-  event, as before. A hook on an agent's buffered answer still has the
-  turn wait for its section, as Python's lane ends that answer's set
-  first; so does, unlike Python, a hook on any other event that responds
-  to another, a streamed answer's row among them. A release's answer made
-  from a hook still waits for the hook's work (RFC §11.7.6).
+  RMK-2322, RMK-2330): the turn waited in the room's lane for the hook's
+  section to end. Its answer takes the room's lock and commits after the
+  hook's event, as before. A hook on the buffered answer of a set the
+  room's lane ran still has the turn wait for its section, as Python's
+  lane ends that set first; a hook on an event a hook injected, on a
+  delegated task's answer or on a streamed answer's row does not, whatever
+  the event responds to. A release's answer made from a hook still waits
+  for the hook's work (RFC §11.7.6).
 
 - An ACP channel's `context_contributor` is handed the room whole, as host
   code reads it and as Python's is (RFC §7.5 rule 8, RMK-2271): a row the

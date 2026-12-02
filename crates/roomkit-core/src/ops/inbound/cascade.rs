@@ -558,7 +558,8 @@ impl Machine {
                 };
                 let pass = CommitPass::new(origin.clone(), event)
                     .within(set.lineage())
-                    .in_room(room);
+                    .in_room(room)
+                    .in_lane_round(set.ran_in_lane());
                 self.cascade.queue(Job::Pass(Box::new(pass), origin));
             } else {
                 self.queue_refused(event, chain_depth::REENTRY_LOOP_CAP, set.lineage(), room);

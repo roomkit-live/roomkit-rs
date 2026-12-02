@@ -386,6 +386,14 @@ impl DeliverySet {
         self.kind
     }
 
+    /// Whether the set ran at its place's turn in its room's lane: not one
+    /// its caller ran itself, holding no place (a delegated turn's, RFC
+    /// §23.3), whose answers' passes Python runs outside every round of
+    /// the lane.
+    pub(super) fn ran_in_lane(&self) -> bool {
+        self.place != Place::Missing
+    }
+
     /// Where the answers to its event may go: the event's
     /// `response_visibility` as committed (RFC §5.2, §8.5, gap G-073);
     /// `None` for anywhere.

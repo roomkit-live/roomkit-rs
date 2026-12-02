@@ -212,6 +212,7 @@ impl DelegatedTurn {
             decides: None,
             answers: None,
             hook_injected: false,
+            in_lane_round: false,
         }
     }
 

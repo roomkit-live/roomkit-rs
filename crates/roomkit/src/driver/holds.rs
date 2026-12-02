@@ -24,10 +24,10 @@
 //! waits for the host's release (`take_lease`). Nor is a regeneration a
 //! locked hook's body makes: taken on the lease the section lent the body,
 //! as on a host's, its place runs in the lane while the body runs
-//! (`take_host_lease`), as Python's, unless that section is taken for a
-//! buffered answer's pass, which Python's lane runs in the round of the set
-//! that answered, which the regeneration waits for
-//! (`ExecutionContext::hooks_an_answer`).
+//! (`take_host_lease`), as Python's, unless that section is taken for the
+//! pass of a buffered answer of a set the lane ran, which Python's lane
+//! runs in that set's round, which the regeneration waits for
+//! (`ExecutionContext::hooks_in_a_lane_round`).
 //!
 //! The run reads the execution context of the task that runs it:
 //!

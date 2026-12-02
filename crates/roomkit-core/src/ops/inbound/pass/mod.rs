@@ -335,6 +335,10 @@ pub(super) struct CommitPass {
     /// a room created again under its id since is another room, and the
     /// pass finds its own gone (RFC §13.5). `None` for no such set.
     room_created_at: Option<Timestamp>,
+    /// Whether the event is a buffered answer of a set the room's lane ran,
+    /// whose pass Python's lane runs in that set's round: its hooks are
+    /// marked so (`Effect::in_lane_round`).
+    in_lane_round: bool,
 }
 
 /// What the hooks decided, which the pass applies once it has read the room
@@ -524,6 +528,7 @@ impl CommitPass {
             participation: None,
             greeting: false,
             room_created_at: None,
+            in_lane_round: false,
         }
     }
 
@@ -569,6 +574,19 @@ impl CommitPass {
     pub(super) fn in_room(self, created_at: Timestamp) -> Self {
         Self {
             room_created_at: Some(created_at),
+            ..self
+        }
+    }
+
+    /// The same pass, of a buffered answer a set the room's lane ran gave
+    /// when `ran_in_lane` holds: the Python implementation's lane runs it in
+    /// that set's round (`_finish`), and its hooks say so
+    /// (`Effect::in_lane_round`). A set its caller ran itself, a delegated
+    /// turn's (RFC §23.3), held no place: its answers' passes run outside
+    /// every round, as Python's `_deliver_answer` commits them.
+    pub(super) fn in_lane_round(self, ran_in_lane: bool) -> Self {
+        Self {
+            in_lane_round: ran_in_lane,
             ..self
         }
     }

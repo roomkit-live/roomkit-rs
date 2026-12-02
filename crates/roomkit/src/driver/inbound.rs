@@ -764,8 +764,9 @@ pub(super) enum Under {
     /// while the host holds the lock (RFC §22.1, §10.2). A regeneration
     /// made there nests so too, and so does one made by code a section
     /// lends its lock to, a locked hook's body, on that lease, unless the
-    /// section is taken for a buffered answer's pass ([`lent_under`]); a
-    /// release's answer nests as [`Under::Lease`] instead ([`WhileHeld`]).
+    /// section is taken for the pass of a buffered answer of a set the lane
+    /// ran ([`lent_under`]); a release's answer nests as [`Under::Lease`]
+    /// instead ([`WhileHeld`]).
     Host(Lease),
 }
 
@@ -1462,13 +1463,12 @@ fn under_host(lease: Lease, held: WhileHeld) -> Under {
 /// run lets the lock go and takes it again as any section does, as the
 /// Python implementation places a regeneration's plan under no hold
 /// (`_enqueue_regeneration`) and runs its lane apart from every lock its
-/// creator held. Not under a hook on an event that responds to another,
-/// taken for a buffered answer's pass
-/// ([`ExecutionContext::hooks_an_answer`], which says where that test
-/// stops): Python's lane runs that pass in the round of the set that
-/// answered, which the regeneration waits for, and so it does here,
-/// granted the lock on the lease, its set waiting for that section's
-/// work, as a release's answer's does (RFC §11.7.6).
+/// creator held. Not under a hook on the pass of a buffered answer of a
+/// set the room's lane ran ([`ExecutionContext::hooks_in_a_lane_round`]):
+/// Python's lane runs that pass in the round of the set that answered,
+/// which the regeneration waits for, and so it does here, granted the lock
+/// on the lease, its set waiting for that section's work, as a release's
+/// answer's does (RFC §11.7.6).
 fn lent_under(
     room_id: Option<&RoomId>,
     context: &ExecutionContext,
@@ -1476,7 +1476,10 @@ fn lent_under(
     held: WhileHeld,
 ) -> Option<Lease> {
     let room_id = room_id?;
-    if leases != Leases::Granted || held != WhileHeld::Runs || context.hooks_an_answer(room_id) {
+    if leases != Leases::Granted
+        || held != WhileHeld::Runs
+        || context.hooks_in_a_lane_round(room_id)
+    {
         return None;
     }
     context.lease(room_id)
