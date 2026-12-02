@@ -16,6 +16,8 @@ tokio::task_local! {
 pub(crate) struct Entry {
     pub(crate) session: Arc<VoiceSession>,
     pub(crate) flows: crate::flows::SessionFlows,
+    pub(crate) tools: std::sync::Mutex<Vec<serde_json::Value>>,
+    pub(crate) calls: std::sync::Mutex<crate::calls::Book>,
     connection: Mutex<()>,
     active: AtomicBool,
     pub(crate) runtime: tokio::runtime::Handle,
@@ -29,6 +31,8 @@ impl Entry {
         Arc::new(Self {
             session: Arc::new(session),
             flows: crate::flows::SessionFlows::new(deferred),
+            tools: std::sync::Mutex::default(),
+            calls: std::sync::Mutex::default(),
             connection: Mutex::new(()),
             active: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
@@ -129,7 +133,8 @@ impl Inner {
         }
         self.notify_client(&entry.session, "session_started")
             .await?;
-        self.release_signals(entry).await
+        self.release_signals(entry).await?;
+        Ok(())
     }
 
     pub(crate) fn entry(&self, session: &VoiceSession) -> Option<Arc<Entry>> {
@@ -261,9 +266,8 @@ impl Inner {
         if let Err(error) = self.provider.close().await {
             tracing::warn!(%error, "voice provider close failed");
         }
-        if self.options.owns_transport
-            && let Err(error) = self.transport.close().await
-        {
+        let owns_transport = lock(&self.options).owns_transport;
+        if owns_transport && let Err(error) = self.transport.close().await {
             tracing::warn!(%error, "voice transport close failed");
         }
         self.closed.send_replace(true);

@@ -46,6 +46,7 @@ impl Words {
 
 #[derive(Default)]
 struct Queue {
+    accepted: u64,
     closed: bool,
     running: bool,
     words: VecDeque<Words>,
@@ -54,6 +55,7 @@ struct Queue {
 pub(super) struct Transcripts {
     queue: Mutex<Queue>,
     drained: watch::Sender<bool>,
+    processed: watch::Sender<u64>,
 }
 
 impl Default for Transcripts {
@@ -61,6 +63,7 @@ impl Default for Transcripts {
         Self {
             queue: Mutex::default(),
             drained: watch::Sender::new(true),
+            processed: watch::Sender::new(0),
         }
     }
 }
@@ -70,6 +73,15 @@ impl Transcripts {
         PROCESSING
             .try_with(|current| current == id)
             .unwrap_or(false)
+    }
+
+    /// A call waits for the words that preceded it, even if more arrive while it waits.
+    pub(super) fn earlier(&self) -> impl Future<Output = ()> + use<> {
+        let target = lock(&self.queue).accepted;
+        let mut done = self.processed.subscribe();
+        async move {
+            drop(done.wait_for(|n| *n >= target).await);
+        }
     }
 
     pub(super) async fn wait(&self) {
@@ -99,6 +111,7 @@ impl Inner {
         if queue.closed {
             return;
         }
+        queue.accepted += 1;
         queue.words.push_back(words);
         if queue.running {
             return;
@@ -116,6 +129,11 @@ impl Inner {
                 {
                     tracing::debug!(%error, "realtime transcript delivery ended");
                 }
+                entry
+                    .flows
+                    .transcripts
+                    .processed
+                    .send_modify(|count| *count += 1);
             }
         }));
     }

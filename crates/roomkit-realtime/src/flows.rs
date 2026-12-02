@@ -24,6 +24,7 @@ use tokio::sync::watch;
 enum Signal {
     Audio(Bytes),
     Transcription(Words),
+    ToolCall(crate::calls::Call),
     Speech(bool),
     Response(bool),
 }
@@ -82,6 +83,12 @@ impl SessionFlows {
     pub(crate) async fn finish_transcripts(&self) {
         self.transcripts.finish().await;
     }
+    pub(crate) fn earlier_words(&self) -> impl Future<Output = ()> + use<> {
+        self.transcripts.earlier()
+    }
+    pub(crate) fn update_idle(&self, entry: &Entry) {
+        lock(&self.playback).publish_idle(entry);
+    }
     fn output_muted(&self) -> bool {
         lock(&self.binding).as_ref().is_some_and(|b| b.output_muted)
     }
@@ -104,6 +111,14 @@ impl SessionFlows {
 }
 
 impl Inner {
+    pub(crate) async fn receive_tool_signal(
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
+        call: crate::calls::Call,
+    ) -> Result<(), ChannelError> {
+        self.receive_signal(entry, Signal::ToolCall(call)).await
+    }
+
     async fn receive_signal(
         self: &Arc<Self>,
         entry: &Arc<Entry>,
@@ -120,7 +135,10 @@ impl Inner {
         }
         let size = match &signal {
             Signal::Audio(data) => data.len(),
-            Signal::Response(_) | Signal::Speech(_) | Signal::Transcription(..) => 0,
+            Signal::Response(_)
+            | Signal::Speech(_)
+            | Signal::Transcription(_)
+            | Signal::ToolCall(_) => 0,
         };
         {
             let mut handshake = lock(&entry.flows.handshake);
@@ -233,11 +251,13 @@ impl RealtimeVoiceChannel {
         Ok(())
     }
 
-    /// Wait for queued transcripts and playback without waiting for the next provider response.
+    /// Drain queued transcripts, tool calls and playback without waiting for the next provider response.
     #[doc(hidden)]
     pub async fn drain_media(&self, session: &VoiceSession) {
         if let Some(entry) = self.0.entry(session) {
             entry.flows.transcripts.wait().await;
+            let mut tasks = lock(&entry.calls).tasks();
+            drop(tasks.wait_for(|count| *count == 0).await);
             entry.flows.await_playback().await;
         }
     }

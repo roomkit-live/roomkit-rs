@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime voice channels serve provider tool calls through room hooks and the
+  application handler, retain each session's declarations, and wait for the
+  model to answer a submitted result (RMK-2341).
+
 - Realtime voice sessions receive room text with its author's label, keep
   corrections and hook-injected messages silent, and record final speech in
   the session audit. Drivers constructing `Effect` directly set

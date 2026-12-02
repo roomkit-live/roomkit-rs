@@ -17,6 +17,17 @@ fn session_inject_text_options_match_python() {
 #[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(tool_handler) = None
+    assert!(defaults.tool_handler.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_timeout_seconds) = 10.0
+    assert_eq!(
+        defaults.tool_timeout_seconds,
+        Some(std::time::Duration::from_secs(10))
+    );
+    // roomkit.RealtimeVoiceChannel.__init__(tool_timeouts) = None
+    assert!(defaults.tool_timeouts.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_result_max_length) = 16384
+    assert_eq!(defaults.tool_result_max_length, 16384);
     // roomkit.RealtimeVoiceChannel.__init__(transport_sample_rate) = None
     assert!(defaults.transport_sample_rate.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(emit_transcription_events) = True
@@ -136,4 +147,15 @@ fn realtime_flow_defaults_match_python() {
     assert!(partial.language.is_none());
     // roomkit.voice.PartialTranscriptionEvent.__init__(timestamp) = <factory>
     assert!(partial.timestamp.is_none());
+}
+
+#[test]
+fn configure_options_match_python() {
+    let defaults = ConfigureOptions::default();
+    // roomkit.RealtimeVoiceChannel.configure(system_prompt) = None
+    assert!(defaults.system_prompt.is_none());
+    // roomkit.RealtimeVoiceChannel.configure(voice) = None
+    assert!(defaults.voice.is_none());
+    // roomkit.RealtimeVoiceChannel.configure(tools) = None
+    assert!(defaults.tools.is_none());
 }

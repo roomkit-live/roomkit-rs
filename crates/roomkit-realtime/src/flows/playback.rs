@@ -59,10 +59,12 @@ impl Playback {
     pub(super) fn publish_idle(&self, entry: &Entry) {
         let drained = !self.worker && self.queue.is_empty();
         entry.flows.drained.send_replace(drained);
-        entry
-            .flows
-            .idle
-            .send_replace(drained && self.caller == CallerSpeech::Silent && !self.responding);
+        entry.flows.idle.send_replace(
+            drained
+                && self.caller == CallerSpeech::Silent
+                && !self.responding
+                && lock(&entry.calls).settled(),
+        );
     }
 }
 impl Inner {
@@ -74,6 +76,7 @@ impl Inner {
             }
             p.responding = start;
             if start {
+                lock(&entry.calls).answer_started();
                 p.caller = CallerSpeech::Silent;
                 p.forwarded = false;
             } else {

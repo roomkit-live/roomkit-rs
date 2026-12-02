@@ -4,6 +4,48 @@ use roomkit::model::ChannelId;
 use serde_json::Value;
 use std::collections::HashSet;
 
+/// Default settings updated by `RealtimeVoiceChannel.configure` for future sessions.
+#[derive(Clone, Debug, Default)]
+pub struct ConfigureOptions {
+    /// Replacement system instructions.
+    pub system_prompt: Option<String>,
+    /// Replacement voice.
+    pub voice: Option<String>,
+    /// Replacement tool declarations. An empty list clears them.
+    pub tools: Option<Vec<Value>>,
+}
+
+impl crate::RealtimeVoiceChannel {
+    /// Update defaults for sessions opened after this call.
+    ///
+    /// # Errors
+    /// Returns an error for duplicate or unsupported tool names before changing any setting.
+    pub fn configure(&self, options: ConfigureOptions) -> Result<(), ChannelError> {
+        validate_defaults(&self.0.id, options.tools.as_deref())?;
+        let mut defaults = crate::mock::lock(&self.0.options);
+        if let Some(prompt) = options.system_prompt {
+            defaults.system_prompt = Some(prompt);
+        }
+        if let Some(voice) = options.voice {
+            defaults.voice = Some(voice);
+        }
+        if let Some(tools) = options.tools {
+            defaults.tools = Some(tools);
+        }
+        Ok(())
+    }
+
+    /// The application handler for this channel's tool calls.
+    pub fn tool_handler(&self) -> Option<roomkit_ai::ToolHandler> {
+        crate::mock::lock(&self.0.options).tool_handler.clone()
+    }
+
+    /// Replace or remove the application handler.
+    pub fn set_tool_handler(&self, handler: Option<roomkit_ai::ToolHandler>) {
+        crate::mock::lock(&self.0.options).tool_handler = handler;
+    }
+}
+
 fn names(tools: Option<&[Value]>) -> impl Iterator<Item = &str> {
     tools
         .into_iter()
@@ -33,6 +75,29 @@ pub(crate) fn validate_defaults(
         if !seen.insert(name) {
             return Err(
                 format!("Tool {name:?} is given twice to channel {channel} (RFC §21.1)").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_bounds(
+    options: &crate::RealtimeVoiceChannelOptions,
+) -> Result<(), ChannelError> {
+    if options.tool_result_max_length == 0 {
+        return Err("tool_result_max_length must be a positive integer".into());
+    }
+    let bounds = std::iter::once(("tool_timeout_seconds", options.tool_timeout_seconds)).chain(
+        options
+            .tool_timeouts
+            .iter()
+            .flatten()
+            .map(|(name, duration)| (name.as_str(), *duration)),
+    );
+    for (name, bound) in bounds {
+        if bound.is_some_and(|time| time.is_zero()) {
+            return Err(
+                format!("tool timeout for '{name}' must be positive or None, got 0.0").into(),
             );
         }
     }

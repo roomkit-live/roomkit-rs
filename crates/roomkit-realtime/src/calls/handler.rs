@@ -1,0 +1,137 @@
+//! The session's room, identity and catalogue belong to one handler invocation.
+use super::execute::{Answer, render};
+use crate::{channel::Inner, lifecycle::Entry, mock::lock};
+use roomkit::{ChannelError, ToolCallEvent, model::RoomContext, turns::TurnWiring};
+use roomkit_ai::{ToolCallContext, ToolError, ToolResult, ToolTurnContextOptions, texts};
+use serde_json::Value;
+use std::sync::Arc;
+
+pub(super) enum Handled {
+    Served(String),
+    Unserved,
+    Error(Answer),
+}
+
+impl Inner {
+    pub(super) async fn run_handler(
+        &self,
+        entry: &Entry,
+        event: &mut ToolCallEvent,
+        wiring: Option<&TurnWiring>,
+        carrying: Option<&RoomContext>,
+        depth: u32,
+    ) -> Result<Handled, ChannelError> {
+        let (handler, timeout) = {
+            let options = lock(&self.options);
+            let timeout = options
+                .tool_timeouts
+                .as_ref()
+                .and_then(|overrides| overrides.get(&event.name))
+                .copied()
+                .unwrap_or(options.tool_timeout_seconds);
+            (options.tool_handler.clone(), timeout)
+        };
+        let Some(handler) = handler else {
+            return Ok(Handled::Unserved);
+        };
+        let call = ToolCallContext {
+            room_id: event.room_id.clone(),
+            tool_call_id: event.tool_call_id.clone(),
+            channel_id: Some(self.id.clone()),
+            ..Default::default()
+        };
+        let options = context(entry, wiring, carrying, depth, call.clone()).await?;
+        let invoke = invoke(handler, event, timeout);
+        let result =
+            roomkit_ai::tool_turn_context(options, roomkit::without_turn_record(invoke)).await?;
+        Ok(outcome(event, &call, result))
+    }
+}
+
+async fn context(
+    entry: &Entry,
+    wiring: Option<&TurnWiring>,
+    carrying: Option<&RoomContext>,
+    depth: u32,
+    call: ToolCallContext,
+) -> Result<ToolTurnContextOptions, ChannelError> {
+    let room = match (carrying, wiring) {
+        (Some(context), _) => Some(context.room.clone()),
+        (None, Some(w)) => w.env.tool_room(&entry.session.room_id).await?,
+        _ => None,
+    };
+    Ok(ToolTurnContextOptions {
+        tools: catalogue(entry)?,
+        room_id: call.room_id.clone(),
+        room: room.map(Arc::new),
+        actor_id: Some(entry.session.participant_id.to_string()),
+        chain_depth: depth,
+        call: Some(call),
+        ..Default::default()
+    })
+}
+
+fn catalogue(entry: &Entry) -> Result<Option<Vec<roomkit_ai::AiTool>>, ChannelError> {
+    let declared = lock(&entry.tools);
+    if declared.is_empty() {
+        return Ok(None);
+    }
+    let entries = declared
+        .iter()
+        .filter(|tool| tool["name"].is_string())
+        .filter_map(Value::as_object)
+        .cloned()
+        .map(roomkit_ai::ToolEntry::Schema)
+        .collect();
+    Ok(Some(roomkit_ai::extract_tools(entries)?.0))
+}
+
+async fn invoke(
+    handler: roomkit_ai::ToolHandler,
+    event: &ToolCallEvent,
+    timeout: Option<std::time::Duration>,
+) -> Result<ToolResult, ToolError> {
+    let answer = handler.call(event.name.clone(), event.arguments.clone());
+    let Some(limit) = timeout else {
+        return answer.await;
+    };
+    tokio::time::timeout(limit, answer)
+        .await
+        .unwrap_or_else(|_| {
+            let error = roomkit::ToolTimeoutError::new(&event.name, limit.as_secs_f64());
+            Err(ToolError::Raised {
+                kind: "ToolTimeoutError".into(),
+                message: error.to_string(),
+            })
+        })
+}
+
+fn outcome(
+    event: &mut ToolCallEvent,
+    call: &ToolCallContext,
+    result: Result<ToolResult, ToolError>,
+) -> Handled {
+    match result {
+        Ok(result) => {
+            event.structured_content = call
+                .structured_content
+                .get()
+                .map(|content| Value::Object(content.to_metadata()));
+            Handled::Served(render(event, result))
+        }
+        Err(ToolError::UnservedToolCall(_)) => Handled::Unserved,
+        Err(ToolError::Refused(reason)) => Handled::Error(Answer::refused(event, reason)),
+        Err(ToolError::Failed(reason)) => {
+            event.error_detail = Some(reason.clone());
+            Handled::Error(Answer::failure(reason))
+        }
+        Err(ToolError::Raised { kind, message }) => {
+            event.error_detail = Some(format!("{kind}: {message}"));
+            Handled::Error(Answer::failure(texts::failed(&event.name, &kind)))
+        }
+        Err(other) => {
+            event.error_detail = Some(other.to_string());
+            Handled::Error(Answer::failure(texts::failed(&event.name, "ToolError")))
+        }
+    }
+}

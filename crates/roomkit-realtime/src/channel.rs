@@ -24,6 +24,14 @@ pub struct RealtimeVoiceChannelOptions {
     pub voice: Option<String>,
     /// Default tool declarations.
     pub tools: Option<Vec<serde_json::Value>>,
+    /// Application handler for the tools declared by this channel.
+    pub tool_handler: Option<roomkit_ai::ToolHandler>,
+    /// Maximum length of model-facing tool results, in Unicode characters.
+    pub tool_result_max_length: usize,
+    /// Time allowed for an application handler. None leaves it unbounded.
+    pub tool_timeout_seconds: Option<std::time::Duration>,
+    /// Per-tool overrides. An explicit None removes the default time limit.
+    pub tool_timeouts: Option<BTreeMap<String, Option<std::time::Duration>>>,
     /// Default temperature.
     pub temperature: Option<f64>,
     /// Default client PCM rate when the transport supplies no negotiated rate.
@@ -43,6 +51,10 @@ impl Default for RealtimeVoiceChannelOptions {
             system_prompt: None,
             voice: None,
             tools: None,
+            tool_handler: None,
+            tool_result_max_length: 16384,
+            tool_timeout_seconds: Some(std::time::Duration::from_secs(10)),
+            tool_timeouts: None,
             temperature: None,
             transport_sample_rate: None,
             emit_transcription_events: true,
@@ -71,7 +83,7 @@ pub(crate) struct Inner {
     pub(crate) id: ChannelId,
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
     pub(crate) transport: Arc<dyn VoiceBackend>,
-    pub(crate) options: RealtimeVoiceChannelOptions,
+    pub(crate) options: Mutex<RealtimeVoiceChannelOptions>,
     pub(crate) sessions: Mutex<Sessions>,
     pub(crate) wiring: Mutex<Option<TurnWiring>>,
     pub(crate) unsubscribe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -102,16 +114,18 @@ impl RealtimeVoiceChannel {
         options: RealtimeVoiceChannelOptions,
     ) -> Result<Self, ChannelError> {
         crate::tools::validate_defaults(&channel_id, options.tools.as_deref())?;
+        crate::tools::validate_bounds(&options)?;
         let inner = Arc::new(Inner {
             id: channel_id,
             provider,
             transport,
-            options,
+            options: Mutex::new(options),
             sessions: Mutex::default(),
             wiring: Mutex::default(),
             unsubscribe: Mutex::default(),
             closed: tokio::sync::watch::Sender::new(false),
         });
+        inner.subscribe_calls();
         let weak = Arc::downgrade(&inner);
         inner
             .provider

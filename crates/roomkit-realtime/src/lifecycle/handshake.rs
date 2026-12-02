@@ -24,7 +24,7 @@ fn stamp(session: &VoiceSession, name: &str) {
 
 impl Inner {
     fn configuration(&self, session: &VoiceSession) -> Result<ConnectOptions, ChannelError> {
-        let defaults = &self.options;
+        let defaults = lock(&self.options);
         let mut config = ConnectOptions {
             system_prompt: defaults.system_prompt.clone(),
             voice: defaults.voice.clone(),
@@ -84,7 +84,9 @@ impl Inner {
         };
         let accept = async |handle| {
             self.transport.accept(&entry.session, handle).await?;
-            entry.flows.negotiate(&entry.session, &self.options)?;
+            entry
+                .flows
+                .negotiate(&entry.session, &lock(&self.options))?;
             stamp(&entry.session, "transport_ready_at");
             Ok::<(), ChannelError>(())
         };
@@ -98,6 +100,7 @@ impl Inner {
                 tokio::try_join!(transport, provider)?;
             }
         }
+        *lock(&entry.tools) = config.tools.unwrap_or_default();
         let mut sessions = lock(&self.sessions);
         entry.session.set_state(VoiceSessionState::Active)?;
         if let Some(index) = sessions
@@ -142,8 +145,9 @@ impl Inner {
             if let Some(prompt) = &options.system_prompt {
                 metadata.insert("system_prompt".into(), serde_json::json!(prompt));
             }
-            if let Some(tools) = &options.tools {
+            if let Some(tools) = &effective.tools {
                 metadata.insert("tools".into(), serde_json::json!(tools));
+                lock(&entry.tools).clone_from(tools);
             }
         }
         Ok(())

@@ -1,5 +1,6 @@
 //! Realtime speech-to-speech channels and provider contracts (RFC §12.4).
 mod callbacks;
+mod calls;
 pub use callbacks::*;
 mod channel;
 mod flows;
@@ -18,6 +19,7 @@ pub use text::SessionInjectTextOptions;
 mod mock;
 mod provider;
 mod tools;
+pub use tools::ConfigureOptions;
 
 pub use channel::{RealtimeVoiceChannel, RealtimeVoiceChannelOptions, StartSessionOptions};
 pub use mock::{

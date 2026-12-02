@@ -2073,19 +2073,19 @@ reason = "Realtime session lifecycle is implemented. Transport-managed sessions,
 
 [[missing]]
 python = "roomkit.voice.realtime.MockRealtimeProvider"
-members = ["simulate_delegation", "simulate_tool_call", "simulate_tool_call_cancellation"]
+members = ["simulate_delegation", "simulate_tool_call_cancellation"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Tool and reasoning callbacks remain outside this slice of the media port."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["tool_handler", "human_input_handler", "mute_on_tool_call", "tool_result_max_length", "tool_timeout_seconds", "tool_timeouts", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "tool_search", "tool_search_pinned", "tool_search_threshold", "reasoning_backend", "reasoning_timeout_s", "tool_policy"]
+params = ["human_input_handler", "mute_on_tool_call", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "tool_search", "tool_search_pinned", "tool_search_threshold", "reasoning_backend", "reasoning_timeout_s", "tool_policy"]
 scope = "media"
 reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"
-members = ["configure", "inject_image", "realtime_model_plugged", "start_audio_stream", "tool_handler"]
+members = ["inject_image", "realtime_model_plugged", "start_audio_stream"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Channel delivery, tool configuration and streaming remain outside this slice of the media port."
 
@@ -2103,7 +2103,7 @@ reason = "Realtime session lifecycle is implemented. Provider catalogs and exten
 
 [[missing]]
 python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["on_delegation", "on_tool_call", "on_tool_call_cancelled", "submit_delegation_output", "submit_tool_error"]
+members = ["on_delegation", "on_tool_call_cancelled", "submit_delegation_output"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Tool orchestration and reasoning delegation remain outside this slice of the media port."
 
@@ -2151,3 +2151,26 @@ reason = "language: Python hands the session to both speech hooks; the Rust payl
 rust = "roomkit::voice::AudioLevelEvent"
 approved = "2026-12-02"
 reason = "language: the Python voice.events payload is shared by input and output hooks; the Rust payload identifies the direction in its type (HITL 2f73c42c)."
+
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeToolArguments"
+approved = "2026-12-01"
+reason = "language: the provider hands the callback a mapping, argument text or the distinct CutArguments string."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeToolCallCallback"
+approved = "2026-12-01"
+reason = "language: the shared callable accepted by RealtimeVoiceProvider.on_tool_call."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeVoiceChannel"
+members = ["set_tool_handler"]
+approved = "2026-12-01"
+reason = "language: the setter for Python's tool_handler property, as on the AI channel."
+
+[[exception]]
+rust = "roomkit_realtime::MockRealtimeProvider::simulate_tool_call"
+params = ["arguments"]
+approved = "2026-12-01"
+reason = "None supplies the empty argument mapping the Python mock uses when arguments are omitted."

@@ -31,6 +31,7 @@ impl Inner {
                 .await?;
             }
             Signal::Speech(start) => self.speech(entry, start).await?,
+            Signal::ToolCall(call) => self.start_call(entry, call),
             Signal::Transcription(words) => {
                 self.retain_words(entry, words);
             }
@@ -152,9 +153,8 @@ impl Inner {
         if role == TranscriptionRole::Assistant {
             lock(&entry.flows.playback).last_text.clone_from(&text);
         }
-        if self.options.emit_transcription_events
-            && !roomkit_core::rules::transcript::is_blank(&text)
-        {
+        let emit = lock(&self.options).emit_transcription_events;
+        if emit && !roomkit_core::rules::transcript::is_blank(&text) {
             wiring
                 .voice_transcript(
                     s,
