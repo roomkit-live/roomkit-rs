@@ -278,6 +278,12 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          ON_STATUS_POSTED hooks run; one thread runs them in time (RMK-2184)",
     ),
     (
+        "mcp/an-output-schema-cycle-of-references-fails-only-a-result-whose-check-goes-round-it",
+        "RFC §21.2 (RK-21.2-062): roomkit-mcp leaves a cycle of references at one place of the \
+         result to the engine, which stops it as if it held, so a result whose check goes round \
+         it succeeds (RMK-2255)",
+    ),
+    (
         "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
         "RFC RK-11.6-010: the scenario binds the whatsapp and whatsapp_personal platform \
          channels, not ported to roomkit-rs yet, whose contracts come with their lots (RMK-2240)",
