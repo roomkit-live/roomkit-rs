@@ -17,6 +17,8 @@ pub use capabilities::{VoiceCapability, VoiceInfo};
 mod session;
 mod session_span;
 #[doc(hidden)]
+pub use session_span::RecoveredToolSpan;
+#[doc(hidden)]
 pub mod transcription;
 mod wiring;
 pub(crate) use wiring::{admit, observe, within_delivery, within_event};

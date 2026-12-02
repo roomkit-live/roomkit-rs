@@ -2100,9 +2100,9 @@ reason = "language: the two Python skill_delivery_mode string values are a Rust 
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["human_input_handler", "pipeline", "recording", "server_instructions", "tool_recovery"]
+params = ["human_input_handler", "pipeline", "recording", "server_instructions"]
 scope = "media"
-reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
+reason = "Human input, audio processing, recording and server instructions belong to subsequent media lots."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"

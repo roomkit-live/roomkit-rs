@@ -1923,7 +1923,7 @@ fn hook_result(result: &Value) -> Value {
 
 /// A bound in milliseconds, `null` bounding nothing (README, "Scripted
 /// agents").
-fn milliseconds(bound: &Value, member: &str) -> Result<Option<Duration>, String> {
+pub(crate) fn milliseconds(bound: &Value, member: &str) -> Result<Option<Duration>, String> {
     if bound.is_null() {
         return Ok(None);
     }

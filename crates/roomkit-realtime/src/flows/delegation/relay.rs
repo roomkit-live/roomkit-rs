@@ -165,7 +165,7 @@ impl Inner {
                 let Some(name) = crate::search::name(tool) else {
                     continue;
                 };
-                if let Some(why) = catalogue.backend_refusal(name, policy.as_deref()) {
+                if let Some(why) = catalogue.application_refusal(name, policy.as_deref(), false) {
                     unavailable.insert(name.to_owned(), why);
                 } else {
                     permitted.push(tool.clone());

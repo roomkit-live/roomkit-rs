@@ -150,32 +150,16 @@ fn number(scripted: Option<&ScriptedAnswer>) -> Result<f64, ChannelError> {
     match scripted {
         None => Ok(0.0),
         Some(ScriptedAnswer::Number(value)) => Ok(*value),
-        Some(ScriptedAnswer::Text(text)) => float_text(text).ok_or_else(|| {
-            invalid(
-                "ValueError",
-                format!("could not convert string to float: {}", python_repr(text)),
-            )
-        }),
+        Some(ScriptedAnswer::Text(text)) => crate::numeric_literal(text)
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| {
+                invalid(
+                    "ValueError",
+                    format!("could not convert string to float: {}", python_repr(text)),
+                )
+            }),
         Some(ScriptedAnswer::Answer(_)) => {
             unreachable!("typed answers return before numeric conversion")
         }
     }
-}
-
-fn float_text(text: &str) -> Option<f64> {
-    let ascii = crate::decimal_digits::ascii(text);
-    let text = ascii.trim();
-    let bytes = text.as_bytes();
-    for (at, byte) in bytes.iter().enumerate() {
-        if *byte == b'_'
-            && !(at
-                .checked_sub(1)
-                .and_then(|at| bytes.get(at))
-                .is_some_and(u8::is_ascii_digit)
-                && bytes.get(at + 1).is_some_and(u8::is_ascii_digit))
-        {
-            return None;
-        }
-    }
-    text.replace('_', "").parse().ok()
 }

@@ -79,10 +79,16 @@ fn four_workers() -> tokio::runtime::Runtime {
 /// Optional features supported by the shared Rust runner on every backend:
 /// the line-by-line reading of a skill's frontmatter that is not YAML
 /// (roomkit-ai `skills::frontmatter`, RFC §24.1).
-const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines", "transport_provider"];
+const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines", "transport_provider", "call_recovery"];
 
 /// Shared cases runnable with the public realtime session lifecycle and audio flows (§12.2, §12.4).
 const REALTIME_SESSION_CASES: &[&str] = &[
+    "realtime/a-call-its-handler-declines-is-served-by-nothing-issued-or-recovered-from-speech",
+    "realtime/a-call-recovered-from-speech-mutes-no-input",
+    "realtime/a-call-recovered-from-speech-passes-the-gate-and-its-result-is-injected-fenced",
+    "realtime/a-gate-that-refuses-a-recovered-call-runs-no-handler",
+    "realtime/a-recovered-call-s-header-is-no-mark-and-a-participant-s-copy-stays-quoted",
+    "realtime/every-entry-of-a-speech-to-speech-channel-cuts-a-handler-at-its-bound",
     "realtime/a-call-a-cut-delegation-left-is-answered-before-the-next-generation",
     "realtime/a-call-the-agent-backend-s-policy-denies-is-refused-before-the-channel-s-gate",
     "realtime/a-call-the-agent-backend-s-provider-served-is-reported-once",

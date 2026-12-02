@@ -7,7 +7,7 @@ mod handler;
 use crate::{RealtimeToolArguments, channel::Inner, lifecycle::Entry, mock::lock};
 use roomkit::{
     ChannelError,
-    model::{ChannelType, Metadata},
+    model::{ChannelType, Metadata, ToolCallOutcome},
     turns::TurnWiring,
     voice::VoiceSessionState,
 };
@@ -25,10 +25,35 @@ pub(crate) struct Call {
     arguments: Metadata,
     depth: u32,
     refusal: Option<String>,
+    destination: Destination,
     mute_input: bool,
-    backend: Option<tokio::sync::oneshot::Sender<crate::ToolCallResult>>,
-    catalogue_generation: u64,
-    response: Option<u64>,
+}
+
+#[derive(Debug)]
+enum Destination {
+    Provider {
+        generation: u64,
+        response: Option<u64>,
+    },
+    Transcript,
+    Backend(tokio::sync::oneshot::Sender<crate::ToolCallResult>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallKind {
+    Provider,
+    Transcript,
+    Backend,
+}
+
+impl Destination {
+    fn kind(&self) -> CallKind {
+        match self {
+            Self::Provider { .. } => CallKind::Provider,
+            Self::Transcript => CallKind::Transcript,
+            Self::Backend(_) => CallKind::Backend,
+        }
+    }
 }
 
 impl Call {
@@ -58,10 +83,11 @@ impl Call {
             name,
             arguments,
             depth,
+            destination: Destination::Provider {
+                generation: 0,
+                response: None,
+            },
             mute_input: true,
-            backend: None,
-            catalogue_generation: 0,
-            response: None,
             refusal: refusal.map(|body| serde_json::Value::Object(body).to_string()),
         }
     }
@@ -69,6 +95,18 @@ impl Call {
     pub(crate) fn without_muting(mut self) -> Self {
         self.mute_input = false;
         self
+    }
+
+    pub(crate) fn recovered(depth: u32, name: String, arguments: Metadata) -> Self {
+        let id = uuid::Uuid::new_v4().as_u128() >> 80;
+        let mut call = Self::received(
+            depth,
+            format!("recovered-{id:012x}"),
+            name,
+            RealtimeToolArguments::Object(arguments),
+        );
+        call.destination = Destination::Transcript;
+        call
     }
 
     fn refuse_id(&mut self) {
@@ -89,7 +127,7 @@ fn cancelled(event: &mut roomkit::ToolCallEvent, why: &str) -> execute::Answer {
     event.cancelled = true;
     event.refused = false;
     event.error_detail = None;
-    execute::Answer::failure(serde_json::json!({
+    execute::Answer::new(ToolCallOutcome::Cancelled, serde_json::json!({
         "error":"Tool call cancelled","tool":event.name,"hint":format!("{why} before its result; nothing was sent.")
     }).to_string())
 }
@@ -138,13 +176,17 @@ impl Inner {
     }
 
     pub(crate) fn start_call(self: &Arc<Self>, entry: &Arc<Entry>, mut call: Call) {
+        if let Destination::Provider {
+            generation,
+            response,
+        } = &mut call.destination
         {
             let catalogue = lock(&entry.tools);
             if call.refusal.is_none() {
                 call.refusal = catalogue.unwrap(&mut call.name, &mut call.arguments);
             }
-            call.catalogue_generation = catalogue.generation;
-            call.response = catalogue.current_response;
+            *generation = catalogue.generation;
+            *response = catalogue.current_response;
         }
         self.spawn_call(entry, call, None);
     }
@@ -158,16 +200,25 @@ impl Inner {
         let reservation = Reservation::take(self, entry, &mut call);
         let execution = Arc::clone(&reservation.call);
         let (inner, active) = (Arc::clone(self), Arc::clone(entry));
-        let words = entry.flows.earlier_words();
-        let work = roomkit_ai::within_delegated_tool_policy(execution.backend, async move {
+        let kind = execution.kind;
+        // A recovered call is already processing its transcript. Waiting for the
+        // transcript queue here could wait on a hook that is waiting for this tool.
+        let earlier = (kind != CallKind::Transcript).then(|| entry.flows.earlier_words());
+        let words = async move {
+            if let Some(earlier) = earlier {
+                earlier.await;
+            }
+        };
+        let work = roomkit_ai::within_delegated_tool_policy(kind == CallKind::Backend, async move {
             let depth = call.depth;
             let origin = reservation.call.origin.clone();
-            if let Err(error) = TurnWiring::within_voice_transcript(
-                depth,
-                origin.scope(Box::pin(inner.serve(&active, call, reservation, words))),
-            )
-            .await
-            {
+            let work = inner.serve(&active, call, reservation, words);
+            let work = if kind == CallKind::Transcript {
+                active.session.within_realtime_span(work)
+            } else {
+                Box::pin(work)
+            };
+            if let Err(error) = TurnWiring::within_voice_transcript(depth, origin.scope(work)).await {
                 tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
             }
         });
@@ -181,7 +232,7 @@ impl Inner {
         execution
     }
     async fn serve(
-        &self,
+        self: &Arc<Self>,
         entry: &Entry,
         call: Call,
         reservation: Reservation,
@@ -198,6 +249,12 @@ impl Inner {
         event.session = Some(Arc::clone(&entry.session));
         let wiring = lock(&self.wiring).clone();
         let execution = &reservation.call;
+        let span = wiring
+            .as_ref()
+            .filter(|_| execution.kind == CallKind::Transcript)
+            .and_then(|w| {
+                w.start_recovered_tool_span(&entry.session, &event.tool_call_id, &event.name)
+            });
         let mut answer = tokio::select! {
             biased;
             why = execution.interrupted() => cancelled(&mut event, why),
@@ -209,31 +266,19 @@ impl Inner {
                 execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
             })
         };
-        let backend_result = call.backend.map(|reply| {
-            let result =
-                answer.for_backend(event.refused, lock(&self.options).tool_result_max_length);
-            (reply, result)
-        });
-        if backend_result.is_none()
-            && self.send_answer(entry, &reservation, &event, &answer).await
-            && !event.cancelled
-            && answer.retain
-        {
-            self.publish_after_result(
-                entry,
-                &event.name,
-                call.catalogue_generation,
-                call.response,
-                &mut answer,
-            )
+        let backend_result = self
+            .deliver_answer(entry, &reservation, &event, &mut answer, call.destination)
             .await;
-        }
+        let outcome = answer.outcome;
         if !execution.reported.load(Ordering::Acquire)
             && let Some(wiring) = wiring
         {
+            event.is_error = answer.is_error();
             event.result = Some(answer.text.into());
-            event.is_error = answer.error;
             self.report_answer(&wiring, &event, execution).await?;
+        }
+        if let Some(span) = span {
+            span.finish(outcome, &event.name);
         }
         if let Some((reply, result)) = backend_result {
             drop(reply.send(result));

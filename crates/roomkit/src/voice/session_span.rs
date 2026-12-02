@@ -1,7 +1,7 @@
 //! A realtime session's trace and the parent carried to its reasoning backend.
 use super::{VoiceSession, VoiceSessionState};
 use crate::{
-    model::Metadata,
+    model::{Metadata, ToolCallOutcome},
     telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions},
     turns::TurnWiring,
 };
@@ -39,6 +39,58 @@ impl TurnWiring {
             "realtime_session",
             options,
         ));
+    }
+}
+
+/// The telemetry record for one application tool recovered from the assistant's speech.
+#[derive(Debug)]
+pub struct RecoveredToolSpan(OpenSpan);
+
+impl RecoveredToolSpan {
+    /// End the record with the tool outcome, omitting the handler's private error.
+    pub fn finish(self, outcome: ToolCallOutcome, name: &str) {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "only refusal, cancellation, and failure annotate a recovery span"
+        )]
+        match outcome {
+            ToolCallOutcome::Refused => self.0.end(Metadata::from_iter([(
+                Attr::REALTIME_TOOL_DENIED.into(),
+                true.into(),
+            )])),
+            ToolCallOutcome::Cancelled => self.0.cancel(Metadata::new()),
+            ToolCallOutcome::Failed => self.0.fail(format!("tool {name} failed"), Metadata::new()),
+            _ => self.0.end(Metadata::new()),
+        }
+    }
+}
+
+impl TurnWiring {
+    /// Begin a recovered tool's record under its voice session.
+    #[doc(hidden)]
+    pub fn start_recovered_tool_span(
+        &self,
+        session: &VoiceSession,
+        call_id: &str,
+        name: &str,
+    ) -> Option<RecoveredToolSpan> {
+        let telemetry = self.kit.telemetry()?;
+        let options = StartSpanOptions {
+            room_id: Some(session.room_id.to_string()),
+            session_id: Some(session.id.clone()),
+            channel_id: Some(session.channel_id.to_string()),
+            attributes: Metadata::from_iter([
+                (Attr::REALTIME_TOOL_NAME.into(), name.into()),
+                ("tool_call_id".into(), call_id.into()),
+            ]),
+            ..Default::default()
+        };
+        Some(RecoveredToolSpan(OpenSpan::start(
+            &telemetry,
+            SpanKind::RealtimeToolRecovery,
+            &format!("recovered_tool:{name}"),
+            options,
+        )))
     }
 }
 

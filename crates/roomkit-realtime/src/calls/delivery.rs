@@ -1,10 +1,49 @@
 //! Provider-facing replies, subsequent declarations, and the observer that owns a call's report.
-use super::{Entry, Execution, Inner, Reservation, execute, lock, texts};
-use roomkit::{ChannelError, turns::TurnWiring};
+use super::{Destination, Entry, Execution, Inner, Reservation, execute, lock, texts};
+use roomkit::{ChannelError, model::ToolCallOutcome, turns::TurnWiring};
 use std::sync::atomic::Ordering;
 
+type BackendReply = (
+    tokio::sync::oneshot::Sender<crate::ToolCallResult>,
+    crate::ToolCallResult,
+);
+
 impl Inner {
-    pub(super) async fn publish_after_result(
+    pub(super) async fn deliver_answer(
+        self: &std::sync::Arc<Self>,
+        entry: &Entry,
+        reservation: &Reservation,
+        event: &roomkit::ToolCallEvent,
+        answer: &mut execute::Answer,
+        destination: Destination,
+    ) -> Option<BackendReply> {
+        match destination {
+            Destination::Provider {
+                generation,
+                response,
+            } => {
+                if self.send_answer(entry, reservation, event, answer).await
+                    && !event.cancelled
+                    && answer.retain
+                {
+                    self.publish_after_result(entry, &event.name, generation, response, answer)
+                        .await;
+                }
+                None
+            }
+            Destination::Transcript => {
+                self.inject_recovered(entry, event, answer, &reservation.call)
+                    .await;
+                None
+            }
+            Destination::Backend(reply) => Some((
+                reply,
+                answer.for_backend(event.refused, lock(&self.options).tool_result_max_length),
+            )),
+        }
+    }
+
+    async fn publish_after_result(
         &self,
         entry: &Entry,
         name: &str,
@@ -48,7 +87,43 @@ impl Inner {
         }
     }
 
-    pub(super) async fn send_answer(
+    async fn inject_recovered(
+        self: &std::sync::Arc<Self>,
+        entry: &Entry,
+        event: &roomkit::ToolCallEvent,
+        answer: &execute::Answer,
+        execution: &Execution,
+    ) {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "only a served or refused call has a distinct result header"
+        )]
+        let verb = match answer.outcome {
+            ToolCallOutcome::Refused => "denied",
+            ToolCallOutcome::Served => "completed",
+            ToolCallOutcome::Cancelled => return,
+            _ => "failed",
+        };
+        let result =
+            texts::bounded_result(&answer.text, lock(&self.options).tool_result_max_length);
+        let block = roomkit_core::rules::transcript::fence("tool_result", &result);
+        let text = format!("[Tool {} {verb}]\n{block}", event.name);
+        let options = crate::SessionInjectTextOptions {
+            silent: true,
+            ..Default::default()
+        };
+        let channel = crate::RealtimeVoiceChannel(std::sync::Arc::clone(self));
+        let sent = tokio::select! {
+            biased;
+            _ = execution.interrupted() => return,
+            sent = channel.inject_text(&entry.session, &text, &options) => sent,
+        };
+        if let Err(error) = sent {
+            tracing::warn!(%error, tool = %event.name, "could not inject a recovered tool result");
+        }
+    }
+
+    async fn send_answer(
         &self,
         entry: &Entry,
         reservation: &Reservation,
@@ -64,7 +139,7 @@ impl Inner {
         } else {
             texts::bounded_result(&answer.text, limit)
         };
-        let send = if answer.error {
+        let send = if answer.is_error() {
             self.provider
                 .submit_tool_error(&entry.session, &event.tool_call_id, &model_result)
         } else {

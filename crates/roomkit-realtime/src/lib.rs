@@ -22,6 +22,7 @@ pub use text::SessionInjectTextOptions;
 mod mock;
 mod policy;
 mod provider;
+mod recovery;
 mod search;
 mod skills;
 pub use skills::SkillDeliveryMode;

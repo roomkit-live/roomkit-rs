@@ -110,46 +110,24 @@ impl Inner {
         Ok(())
     }
     pub(super) async fn transcribe(
-        &self,
-        entry: &Entry,
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
         words: super::Words,
     ) -> Result<(), ChannelError> {
-        let super::Words {
-            text,
-            role,
-            done,
-            depth,
-        } = words;
         let Some(wiring) = lock(&self.wiring).clone() else {
+            return Ok(());
+        };
+        if !words.done {
+            return self.partial_transcript(entry, &wiring, words).await;
+        }
+        let super::Words {
+            text, role, depth, ..
+        } = words;
+        let Some(text) = self.remaining_speech(entry, text, role, depth) else {
             return Ok(());
         };
         let s = &entry.session;
         let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
-        if !done {
-            self.message(
-                entry,
-                json!({"type":"transcription","text":text,"role":role,"is_final":false}),
-            )
-            .await?;
-            if hooks.has_turn_hooks::<PartialTranscriptionEvent>() {
-                hooks
-                    .observe_after_context(&PartialTranscriptionEvent {
-                        session: Arc::clone(s),
-                        text,
-                        role: match role {
-                            TranscriptionRole::Assistant => "assistant",
-                            TranscriptionRole::User => "user",
-                        }
-                        .into(),
-                        confidence: 0.0,
-                        is_stable: false,
-                        language: None,
-                        timestamp: SystemEnvironment.now(),
-                    })
-                    .await;
-            }
-            return Ok(());
-        }
         let mut event = RealtimeTranscriptionEvent::new(Arc::clone(s), text, role, true);
         event.was_barge_in =
             role == TranscriptionRole::User && lock(&entry.flows.playback).take_barge_in();
@@ -177,6 +155,39 @@ impl Inner {
                     depth,
                 )
                 .await?;
+        }
+        Ok(())
+    }
+    async fn partial_transcript(
+        &self,
+        entry: &Entry,
+        wiring: &roomkit::turns::TurnWiring,
+        words: super::Words,
+    ) -> Result<(), ChannelError> {
+        let super::Words { text, role, .. } = words;
+        let s = &entry.session;
+        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+        self.message(
+            entry,
+            json!({"type":"transcription","text":text,"role":role,"is_final":false}),
+        )
+        .await?;
+        if hooks.has_turn_hooks::<PartialTranscriptionEvent>() {
+            hooks
+                .observe_after_context(&PartialTranscriptionEvent {
+                    session: Arc::clone(s),
+                    text,
+                    role: match role {
+                        TranscriptionRole::Assistant => "assistant",
+                        TranscriptionRole::User => "user",
+                    }
+                    .into(),
+                    confidence: 0.0,
+                    is_stable: false,
+                    language: None,
+                    timestamp: SystemEnvironment.now(),
+                })
+                .await;
         }
         Ok(())
     }

@@ -82,6 +82,9 @@ mod channel;
 pub mod classifiers;
 mod continuation;
 mod decimal_digits;
+mod numeric_literal;
+#[doc(hidden)]
+pub use numeric_literal::numeric_literal;
 mod error;
 mod human_input;
 pub mod image;

@@ -130,10 +130,11 @@ impl Catalogue {
     pub(crate) fn skill_tool(&self, name: &str) -> bool {
         self.skills.as_ref().is_some_and(|s| s.serves(name))
     }
-    pub(crate) fn backend_refusal(
+    pub(crate) fn application_refusal(
         &self,
         requested: &str,
         policy: Option<&ToolPolicy>,
+        can_activate: bool,
     ) -> Option<String> {
         if self.reserved(requested)
             || !self.tools.is_empty()
@@ -148,7 +149,7 @@ impl Catalogue {
         }
         self.skills
             .as_ref()
-            .and_then(|s| s.gate_reason(requested, false))
+            .and_then(|s| s.gate_reason(requested, can_activate))
     }
     pub(crate) fn admitted(&self, name: &str, policy: Option<&ToolPolicy>) -> bool {
         self.exempt(name)

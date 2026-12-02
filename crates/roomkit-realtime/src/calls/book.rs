@@ -81,7 +81,7 @@ pub(crate) struct Execution {
     session_id: String,
     mutes: bool,
     booked: bool,
-    pub(super) backend: bool,
+    pub(super) kind: super::CallKind,
     pub(super) origin: roomkit_ai::ToolCallOrigin,
     pub(super) reported: AtomicBool,
     pub(super) report_interrupts: watch::Sender<()>,
@@ -177,8 +177,11 @@ impl Reservation {
             id: call.id.clone(),
             session_id: entry.session.id.clone(),
             booked,
-            backend: call.backend.is_some(),
-            mutes: booked && mutes && call.mute_input,
+            kind: call.destination.kind(),
+            mutes: booked
+                && mutes
+                && call.mute_input
+                && call.destination.kind() == super::CallKind::Provider,
             origin: roomkit_ai::ToolCallOrigin::default(),
             reported: AtomicBool::new(false),
             spared: AtomicBool::new(false),

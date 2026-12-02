@@ -15,6 +15,10 @@ use crate::mock::lock;
 
 /// Settings shared by this channel's sessions (RFC §12.4).
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags match the realtime channel's public configuration"
+)]
 pub struct RealtimeVoiceChannelOptions {
     /// Whether closing the channel also closes the transport; true by default.
     pub owns_transport: bool,
@@ -48,6 +52,8 @@ pub struct RealtimeVoiceChannelOptions {
     pub mute_on_tool_call: bool,
     /// Maximum length of model-facing tool results, in Unicode characters.
     pub tool_result_max_length: usize,
+    /// Recognize tool calls spoken in a final assistant transcript.
+    pub tool_recovery: bool,
     /// Time allowed for an application handler. None leaves it unbounded.
     pub tool_timeout_seconds: Option<std::time::Duration>,
     /// Per-tool overrides. An explicit None removes the default time limit.
@@ -82,6 +88,7 @@ impl std::fmt::Debug for RealtimeVoiceChannelOptions {
             .field("tool_search_pinned", &self.tool_search_pinned)
             .field("tool_handler", &self.tool_handler)
             .field("mute_on_tool_call", &self.mute_on_tool_call)
+            .field("tool_recovery", &self.tool_recovery)
             .field("tool_result_max_length", &self.tool_result_max_length)
             .field("tool_timeout_seconds", &self.tool_timeout_seconds)
             .field("tool_timeouts", &self.tool_timeouts)
@@ -114,6 +121,7 @@ impl Default for RealtimeVoiceChannelOptions {
             tool_search_pinned: Vec::new(),
             mute_on_tool_call: false,
             tool_result_max_length: 16384,
+            tool_recovery: true,
             tool_timeout_seconds: Some(std::time::Duration::from_secs(10)),
             tool_timeouts: None,
             temperature: None,

@@ -194,10 +194,9 @@ impl BackendTools {
             ),
             name.into(),
             RealtimeToolArguments::Object(arguments),
-        )
-        .without_muting();
+        );
         let (sender, outcome) = oneshot::channel();
-        call.backend = Some(sender);
+        call.destination = super::Destination::Backend(sender);
         let execution = {
             let mut calls = lock(&self.executions);
             if !*open.borrow() || !entry.live() {

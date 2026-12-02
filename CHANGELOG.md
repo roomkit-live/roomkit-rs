@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime voice channels can recover an application tool call spoken at the end
+  of an assistant transcript. The result returns to the model as silent context.
+  Set `tool_recovery` to false to keep the entire transcript as speech (RMK-2361).
+
 - A realtime voice session can delegate reasoning to a RoomKit AI agent or text
   provider. The agent uses the session’s tools and keeps its conversation across
   delegations (RMK-2359).

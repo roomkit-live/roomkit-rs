@@ -4,7 +4,7 @@ use crate::{channel::Inner, lifecycle::Entry, mock::lock};
 use roomkit::{
     ChannelError, ToolCallEvent,
     model::{
-        RoomContext,
+        RoomContext, ToolCallOutcome,
         tool_verdict::{VerdictResult, VerdictValue},
     },
     turns::TurnWiring,
@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 
 pub(super) struct Answer {
     pub(super) text: String,
-    pub(super) error: bool,
+    pub(super) outcome: ToolCallOutcome,
     pub(super) matches: Option<Vec<String>>,
     pub(super) whole: bool,
     pub(super) retain: bool,
@@ -23,10 +23,14 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) fn is_error(&self) -> bool {
+        self.outcome != ToolCallOutcome::Served
+    }
+
     pub(super) fn for_backend(&self, refused: bool, limit: usize) -> crate::ToolCallResult {
         crate::ToolCallResult {
             text: texts::bounded_result(&self.text, limit),
-            is_error: self.error,
+            is_error: self.is_error(),
             refused,
         }
     }
@@ -34,19 +38,23 @@ impl Answer {
         event.refused = true;
         Self {
             retain: false,
-            ..Self::failure(text)
+            ..Self::new(ToolCallOutcome::Refused, text)
         }
     }
 
     fn invalid(event: &mut ToolCallEvent, text: String) -> Self {
         event.refused = true;
-        Self::failure(text)
+        Self::new(ToolCallOutcome::Refused, text)
     }
 
     pub(super) fn failure(text: String) -> Self {
+        Self::new(ToolCallOutcome::Failed, text)
+    }
+
+    pub(super) fn new(outcome: ToolCallOutcome, text: String) -> Self {
         Self {
             text,
-            error: true,
+            outcome,
             matches: None,
             whole: false,
             retain: true,
@@ -74,7 +82,7 @@ impl Inner {
         }
         let policy = self.session_policy(&entry.session).await?;
         let carrying = match self
-            .authorize(entry, event, wiring, policy.as_ref(), execution.backend)
+            .authorize(entry, event, wiring, policy.as_ref(), execution.kind)
             .await?
         {
             Gate::Allowed(context) => context,
@@ -83,7 +91,7 @@ impl Inner {
         if entry.session.state() == roomkit::voice::VoiceSessionState::Ended {
             return Ok(super::cancelled(event, super::ENDED));
         }
-        if !execution.backend
+        if execution.kind == super::CallKind::Provider
             && let Some(reply) = self.discover(entry, event, policy.as_ref()).await?
         {
             if reply.refused {
@@ -99,7 +107,7 @@ impl Inner {
                 execution,
             )
             .await?;
-            if !answer.error {
+            if !answer.is_error() {
                 answer.whole = whole && answer.text == reply.text;
                 answer.matches = Some(reply.matches);
                 if let Some(skill) = reply.skill {
@@ -178,9 +186,9 @@ impl Inner {
         event: &mut ToolCallEvent,
         wiring: Option<&TurnWiring>,
         policy: Option<&roomkit_ai::ToolPolicy>,
-        backend: bool,
+        kind: super::CallKind,
     ) -> Result<Gate, ChannelError> {
-        let schema = match access_schema(&lock(&entry.tools), &event.name, policy, backend) {
+        let schema = match access_schema(&lock(&entry.tools), &event.name, policy, kind) {
             Ok(schema) => schema,
             Err(reason) => return Ok(Gate::Refused(Answer::refused(event, reason))),
         };
@@ -239,18 +247,9 @@ fn access_schema(
     catalogue: &crate::search::Catalogue,
     name: &str,
     policy: Option<&roomkit_ai::ToolPolicy>,
-    backend: bool,
+    kind: super::CallKind,
 ) -> Result<Option<Value>, String> {
-    let declared = if backend {
-        if let Some(reason) = catalogue.backend_refusal(name, policy) {
-            return Err(texts::error_envelope(&reason));
-        }
-        catalogue
-            .tools
-            .iter()
-            .find(|tool| crate::search::name(tool) == Some(name))
-            .cloned()
-    } else {
+    let declared = if kind == super::CallKind::Provider {
         let declared = catalogue.schema(name);
         if declared.is_none()
             && (catalogue.reserved(name) || catalogue.active || !catalogue.tools.is_empty())
@@ -270,6 +269,17 @@ fn access_schema(
             }
         }
         declared
+    } else {
+        if let Some(reason) =
+            catalogue.application_refusal(name, policy, kind == super::CallKind::Transcript)
+        {
+            return Err(texts::error_envelope(&reason));
+        }
+        catalogue
+            .tools
+            .iter()
+            .find(|tool| crate::search::name(tool) == Some(name))
+            .cloned()
     };
     Ok(declared.and_then(|tool| tool.get("parameters").cloned()))
 }
@@ -332,7 +342,11 @@ async fn judge(
         replacement.or(served)
     };
     Ok(Answer {
-        error: blocked || answer.is_none(),
+        outcome: match (blocked, answer.is_some()) {
+            (true, _) => ToolCallOutcome::Blocked,
+            (false, true) => ToolCallOutcome::Served,
+            (false, false) => ToolCallOutcome::Unserved,
+        },
         matches: None,
         whole: false,
         retain: blocked || answer.is_some(),
