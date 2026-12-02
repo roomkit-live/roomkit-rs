@@ -12,6 +12,7 @@ pub(crate) struct HumanTools {
     pub(crate) handler: HumanInputToolHandler,
     pub(crate) definitions: Vec<Value>,
     registration: AtomicU64,
+    unoffered: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 impl HumanTools {
     pub(crate) fn new(
@@ -24,37 +25,46 @@ impl HumanTools {
         let Some(handler) = options.human_input_handler.clone() else {
             return Ok(None);
         };
-        let backend = backend
-            .map(ReasoningBackend::served_names)
-            .unwrap_or_default();
-        for name in handler.tool_names() {
-            if backend.contains(name)
-                || crate::search::reserved(
-                    name,
-                    options.tool_search != Some(false),
-                    !provider.supports_mid_session_reconfigure(),
-                    skills,
-                )
-            {
-                return Err(format!(
-                    "Human-input tool '{name}' is already served on channel '{channel}'"
-                )
-                .into());
-            }
-        }
-        let definitions = handler
-            .tools()
-            .into_iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()?;
+        let definitions: Vec<_> = handler.tools().into_iter().map(|tool| serde_json::json!({
+            "name": tool.name, "description": tool.description, "parameters": tool.parameters
+        })).collect();
+        let tools = Some(definitions.as_slice());
+        crate::tools::validate_defaults(channel, tools)?;
+        crate::tools::validate_backend_names(channel, tools, backend)?;
+        crate::tools::validate_host_names(
+            channel,
+            tools,
+            options.tool_search,
+            !provider.supports_mid_session_reconfigure(),
+            skills,
+            None,
+        )?;
         Ok(Some(Self {
             handler,
             definitions,
             registration: AtomicU64::new(0),
+            unoffered: std::sync::Mutex::default(),
         }))
     }
     pub(crate) fn serves(&self, name: &str) -> bool {
         self.handler.tool_names().contains(name)
+    }
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.definitions
+            .iter()
+            .any(|tool| crate::search::name(tool) == Some(name))
+    }
+    pub(crate) fn warn_unoffered(&self, offered: &[Value], channel: &ChannelId) {
+        let mut warned = crate::mock::lock(&self.unoffered);
+        for name in self.handler.tool_names() {
+            if !offered
+                .iter()
+                .any(|tool| crate::search::name(tool) == Some(name))
+                && warned.insert(name.clone())
+            {
+                tracing::warn!(%channel, tool = %name, "the human-input handler serves a tool with no declaration");
+            }
+        }
     }
     pub(crate) fn registered(&self, registration: u64) {
         self.registration.store(registration, Ordering::Release);

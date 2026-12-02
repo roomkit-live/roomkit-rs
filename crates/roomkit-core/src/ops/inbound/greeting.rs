@@ -36,8 +36,8 @@ const AUTO_GREETING: &str = "auto_greeting";
 /// The greeting `text` of `agent_id` in `room_id` at `chain_depth`, as
 /// Python's `_make_greeting_event` writes it: a message of an AI channel,
 /// outbound, whatever the agent's channel type.
-pub(super) fn event(
-    cx: &mut Cx<'_>,
+pub(crate) fn event(
+    environment: &dyn crate::ops::Environment,
     room_id: RoomId,
     agent_id: ChannelId,
     text: String,
@@ -47,8 +47,8 @@ pub(super) fn event(
         direction: EventDirection::Outbound,
         ..EventSource::new(agent_id, ChannelType::AI)
     };
-    let id = cx.env.new_event_id();
-    let now = cx.env.now();
+    let id = environment.new_event_id();
+    let now = environment.now();
     let content = EventContent::Text(TextContent::new(text));
     let mut event = RoomEvent::at(id, room_id, EventType::Message, source, content, now);
     event.status = EventStatus::Delivered;
@@ -129,7 +129,7 @@ impl Machine {
         self.call.room_id = Some(room_id.clone());
         let within_its_caller = Bound::Call(None);
         self.call.bound = within_its_caller;
-        let mut event = event(cx, room_id, agent_id, text, chain_depth);
+        let mut event = event(cx.env, room_id, agent_id, text, chain_depth);
         if self.cascade.drawn_on().is_some_and(|draw| !draw.take()) {
             event.blocked_by = Some(chain_depth::REENTRY_LOOP_CAP.to_owned());
             let record = RecordPass::refusing(event, RefusedOperation::Inbound).deciding();

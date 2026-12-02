@@ -183,7 +183,7 @@ impl Inner {
         kind: super::CallKind,
     ) -> Result<Gate, ChannelError> {
         let schema = match access_schema(&lock(&entry.tools), &event.name, policy, kind) {
-            Ok(schema) => schema,
+            Ok(schema) => schema.or_else(|| lock(&self.pipeline).as_ref()?.parameters(&event.name)),
             Err(reason) => return Ok(Gate::Refused(Answer::refused(event, reason))),
         };
         if let Some(schema) = &schema {

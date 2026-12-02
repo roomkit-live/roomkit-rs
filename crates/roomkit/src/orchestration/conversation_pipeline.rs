@@ -1,7 +1,7 @@
 //! The conversation pipeline (RFC §19.5): Python's
 //! `roomkit.orchestration.pipeline`. A workflow of stages generating a
 //! router's rules, one per stage, and the transitions a handoff keeps to.
-//! A voice channel's and a realtime channel's wiring are not here yet.
+//! A realtime channel runs the active stage of each room in its own sessions.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -78,6 +78,12 @@ pub struct ConversationPipelineOptions {
 /// hook_priority=-100)`.
 #[derive(Clone, Debug)]
 pub struct InstallOptions {
+    /// Speech-to-speech channel whose sessions follow their room's active agent.
+    pub voice_channel_id: Option<ChannelId>,
+    /// Give the new agent a turn to introduce itself after a realtime handoff.
+    pub greet_on_handoff: bool,
+    /// Optional instruction for that introduction.
+    pub greeting_prompt: Option<String>,
     /// Each alias's agent id.
     pub agent_aliases: Option<HashMap<String, String>>,
     /// The priority of the router's hook.
@@ -89,6 +95,9 @@ impl Default for InstallOptions {
         Self {
             agent_aliases: None,
             hook_priority: -100,
+            voice_channel_id: None,
+            greet_on_handoff: false,
+            greeting_prompt: None,
         }
     }
 }
@@ -201,7 +210,7 @@ impl ConversationPipeline {
     }
 
     /// The agent of the default phase's stage, the last of several.
-    fn default_agent_id(&self) -> Option<ChannelId> {
+    pub(super) fn default_agent_id(&self) -> Option<ChannelId> {
         let default_phase = self.default_phase.as_deref().unwrap_or_default();
         self.stages
             .iter()
@@ -301,17 +310,37 @@ impl ConversationPipeline {
         agents: &[StrategyAgent],
         options: InstallOptions,
     ) -> Result<(ConversationRouter, HandoffHandler<S>), RoomKitError> {
+        if options.greet_on_handoff && options.voice_channel_id.is_none() {
+            return Err(RoomKitError::Value(
+                "greet_on_handoff=True requires voice_channel_id".into(),
+            ));
+        }
         // Every agent read before anything is installed.
         let held_agents = agents
             .iter()
             .map(|agent| held(kit, agent))
             .collect::<Result<Vec<HeldAgent>, _>>()?;
+        if let Some(channel) = options
+            .voice_channel_id
+            .as_ref()
+            .and_then(|id| kit.inner.channel(id))
+            && let Some(host) = channel.realtime_model_host()
+        {
+            return self.install_realtime(
+                kit,
+                agents,
+                &held_agents,
+                options,
+                host,
+                std::sync::Arc::downgrade(&channel),
+            );
+        }
         kit.refuse_handoffs(agents)?;
         kit.register_strategy_agents(agents)?;
         let router = self.to_router();
         kit.install_router_hook(&router, options.hook_priority)?;
         let handler = self.handler(kit, router.clone(), options.agent_aliases);
-        handler.keep_agents(agents, &held_agents);
+        handler.keep_agents(agents, &held_agents)?;
         for agent in agents {
             let definition = self.handoff_definition(agent.channel_id(), &held_agents);
             handler.serve_tool(agent, Some(definition), None)?;

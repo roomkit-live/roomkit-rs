@@ -92,7 +92,7 @@ impl Pipeline {
         )?;
         let router = pipeline.to_router();
         let handler = pipeline.handler(kit, router.clone(), None);
-        handler.keep_agents(&self.agents, &agents);
+        handler.keep_agents(&self.agents, &agents)?;
         let hook = HookRegistration {
             priority: -100,
             name: format!("pipeline_router_{room_id}"),

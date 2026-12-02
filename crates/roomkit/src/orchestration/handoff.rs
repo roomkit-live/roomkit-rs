@@ -9,6 +9,8 @@
 //! `build_handoff_tool` and `setup_handoff` are `roomkit_ai`'s (Python's
 //! one package is split into two Rust crates).
 
+mod session;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -159,6 +161,11 @@ impl<S> std::fmt::Debug for HandoffHandler<S> {
     }
 }
 
+#[derive(Clone)]
+enum Completion {
+    Callback(OnHandoffComplete),
+    Session(std::sync::Weak<dyn crate::channel::DynChannel>),
+}
 struct Inner<S> {
     kit: WeakRoomKit<S>,
     /// Its rules say the phases an agent holds.
@@ -167,7 +174,7 @@ struct Inner<S> {
     phase_map: HashMap<String, String>,
     allowed_transitions: Option<HashMap<String, HashSet<String>>>,
     known_agents: HashSet<String>,
-    on_handoff_complete: RwLock<Option<OnHandoffComplete>>,
+    on_handoff_complete: RwLock<Option<Completion>>,
     event_channel_id: Option<ChannelId>,
     greeting_map: RwLock<HashMap<ChannelId, String>>,
     agents: RwLock<HashMap<ChannelId, StrategyAgent>>,
@@ -207,7 +214,7 @@ impl<S: ConversationStore> HandoffHandler<S> {
                 phase_map: phase_map.unwrap_or_default(),
                 allowed_transitions,
                 known_agents: known_agents.unwrap_or_default(),
-                on_handoff_complete: RwLock::new(on_handoff_complete),
+                on_handoff_complete: RwLock::new(on_handoff_complete.map(Completion::Callback)),
                 event_channel_id,
                 greeting_map: RwLock::default(),
                 agents: RwLock::default(),
@@ -237,52 +244,22 @@ impl<S: ConversationStore> HandoffHandler<S> {
 
     /// Sets the agents the handler hands off between: Python's
     /// `agents = value`.
-    pub fn set_agents(&self, value: HashMap<ChannelId, StrategyAgent>) {
-        *write(&self.inner.agents) = value;
-    }
-
-    /// What runs after a handoff went through: Python's
-    /// `on_handoff_complete`.
-    pub fn on_handoff_complete(&self) -> Option<OnHandoffComplete> {
-        read(&self.inner.on_handoff_complete).clone()
-    }
-
-    /// Sets what runs after a handoff went through: Python's
-    /// `on_handoff_complete = value`.
-    pub fn set_on_handoff_complete(&self, value: Option<OnHandoffComplete>) {
-        *write(&self.inner.on_handoff_complete) = value;
-    }
-
-    /// The room's effective language: the conversation state's, else
-    /// `agent_id`'s own among the handler's agents. Python's
-    /// `get_room_language(room, agent_id)`.
     ///
     /// # Errors
-    ///
-    /// What reading the room's conversation state fails with.
-    pub fn get_room_language(
-        &self,
-        room: &Room,
-        agent_id: Option<&ChannelId>,
-    ) -> Result<Option<String>, RoomKitError> {
-        let state = get_conversation_state(room)?;
-        let language = state.context.get("language").and_then(Value::as_str);
-        if let Some(language) = language.filter(|language| !language.is_empty()) {
-            return Ok(Some(language.to_owned()));
+    /// A realtime session requires live agents with their own prompts.
+    pub fn set_agents(&self, value: HashMap<ChannelId, StrategyAgent>) -> Result<(), RoomKitError> {
+        if let Some(id) = self.event_channel()
+            && let Some(kit) = self.inner.kit.upgrade()
+            && kit
+                .get_channel(id)
+                .is_some_and(|ch| ch.realtime_model_host().is_some())
+        {
+            for agent in value.values() {
+                super::realtime::session_agent(&kit, agent)?;
+            }
         }
-        let agent = agent_id.and_then(|id| read(&self.inner.agents).get(id).cloned());
-        Ok(agent.and_then(|agent| self.agent_language(&agent)))
-    }
-
-    /// `agent`'s own language: a live one's, or the one its id names on the
-    /// kit declares; none for an id nothing holds.
-    fn agent_language(&self, agent: &StrategyAgent) -> Option<String> {
-        if let Some(live) = agent.live() {
-            return live.channel.declaration().identity?.language;
-        }
-        let kit = self.inner.kit.upgrade()?;
-        let channel = kit.inner.channel(agent.channel_id())?;
-        channel.declaration().identity?.language
+        *write(&self.inner.agents) = value;
+        Ok(())
     }
 
     /// Processes a handoff `calling_agent_id` asked in `room_id`, with the
@@ -322,38 +299,10 @@ impl<S: ConversationStore> HandoffHandler<S> {
                     self,
                 )
                 .await?;
-                if let Some(complete) = self.on_handoff_complete() {
-                    complete(room_id.clone(), result.clone()).await;
-                }
+                self.complete(room_id, &result).await?;
                 Ok(result)
             }
         }
-    }
-
-    /// Keeps `language` in the room's conversation state: Python's
-    /// `set_language(room_id, language)`.
-    ///
-    /// # Errors
-    ///
-    /// [`RoomKitError::KitClosed`] once the kit is gone, what reading the room
-    /// or saving its state fails with.
-    pub async fn set_language(
-        &self,
-        room_id: &RoomId,
-        language: impl Into<String>,
-    ) -> Result<(), RoomKitError> {
-        let kit = self.kit()?;
-        let section = Section::enter(&kit.inner.locks, room_id).await?;
-        section
-            .scope(async {
-                let room = kit.get_room(room_id, GetRoomOptions::default()).await?;
-                let mut state = get_conversation_state(&room)?;
-                state
-                    .context
-                    .insert("language".to_owned(), Value::String(language.into()));
-                save_conversation_state(kit.store(), room_id, &state).await
-            })
-            .await
     }
 
     /// The handoff tool `agent` serves with this handler, in the room of each
@@ -450,7 +399,11 @@ impl<S: ConversationStore> HandoffHandler<S> {
 
     /// Keeps the agents an install hands off between and their greetings,
     /// as a strategy reads them.
-    pub(crate) fn keep_agents(&self, agents: &[StrategyAgent], held: &[HeldAgent]) {
+    pub(crate) fn keep_agents(
+        &self,
+        agents: &[StrategyAgent],
+        held: &[HeldAgent],
+    ) -> Result<(), RoomKitError> {
         self.set_greeting_map(
             held.iter()
                 .filter_map(|agent| {
@@ -464,7 +417,7 @@ impl<S: ConversationStore> HandoffHandler<S> {
                 .iter()
                 .map(|agent| (agent.channel_id().clone(), agent.clone()))
                 .collect(),
-        );
+        )
     }
 
     pub(super) fn kit(&self) -> Result<RoomKit<S>, RoomKitError> {

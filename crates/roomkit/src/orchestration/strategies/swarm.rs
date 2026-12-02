@@ -76,7 +76,7 @@ impl Swarm {
             ..ConversationRouterOptions::default()
         });
         let handler = HandoffHandler::new(kit, router.clone(), HandoffHandlerOptions::default());
-        handler.keep_agents(&self.agents, &agents);
+        handler.keep_agents(&self.agents, &agents)?;
         let hook = HookRegistration {
             priority: -100,
             name: format!("swarm_router_{room_id}"),

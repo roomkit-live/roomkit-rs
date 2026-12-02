@@ -45,6 +45,7 @@ impl Catalogue {
         settings: &RealtimeVoiceChannelOptions,
         fixed: bool,
         skills: Option<crate::skills::Session>,
+        mut always: HashSet<String>,
     ) -> Self {
         let search_enabled = settings.tool_search != Some(false);
         let mut seen = HashSet::new();
@@ -59,7 +60,8 @@ impl Catalogue {
             })
             .collect();
         tools.reverse();
-        let count = seen.len();
+        let count = seen.difference(&always).count();
+        always.extend(settings.tool_search_pinned.iter().cloned());
         let fixed_gates = fixed
             && skills
                 .as_ref()
@@ -74,7 +76,7 @@ impl Catalogue {
                 .unwrap_or(fixed_gates || count > settings.tool_search_threshold),
             skills,
             threshold: settings.tool_search_threshold,
-            pinned: settings.tool_search_pinned.iter().cloned().collect(),
+            pinned: always,
             response: self.response,
             current_response: self.current_response,
             ..Self::default()
@@ -247,7 +249,23 @@ impl Catalogue {
 impl Inner {
     pub(crate) fn candidate(&self, entry: &Entry, tools: Vec<Value>) -> Catalogue {
         let mut tools = tools;
+        let mut always = HashSet::new();
+        let pipeline = lock(&self.pipeline).clone();
+        if let Some(pipeline) = pipeline {
+            always.insert(crate::pipeline::HANDOFF.to_string());
+            tools.retain(|tool| {
+                let accepted = pipeline.admits_declaration(tool);
+                if !accepted {
+                    tracing::warn!(
+                        tool = name(tool),
+                        "omitting a different definition of a pipeline tool"
+                    );
+                }
+                accepted
+            });
+        }
         if let Some(human) = &self.human {
+            always.extend(human.definitions.iter().filter_map(name).map(str::to_owned));
             tools.extend(human.definitions.iter().cloned());
         }
         if let Some(backend) = &self.backend {
@@ -268,19 +286,15 @@ impl Inner {
             .skills
             .clone()
             .or_else(|| self.skills.as_ref().map(crate::skills::Support::session));
-        let mut replacement = catalogue.replaced(
+        let replacement = catalogue.replaced(
             tools,
             &lock(&self.options),
             !self.provider.supports_mid_session_reconfigure(),
             skills,
+            always,
         );
-        if lock(&self.pipeline).is_some() {
-            replacement.pinned.insert(crate::pipeline::HANDOFF.into());
-        }
         if let Some(human) = &self.human {
-            replacement
-                .pinned
-                .extend(human.handler.tool_names().iter().cloned());
+            human.warn_unoffered(&replacement.tools, &self.id);
         }
         replacement
     }

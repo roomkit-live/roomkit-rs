@@ -49,6 +49,9 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         "install_pipeline" => Some(&[
             "handler",
             "stages",
+            "voice_channel_id",
+            "greet_on_handoff",
+            "greeting_prompt",
             "default_phase",
             "supervisor_id",
             "agents",
@@ -57,7 +60,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         ]),
         "setup_handoff" => Some(&["agent_id", "handler", "targets", "room_id"]),
         "handoff.handle" => Some(&["handler", "room_id", "calling_agent_id", "arguments"]),
-        "handoff.set_language" => Some(&["handler", "room_id", "language"]),
+        "handoff.set_language" => Some(&["handler", "room_id", "language", "channel_id"]),
         "handoff.send_greeting" => Some(&["handler", "room_id", "channel_id"]),
         _ => None,
     }
@@ -112,6 +115,23 @@ fn read_pipeline(pipeline: &ConversationPipeline) -> Value {
     })
 }
 
+fn install_pipeline(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
+    let agents = field::<Vec<ChannelId>>(spec, "agents")?;
+    let agents: Vec<StrategyAgent> = agents.into_iter().map(StrategyAgent::from).collect();
+    let defaults = pipeline::InstallOptions::default();
+    let options = pipeline::InstallOptions {
+        voice_channel_id: optional(spec, "voice_channel_id")?,
+        greet_on_handoff: optional(spec, "greet_on_handoff")?.unwrap_or(false),
+        greeting_prompt: optional(spec, "greeting_prompt")?,
+        agent_aliases: optional(spec, "agent_aliases")?,
+        hook_priority: optional(spec, "hook_priority")?.unwrap_or(defaults.hook_priority),
+    };
+    let installed = conversation_pipeline(spec)?
+        .and_then(|built| built.install(run.kit(), &agents, options))
+        .map(|(_router, handler)| handler);
+    keep(run, name, spec, installed)
+}
+
 /// Makes the handoff call `name`.
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     match name {
@@ -141,7 +161,9 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
                 let held = agents
                     .into_iter()
                     .map(|id| (id.clone(), StrategyAgent::from(id)));
-                handler.set_agents(held.collect());
+                if let Err(error) = handler.set_agents(held.collect()) {
+                    return keep(run, name, spec, Err(error));
+                }
             }
             keep(run, name, spec, Ok(handler))
         }
@@ -162,19 +184,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
             let built = conversation_pipeline(spec)?;
             Ok(finish(run, name, built, read_pipeline))
         }
-        "install_pipeline" => {
-            let agents = field::<Vec<ChannelId>>(spec, "agents")?;
-            let agents: Vec<StrategyAgent> = agents.into_iter().map(StrategyAgent::from).collect();
-            let defaults = pipeline::InstallOptions::default();
-            let options = pipeline::InstallOptions {
-                agent_aliases: optional(spec, "agent_aliases")?,
-                hook_priority: optional(spec, "hook_priority")?.unwrap_or(defaults.hook_priority),
-            };
-            let installed = conversation_pipeline(spec)?
-                .and_then(|built| built.install(run.kit(), &agents, options))
-                .map(|(_router, handler)| handler);
-            keep(run, name, spec, installed)
-        }
+        "install_pipeline" => install_pipeline(run, name, spec),
         "setup_handoff" => {
             let agent = field::<ChannelId>(spec, "agent_id")?;
             let targets: Option<Vec<(String, Option<String>)>> = optional(spec, "targets")?;
@@ -199,7 +209,11 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         "handoff.set_language" => {
             let room_id = field::<RoomId>(spec, "room_id")?;
             let language = field::<String>(spec, "language")?;
-            let set = handler(run, spec)?.set_language(&room_id, language).await;
+            let handler = handler(run, spec)?;
+            let set = match optional::<ChannelId>(spec, "channel_id")? {
+                Some(id) => handler.set_language_on(&room_id, language, &id).await,
+                None => handler.set_language(&room_id, language).await,
+            };
             Ok(finish(run, name, set, |()| Value::Null))
         }
         "handoff.send_greeting" => {

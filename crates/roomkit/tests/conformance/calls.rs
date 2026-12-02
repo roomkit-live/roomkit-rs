@@ -294,6 +294,7 @@ async fn send_greeting(
         agent_id: optional::<ChannelId>(spec, "agent_id")?,
         greeting: optional::<String>(spec, "greeting")?,
         organization_id: organization_id(spec),
+        ..Default::default()
     };
     let outcome = run.kit().send_greeting(&room, options).await;
     Ok(finish(run, name, outcome, dump))

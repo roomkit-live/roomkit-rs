@@ -1,9 +1,9 @@
 //! A handler's greeting (RFC §19.1, §19.6): the room's active agent says the
 //! line the handler's greeting map gives it. Python's
-//! `HandoffHandler.send_greeting`, its text path: the realtime sessions it
-//! injects into come with the voice channels.
+//! `HandoffHandler.send_greeting`. Realtime sessions receive their own turn.
 
-use roomkit_core::model::{ChannelId, RoomId};
+use crate::voice::SessionInjectTextOptions;
+use roomkit_core::model::{ChannelId, ChannelType, RoomId};
 
 use crate::error::RoomKitError;
 use crate::kit::{self, GetRoomOptions};
@@ -53,17 +53,64 @@ impl<S: ConversationStore> HandoffHandler<S> {
         let Some(greeting) = line.filter(|line| !line.is_empty()) else {
             return Ok(());
         };
-        if options.channel_id.is_none() && self.event_channel().is_none() {
+        let Some(channel_id) = options.channel_id.as_ref().or(self.event_channel()) else {
             return Ok(());
+        };
+        let greeting = kit::SendGreetingOptions {
+            agent_id: Some(agent_id.clone()),
+            greeting: Some(greeting),
+            ..Default::default()
+        };
+        if let Some(channel) = kit.get_channel(channel_id)
+            && let Some(host) = channel.realtime_model_host()
+        {
+            let language = self.get_room_language(&room, Some(&agent_id))?;
+            greet_sessions(
+                &kit,
+                room_id,
+                channel_id,
+                host,
+                language.as_deref(),
+                &greeting,
+            )
+            .await?;
+            return Ok(());
+        }
+        kit.send_greeting(room_id, greeting).await
+    }
+}
+
+async fn greet_sessions<S: ConversationStore>(
+    kit: &crate::RoomKit<S>,
+    room_id: &RoomId,
+    channel_id: &ChannelId,
+    host: &dyn crate::RealtimeModelHost,
+    language: Option<&str>,
+    greeting: &kit::SendGreetingOptions,
+) -> Result<(), RoomKitError> {
+    for session in host.get_room_sessions(room_id) {
+        if let Some(language) = language {
+            let options = SessionInjectTextOptions {
+                role: "system".into(),
+                silent: true,
+                ..Default::default()
+            };
+            host.inject_text(&session, &format!("Respond in {language}."), &options)
+                .await
+                .map_err(|error| RoomKitError::Channel {
+                    channel_id: channel_id.clone(),
+                    error: crate::turns::record_of(error.as_ref()),
+                })?;
         }
         kit.send_greeting(
             room_id,
             kit::SendGreetingOptions {
-                agent_id: Some(agent_id),
-                greeting: Some(greeting),
-                ..kit::SendGreetingOptions::default()
+                session: Some(session),
+                channel_type: Some(ChannelType::REALTIME_VOICE),
+                ..greeting.clone()
             },
         )
-        .await
+        .await?;
     }
+    Ok(())
 }

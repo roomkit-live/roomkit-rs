@@ -186,10 +186,12 @@ async fn a_router_s_install_refuses_an_id_naming_no_channel_of_the_kit() {
 async fn the_room_s_language_goes_before_its_agent_s_own() {
     let kit = kit_with_room().await;
     let handler = HandoffHandler::new(&kit, router(), HandoffHandlerOptions::default());
-    handler.set_agents(HashMap::from_iter([
-        (id("a"), StrategyAgent::from(id("a"))),
-        (id("b"), StrategyAgent::from(id("b"))),
-    ]));
+    handler
+        .set_agents(HashMap::from_iter([
+            (id("a"), StrategyAgent::from(id("a"))),
+            (id("b"), StrategyAgent::from(id("b"))),
+        ]))
+        .unwrap();
     assert_eq!(handler.agents().len(), 2);
     let plain = kit
         .get_room(&room(), GetRoomOptions::default())

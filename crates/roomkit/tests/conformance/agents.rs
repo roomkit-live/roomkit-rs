@@ -559,6 +559,22 @@ pub(crate) fn scripted_agent_of(
     Ok(scripted_agent_with_skills(spec, run, process, None)?)
 }
 
+fn declared_tools(
+    spec: &Value,
+    run: &Arc<Run>,
+    servers: &[Arc<crate::mcp_servers::Server>],
+) -> Result<Vec<ToolEntry>, Unbuilt> {
+    let mut declared = crate::mcp_servers::declared(servers)?;
+    let entries = Vec::<ToolEntry>::from(tools(spec, run)?);
+    if spec["tool_handler"] == false {
+        let (definitions, _) = roomkit_ai::extract_tools(entries).map_err(|e| e.to_string())?;
+        declared.extend(definitions.into_iter().map(ToolEntry::Definition));
+    } else {
+        declared.extend(entries);
+    }
+    Ok(declared)
+}
+
 pub(crate) fn scripted_agent_with_skills(
     spec: &Value,
     run: &Arc<Run>,
@@ -576,10 +592,8 @@ pub(crate) fn scripted_agent_with_skills(
     if spec.get("mcp_servers").is_some() && servers.is_empty() {
         return Err("mcp_servers: only a setup channel's servers are connected".into());
     }
-    let mut declared = crate::mcp_servers::declared(&servers)?;
-    declared.extend(Vec::<ToolEntry>::from(tools(spec, run)?));
     let mut options = AiChannelOptions {
-        tools: declared,
+        tools: declared_tools(spec, run, &servers)?,
         skills,
         serialize_room_turns: spec["serialize_room_turns"] == true,
         steer_room_turns: spec["steer_room_turns"] == true,
@@ -650,7 +664,9 @@ pub(crate) fn scripted_agent_with_skills(
     }
     let mut chain = crate::mcp_servers::handlers(&servers)?;
     chain.extend(undeclared_tools(spec, run));
-    options.tool_handler = if chain.len() > 1 {
+    options.tool_handler = if spec["tool_handler"] == false {
+        None
+    } else if chain.len() > 1 {
         Some(roomkit_ai::compose_tool_handlers(chain).map_err(|e| e.to_string())?)
     } else {
         chain.pop()
@@ -705,12 +721,12 @@ fn agent_options(identity: &Value, options: AiChannelOptions) -> AgentOptions {
         description: text("description"),
         purpose: text("purpose"),
         scope: text("scope"),
+        voice: text("voice"),
         language: text("language"),
         identity_in_prompt: identity["identity_in_prompt"] != false,
         greeting: text("greeting"),
         auto_greet: identity["auto_greet"] != false,
         ai: options,
-        ..AgentOptions::default()
     }
 }
 
@@ -1204,7 +1220,7 @@ fn kit_tools(spec: &Value, run: &Arc<Run>) -> Result<Vec<ToolEntry>, String> {
 }
 
 /// A scripted agent's human-input tools (README, "Scripted agents").
-fn human_input(spec: &Value) -> Result<HumanInputToolHandler, String> {
+pub(crate) fn human_input(spec: &Value) -> Result<HumanInputToolHandler, String> {
     let names = spec["tool_names"]
         .as_array()
         .into_iter()
@@ -1506,6 +1522,24 @@ fn tool_search_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<
     Ok(())
 }
 
+/// Server instructions in declaration order, shared by the text and voice fixtures.
+pub(crate) fn server_instructions(spec: &Value) -> Result<Vec<(String, Option<String>)>, String> {
+    let Some(named) = spec.get("server_instructions") else {
+        return Ok(vec![]);
+    };
+    let named = named
+        .as_object()
+        .ok_or("server_instructions: not an object")?;
+    named
+        .iter()
+        .map(|(label, value)| {
+            let text = serde_json::from_value(value.clone())
+                .map_err(|_| "server_instructions: a text or null by label")?;
+            Ok((label.clone(), text))
+        })
+        .collect()
+}
+
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
@@ -1527,23 +1561,7 @@ fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), St
         let prompt = prompt.as_str().ok_or("system_prompt: not a text")?;
         options.system_prompt = Some(prompt.to_owned());
     }
-    // The servers' instructions, by the host's label, in order (README,
-    // `server_instructions`); a label the channel refuses refuses it.
-    if let Some(named) = spec.get("server_instructions") {
-        let named = named
-            .as_object()
-            .ok_or("server_instructions: not an object")?;
-        options.server_instructions = named
-            .iter()
-            .map(|(label, text)| match text {
-                Value::Null => Ok((label.clone(), None)),
-                Value::String(text) => Ok((label.clone(), Some(text.clone()))),
-                Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
-                    Err("server_instructions: a text or null by label")
-                }
-            })
-            .collect::<Result<_, _>>()?;
-    }
+    options.server_instructions = server_instructions(spec)?;
     if let Some(temperature) = spec.get("temperature") {
         options.temperature = temperature.as_f64().ok_or("temperature: not a number")?;
     }

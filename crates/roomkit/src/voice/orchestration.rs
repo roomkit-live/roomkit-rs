@@ -1,7 +1,7 @@
 //! The boundary between a room's conversation pipeline and its live model host.
 use super::VoiceFuture;
 use crate::model::{ChannelId, Metadata, RoomId};
-use std::{any::Any, collections::HashMap, sync::Arc};
+use std::{any::Any, sync::Arc};
 
 /// A live agent's prompt. The host also retains its native tool definitions,
 /// policy and handler, including provider-specific result types.
@@ -48,7 +48,7 @@ pub type VoiceHandoff = Arc<dyn Fn(RoomId, Metadata) -> VoiceFuture<'static, Str
 #[doc(hidden)]
 pub struct VoicePipeline {
     /// The agents named by the install.
-    pub stages: HashMap<ChannelId, VoiceStage>,
+    pub stages: Vec<(ChannelId, VoiceStage)>,
     /// Read the agent for the named room.
     pub active: ReadVoiceAgent,
     /// Hand the room off through its real orchestration handler.
@@ -58,7 +58,10 @@ pub struct VoicePipeline {
 impl std::fmt::Debug for VoicePipeline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VoicePipeline")
-            .field("agents", &self.stages.keys())
+            .field(
+                "agents",
+                &self.stages.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }

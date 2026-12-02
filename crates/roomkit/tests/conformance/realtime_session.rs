@@ -2,6 +2,8 @@
 mod agent;
 pub(crate) mod hooks;
 mod io;
+#[cfg(test)]
+mod pipeline_tests;
 mod provider;
 mod reasoning;
 #[cfg(test)]
@@ -39,6 +41,8 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "reconnects_on_reconfigure",
             "on_usage",
             "system_prompt",
+            "human_input",
+            "server_instructions",
             "voice",
             "tools",
             "tool_handler",
@@ -110,6 +114,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "session_id",
             "organization_id",
             "tools",
+            "system_prompt",
+            "voice",
             "fail",
             "gate",
         ],
@@ -214,6 +220,11 @@ impl Fixture {
             Arc::<Provider>::clone(&provider),
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
+                server_instructions: crate::agents::server_instructions(config)?,
+                human_input_handler: config
+                    .get("human_input")
+                    .map(crate::agents::human_input)
+                    .transpose()?,
                 reasoning_backend: backend,
                 reasoning_timeout_s: std::time::Duration::from_millis(
                     optional(config, "reasoning_timeout_ms")?.unwrap_or(120_000),
@@ -331,6 +342,11 @@ impl Fixture {
         *lock(&self.provider.gate) = optional(spec, "gate")?;
         *lock(&self.provider.failure) = optional(spec, "fail")?;
         let mut metadata = roomkit::model::Metadata::new();
+        for key in ["system_prompt", "voice"] {
+            if let Some(value) = optional::<String>(spec, key)? {
+                metadata.insert(key.into(), value.into());
+            }
+        }
         if let Some(tools) = self.tools.selected(spec)? {
             metadata.insert("tools".into(), json!(tools));
         }

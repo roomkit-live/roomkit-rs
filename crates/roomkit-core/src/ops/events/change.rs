@@ -435,6 +435,7 @@ impl EventChange for Delete {
 /// record with the room's next index.
 #[derive(Debug)]
 pub(super) struct Commit {
+    voice_greeting: bool,
     record: Box<RoomEvent>,
     waiting: Waiting,
 }
@@ -461,8 +462,9 @@ enum Waiting {
 
 impl Commit {
     /// The commit of `record`.
-    pub(super) fn new(record: RoomEvent) -> Self {
+    pub(super) fn new(record: RoomEvent, voice_greeting: bool) -> Self {
         Self {
+            voice_greeting,
             record: Box::new(record),
             waiting: Waiting::Nothing,
         }
@@ -505,7 +507,7 @@ impl Commit {
         let request = StoreRequest::Commit {
             event: self.record.clone(),
             target: None,
-            activity: None,
+            activity: self.voice_greeting.then(|| cx.env.now()),
             author_register: register,
         };
         let room_id = self.record.room_id.clone();
@@ -523,8 +525,8 @@ impl EventChange for Commit {
 
     /// Roots the record's thread parent and commits it with the room's next
     /// index, unless its status refuses events (RFC §10.5, §5.1, §10.1 step
-    /// 8). The record moves the room's counters only: it is no activity,
-    /// and a paused room stays paused (gap G-071).
+    /// 8). A spoken greeting is activity. An ordinary record moves only the
+    /// counters and a paused room stays paused (gap G-071).
     fn begin(
         &mut self,
         cx: &mut Cx<'_>,
@@ -537,6 +539,15 @@ impl EventChange for Commit {
                 room_id: room_id.clone(),
                 status,
             }));
+        }
+        if self.voice_greeting
+            && let Some(source) = context.get_binding(&self.record.source.channel_id)
+        {
+            self.record.visibility = crate::rules::permissions::effective_visibility(
+                &self.record.visibility,
+                source,
+                &context.bindings,
+            );
         }
         self.record.index = context.room.event_count;
         if let Ok(register) = self.with_author(&context, None) {

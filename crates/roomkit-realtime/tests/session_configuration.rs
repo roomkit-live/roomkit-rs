@@ -226,7 +226,10 @@ async fn a_provider_that_cannot_call_tools_is_declared_none() {
 fn human_input_owns_its_name_at_construction_and_reconfiguration() {
     let human = roomkit_ai::HumanInputToolHandler::new(
         ["ask"],
-        roomkit_ai::HumanInputToolHandlerOptions::default(),
+        roomkit_ai::HumanInputToolHandlerOptions {
+            tool_definitions: vec![roomkit_ai::AiTool::new("ask", "Ask the caller").unwrap()],
+            ..Default::default()
+        },
     )
     .unwrap();
     let tools = Some(vec![json!({"name":"ask"})]);
@@ -257,4 +260,47 @@ fn human_input_owns_its_name_at_construction_and_reconfiguration() {
                 .contains("Tool 'ask' is a tool channel 'voice' serves itself")
         );
     }
+}
+
+#[tokio::test]
+async fn a_human_answer_that_names_an_unknown_tool_is_returned_verbatim() {
+    let human = roomkit_ai::HumanInputToolHandler::new(
+        ["ask"],
+        roomkit_ai::HumanInputToolHandlerOptions::default(),
+    )
+    .unwrap();
+    let requests = human.handler().clone();
+    let provider = Arc::new(MockRealtimeProvider::default());
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("voice").unwrap(),
+        Arc::<MockRealtimeProvider>::clone(&provider),
+        Arc::new(MockRealtimeTransport::default()),
+        RealtimeVoiceChannelOptions {
+            human_input_handler: Some(human),
+            tools: Some(vec![json!({"name":"ask"})]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let session = start(&channel, Metadata::new()).await.unwrap();
+    provider
+        .simulate_tool_call(&session, "q", "ask", None)
+        .await
+        .unwrap();
+    let answer = r#"{"error":"Unknown tool: scanner"}"#;
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            for id in requests.pending().keys() {
+                requests.resolve(id, answer);
+            }
+            if let Some((_, _, result)) = provider.tool_results().first() {
+                assert_eq!(result, answer);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    channel.close().await;
 }

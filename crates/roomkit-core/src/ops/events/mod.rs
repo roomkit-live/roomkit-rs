@@ -293,6 +293,23 @@ pub struct CommitRecord {
 }
 
 impl CommitRecord {
+    /// Store a spoken greeting as room activity with its agent's visibility.
+    /// Its host delivers it directly to the selected live session.
+    pub fn voice_greeting(
+        config: Arc<KitConfig>,
+        environment: &dyn Environment,
+        room_id: RoomId,
+        agent_id: crate::model::ChannelId,
+        text: String,
+        organization_id: Option<String>,
+    ) -> Self {
+        let record =
+            super::inbound::greeting_event(environment, room_id.clone(), agent_id, text, 0);
+        let section =
+            EventSection::new(config, room_id, organization_id, Commit::new(record, true));
+        Self { section }
+    }
+
     /// The commit of `record` to `room_id`, for a caller acting for
     /// `organization_id`; `None` reads the room unscoped (gap G-051).
     pub fn new(
@@ -303,7 +320,7 @@ impl CommitRecord {
     ) -> Self {
         record.idempotency_key = idempotency::key(record.idempotency_key);
         let other_room = (record.room_id != room_id).then(|| record.room_id.clone());
-        let change = Commit::new(record);
+        let change = Commit::new(record, false);
         let section = match other_room {
             Some(record) => {
                 let error = MutationError::OtherRoom {

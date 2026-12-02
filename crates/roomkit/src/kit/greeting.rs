@@ -1,11 +1,13 @@
-//! An agent's greeting, its text path (RFC §19.1): what an agent says first
-//! in a room, on demand or when a session starts there. The voice and
-//! realtime paths come with the voice channels.
+//! The first words an agent says in a room or a live session (RFC §19.1).
+
+mod session;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use roomkit_core::model::{ChannelCategory, ChannelId, HookResult, RoomContext, RoomId};
+use roomkit_core::model::{
+    ChannelCategory, ChannelId, ChannelType, HookResult, RoomContext, RoomId,
+};
 use roomkit_core::ops::{ChannelConfig, Entry, InboundResult, KIT_CLOSED};
 use roomkit_core::rules::hook_registry::{HookExecution, HookTrigger};
 
@@ -16,7 +18,7 @@ use crate::hooks::{HookError, HookOptions, SessionStartedEvent};
 use crate::store::ConversationStore;
 
 /// What [`RoomKit::send_greeting`] takes beside the room, Python's
-/// `send_greeting` keywords that its text path reads.
+/// `send_greeting` keywords.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendGreetingOptions {
     /// The channel to greet as, when it is an agent: as `agent_id`, which
@@ -27,6 +29,10 @@ pub struct SendGreetingOptions {
     pub agent_id: Option<ChannelId>,
     /// What it says: the agent's own greeting when unset or empty.
     pub greeting: Option<String>,
+    /// The live session to greet directly.
+    pub session: Option<Arc<crate::voice::VoiceSession>>,
+    /// Type of the channel that announced the session.
+    pub channel_type: Option<ChannelType>,
     /// The organization the caller acts for (RFC §17.2): the room is read
     /// with it first. Unset, no room is read for the scope.
     pub organization_id: Option<String>,
@@ -36,8 +42,8 @@ impl<S: ConversationStore> RoomKit<S> {
     /// Says an agent's greeting in the room `room_id` (RFC §19.1): stored as
     /// the agent's message, marked `auto_greeting` in its metadata, and
     /// delivered on the room's lane, the answers of the room's other agents
-    /// re-entering. Python's `send_greeting`, without a session: its voice
-    /// and realtime paths come with the voice channels.
+    /// re-entering. A realtime session receives the stored greeting directly
+    /// as the model's own turn.
     ///
     /// The agent is the one `options` name by `agent_id` or `channel_id`, an
     /// intelligence channel with an identity, else the first one the room
@@ -48,8 +54,8 @@ impl<S: ConversationStore> RoomKit<S> {
     /// `BEFORE_BROADCAST` hook sees it, and nothing checks its agent's right
     /// to write. An agent that cannot write in the room, muted or read-only,
     /// has it stored and delivered to no one, and one the room does not bind
-    /// has it stored with no delivery set at all. A room missing, or whose
-    /// status refuses events (RFC §5.1), takes nothing, and nothing fails.
+    /// has it stored with no delivery set at all. On the text path, a missing
+    /// room or a status that refuses events (RFC §5.1) takes nothing.
     ///
     /// Made in the room's own work, a hook's body or a delivery, the greeting
     /// is that work's write as `send_event`'s is: at least as deep as that
@@ -70,7 +76,8 @@ impl<S: ConversationStore> RoomKit<S> {
     /// cut the call before its commit (RFC §12.10.4);
     /// [`RoomKitError::RoomNotFound`] for a room `organization_id` does not
     /// reach, missing or another's (RFC §17.2); or the store's or the room
-    /// lock's failure.
+    /// lock's failure. A voice session must belong to this room. A failure
+    /// storing its greeting or injecting it into the live model is returned.
     pub async fn send_greeting(
         &self,
         room_id: &RoomId,
@@ -91,6 +98,20 @@ impl<S: ConversationStore> RoomKit<S> {
         let Some(text) = text else {
             return Ok(());
         };
+        if let Some(session) = options.session
+            && self
+                .greet_session(
+                    room_id,
+                    &agent_id,
+                    &text,
+                    &session,
+                    options.channel_type,
+                    options.organization_id,
+                )
+                .await?
+        {
+            return Ok(());
+        }
         let entry = Entry::Greeting {
             room_id: room_id.clone(),
             agent_id,
@@ -147,7 +168,7 @@ impl<S: ConversationStore> RoomKit<S> {
                 let Some(kit) = kit else {
                     return Ok(None);
                 };
-                kit.auto_greet(&event.room_id, &agent_id, &greeted)
+                kit.auto_greet(event, &agent_id, &greeted)
                     .await
                     .map(|()| None::<HookResult<SessionStartedEvent>>)
                     .map_err(HookError::from)
@@ -163,29 +184,57 @@ impl<S: ConversationStore> RoomKit<S> {
             .remove_global_hook(&auto_greet_hook_name(channel_id));
     }
 
-    /// Greets `room_id` as `agent_id` on a session's start there: once per
-    /// room, and only in a room that binds it, which may be attached later
-    /// and greet then.
+    /// Once per voice connection, or once per room for text.
     async fn auto_greet(
         &self,
-        room_id: &RoomId,
+        event: SessionStartedEvent,
         agent_id: &ChannelId,
         greeted: &Mutex<GreetedRooms>,
     ) -> Result<(), RoomKitError> {
-        let lock = || greeted.lock().unwrap_or_else(PoisonError::into_inner);
-        if !lock().first_time(room_id) {
+        let room_id = &event.room_id;
+        let key = format!("_auto_greeted:{agent_id}");
+        let first = match &event.session {
+            Some(session) => {
+                let mut metadata = session
+                    .metadata
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                metadata.insert(key.clone(), true.into()) != Some(true.into())
+            }
+            None => greeted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .first_time(room_id),
+        };
+        if !first {
             return Ok(());
         }
         let bindings = self.store().list_bindings(room_id).await?;
         if !bindings.iter().any(|b| &b.channel_id == agent_id) {
-            lock().forget(room_id);
+            if let Some(session) = &event.session {
+                session
+                    .metadata
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .shift_remove(&key);
+            } else {
+                greeted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .forget(room_id);
+            }
             return Ok(());
         }
-        let options = SendGreetingOptions {
-            agent_id: Some(agent_id.clone()),
-            ..SendGreetingOptions::default()
-        };
-        self.send_greeting(room_id, options).await
+        self.send_greeting(
+            room_id,
+            SendGreetingOptions {
+                agent_id: Some(agent_id.clone()),
+                session: event.session,
+                channel_type: Some(event.channel_type),
+                ..Default::default()
+            },
+        )
+        .await
     }
 }
 

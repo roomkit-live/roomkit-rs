@@ -21,6 +21,7 @@ mod handoff_greeting;
 mod handoff_tool;
 pub(crate) mod lifecycle;
 mod memory;
+mod realtime;
 mod result;
 mod router;
 mod session_audit;

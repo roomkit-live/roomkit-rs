@@ -77,6 +77,7 @@ mod edits;
 mod entry;
 mod failure_reader;
 mod greeting;
+pub(super) use greeting::event as greeting_event;
 mod holds;
 mod host_post;
 mod identity;

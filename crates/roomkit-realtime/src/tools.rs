@@ -41,9 +41,10 @@ impl crate::RealtimeVoiceChannel {
         validate_host_names(
             &self.0.id,
             options.tools.as_deref(),
-            &defaults,
+            defaults.tool_search,
             !self.0.provider.supports_mid_session_reconfigure(),
             self.0.skills.is_some(),
+            self.0.human.as_ref(),
         )?;
         if let Some(prompt) = options.system_prompt {
             defaults.system_prompt = Some(prompt);
@@ -106,20 +107,18 @@ pub(crate) fn validate_defaults(
 pub(crate) fn validate_host_names(
     channel: &ChannelId,
     tools: Option<&[Value]>,
-    options: &crate::RealtimeVoiceChannelOptions,
+    search: Option<bool>,
     fixed: bool,
     skills: bool,
+    human: Option<&crate::human::HumanTools>,
 ) -> Result<(), ChannelError> {
-    let search = options.tool_search != Some(false);
+    let search = search != Some(false);
     for name in names(tools) {
         if search && fixed && name == "call_tool" {
             return Err("call_tool is reserved by fixed-declaration Tool Search".into());
         }
         if crate::search::reserved(name, search, fixed, skills)
-            || options
-                .human_input_handler
-                .as_ref()
-                .is_some_and(|human| human.tool_names().contains(name))
+            || human.is_some_and(|h| h.declares(name))
         {
             let hint = if matches!(name, "find_tools" | "list_tools") {
                 " or pass tool_search=False"

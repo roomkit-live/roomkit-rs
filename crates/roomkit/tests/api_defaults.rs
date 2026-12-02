@@ -645,6 +645,10 @@ fn send_greeting_options_defaults_as_python() {
     assert!(defaults.channel_id.is_none());
     // roomkit.RoomKit.send_greeting(greeting) = None
     assert!(defaults.greeting.is_none());
+    // roomkit.RoomKit.send_greeting(session) = None
+    assert!(defaults.session.is_none());
+    // roomkit.RoomKit.send_greeting(channel_type) = None
+    assert!(defaults.channel_type.is_none());
     // roomkit.RoomKit.send_greeting(organization_id) = None
     assert!(defaults.organization_id.is_none());
 }
@@ -1737,6 +1741,12 @@ fn conversation_pipeline_options_defaults_as_python() {
 #[test]
 fn conversation_pipeline_install_options_defaults_as_python() {
     let defaults = orchestration::pipeline::InstallOptions::default();
+    // roomkit.ConversationPipeline.install(voice_channel_id) = None
+    assert!(defaults.voice_channel_id.is_none());
+    // roomkit.ConversationPipeline.install(greet_on_handoff) = False
+    assert!(!defaults.greet_on_handoff);
+    // roomkit.ConversationPipeline.install(greeting_prompt) = None
+    assert!(defaults.greeting_prompt.is_none());
     // roomkit.ConversationPipeline.install(agent_aliases) = None
     assert!(defaults.agent_aliases.is_none());
     // roomkit.ConversationPipeline.install(hook_priority) = -100

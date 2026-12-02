@@ -207,17 +207,6 @@ impl RealtimeVoiceChannel {
             backend.as_deref(),
         )?;
         let skills = crate::skills::Support::new(&options, provider.as_ref())?;
-        crate::tools::validate_host_names(
-            &channel_id,
-            options.tools.as_deref(),
-            &options,
-            !provider.supports_mid_session_reconfigure(),
-            skills.is_some(),
-        )?;
-        let mut instructions = roomkit_ai::ServerInstructions::default();
-        for (label, text) in &options.server_instructions {
-            instructions.add(label, text.as_deref())?;
-        }
         let human = crate::human::HumanTools::new(
             &options,
             &channel_id,
@@ -225,6 +214,18 @@ impl RealtimeVoiceChannel {
             backend.as_deref(),
             skills.is_some(),
         )?;
+        crate::tools::validate_host_names(
+            &channel_id,
+            options.tools.as_deref(),
+            options.tool_search,
+            !provider.supports_mid_session_reconfigure(),
+            skills.is_some(),
+            human.as_ref(),
+        )?;
+        let mut instructions = roomkit_ai::ServerInstructions::default();
+        for (label, text) in &options.server_instructions {
+            instructions.add(label, text.as_deref())?;
+        }
         let inner = Arc::new(Inner {
             server_instructions: instructions,
             human,

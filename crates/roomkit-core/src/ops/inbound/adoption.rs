@@ -699,7 +699,7 @@ impl Machine {
                 text,
                 chain_depth,
             } => {
-                let event = greeting::event(cx, room_id, agent_id, text, chain_depth);
+                let event = greeting::event(cx.env, room_id, agent_id, text, chain_depth);
                 self.greet_within(cx, adopted, event);
             }
             // A row is taken by its stream's read as it is adopted.

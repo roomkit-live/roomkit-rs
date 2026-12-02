@@ -33,19 +33,18 @@ impl Inner {
         name: &str,
         agent_handler: Option<roomkit_ai::ToolHandler>,
     ) -> (Option<roomkit_ai::ToolHandler>, Option<std::time::Duration>) {
-        if let Some(human) = self.human.as_ref().filter(|h| h.serves(name)) {
-            return (Some(human.tool_handler()), None);
-        }
         let options = lock(&self.options);
-        let timeout = options
+        let bound = options
             .tool_timeouts
             .as_ref()
             .and_then(|overrides| overrides.get(name))
-            .copied()
-            .unwrap_or(options.tool_timeout_seconds);
+            .copied();
+        if let Some(human) = self.human.as_ref().filter(|h| h.serves(name)) {
+            return (Some(human.tool_handler()), bound.flatten());
+        }
         (
             agent_handler.or_else(|| options.tool_handler.clone()),
-            timeout,
+            bound.unwrap_or(options.tool_timeout_seconds),
         )
     }
 
@@ -104,7 +103,11 @@ impl Inner {
             }),
         )
         .await?;
-        Ok(outcome(event, &call, result))
+        let from_person = self
+            .human
+            .as_ref()
+            .is_some_and(|human| human.serves(&event.name));
+        Ok(outcome(event, &call, result, from_person))
     }
 }
 
@@ -176,9 +179,12 @@ fn outcome(
     event: &mut ToolCallEvent,
     call: &ToolCallContext,
     result: Result<ToolResult, ToolError>,
+    from_person: bool,
 ) -> Handled {
     match result {
-        Ok(result) if roomkit_ai::is_unknown_tool_answer(&result) => Handled::Unserved,
+        Ok(result) if !from_person && roomkit_ai::is_unknown_tool_answer(&result) => {
+            Handled::Unserved
+        }
         Ok(result) => {
             event.structured_content = call
                 .structured_content

@@ -894,9 +894,9 @@ reason = "not in 0.x: a pipeline's voice channel, its voice map and its handoff 
 
 [[missing]]
 python = "roomkit.ConversationPipeline.install"
-params = ["voice_channel_id", "greet_on_handoff", "greeting_prompt", "farewell_prompt"]
+params = ["farewell_prompt"]
 scope = "media"
-reason = "not in 0.x: a pipeline's voice channel, its voice map, a realtime channel's sessions and its handoff greetings (left out of the orchestration lots with voice and realtime, HITL a9e5d1a3; RMK-1233)"
+reason = "A traditional voice pipeline's optional spoken farewell."
 
 [[exception]]
 rust = "roomkit::HandoffHandler"
@@ -963,11 +963,23 @@ rust = "roomkit::orchestration::DoneFn"
 approved = "2026-11-03"
 reason = "the callback's type, Python's Callable[[str], bool | Awaitable[bool]]: an Arc of a closure returning a future, as OnHandoffComplete (HITL a6edbffd)"
 
-[[missing]]
+[[exception]]
+rust = "roomkit::HandoffHandler"
+members = ["set_language_on"]
+approved = "2026-12-02"
+reason = "A separate method selects the channel so existing two-argument calls to set_language keep compiling."
+
+[[exception]]
+rust = "roomkit::orchestration::HandoffHandler"
+members = ["set_language_on"]
+approved = "2026-12-02"
+reason = "The orchestration module exports the same channel-selecting method."
+
+[[exception]]
 python = "roomkit.HandoffHandler.set_language"
 params = ["channel_id"]
-scope = "media"
-reason = "not in 0.x: the realtime voice channel whose sessions it reconfigures (left out of the orchestration lots with voice, HITL a9e5d1a3)"
+approved = "2026-12-02"
+reason = "The optional keyword is supplied through set_language_on(room, language, channel_id). Leaving it out uses set_language(room, language)."
 
 [[exception]]
 rust = "roomkit::ConversationStore::connection"
@@ -1086,12 +1098,6 @@ members = [
 ]
 scope = "media"
 reason = "not in 0.x: voice and video"
-
-[[missing]]
-python = "roomkit.RoomKit.send_greeting"
-params = ["session", "channel_type"]
-scope = "media"
-reason = "not in 0.x: a voice or realtime session's greeting comes with voice"
 
 [[missing]]
 python = "roomkit.RoomKit.__init__"
@@ -2123,9 +2129,9 @@ reason = "language: the two Python skill_delivery_mode string values are a Rust 
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["human_input_handler", "pipeline", "recording", "server_instructions"]
+params = ["pipeline", "recording"]
 scope = "media"
-reason = "Human input, audio processing, recording and server instructions belong to subsequent media lots."
+reason = "Audio processing and recording belong to subsequent media lots."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"
