@@ -16,6 +16,8 @@ use std::sync::atomic::Ordering;
 pub(super) struct Answer {
     pub(super) text: String,
     pub(super) error: bool,
+    pub(super) matches: Option<Vec<String>>,
+    pub(super) whole: bool,
 }
 
 impl Answer {
@@ -25,7 +27,12 @@ impl Answer {
     }
 
     pub(super) fn failure(text: String) -> Self {
-        Self { text, error: true }
+        Self {
+            text,
+            error: true,
+            matches: None,
+            whole: false,
+        }
     }
 }
 
@@ -53,6 +60,22 @@ impl Inner {
         if entry.session.state() == roomkit::voice::VoiceSessionState::Ended {
             return Ok(super::cancelled(event, super::ENDED));
         }
+        if let Some(reply) = self.discover(entry, event).await? {
+            let whole = event.name == "list_tools" && event.arguments.contains_key("name");
+            let mut answer = judge(
+                wiring,
+                carrying.as_deref(),
+                event,
+                Some(reply.text.clone()),
+                execution,
+            )
+            .await?;
+            if !answer.error {
+                answer.whole = whole && answer.text == reply.text;
+                answer.matches = Some(reply.matches);
+            }
+            return Ok(answer);
+        }
         let served = match self
             .run_handler(entry, event, wiring, carrying.as_deref(), depth)
             .await?
@@ -64,6 +87,22 @@ impl Inner {
         judge(wiring, carrying.as_deref(), event, served, execution).await
     }
 
+    async fn discover(
+        &self,
+        entry: &Entry,
+        event: &ToolCallEvent,
+    ) -> Result<Option<crate::search::DiscoveryReply>, ChannelError> {
+        if !lock(&entry.tools).serves(&event.name) {
+            return Ok(None);
+        }
+        let policy = self.session_policy(&entry.session).await?;
+        Ok(Some(lock(&entry.tools).query(
+            &event.name,
+            &event.arguments,
+            policy.as_ref(),
+        )?))
+    }
+
     async fn authorize(
         &self,
         entry: &Entry,
@@ -71,16 +110,27 @@ impl Inner {
         wiring: Option<&TurnWiring>,
     ) -> Result<Gate, ChannelError> {
         let schema = {
-            let tools = lock(&entry.tools);
-            let declared = tools.iter().find(|tool| tool["name"] == event.name);
-            if !tools.is_empty() && declared.is_none() {
-                return Ok(Gate::Refused(Answer::refused(
-                    event,
-                    texts::not_declared(&event.name),
-                )));
+            let catalogue = lock(&entry.tools);
+            let declared = catalogue.schema(&event.name);
+            if (catalogue.active || !catalogue.tools.is_empty()) && declared.is_none() {
+                let reason = if catalogue.active {
+                    texts::no_such_tool(&event.name)
+                } else {
+                    texts::not_declared(&event.name)
+                };
+                return Ok(Gate::Refused(Answer::refused(event, reason)));
             }
             declared.and_then(|tool| tool.get("parameters").cloned())
         };
+        if let Some(policy) = self.session_policy(&entry.session).await?
+            && !lock(&entry.tools).serves(&event.name)
+            && !roomkit_ai::call_admitted(&policy, &event.name)
+        {
+            return Ok(Gate::Refused(Answer::refused(
+                event,
+                texts::not_permitted(&event.name),
+            )));
+        }
         if let Some(schema) = &schema {
             match roomkit_ai::repaired_arguments(schema, &event.arguments) {
                 Ok(arguments) => event.arguments = arguments,
@@ -188,6 +238,8 @@ async fn judge(
     };
     Ok(Answer {
         error: blocked || answer.is_none(),
+        matches: None,
+        whole: false,
         text: answer.unwrap_or_else(|| texts::unserved(&event.name)),
     })
 }

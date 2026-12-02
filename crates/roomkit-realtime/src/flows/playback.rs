@@ -85,6 +85,7 @@ impl Inner {
                 return;
             }
             p.responding = start;
+            lock(&entry.tools).response(start);
             if start {
                 lock(&entry.calls).answer_started();
                 p.caller = CallerSpeech::Silent;

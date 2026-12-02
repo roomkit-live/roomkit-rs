@@ -1816,7 +1816,7 @@ fn script_executor(executor: &Value, path: &str, found: &mut Vec<String>) {
     }
 }
 
-fn tool_policy(policy: &Value, path: &str, found: &mut Vec<String>) {
+pub(crate) fn tool_policy(policy: &Value, path: &str, found: &mut Vec<String>) {
     members(policy, POLICY, path, found);
     let Some(overrides) = policy.get("role_overrides") else {
         return;

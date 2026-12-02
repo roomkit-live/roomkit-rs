@@ -17,9 +17,9 @@ tokio::task_local! {
 pub(crate) struct Entry {
     pub(crate) session: Arc<VoiceSession>,
     pub(crate) flows: crate::flows::SessionFlows,
-    pub(crate) tools: std::sync::Mutex<Vec<serde_json::Value>>,
+    pub(crate) tools: std::sync::Mutex<crate::search::Catalogue>,
     pub(crate) calls: std::sync::Mutex<crate::calls::Book>,
-    connection: Mutex<()>,
+    pub(crate) connection: Mutex<()>,
     active: AtomicBool,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) ending: watch::Sender<bool>,

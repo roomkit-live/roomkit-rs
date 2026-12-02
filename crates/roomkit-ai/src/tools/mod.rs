@@ -90,7 +90,7 @@ pub use self::policy::{
     RoleOverride, RoleOverrideMode, RoleOverrideOptions, ToolPolicy, ToolPolicyOptions,
 };
 #[doc(hidden)]
-pub use self::policy::{alias_server, served_tool_name};
+pub use self::policy::{alias_server, call_admitted, served_tool_name};
 pub(crate) use self::result::read as read_tool_result;
 pub use self::result::{ToolResult, ToolResultPart};
 pub use self::source::ToolSource;

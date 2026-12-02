@@ -162,6 +162,17 @@ impl TurnWiring {
             .map(|_| ())
     }
 
+    /// Look up the current room participant when a voice tool policy has role overrides.
+    #[doc(hidden)]
+    pub async fn voice_participant_role(
+        &self,
+        session: &VoiceSession,
+    ) -> Result<Option<&'static str>, RoomKitError> {
+        self.kit
+            .voice_participant_role(session.room_id.clone(), session.participant_id.clone())
+            .await
+    }
+
     /// Check kit shutdown and the caller's room scope before opening audio (RFC §12.4, §17.2).
     #[doc(hidden)]
     pub async fn admit_voice_session(

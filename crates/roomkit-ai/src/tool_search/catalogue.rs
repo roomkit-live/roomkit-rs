@@ -333,11 +333,26 @@ pub(crate) fn render_find_payload(
     miss_hint: Option<&str>,
     related: &[String],
 ) -> String {
+    render_matches(matches, miss_hint, related, false)
+}
+
+pub(super) fn render_matches(
+    matches: &[&AiTool],
+    miss_hint: Option<&str>,
+    related: &[String],
+    fixed: bool,
+) -> String {
     let mut payload = Map::new();
     let listed: Vec<Value> = matches.iter().map(|m| gist(m, MATCH_DESC_LIMIT)).collect();
     payload.insert("matches".to_owned(), Value::Array(listed));
     let note = if matches.is_empty() {
         miss_note(miss_hint)
+    } else if fixed {
+        let mut note = "Read a match's complete schema with list_tools(name=<exact tool name>), then execute it with call_tool(name=..., arguments_json=...). The tool name and its action are different: actions belong in arguments_json.".to_owned();
+        if !related.is_empty() {
+            note.push_str(" related_tools_same_source lists other tool names from the same source; read the desired tool's schema with list_tools(name=...).");
+        }
+        note
     } else if related.is_empty() {
         FOUND_NOTE.to_owned()
     } else {

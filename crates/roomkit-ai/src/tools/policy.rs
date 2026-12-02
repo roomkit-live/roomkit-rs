@@ -173,7 +173,8 @@ pub fn served_tool_name(name: &str) -> &str {
 }
 
 /// An alias call must pass under both its alias and bare name (RFC §21.1).
-pub(crate) fn call_admitted(policy: &ToolPolicy, name: &str) -> bool {
+#[doc(hidden)]
+pub fn call_admitted(policy: &ToolPolicy, name: &str) -> bool {
     policy.is_allowed(name) && policy.is_allowed(served_tool_name(name))
 }
 

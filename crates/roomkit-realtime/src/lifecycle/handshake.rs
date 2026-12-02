@@ -71,11 +71,14 @@ impl Inner {
             return Err("voice session ended during connection".into());
         }
         let mut config = self.configuration(&entry.session)?;
-        let catalogue = config.tools.take();
-        if self.provider.supports_tools() {
-            config.tools.clone_from(&catalogue);
-        }
-        *lock(&entry.tools) = catalogue.clone().unwrap_or_default();
+        let tools = config.tools.take();
+        let configured = tools.is_some();
+        let catalogue = self.candidate(entry, tools.unwrap_or_default())?;
+        config.tools = self
+            .declaration(&entry.session, &catalogue, configured)
+            .await?;
+        catalogue.prompt(&mut config.system_prompt);
+        *lock(&entry.tools) = catalogue;
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
             self.provider
@@ -128,14 +131,24 @@ impl Inner {
             return Ok(());
         }
         let mut effective = options.clone();
-        if !self.provider.supports_tools() {
-            effective.tools = None;
+        let replacement = options
+            .tools
+            .as_ref()
+            .map(|t| self.candidate(entry, t.clone()))
+            .transpose()?;
+        if let Some(candidate) = &replacement {
+            effective.tools = self.declaration(&entry.session, candidate, true).await?;
         }
         if effective.system_prompt.is_none() {
             effective.system_prompt = lock(&entry.session.metadata)
                 .get("system_prompt")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
+        }
+        if let Some(current) = &replacement {
+            current.prompt(&mut effective.system_prompt);
+        } else {
+            lock(&entry.tools).prompt(&mut effective.system_prompt);
         }
         let mut ending = entry.ending.subscribe();
         tokio::select! {
@@ -150,7 +163,9 @@ impl Inner {
             }
             if let Some(tools) = &options.tools {
                 metadata.insert("tools".into(), serde_json::json!(tools));
-                lock(&entry.tools).clone_from(tools);
+                if let Some(catalogue) = replacement {
+                    *lock(&entry.tools) = catalogue;
+                }
             }
         }
         Ok(())

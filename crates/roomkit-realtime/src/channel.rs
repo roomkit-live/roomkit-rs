@@ -24,6 +24,14 @@ pub struct RealtimeVoiceChannelOptions {
     pub voice: Option<String>,
     /// Default tool declarations.
     pub tools: Option<Vec<serde_json::Value>>,
+    /// Policy controlling the tools available to the session participant.
+    pub tool_policy: Option<roomkit_ai::ToolPolicy>,
+    /// Force Tool Search on or off. None activates it for a large catalogue.
+    pub tool_search: Option<bool>,
+    /// Number of deferrable tools above which automatic search activates.
+    pub tool_search_threshold: usize,
+    /// Tool names that stay visible when the rest of the catalogue is hidden.
+    pub tool_search_pinned: Vec<String>,
     /// Application handler for the tools declared by this channel.
     pub tool_handler: Option<roomkit_ai::ToolHandler>,
     /// Mute the transport's microphone while at least one provider tool call runs.
@@ -54,6 +62,10 @@ impl Default for RealtimeVoiceChannelOptions {
             voice: None,
             tools: None,
             tool_handler: None,
+            tool_policy: None,
+            tool_search: None,
+            tool_search_threshold: 20,
+            tool_search_pinned: Vec::new(),
             mute_on_tool_call: false,
             tool_result_max_length: 16384,
             tool_timeout_seconds: Some(std::time::Duration::from_secs(10)),

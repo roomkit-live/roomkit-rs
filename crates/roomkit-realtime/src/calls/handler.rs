@@ -72,7 +72,8 @@ async fn context(
 }
 
 fn catalogue(entry: &Entry) -> Result<Option<Vec<roomkit_ai::AiTool>>, ChannelError> {
-    let declared = lock(&entry.tools);
+    let catalogue = lock(&entry.tools);
+    let declared = &catalogue.tools;
     if declared.is_empty() {
         return Ok(None);
     }

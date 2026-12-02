@@ -18,7 +18,9 @@ pub use events::{
 pub use roomkit::voice::transcription::{RealtimeTranscriptionEvent, TranscriptionRole};
 pub use text::SessionInjectTextOptions;
 mod mock;
+mod policy;
 mod provider;
+mod search;
 mod tools;
 pub use tools::ConfigureOptions;
 

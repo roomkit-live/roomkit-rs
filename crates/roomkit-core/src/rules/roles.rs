@@ -8,11 +8,16 @@ use crate::model::{Participant, ParticipantRole, RoomEvent};
 /// A missing or unreachable sender has no role. The returned spelling is
 /// the participant model's serialized role, used as a policy override key.
 pub fn participant_role(event: &RoomEvent, participants: &[Participant]) -> Option<&'static str> {
-    named_record(event, participants).map(|record| match record.role {
+    named_record(event, participants).map(|record| role_name(record.role))
+}
+
+/// The policy key of the role as stored in a participant record.
+pub fn role_name(role: ParticipantRole) -> &'static str {
+    match role {
         ParticipantRole::Owner => "owner",
         ParticipantRole::Agent => "agent",
         ParticipantRole::Member => "member",
         ParticipantRole::Observer => "observer",
         ParticipantRole::Bot => "bot",
-    })
+    }
 }

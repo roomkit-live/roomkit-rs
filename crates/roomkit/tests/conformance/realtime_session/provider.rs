@@ -48,6 +48,7 @@ pub(super) struct Provider {
     pub(super) run: Weak<Run>,
     pub(super) config: Value,
     pub(super) declared: Mutex<Vec<Value>>,
+    pub(super) nameless: Mutex<Vec<Vec<Value>>>,
     pub(super) reconfigures: Mutex<Vec<Value>>,
     // Observed on entry, before the gate or a scripted connection failure.
     pub(super) connecting: Mutex<Option<Arc<VoiceSession>>>,
@@ -58,6 +59,24 @@ pub(super) struct Provider {
     pub(super) failure: Mutex<Option<String>>,
 }
 
+impl Provider {
+    fn record_tools(&self, declared: Option<&[Value]>) {
+        lock(&self.declared).push(tools::names(declared));
+        lock(&self.nameless).push(
+            declared
+                .into_iter()
+                .flatten()
+                .filter(|tool| {
+                    tool.get("name")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                })
+                .cloned()
+                .collect(),
+        );
+    }
+}
+
 impl RealtimeVoiceProvider for Provider {
     fn on_delegation(&self, callback: roomkit_realtime::RealtimeDelegationCallback) {
         self.mock.on_delegation(callback);
@@ -66,6 +85,12 @@ impl RealtimeVoiceProvider for Provider {
         self.mock.full_duplex()
     }
 
+    fn supports_mid_session_reconfigure(&self) -> bool {
+        self.config
+            .get("supports_mid_session_reconfigure")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
     fn supports_tools(&self) -> bool {
         self.config["supports_tools"].as_bool().unwrap_or(true)
     }
@@ -91,7 +116,7 @@ impl RealtimeVoiceProvider for Provider {
                 self.connect(Arc::clone(&session), &ConnectOptions::from(options))
                     .await?;
             } else if options.tools.is_some() {
-                lock(&self.declared).push(tools::names(options.tools.as_deref()));
+                self.record_tools(options.tools.as_deref());
             }
             let ids = std::mem::take(&mut *lock(&self.outstanding))
                 .into_iter()
@@ -111,7 +136,7 @@ impl RealtimeVoiceProvider for Provider {
         options: &'a ConnectOptions,
     ) -> VoiceFuture<'a> {
         Box::pin(async move {
-            lock(&self.declared).push(tools::names(options.tools.as_deref()));
+            self.record_tools(options.tools.as_deref());
             *lock(&self.connecting) = Some(Arc::clone(&session));
             lock(&self.connects).push(json!({ "session_id": session.id, "room_id": session.room_id, "server_vad": options.server_vad, "system_prompt": options.system_prompt, "voice": options.voice }));
             let gate = lock(&self.gate).take();

@@ -38,6 +38,12 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "voice",
             "tools",
             "tool_handler",
+            "tool_policy",
+            "tool_search",
+            "tool_search_pinned",
+            "tool_search_threshold",
+            "supports_mid_session_reconfigure",
+            "native_tools",
             "supports_tools",
             "mute_on_tool_call",
             "full_duplex",
@@ -49,6 +55,9 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
         &format!("{path}.realtime"),
         found,
     );
+    if let Some(policy) = config.get("tool_policy") {
+        crate::shape::tool_policy(policy, &format!("{path}.realtime.tool_policy"), found);
+    }
     tools::validate(config, path, found);
     provider::validate_injections(config, &format!("{path}.realtime"), found);
     if config
@@ -140,6 +149,7 @@ impl Fixture {
             }),
             config: config.clone(),
             declared: Mutex::default(),
+            nameless: Mutex::default(),
             reconfigures: Mutex::default(),
             run: Arc::downgrade(run),
             connects: Mutex::default(),
@@ -159,7 +169,21 @@ impl Fixture {
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
                 voice: optional(config, "voice")?,
-                tools: Some(tools.defaults()),
+                tools: Some(
+                    tools
+                        .defaults()
+                        .into_iter()
+                        .chain(
+                            optional::<Vec<Value>>(config, "native_tools")?
+                                .into_iter()
+                                .flatten(),
+                        )
+                        .collect(),
+                ),
+                tool_policy: optional(config, "tool_policy")?,
+                tool_search: optional(config, "tool_search")?,
+                tool_search_threshold: optional(config, "tool_search_threshold")?.unwrap_or(20),
+                tool_search_pinned: optional(config, "tool_search_pinned")?.unwrap_or_default(),
                 mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
                 tool_handler: tools.handler(config, process),
                 system_prompt: optional(config, "system_prompt")?,
@@ -197,6 +221,7 @@ impl Fixture {
             "delegation_outputs": delegation_outputs,
             "handlers": *lock(&self.tools.log),
             "declared": *lock(&self.provider.declared),
+            "declared_nameless": *lock(&self.provider.nameless),
             "reconfigures": *lock(&self.provider.reconfigures),
             "results": self.provider.mock.tool_results().into_iter().map(|(_, id, result)|json!({"call_id":id,"result":result})).collect::<Vec<_>>(),
             "injections": *lock(&self.provider.injections),

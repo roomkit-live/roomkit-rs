@@ -1475,6 +1475,11 @@ pub(crate) struct OwnerCall {
 }
 
 pub(crate) trait TurnKit: Send + Sync {
+    fn voice_participant_role(
+        &self,
+        room: RoomId,
+        participant: ParticipantId,
+    ) -> BoxFuture<'static, Result<Option<&'static str>, RoomKitError>>;
     fn admit_voice_session(
         &self,
         room: RoomId,
@@ -1696,6 +1701,20 @@ pub(crate) trait TurnKit: Send + Sync {
 }
 
 impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
+    fn voice_participant_role(
+        &self,
+        room: RoomId,
+        participant: ParticipantId,
+    ) -> BoxFuture<'static, Result<Option<&'static str>, RoomKitError>> {
+        let kit = self.upgrade();
+        Box::pin(async move {
+            let inner = kit.ok_or(RoomKitError::KitClosed)?;
+            inner.open()?;
+            let kit = RoomKit { inner };
+            let record = kit.store().get_participant(&room, &participant).await?;
+            Ok(record.map(|record| roomkit_core::rules::roles::role_name(record.role)))
+        })
+    }
     fn admit_voice_session(
         &self,
         room: RoomId,

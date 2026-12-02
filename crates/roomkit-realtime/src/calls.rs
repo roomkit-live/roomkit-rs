@@ -23,6 +23,8 @@ pub(crate) struct Call {
     depth: u32,
     refusal: Option<String>,
     mute_input: bool,
+    catalogue_generation: u64,
+    response: Option<u64>,
 }
 
 impl Call {
@@ -53,6 +55,8 @@ impl Call {
             arguments,
             depth,
             mute_input: true,
+            catalogue_generation: 0,
+            response: None,
             refusal: refusal.map(|body| serde_json::Value::Object(body).to_string()),
         }
     }
@@ -129,6 +133,14 @@ impl Inner {
     }
 
     pub(crate) fn start_call(self: &Arc<Self>, entry: &Arc<Entry>, mut call: Call) {
+        {
+            let catalogue = lock(&entry.tools);
+            if call.refusal.is_none() {
+                call.refusal = catalogue.unwrap(&mut call.name, &mut call.arguments);
+            }
+            call.catalogue_generation = catalogue.generation;
+            call.response = catalogue.current_response;
+        }
         let reservation = Reservation::take(self, entry, &mut call);
         let (inner, active) = (Arc::clone(self), Arc::clone(entry));
         let words = entry.flows.earlier_words();
@@ -174,7 +186,22 @@ impl Inner {
                 execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
             })
         };
-        self.send_answer(entry, &reservation, &event, &answer).await;
+        let delivered = self.send_answer(entry, &reservation, &event, &answer).await;
+        if delivered
+            && !answer.error
+            && !event.refused
+            && let Err(error) = self
+                .update_declaration(
+                    entry,
+                    call.catalogue_generation,
+                    call.response,
+                    &event.name,
+                    answer.matches.as_deref(),
+                )
+                .await
+        {
+            tracing::warn!(%error, "could not update a voice session's tool declarations");
+        }
         if !execution.reported.load(Ordering::Acquire)
             && let Some(wiring) = wiring
         {
@@ -217,12 +244,16 @@ impl Inner {
         reservation: &Reservation,
         event: &roomkit::ToolCallEvent,
         answer: &execute::Answer,
-    ) {
+    ) -> bool {
         if !reservation.begin_send() {
-            return;
+            return false;
         }
         let limit = lock(&self.options).tool_result_max_length;
-        let model_result = texts::bounded_result(&answer.text, limit);
+        let model_result = if answer.whole {
+            answer.text.clone()
+        } else {
+            texts::bounded_result(&answer.text, limit)
+        };
         let send = if answer.error {
             self.provider
                 .submit_tool_error(&entry.session, &event.tool_call_id, &model_result)
@@ -232,13 +263,15 @@ impl Inner {
         };
         let result = tokio::select! {
             biased;
-            _ = reservation.call.interrupted() => Ok(()),
+            _ = reservation.call.interrupted() => return false,
             result = send => result,
         };
         if let Err(error) = result {
             lock(&entry.calls).awaiting = false;
             entry.flows.update_idle(entry);
             tracing::warn!(%error, tool = %event.name, "could not send the tool result");
+            return false;
         }
+        true
     }
 }

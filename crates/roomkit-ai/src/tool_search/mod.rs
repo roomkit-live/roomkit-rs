@@ -14,6 +14,8 @@
 //! A `RealtimeVoiceChannel`'s Tool Search comes with voice.
 
 mod catalogue;
+#[doc(hidden)]
+pub mod discovery;
 mod texts;
 mod turn;
 

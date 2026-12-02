@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime voice channels filter and discover tools in each participant’s
+  session, with the current room role checked before an application call (RMK-2356).
+
 - Voice transports can retain the shared session for audio and disconnect
   callbacks by implementing `VoiceBackend::accept_shared` (RMK-2355).
 

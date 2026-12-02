@@ -25,7 +25,8 @@ pub fn not_declared(name: &str) -> String {
 /// A call to a name no tool carries while Tool Search hides a catalogue: none
 /// exists, and how to find the right one (RFC §21.1). Python's
 /// `unknown_tool_error(name, searching=True)`.
-pub(crate) fn no_such_tool(name: &str) -> String {
+#[doc(hidden)]
+pub fn no_such_tool(name: &str) -> String {
     let error = quoted(&format!("No tool named '{name}' exists."));
     let hint = quoted(
         "Check the spelling, or call find_tools(query=<the task>) to discover the right tool.",
@@ -52,7 +53,8 @@ pub(crate) fn not_available(name: &str) -> String {
 }
 
 /// A call to a tool the policy denies (RFC §21.1).
-pub(crate) fn not_permitted(name: &str) -> String {
+#[doc(hidden)]
+pub fn not_permitted(name: &str) -> String {
     error_envelope(&format!(
         "Tool '{name}' is not permitted by the agent's tool policy."
     ))

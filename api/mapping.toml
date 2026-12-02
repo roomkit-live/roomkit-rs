@@ -2095,7 +2095,7 @@ reason = "Realtime session lifecycle is implemented. Transport-managed sessions,
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["human_input_handler", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "tool_search", "tool_search_pinned", "tool_search_threshold", "reasoning_backend", "reasoning_timeout_s", "tool_policy"]
+params = ["human_input_handler", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "reasoning_backend", "reasoning_timeout_s"]
 scope = "media"
 reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
 
