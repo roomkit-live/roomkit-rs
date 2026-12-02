@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use jsonschema::{Draft, Registry};
 use serde_json::Value;
 
+use super::depth::Components;
 use super::subschemas::Keywords;
 use super::unresolvable::{Placeholder, secret};
 
@@ -236,6 +237,86 @@ impl<'s> Reach<'s> {
     /// node of its own, which the references lead to, so the edges grow
     /// with the references and the anchors, not with their product.
     pub(super) fn graph(&self) -> Graph {
+        self.graph_through(|_| true)
+    }
+
+    /// The reference sites of a cycle at one place of a result, among
+    /// `subschemas`, each with the keyword of `references` it writes and
+    /// the member it reaches: a reference that, through references and the
+    /// members that apply to the same value, leads back to itself. A
+    /// member applied to an object's member or an array's item steps into
+    /// the result, which ends such a cycle; any other member counts as
+    /// applied to the same value, which may find more of them than the
+    /// dialect applies, never fewer.
+    pub(super) fn cycle_sites(
+        &self,
+        subschemas: &[usize],
+        references: &[&str],
+    ) -> Vec<(usize, &'static str, usize)> {
+        let applied: HashSet<usize> = subschemas.iter().copied().collect();
+        let graph = self.graph_through(|child| !self.steps_in(child, &applied));
+        let components = Components::of(&graph);
+        let mut sites = Vec::new();
+        for &node in subschemas {
+            let Some(member) = self.nodes.get(node) else {
+                continue;
+            };
+            for (keyword, reached) in &member.references {
+                let Reached::Node(target) = reached else {
+                    continue;
+                };
+                let landing = graph
+                    .edges_of(node)
+                    .iter()
+                    .filter(|edge| edge.to >= graph.members)
+                    .map(|edge| edge.to);
+                let cyclic = std::iter::once(*target)
+                    .chain(landing)
+                    .any(|to| components.same(node, to));
+                if references.contains(keyword) && cyclic {
+                    sites.push((node, *keyword, *target));
+                }
+            }
+        }
+        sites
+    }
+
+    /// Whether the member `node` applies to an object's member or an
+    /// array's item of the value the subschema holding it applies to: the
+    /// schema of a property or of the further properties, of items or of
+    /// an item, of a contained item, of property names. `subschemas` tells
+    /// a subschema from a container of them (`properties`, `prefixItems`).
+    fn steps_in(&self, node: usize, subschemas: &HashSet<usize>) -> bool {
+        const VALUE_STEPS: [&str; 7] = [
+            "additionalProperties",
+            "additionalItems",
+            "contains",
+            "unevaluatedItems",
+            "unevaluatedProperties",
+            "propertyNames",
+            "items",
+        ];
+        const HOLDERS: [&str; 4] = ["properties", "patternProperties", "prefixItems", "items"];
+        let Some((holder, key)) = self.nodes.get(node).and_then(|node| node.parent.as_ref()) else {
+            return false;
+        };
+        if subschemas.contains(holder) {
+            let is_object = self
+                .nodes
+                .get(node)
+                .is_some_and(|node| node.value.is_object());
+            return is_object && VALUE_STEPS.contains(&key.as_str());
+        }
+        self.nodes
+            .get(*holder)
+            .and_then(|holder| holder.parent.as_ref())
+            .is_some_and(|(above, key)| {
+                subschemas.contains(above) && HOLDERS.contains(&key.as_str())
+            })
+    }
+
+    /// The depth's graph, children kept as `keep` says.
+    fn graph_through(&self, keep: impl Fn(usize) -> bool) -> Graph {
         let mut graph = Graph::with_members(self.nodes.len());
         let mut dynamic: HashMap<&str, usize> = HashMap::new();
         let mut recursive = None;
@@ -243,6 +324,7 @@ impl<'s> Reach<'s> {
             let mut edges: Vec<Edge> = node
                 .children
                 .iter()
+                .filter(|child| keep(**child))
                 .map(|child| Edge::child(*child))
                 .collect();
             for (keyword, reached) in &node.references {

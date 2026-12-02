@@ -8,6 +8,8 @@
 //!   not held it reaches fails that result, a reference in it whose fragment
 //!   names nothing fails the schema. The engine compiles no such `if`; it is
 //!   given `then: true`, which every result keeps.
+//! - A reference of a cycle at one place of the result is wrapped in
+//!   markers that fail the result whose check goes round it ([`cycle`]).
 //! - A 2019-09 `$recursiveRef` other than `#` names a schema, which the rule
 //!   resolves, where the engine reads it as `#`, the only value 2019-09
 //!   defines; and the engine's registry retrieves no document a 2020-12
@@ -19,6 +21,8 @@
 use jsonschema::Draft;
 use serde_json::{Map, Value, json};
 
+use super::cycle;
+
 /// `schema`, read in `draft`, as the engine is given it, or `None` when the
 /// engine reads it as written; `subschemas` are the JSON pointers of the
 /// subschemas the reading reads, `secret` names the member no result has.
@@ -26,6 +30,7 @@ pub(super) fn adapted(
     draft: Draft,
     schema: &Value,
     subschemas: &[String],
+    cycles: &[Site],
     secret: &str,
 ) -> Option<Value> {
     let hidden = match draft {
@@ -47,7 +52,24 @@ pub(super) fn adapted(
             changed |= hidden_reference(subschema, keyword, secret);
         }
     }
+    for site in cycles {
+        if let Some(subschema) = adapted
+            .pointer_mut(&site.pointer)
+            .and_then(Value::as_object_mut)
+        {
+            changed |= cycle::wrap(subschema, site.keyword, site.target, draft, secret);
+        }
+    }
     changed.then_some(adapted)
+}
+
+/// A reference of a cycle at one place of a result ([`cycle`]): the JSON
+/// pointer of the subschema writing it, its keyword, the schema's member it
+/// reaches.
+pub(super) struct Site {
+    pub(super) pointer: String,
+    pub(super) keyword: &'static str,
+    pub(super) target: usize,
 }
 
 /// Gives an `if` without `then` or `else` a `then` every result keeps;

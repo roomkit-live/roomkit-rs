@@ -189,7 +189,7 @@ fn weight(
 
 /// The strongly connected components of a graph: the members of each, in
 /// the order Tarjan's algorithm closes them, each after those it reaches.
-struct Components {
+pub(super) struct Components {
     members: Vec<Vec<usize>>,
     of_node: Vec<usize>,
 }
@@ -209,7 +209,7 @@ impl Components {
     /// Tarjan's algorithm, without recursion: the graph may be as deep as
     /// the schema's references chain. Each frame holds a node and the index
     /// of the next of its edges to follow.
-    fn of(graph: &Graph) -> Self {
+    pub(super) fn of(graph: &Graph) -> Self {
         let nodes = graph.nodes();
         let mut tarjan = Tarjan {
             order: vec![usize::MAX; nodes],
@@ -252,6 +252,14 @@ impl Components {
             members: tarjan.members,
             of_node: tarjan.of_node,
         }
+    }
+}
+
+impl Components {
+    /// Whether the nodes `one` and `other` are in one component.
+    pub(super) fn same(&self, one: usize, other: usize) -> bool {
+        let of = |node: usize| self.of_node.get(node).copied();
+        of(one).is_some() && of(one) == of(other)
     }
 }
 

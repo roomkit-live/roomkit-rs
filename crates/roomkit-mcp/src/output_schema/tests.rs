@@ -5,6 +5,7 @@ use super::OutputSchema;
 const D7: &str = "http://json-schema.org/draft-07/schema#";
 const INVALID: &str = "Invalid schema for tool count: ";
 const BROKEN: &str = "Invalid structured content returned by tool count: ";
+const ROUND: &str = "Invalid schema for tool count: a cycle of references comes back to the same place of the result";
 
 /// The object schema whose `n` is a required integer.
 fn n() -> Map<String, Value> {
@@ -463,10 +464,67 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
                  ('https://schemas.invalid/a#/$defs/x')",
             ),
         ),
+        // A cycle of references at one place of the result fails only a
+        // result whose check goes round it (HITL 8a097c2f, B).
         (
             "a-root-referencing-itself",
             json!({"$ref": "#"}),
             json!({"n": 1}),
+            Some(ROUND),
+        ),
+        (
+            "cycle-kept-out-by-its-condition",
+            json!({
+                "$defs": {"a": {"if": {"type": "string"}, "then": {"$ref": "#/$defs/a"}}},
+                "properties": {"x": {"$ref": "#/$defs/a"}},
+            }),
+            json!({"x": 1}),
+            None,
+        ),
+        (
+            "cycle-let-in-by-its-condition",
+            json!({
+                "$defs": {"a": {"if": {"type": "string"}, "then": {"$ref": "#/$defs/a"}}},
+                "properties": {"x": {"$ref": "#/$defs/a"}},
+            }),
+            json!({"x": "s"}),
+            Some(ROUND),
+        ),
+        (
+            "cycle-after-a-kept-any-of",
+            json!({
+                "$defs": {"a": {"anyOf": [true, {"$ref": "#/$defs/a"}]}},
+                "properties": {"x": {"$ref": "#/$defs/a"}},
+            }),
+            json!({"x": 1}),
+            None,
+        ),
+        (
+            "cycle-before-a-kept-any-of",
+            json!({
+                "$defs": {"a": {"anyOf": [{"$ref": "#/$defs/a"}, true]}},
+                "properties": {"x": {"$ref": "#/$defs/a"}},
+            }),
+            json!({"x": 1}),
+            Some(ROUND),
+        ),
+        (
+            "draft-7-cycle-of-a-reference-alone",
+            json!({
+                "$schema": D7,
+                "definitions": {"a": {"$ref": "#/definitions/a"}},
+                "properties": {"x": {"$ref": "#/definitions/a"}},
+            }),
+            json!({"x": 1}),
+            Some(ROUND),
+        ),
+        (
+            "list-stepping-into-the-result",
+            json!({
+                "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}},
+                "$ref": "#/$defs/n",
+            }),
+            (0..60).fold(json!({}), |next, _| json!({ "next": next })),
             None,
         ),
         (
@@ -641,12 +699,18 @@ fn xs(depth: usize) -> Value {
 #[test]
 fn a_cycle_of_targets_nested_in_one_another_is_read_on_a_stack_of_its_own() {
     let checked = OutputSchema::new(nested_targets(115, None)).check("count", Some(&json!({})));
-    assert!(
-        checked
-            .as_ref()
-            .is_err_and(|error| error.starts_with(BROKEN)),
-        "{checked:?}"
-    );
+    assert_eq!(checked, Err(ROUND.to_owned()));
+}
+
+/// Ten targets nested in one another, applied again at each of twenty
+/// levels of the result: the engine would walk every path round them, in
+/// time exponential in their number (about a minute, built without
+/// optimization); the check stops at its first turn round the cycle.
+#[test]
+fn a_check_going_round_a_branching_cycle_stops_at_its_first_turn() {
+    let schema = nested_targets(10, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
+    let checked = OutputSchema::new(schema).check("count", Some(&json!({ "x": xs(20) })));
+    assert_eq!(checked, Err(ROUND.to_owned()));
 }
 
 /// The same cycle again at each of a hundred levels of the result is past

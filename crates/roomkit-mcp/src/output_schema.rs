@@ -47,6 +47,7 @@
 //! and a deep reading runs on a thread with a stack of its own ([`depth`]).
 
 mod adapted;
+mod cycle;
 mod depth;
 mod reach;
 mod subschemas;
@@ -209,11 +210,20 @@ fn dropped(reading: Reading) {
 /// fails as it reaches one.
 fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), String> {
     let mut first = None;
+    let mut round = false;
     let reached = unresolvable::watching(|| {
-        for error in validator.iter_errors(structured) {
-            first.get_or_insert_with(|| error.to_string());
-        }
+        round = cycle::watching(|| {
+            for error in validator.iter_errors(structured) {
+                first.get_or_insert_with(|| error.to_string());
+            }
+        });
     });
+    if round {
+        return Err(format!(
+            "Invalid schema for tool {name}: a cycle of references comes back to the same place \
+             of the result"
+        ));
+    }
     if let Some(document) = reached {
         return Err(format!(
             "Invalid schema for tool {name}: a reference names a document not held ({})",
@@ -247,13 +257,18 @@ fn read(name: &str, schema: &Value) -> Result<Reading, String> {
                 .iter()
                 .filter_map(|node| reach.value(*node).and_then(Value::as_object));
             written::check(written, keywords.references)?;
-            let depth = Depth::of(&reach.graph());
+            let secret = unresolvable::secret();
+            let adapted = adapt(draft, schema, &reach, &subschemas, &secret);
+            let given = adapted.as_ref().unwrap_or(schema);
+            let depth = if adapted.is_some() {
+                Depth::of(&Reach::of(draft, given).graph())
+            } else {
+                Depth::of(&reach.graph())
+            };
             if depth.too_deep() {
                 return Err(Unkept::Invalid(TOO_DEEP.to_owned()));
             }
-            let pointers: Vec<String> =
-                subschemas.iter().map(|node| reach.pointer(*node)).collect();
-            let built = depth::within(depth.reading(), || built(draft, schema, &pointers))?;
+            let built = depth::within(depth.reading(), || built(draft, given, &secret))?;
             let validator = built.map_err(|error| invalid(&error, &reach))?;
             Ok((validator, depth))
         });
@@ -333,17 +348,18 @@ fn dialect(name: &str, schema: &Value) -> Result<Draft, String> {
 fn built(
     draft: Draft,
     schema: &Value,
-    subschemas: &[String],
+    secret: &str,
 ) -> Result<Validator, ValidationError<'static>> {
-    let secret = unresolvable::secret();
-    let adapted = adapted::adapted(draft, schema, subschemas, &secret);
-    let schema = adapted.as_ref().unwrap_or(schema);
+    let (placeholders, markers) = (secret.to_owned(), secret.to_owned());
     let mut options = jsonschema::options()
         .with_draft(draft)
         .should_validate_formats(false)
-        .with_retriever(unresolvable::Placeholder::new(secret.clone()))
+        .with_retriever(unresolvable::Placeholder::new(secret.to_owned()))
         .with_keyword(unresolvable::KEYWORD, move |_, value, _| {
-            Ok(unresolvable::keyword(&secret, value))
+            Ok(unresolvable::keyword(&placeholders, value))
+        })
+        .with_keyword(cycle::KEYWORD, move |_, value, _| {
+            Ok(cycle::keyword(&markers, value))
         });
     for (member, drafts) in ANNOTATIONS {
         if drafts.contains(&draft) {
@@ -354,6 +370,30 @@ fn built(
         }
     }
     options.build(schema)
+}
+
+/// `schema` as the engine is given it ([`adapted`]): each subschema the
+/// reading reads, `subschemas` in `reach`, and each reference of a cycle at
+/// one place of a result; `None` when the engine reads it as written.
+fn adapt(
+    draft: Draft,
+    schema: &Value,
+    reach: &Reach<'_>,
+    subschemas: &[usize],
+    secret: &str,
+) -> Option<Value> {
+    let keywords = Keywords::of(draft);
+    let pointers: Vec<String> = subschemas.iter().map(|node| reach.pointer(*node)).collect();
+    let cycles: Vec<adapted::Site> = reach
+        .cycle_sites(subschemas, keywords.references)
+        .into_iter()
+        .map(|(node, keyword, target)| adapted::Site {
+            pointer: reach.pointer(node),
+            keyword,
+            target,
+        })
+        .collect();
+    adapted::adapted(draft, schema, &pointers, &cycles, secret)
 }
 
 /// The members the engine checks a result against where the reference
