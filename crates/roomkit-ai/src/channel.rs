@@ -70,6 +70,9 @@ use crate::turn_config::{AiChannelTurnConfig, TurnConfigFuture, TurnConfigs, bas
 use crate::turn_settings::{ReasoningLevels, TurnSettings, VALUE_ERROR};
 
 mod context;
+mod driven;
+pub(crate) use driven::DrivenHost;
+pub use driven::{DrivenTurn, DrivenTurnEvent, DrivenTurnObserver};
 mod mind;
 pub(crate) mod speaking;
 mod targets;
@@ -1917,42 +1920,77 @@ impl<P: AiProvider> AiChannel<P> {
         record: TurnRecord,
         (role, added_notes, thinking): (Option<&str>, Vec<String>, bool),
     ) -> Result<(Loop, Vec<roomkit_core::rules::transcript::Message>), ChannelError> {
-        let turn = current_turn_host();
+        let (mut looped, context, settings) = self
+            .prepare_loop(&event, &binding, context, record, role, None)
+            .await?;
+        let stands_alone = stands_alone(&event);
+        let vision = looped.provider.dyn_supports_vision();
+        // Measured as the first round sends it, before the memory reads the
+        // room (RFC §20).
+        let mut notes = self.own_notes(&event, &context, looped.turn.as_ref()).await;
+        notes.extend(added_notes);
+        let messages = self
+            .read_turn(
+                &mut looped,
+                (&event, &context, &settings),
+                (stands_alone, vision, thinking),
+                notes,
+            )
+            .await?;
+        Ok((looped, messages))
+    }
+
+    /// Prepare the agent's loop with the catalogue supplied by its host for this turn.
+    async fn prepare_loop(
+        &self,
+        event: &RoomEvent,
+        binding: &ChannelBinding,
+        context: RoomContext,
+        record: TurnRecord,
+        role: Option<&str>,
+        host: Option<TurnHostTools>,
+    ) -> Result<(Loop, RoomContext, TurnSettings), ChannelError> {
+        let turn = host.is_none().then(current_turn_host).flatten();
         // The tools the room's owner serves this turn join the agent's own
         // (RFC §10.6.5), before the turn's own, none of which is declared
         // under their names (RFC §21.1).
         let live = self.admission_toolbox()?;
         let owned = crate::tools::owner::with_owner_tools(&live, turn.as_ref())?;
-        let configured = self.turn_configs.resolve(&binding, &context).await?;
-        let context = self.wired_rows(&event, context, turn.as_ref()).await;
+        let configured = self.turn_configs.resolve(binding, &context).await?;
+        let context = self.wired_rows(event, context, turn.as_ref()).await;
         // The host's tools, its tool sources read as the turn starts
         // (RFC §21.2).
-        let host = self.host_tools.for_turn().await;
+        let host = match host {
+            Some(supplied) => supplied,
+            None => self.host_tools.for_turn().await,
+        };
         let owned = self.with_host(&owned, host);
         let configured = configured.as_ref();
-        let mut settings = self.turn_settings(&binding, configured)?;
-        let (toolbox, skills) = self.turn_toolbox(owned, configured, &binding)?;
+        let mut settings = self.turn_settings(binding, configured)?;
+        let (toolbox, skills) = self.turn_toolbox(owned, configured, binding)?;
         self.warn_unoffered_human_tools(&toolbox);
         // The context is built for the provider the turn runs on (RFC §6.4).
-        let started = self.start_turn(&event, &binding, &mut settings).await?;
+        let started = self.start_turn(event, binding, &mut settings).await?;
         let bounds = crate::turn_config::turn_bounds(&self.bounds, configured)?;
         let toolbox = self.sandbox_definitions(toolbox)?;
+        let stands_alone = stands_alone(event);
         let vision = started.provider.dyn_supports_vision();
-        let stands_alone = stands_alone(&event);
         let window = (&context, &*started.provider);
         let (toolbox, search) =
             self.turn_search(toolbox, window, (stands_alone, turn.is_some()))?;
         let shown = (stands_alone, search.active(), &*toolbox);
         let (policy, system_prompt) = self.turn_prompt_and_policy(
-            &binding,
+            binding,
             (configured, skills.as_deref()),
             &context,
             shown,
             role,
         )?;
-        let mut tools = self.tool_context((&event, &context), turn.clone(), stands_alone);
+        let mut tools = self.tool_context((event, &context), turn.clone(), stands_alone);
         tools.callbacks = self.channel_callbacks(&context.room.id, turn.as_ref());
-        let mut looped = Loop {
+        let looped = Loop {
+            driven: None,
+            unavailable: BTreeMap::new(),
             record: record.clone(),
             provider: started.provider,
             route_request: started.asked,
@@ -1969,8 +2007,8 @@ impl<P: AiProvider> AiChannel<P> {
             max_tokens: settings.max_tokens,
             thinking_budget: settings.thinking_budget,
             enable_thinking: settings.enable_thinking,
-            thinking_publication: self.thinking_publication(&event),
-            text_publication: self.text_publication(&event),
+            thinking_publication: self.thinking_publication(event),
+            text_publication: self.text_publication(event),
             reasoning_effort: settings.reasoning_effort.clone(),
             response_schema: settings.response_schema.clone(),
             turn: turn.clone(),
@@ -1992,23 +2030,11 @@ impl<P: AiProvider> AiChannel<P> {
             said: HashMap::new(),
             repeat_guard: RepeatGuard::default(),
             reread_shown: self.eviction.has_evicted(context.room.id.as_str()),
-            instruction: kept_instruction(&event),
+            instruction: kept_instruction(event),
             eviction: Arc::clone(&self.eviction),
         };
         looped.resolve_tool_catalogue();
-        // Measured as the first round sends it, before the memory reads the
-        // room (RFC §20).
-        let mut notes = self.own_notes(&event, &context, looped.turn.as_ref()).await;
-        notes.extend(added_notes);
-        let messages = self
-            .read_turn(
-                &mut looped,
-                (&event, &context, &settings),
-                (stands_alone, vision, thinking),
-                notes,
-            )
-            .await?;
-        Ok((looped, messages))
+        Ok((looped, context, settings))
     }
 }
 

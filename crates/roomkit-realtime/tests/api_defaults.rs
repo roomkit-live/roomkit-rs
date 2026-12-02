@@ -251,3 +251,22 @@ fn reasoning_constructors_and_rendering_match_python() {
         "Go."
     );
 }
+
+#[test]
+fn agent_reasoning_backend_options_matches_python() {
+    // roomkit.AgentReasoningBackend.__init__(spoken_progress) = False
+    assert!(!AgentReasoningBackendOptions::default().spoken_progress);
+}
+
+#[test]
+fn ai_provider_reasoning_backend_options_matches_python() {
+    let options = AIProviderReasoningBackendOptions::default();
+    // roomkit.AIProviderReasoningBackend.__init__(max_tool_rounds) = 5
+    assert_eq!(options.max_tool_rounds, 5);
+    // roomkit.AIProviderReasoningBackend.__init__(system_prompt) = None
+    assert!(options.system_prompt.is_none());
+    // roomkit.AIProviderReasoningBackend.__init__(temperature) = None
+    assert!(options.temperature.is_none());
+    // roomkit.AIProviderReasoningBackend.__init__(spoken_progress) = False
+    assert!(!options.spoken_progress);
+}

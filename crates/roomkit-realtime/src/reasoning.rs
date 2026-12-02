@@ -1,5 +1,10 @@
 //! Application reasoning for realtime voice delegations (RFC §12.4.1).
+mod agent;
 use crate::TranscriptionRole;
+pub use agent::{
+    AIProviderReasoningBackend, AIProviderReasoningBackendOptions, AgentReasoningBackend,
+    AgentReasoningBackendOptions,
+};
 use futures_core::Stream;
 use roomkit::{
     ChannelError,
@@ -11,6 +16,36 @@ use std::{
     pin::Pin,
     sync::Arc,
 };
+
+/// A reasoning turn ended before it could deliver a final answer.
+#[derive(Debug)]
+pub struct ReasoningCutShortError {
+    /// Delegation whose reasoning was interrupted.
+    pub delegation_id: String,
+    /// The underlying agent's stop reason.
+    pub reason: Option<String>,
+}
+
+impl ReasoningCutShortError {
+    /// Record the delegation and the loop's stop reason.
+    pub fn new(delegation_id: impl Into<String>, reason: Option<String>) -> Self {
+        Self {
+            delegation_id: delegation_id.into(),
+            reason,
+        }
+    }
+}
+impl std::fmt::Display for ReasoningCutShortError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Reasoning turn for delegation {} ended {}",
+            self.delegation_id,
+            self.reason.as_deref().unwrap_or("None")
+        )
+    }
+}
+impl std::error::Error for ReasoningCutShortError {}
 
 /// One speaker's words since the previous handover.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]

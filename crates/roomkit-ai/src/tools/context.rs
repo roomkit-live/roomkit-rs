@@ -248,6 +248,12 @@ pub(crate) fn continue_ai_turn<F: Future>(
     }
 }
 
+pub(crate) fn claim_driven_tool() {
+    if let Some(entry) = current().and_then(|scope| scope.reporting.clone()) {
+        entry.claim();
+    }
+}
+
 fn current() -> Option<Arc<Scope>> {
     owner::current()
 }
@@ -279,6 +285,26 @@ pub(crate) fn resolve_tool_policy(alias_admits: catalogue::Admits) {
 #[must_use]
 pub fn turn_admits_alias(alias: &str) -> bool {
     current().is_none_or(|scope| scope.catalogue.admits_alias(alias))
+        && DELEGATED_ALIASES
+            .try_with(|rules| rules.iter().all(|admits| admits(alias)))
+            .unwrap_or(true)
+}
+
+tokio::task_local! {
+    static DELEGATED_ALIASES: Vec<catalogue::Admits>;
+}
+
+/// Carry only the delegating tool's server restrictions into a session-owned call.
+#[doc(hidden)]
+pub fn within_delegated_tool_policy<F: Future>(
+    delegated: bool,
+    work: F,
+) -> impl Future<Output = F::Output> + use<F> {
+    let mut rules = DELEGATED_ALIASES.try_with(Clone::clone).unwrap_or_default();
+    if delegated && let Some(rule) = current().and_then(|scope| scope.catalogue.alias_rule()) {
+        rules.push(rule);
+    }
+    DELEGATED_ALIASES.scope(rules, work)
 }
 
 pub(crate) fn record_tool_declaration(name: &str) {

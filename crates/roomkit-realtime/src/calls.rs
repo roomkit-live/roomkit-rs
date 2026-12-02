@@ -154,7 +154,7 @@ impl Inner {
         let execution = Arc::clone(&reservation.call);
         let (inner, active) = (Arc::clone(self), Arc::clone(entry));
         let words = entry.flows.earlier_words();
-        entry.runtime.spawn(async move {
+        entry.runtime.spawn(roomkit_ai::within_delegated_tool_policy(execution.backend, async move {
             let depth = call.depth;
             let origin = reservation.call.origin.clone();
             if let Err(error) = TurnWiring::within_voice_transcript(
@@ -165,7 +165,7 @@ impl Inner {
             {
                 tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
             }
-        });
+        }));
         execution
     }
     async fn serve(

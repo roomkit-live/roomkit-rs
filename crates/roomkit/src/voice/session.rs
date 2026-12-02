@@ -55,6 +55,7 @@ pub struct VoiceSession {
     pub metadata: Mutex<Metadata>,
     state: Mutex<VoiceSessionState>,
     last_usage: Mutex<Metadata>,
+    pub(super) span: Mutex<Option<crate::telemetry::OpenSpan>>,
 }
 
 fn snapshot<T: Clone>(value: &Mutex<T>) -> T {
@@ -97,6 +98,7 @@ impl VoiceSession {
             metadata: Mutex::new(options.metadata),
             state: Mutex::new(options.state),
             last_usage: Mutex::default(),
+            span: Mutex::default(),
         }
     }
 

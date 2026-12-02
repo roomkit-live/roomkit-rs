@@ -129,6 +129,10 @@ impl Inner {
         entry: &Arc<Entry>,
         connection: crate::SessionConnection,
     ) -> Result<(), ChannelError> {
+        let wiring = lock(&self.wiring).clone();
+        if let Some(wiring) = &wiring {
+            wiring.start_realtime_span(&entry.session, self.provider.name());
+        }
         self.connect(entry, connection).await?;
         self.open_flows(entry).await?;
         let wiring = lock(&self.wiring).clone();
@@ -250,6 +254,7 @@ impl Inner {
         {
             tracing::warn!(%error, "reasoning backend session cleanup failed");
         }
+        entry.session.end_realtime_span();
         self.retire_session(entry);
         entry.ended.send_replace(true);
     }

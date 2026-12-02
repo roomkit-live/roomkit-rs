@@ -16,6 +16,12 @@ use super::decision::Decided;
 
 impl ProviderCalls {
     pub(super) async fn report(&self, decided: &Decided, entry: &Arc<Occurrence>) {
+        if let Some(driven) = &self.driven {
+            driven
+                .report(&decided.report, true, entry, &self.reports)
+                .await;
+            return;
+        }
         if !decided.by_channel
             && let Some(handler) = &self.handler
         {

@@ -62,7 +62,7 @@ use serde_json::Value;
 #[doc(hidden)]
 pub use self::builder::Tools;
 #[doc(hidden)]
-pub use self::context::turn_admits_alias;
+pub(crate) use self::context::claim_driven_tool;
 pub(crate) use self::context::{
     Occurrence, announce_tool_call, closing_context, continue_ai_turn, current_tool_room_metadata,
     next_report_round, record_tool_declaration, resolve_tool_catalogue, resolve_tool_policy,
@@ -73,6 +73,7 @@ pub use self::context::{
     current_tool_chain_depth, current_tool_requester, current_tool_room, current_tool_room_id,
     set_session_tool_policy, tool_turn_context, turn_report_claim,
 };
+pub use self::context::{turn_admits_alias, within_delegated_tool_policy};
 pub use self::external::{
     BeforeToolDecision, ExternalToolFuture, ExternalToolHandler, ExternalToolHandlerState,
     FireBeforeHookOptions, FireOnToolHookOptions, OnToolCancelledOptions, OnToolRefusedOptions,

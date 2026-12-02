@@ -129,7 +129,9 @@ mod turn_notes;
 mod turn_settings;
 
 pub use self::agent::{Agent, AgentOptions, BuildIdentityBlockOptions, ConfigOnly};
-pub use self::channel::{AiChannel, AiChannelOptions};
+pub use self::channel::{
+    AiChannel, AiChannelOptions, DrivenTurn, DrivenTurnEvent, DrivenTurnObserver,
+};
 #[doc(inline)]
 pub use self::classifiers::{
     Answers, ChoiceAnswer, ChoiceQuestion, Classifier, ClassifierError, MockClassifier,
@@ -216,6 +218,7 @@ pub use self::tools::{
 #[doc(hidden)]
 pub use self::tools::{
     ToolContext, Tools, alias_server, arguments, served_tool_name, turn_admits_alias,
+    within_delegated_tool_policy,
 };
 #[doc(hidden)]
 pub use self::tools::{

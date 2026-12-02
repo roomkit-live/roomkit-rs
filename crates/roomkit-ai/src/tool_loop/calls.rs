@@ -240,6 +240,12 @@ impl Loop {
         reported: &ToolCallReport,
         end: &ToolEnd,
     ) {
+        if let Some(driven) = &self.driven {
+            driven
+                .report(reported, false, &called.report, &self.loops.reports)
+                .await;
+            return;
+        }
         let Some(turn) = host.or(self.turn.as_ref()) else {
             if let Some(hooks) = &self.context.callbacks {
                 hooks.report_abandoned_wired_tool(reported.clone(), called.report.callback());
@@ -444,6 +450,9 @@ impl Loop {
         }
         let Some((tool, _)) = self.toolbox.find(&model_call.name) else {
             logs::undeclared(&model_call.name);
+            if let Some(reason) = self.unavailable.get(&model_call.name) {
+                return refuse(texts::error_envelope(reason));
+            }
             // While a catalogue is hidden, a name no tool carries may be a
             // tool the model misspelled: it can search (RFC §21.1).
             return refuse(if self.search.active() {

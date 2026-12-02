@@ -24,9 +24,8 @@ impl Script {
     pub(super) fn new(config: &Value, run: &Arc<Run>) -> Result<Self, Unreadable> {
         let runs = config
             .get("reasoning")
-            .map(|reasoning| {
-                serde_json::from_value(reasoning["runs"].clone()).map_err(|e| e.to_string())
-            })
+            .and_then(|reasoning| reasoning.get("runs"))
+            .map(|runs| serde_json::from_value(runs.clone()).map_err(|e| e.to_string()))
             .transpose()?;
         Ok(Self {
             run: Arc::downgrade(run),

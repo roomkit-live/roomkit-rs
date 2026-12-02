@@ -1,4 +1,5 @@
 //! One scripted provider and transport behind a registered realtime voice channel (§12.4).
+mod agent;
 pub(crate) mod hooks;
 mod io;
 mod provider;
@@ -105,6 +106,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "participant_id",
             "session_id",
             "organization_id",
+            "tools",
             "fail",
             "gate",
         ],
@@ -153,7 +155,7 @@ impl Fixture {
         run: &Arc<Run>,
         process: Option<&str>,
         skills: Option<roomkit_ai::SkillRegistry>,
-    ) -> Result<Arc<Self>, Unreadable> {
+    ) -> Result<Arc<Self>, crate::agents::Unbuilt> {
         let provider = Arc::new(Provider {
             mock: MockRealtimeProvider::new(roomkit_realtime::MockRealtimeProviderOptions {
                 full_duplex: config
@@ -191,20 +193,25 @@ impl Fixture {
         let mode = match config.get("skill_delivery_mode").and_then(Value::as_str) {
             Some("inline_full") => Some(roomkit_realtime::SkillDeliveryMode::InlineFull),
             Some("on_demand") => Some(roomkit_realtime::SkillDeliveryMode::OnDemand),
-            Some(other) => return Err(format!("unknown skill delivery mode {other}")),
+            Some(other) => return Err(format!("unknown skill delivery mode {other}").into()),
             None => None,
         };
         let reasoning = Arc::new(reasoning::Script::new(config, run)?);
+        let backend = if let Some(spec) = config["reasoning"].get("agent") {
+            Some(agent::backend(spec, run, process.is_some())?)
+        } else {
+            reasoning
+                .configured()
+                .then(|| -> Arc<dyn roomkit_realtime::ReasoningBackend> {
+                    Arc::<reasoning::Script>::clone(&reasoning)
+                })
+        };
         let channel = RealtimeVoiceChannel::new(
             id,
             Arc::<Provider>::clone(&provider),
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
-                reasoning_backend: reasoning.configured().then(
-                    || -> Arc<dyn roomkit_realtime::ReasoningBackend> {
-                        Arc::<reasoning::Script>::clone(&reasoning)
-                    },
-                ),
+                reasoning_backend: backend,
                 reasoning_timeout_s: std::time::Duration::from_millis(
                     optional(config, "reasoning_timeout_ms")?.unwrap_or(120_000),
                 ),
@@ -225,7 +232,7 @@ impl Fixture {
                 ..Default::default()
             },
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| crate::agents::Unbuilt::Refused(error.to_string()))?;
         Ok(Arc::new(Self {
             channel,
             provider,
@@ -319,9 +326,13 @@ impl Fixture {
     async fn start(&self, spec: &Value) -> Result<Called, Unreadable> {
         *lock(&self.provider.gate) = optional(spec, "gate")?;
         *lock(&self.provider.failure) = optional(spec, "fail")?;
+        let mut metadata = roomkit::model::Metadata::new();
+        if let Some(tools) = self.tools.selected(spec)? {
+            metadata.insert("tools".into(), json!(tools));
+        }
         let options = StartSessionOptions {
+            metadata,
             organization_id: optional(spec, "organization_id")?,
-            ..Default::default()
         };
         match self
             .channel
@@ -367,15 +378,16 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         "realtime.start" => return fixture.start(spec).await,
         "realtime.read" => return Ok(Ok(fixture.read())),
         "realtime.configure" => {
-            fixture
+            let result = fixture
                 .channel
                 .configure(roomkit_realtime::ConfigureOptions {
                     system_prompt: optional(spec, "system_prompt")?,
                     voice: optional(spec, "voice")?,
                     tools: fixture.tools.selected(spec)?,
-                })
-                .map_err(|e| e.to_string())?;
-            return Ok(Ok(Value::Null));
+                });
+            return Ok(result
+                .map(|()| Value::Null)
+                .map_err(|_| named("invalid_argument")));
         }
         _ => {}
     }

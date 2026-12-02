@@ -26,6 +26,7 @@ use reports::Recovery;
 
 /// An attempt's external-call bridge, independent of local authorization.
 pub(super) struct ProviderCalls {
+    driven: Option<crate::channel::DrivenHost>,
     turn: Option<TurnHost>,
     events: Option<ToolEvents>,
     eviction: Arc<ToolEviction>,
@@ -38,6 +39,7 @@ pub(super) struct ProviderCalls {
 impl Loop {
     pub(super) fn provider_calls(&self, round: u32) -> ProviderCalls {
         ProviderCalls {
+            driven: self.driven.clone(),
             turn: self.turn.clone(),
             events: ToolEvents::new(
                 self.context.callbacks.as_ref(),

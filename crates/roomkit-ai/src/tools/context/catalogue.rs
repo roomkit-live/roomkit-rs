@@ -31,13 +31,15 @@ impl Catalogue {
 
     /// Whether the turn's policy lets a bare name run on the server `alias`
     /// names; true under no policy.
-    pub(super) fn admits_alias(&self, alias: &str) -> bool {
-        let admits = self
-            .alias_admits
+    pub(super) fn alias_rule(&self) -> Option<Admits> {
+        self.alias_admits
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        admits.is_none_or(|admits| admits(alias))
+            .clone()
+    }
+
+    pub(super) fn admits_alias(&self, alias: &str) -> bool {
+        self.alias_rule().is_none_or(|admits| admits(alias))
     }
 
     pub(super) fn resolve(&self, names: HashSet<String>, withdrawn: &BTreeSet<String>) {

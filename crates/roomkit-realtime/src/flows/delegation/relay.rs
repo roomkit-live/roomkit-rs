@@ -31,7 +31,7 @@ impl Inner {
             };
             let fallback = tokio::select! {
                 biased;
-                result = tokio::time::timeout(timeout, relay) => channel.fallback(&active,result),
+                result = tokio::time::timeout(timeout, active.session.within_realtime_span(relay)) => channel.fallback(&active,result),
                 () = tools.ending(&active) => None,
             };
             tools.close();
@@ -66,7 +66,7 @@ impl Inner {
         entry: &Entry,
         error: &(dyn std::error::Error + Send + Sync + 'static),
     ) {
-        if error.is::<roomkit::TurnCutShortError>() {
+        if error.is::<roomkit::TurnCutShortError>() || error.is::<crate::ReasoningCutShortError>() {
             tracing::warn!(session_id = %entry.session.id, %error, "reasoning turn ended before its answer");
             return;
         }

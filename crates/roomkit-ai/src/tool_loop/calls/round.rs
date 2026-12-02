@@ -51,6 +51,12 @@ impl Loop {
         );
         let report =
             ToolCallReport::new(ran).ended(ToolCallOutcome::Cancelled, Value::String(text));
+        if let Some(driven) = &self.driven {
+            driven
+                .report(&report, false, &called.report, &self.loops.reports)
+                .await;
+            return;
+        }
         let Some(turn) = &self.turn else {
             if let Some(hooks) = &self.context.callbacks {
                 hooks.report_abandoned_wired_tool(report, called.report.callback());

@@ -27,6 +27,7 @@ impl Loop {
             Retry::Again(said) => {
                 out.give(Ok(TurnItem::SegmentBreak)).await;
                 messages.extend(said);
+                self.keep_driven_history(messages);
                 Ok(None)
             }
             Retry::Unfinished => Ok(Some(limits.passed().unwrap_or(LoopEndReason::Unfinished))),

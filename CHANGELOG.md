@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A realtime voice session can delegate reasoning to a RoomKit AI agent or text
+  provider. The agent uses the session’s tools and keeps its conversation across
+  delegations (RMK-2359).
+
 - Realtime voice channels filter and discover tools in each participant’s
   session. The current room role also restricts which MCP server can serve a call.
   Sessions can activate local or MCP skills and receive their instructions in the system

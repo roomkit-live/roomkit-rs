@@ -198,6 +198,10 @@ impl Bounds {
 /// One turn's loop: what it calls and how, owned, so that the turn's
 /// stream outlives the turn's `on_event()`, which hands it to the kit.
 pub(crate) struct Loop {
+    /// A voice delegation retaining model-visible history and call outcomes.
+    pub(crate) driven: Option<crate::channel::DrivenHost>,
+    /// Handover-time reasons for names unavailable to this turn.
+    pub(crate) unavailable: BTreeMap<String, String>,
     /// The turn's one record, which a generation hook may replace (RFC §6.7).
     pub(crate) record: TurnRecord,
     /// The provider the turn runs on: the one its channel's router picked
@@ -506,6 +510,7 @@ impl Loop {
         let again = steering.read_after_answer(messages, system_prompt, answer);
         if again {
             self.said.extend(said.map(|said| (at, said)));
+            self.keep_driven_history(messages);
         }
         again
     }
@@ -701,6 +706,16 @@ impl Loop {
         out.give(Err(error)).await;
     }
 
+    fn keep_driven_history(&self, messages: &[Message]) {
+        if let Some(host) = &self.driven {
+            let current = self.shown(messages);
+            *host
+                .history
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(current);
+        }
+    }
+
     /// What a round's generation is asked on `messages` under
     /// `system_prompt`, its tools aside: the memory's messages then the
     /// conversation, or what the turn's hooks gave in their place, then
@@ -797,6 +812,7 @@ impl Loop {
         };
         self.keep_round_results(messages.len(), &ran.replayed_results());
         messages.extend(read);
+        self.keep_driven_history(messages);
         // A round counts once its calls ran (Python's `_run_announced_calls`).
         self.count_calls(spent, ran.calls.len());
         *tool_rounds += u32::from(!ran.calls.is_empty());

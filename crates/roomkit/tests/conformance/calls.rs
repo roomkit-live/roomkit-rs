@@ -1039,7 +1039,12 @@ fn register_realtime(
     config: &Value,
     skills: Option<roomkit_ai::SkillRegistry>,
 ) -> Result<Result<(), RoomKitError>, Unreadable> {
-    let fixture = crate::realtime_session::Fixture::new(id.clone(), config, run, process, skills)?;
+    let fixture =
+        match crate::realtime_session::Fixture::new(id.clone(), config, run, process, skills) {
+            Ok(fixture) => fixture,
+            Err(agents::Unbuilt::Refused(why)) => return Ok(Err(RoomKitError::Value(why))),
+            Err(agents::Unbuilt::Unreadable(error)) => return Err(error),
+        };
     let registration = register_built(kit, declared, fixture.channel.clone());
     if registration.is_ok() {
         crate::run::lock(&run.voice_channels)
