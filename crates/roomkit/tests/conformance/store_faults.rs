@@ -306,6 +306,7 @@ impl StoreFaults {
 pub(crate) struct FaultingStore<S> {
     inner: S,
     faults: StoreFaults,
+    voice_reservations_disabled: AtomicBool,
     cursor_spans: CursorSpans,
 }
 
@@ -315,8 +316,21 @@ impl<S> FaultingStore<S> {
         Self {
             inner,
             faults: StoreFaults::default(),
+            voice_reservations_disabled: AtomicBool::default(),
             cursor_spans: CursorSpans::default(),
         }
+    }
+
+    pub(crate) fn disable_voice_reservations(&self) {
+        self.voice_reservations_disabled
+            .store(true, Ordering::Relaxed);
+    }
+
+    fn require_voice_reservations(&self) -> Result<(), StoreError> {
+        if self.voice_reservations_disabled.load(Ordering::Relaxed) {
+            return Err(StoreError::VoiceDeliveryUnsupported);
+        }
+        Ok(())
     }
 
     /// The faults the steps arm on it.
@@ -387,6 +401,7 @@ impl<S: ConversationStore> ConversationStore for FaultingStore<S> {
         room_id: &RoomId,
         key_hash: &str,
     ) -> Result<Option<roomkit::VoiceDeliveryRecord>, StoreError> {
+        self.require_voice_reservations()?;
         self.faults
             .run(
                 "get_voice_delivery",
@@ -399,6 +414,7 @@ impl<S: ConversationStore> ConversationStore for FaultingStore<S> {
         &self,
         record: roomkit::VoiceDeliveryRecord,
     ) -> Result<roomkit::VoiceDeliveryRecord, StoreError> {
+        self.require_voice_reservations()?;
         let room = record.room_id.clone();
         self.faults
             .run(
@@ -412,6 +428,7 @@ impl<S: ConversationStore> ConversationStore for FaultingStore<S> {
         &self,
         record: roomkit::VoiceDeliveryRecord,
     ) -> Result<bool, StoreError> {
+        self.require_voice_reservations()?;
         let room = record.room_id.clone();
         self.faults
             .run(

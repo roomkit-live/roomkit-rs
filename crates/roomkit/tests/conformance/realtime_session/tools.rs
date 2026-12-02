@@ -82,7 +82,7 @@ impl Scripts {
             .map(|names| names.iter().map(|name| self.declaration(name)).collect()))
     }
 
-    pub(super) fn handler(&self, config: &Value) -> Option<ToolHandler> {
+    pub(super) fn handler(&self, config: &Value, process: Option<&str>) -> Option<ToolHandler> {
         if config["tool_handler"] == false {
             return None;
         }
@@ -91,7 +91,9 @@ impl Scripts {
             Arc::clone(&self.log),
             Weak::clone(&self.run),
         );
+        let process = process.map(Arc::<str>::from);
         Some(ToolHandler::new(move |name, _| {
+            let process = process.clone();
             let (script, log, run) = (defs.get(&name).cloned(), Arc::clone(&log), run.upgrade());
             async move {
                 let script = script.ok_or_else(|| ToolError::Raised {
@@ -107,7 +109,7 @@ impl Scripts {
                     if let Some(gate) = script["gate"].as_str() {
                         run.gates.hold(gate).await;
                     }
-                    actions(&run, &script).await?;
+                    actions(&run, &script, process.as_deref()).await?;
                     if let Some(gate) = script["after_gate"].as_str() {
                         run.gates.hold(gate).await;
                     }
@@ -147,7 +149,7 @@ impl Drop for HandlerRun {
     }
 }
 
-async fn actions(run: &Arc<Run>, script: &Value) -> Result<(), ToolError> {
+async fn actions(run: &Arc<Run>, script: &Value, process: Option<&str>) -> Result<(), ToolError> {
     let action = match (script["reconnect"].as_str(), script["action"].as_str()) {
         (None, None) => return Ok(()),
         (Some(_), _) => "reconnect",
@@ -157,21 +159,20 @@ async fn actions(run: &Arc<Run>, script: &Value) -> Result<(), ToolError> {
         .and_then(|call| call.channel_id)
         .ok_or_else(|| ToolError::Failed("tool has no channel".into()))?;
     let fixture = lock(&run.voice_channels)
-        .get(id.as_str())
+        .get(&(process.map(str::to_owned), id.to_string()))
         .cloned()
         .ok_or_else(|| ToolError::Failed(format!("no fixture for {id}")))?;
     let session = fixture
         .session()
         .ok_or_else(|| ToolError::Failed("tool has no session".into()))?;
-    let run = Arc::clone(run);
+    let kit = run.process_kit(process).map_err(ToolError::Failed)?;
     let in_task = script["in_task"] == "awaited" || script["reconnect"] == "child";
     let action = action.to_owned();
     let work = async move {
         match action.as_str() {
             "end_session" => fixture.channel.end_session(&session).await,
             "close" => fixture.channel.close().await,
-            "close_kit" => run
-                .kit()
+            "close_kit" => kit
                 .close()
                 .await
                 .map_err(|e| ToolError::Failed(e.to_string()))?,

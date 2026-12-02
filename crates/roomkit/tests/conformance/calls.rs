@@ -680,15 +680,7 @@ pub(crate) fn send_event_options(spec: &Value) -> Result<SendEventOptions, Unrea
 }
 
 fn deliver_options(run: &Run, spec: &Value) -> Result<DeliverOptions<crate::Store>, Unreadable> {
-    let mut session_id: Option<String> = optional(spec, "session_id")?;
-    if let Some(name) = session_id.as_mut()
-        && let Some((id, _)) = crate::run::lock(&run.observed)
-            .realtime_sessions
-            .iter()
-            .find(|(_, alias)| *alias == name)
-    {
-        name.clone_from(id);
-    }
+    let session_id = optional(spec, "session_id")?.map(|name| run.realtime_session_id(name));
     Ok(DeliverOptions {
         channel_id: optional(spec, "channel_id")?,
         strategy: crate::delivery_strategy::call_strategy(spec)?,
@@ -862,12 +854,7 @@ pub(crate) fn register_channel_with_skills(
             .insert(id.to_string(), agents::identity_block(channel)?);
     }
     let registered = if let Some(config) = channel.get("realtime") {
-        let fixture = crate::realtime_session::Fixture::new(id.clone(), config, run)?;
-        let registration = register_built(run.kit(), declared, fixture.channel.clone());
-        if registration.is_ok() {
-            crate::run::lock(&run.voice_channels).insert(id.to_string(), fixture);
-        }
-        registration
+        register_realtime(run, run.kit(), None, &id, declared, config)?
     } else if channel["type"] == "host" {
         let host = HostChannel::new(roomkit::HostChannelOptions {
             channel_id: id.clone(),
@@ -1042,18 +1029,39 @@ fn register_built(
     kit.register_channel(declaration)
 }
 
+/// Keep the provider and transport for this process's own channel, replacing them on restart.
+fn register_realtime(
+    run: &std::sync::Arc<Run>,
+    kit: &crate::Kit,
+    process: Option<&str>,
+    id: &ChannelId,
+    declared: Declared,
+    config: &Value,
+) -> Result<Result<(), RoomKitError>, Unreadable> {
+    let fixture = crate::realtime_session::Fixture::new(id.clone(), config, run, process)?;
+    let registration = register_built(kit, declared, fixture.channel.clone());
+    if registration.is_ok() {
+        crate::run::lock(&run.voice_channels)
+            .insert((process.map(str::to_owned), id.to_string()), fixture);
+    }
+    Ok(registration)
+}
+
 /// Registers `channel` on `kit`, another process of the setup: a scripted
 /// agent answers from the model the run's own agent of its id has (README,
 /// `processes`).
 pub(crate) fn register_process_channel(
     run: &std::sync::Arc<Run>,
     kit: &crate::Kit,
+    process: &str,
     channel: &Value,
 ) -> Result<(), Unreadable> {
     let id = ChannelId::new(channel["id"].as_str().unwrap_or_default())
         .map_err(|error| error.to_string())?;
     let declared = Declared::of(channel);
-    let registered = if channel["type"] == "host" {
+    let registered = if let Some(config) = channel.get("realtime") {
+        register_realtime(run, kit, Some(process), &id, declared, config)?
+    } else if channel["type"] == "host" {
         register_built(
             kit,
             declared,

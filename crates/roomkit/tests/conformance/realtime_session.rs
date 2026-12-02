@@ -4,6 +4,8 @@ mod io;
 mod provider;
 #[cfg(test)]
 mod report_tests;
+#[cfg(test)]
+mod reservation_tests;
 mod tools;
 mod transport;
 use crate::calls::{Called, Unreadable, field, optional};
@@ -110,6 +112,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+pub(crate) type Channels = std::collections::HashMap<(Option<String>, String), Arc<Fixture>>;
+
 pub(crate) struct Fixture {
     pub(crate) channel: RealtimeVoiceChannel,
     provider: Arc<Provider>,
@@ -124,6 +128,7 @@ impl Fixture {
         id: ChannelId,
         config: &Value,
         run: &Arc<Run>,
+        process: Option<&str>,
     ) -> Result<Arc<Self>, Unreadable> {
         let provider = Arc::new(Provider {
             mock: MockRealtimeProvider::new(roomkit_realtime::MockRealtimeProviderOptions {
@@ -156,7 +161,7 @@ impl Fixture {
                 voice: optional(config, "voice")?,
                 tools: Some(tools.defaults()),
                 mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
-                tool_handler: tools.handler(config),
+                tool_handler: tools.handler(config, process),
                 system_prompt: optional(config, "system_prompt")?,
                 ..Default::default()
             },
@@ -299,7 +304,7 @@ impl Fixture {
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let id: String = field(spec, "channel_id")?;
     let fixture = lock(&run.voice_channels)
-        .get(&id)
+        .get(&(spec["kit"].as_str().map(str::to_owned), id.clone()))
         .cloned()
         .ok_or_else(|| format!("no scripted realtime channel {id}"))?;
     match name {

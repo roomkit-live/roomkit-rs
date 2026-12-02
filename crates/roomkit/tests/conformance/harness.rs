@@ -343,6 +343,9 @@ async fn close_fixtures(run: &Run, observed: &mut Observed) {
 /// (`kit.store_faults`), its cursor traced (`kit.store_spans`), who owns it
 /// (`kit.store_owner`).
 fn declare_store(store: &crate::Store, kit: &Value) {
+    if kit["store_voice_reservations"] == false {
+        store.disable_voice_reservations();
+    }
     if kit["store_faults"] == Value::Bool(true) {
         store.faults().declare();
     }
@@ -409,7 +412,7 @@ async fn open_process(
         .await
     };
     for channel in setup["channels"].as_array().into_iter().flatten() {
-        calls::register_process_channel(run, &kit, channel)?;
+        calls::register_process_channel(run, &kit, id, channel)?;
     }
     run.add_process(id.to_owned(), kit);
     Ok(())

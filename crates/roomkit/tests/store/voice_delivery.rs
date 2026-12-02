@@ -99,3 +99,40 @@ async fn voice_delivery_retries_fence_older_owners_and_require_a_proven_non_send
         Some(other)
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_voice_claims_share_one_owner_without_an_application_lock() {
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+    use tokio::task::JoinSet;
+
+    let store = Arc::new(InMemoryStore::new());
+    let room = RoomId::new("room").unwrap();
+    store.create_room(Room::new(room.clone())).await.unwrap();
+    let gate = Arc::new(Barrier::new(16));
+    let mut claims = JoinSet::new();
+    for _ in 0..16 {
+        let (store, gate) = (Arc::clone(&store), Arc::clone(&gate));
+        claims.spawn(async move {
+            let attempt = request("room");
+            gate.wait().await;
+            let owner = store.claim_voice_delivery(attempt.clone()).await.unwrap();
+            (attempt.attempt_id, owner.attempt_id)
+        });
+    }
+    let attempts = claims.join_all().await;
+    let retained = store
+        .get_voice_delivery(&room, &request("room").key_hash())
+        .await
+        .unwrap()
+        .unwrap()
+        .attempt_id;
+    assert_eq!(
+        attempts
+            .iter()
+            .filter(|(claim, _)| *claim == retained)
+            .count(),
+        1
+    );
+    assert!(attempts.iter().all(|(_, observed)| *observed == retained));
+}

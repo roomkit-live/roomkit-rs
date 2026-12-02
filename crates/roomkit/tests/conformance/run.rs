@@ -156,7 +156,7 @@ pub(crate) struct Run {
     pub(crate) workers: Option<Arc<dyn WorkerControl>>,
     /// Which actual executor handled a scripted turn, including after its channel was rebuilt.
     pub(crate) telemetry: Mutex<BTreeMap<String, Arc<roomkit::telemetry::MockTelemetryProvider>>>,
-    pub(crate) voice_channels: Mutex<HashMap<String, Arc<crate::realtime_session::Fixture>>>,
+    pub(crate) voice_channels: Mutex<crate::realtime_session::Channels>,
     pub(crate) captured_errors: Mutex<HashMap<String, roomkit::RoomKitError>>,
     pub(crate) turn_workers: Mutex<HashMap<String, String>>,
     /// Each executor turn's record, by the turn's id: its executor and its
@@ -437,15 +437,35 @@ impl Run {
             return Ok(self.kit.clone());
         };
         let call = spec["call"].as_str().unwrap_or_default();
-        if !KIT_CALLS.contains(&call) {
+        if !KIT_CALLS.contains(&call) && crate::realtime_session::arguments(call).is_none() {
             return Err(format!("{call} takes no kit"));
         }
         let name = name.as_str().ok_or("kit: not a process's id")?;
+        self.process_kit(Some(name))
+    }
+
+    pub(crate) fn process_kit(
+        &self,
+        process: Option<&str>,
+    ) -> Result<crate::Kit, calls::Unreadable> {
+        let Some(name) = process else {
+            return Ok(self.kit.clone());
+        };
         lock(&self.processes)
             .iter()
             .find(|(id, _)| id == name)
             .map(|(_, kit)| kit.clone())
             .ok_or_else(|| format!("no process {name:?} in setup.processes"))
+    }
+
+    /// Resolve a scenario's session alias even after its channel or process has closed.
+    pub(crate) fn realtime_session_id(&self, name: String) -> String {
+        lock(&self.observed)
+            .realtime_sessions
+            .iter()
+            .find(|(_, alias)| **alias == name)
+            .map(|(id, _)| id.clone())
+            .unwrap_or(name)
     }
 
     pub(crate) fn process_is_closed(&self, name: &str) -> bool {
@@ -1292,8 +1312,16 @@ impl Run {
         let Some(backend) = lock(&self.backend).clone() else {
             return false;
         };
-        let depth = roomkit::DeliveryBackend::<crate::Store>::get_queue_depth(&backend).await;
-        depth.unwrap_or_default() > 0 || backend.in_flight() > 0
+        let Some(configured) = self.kit().delivery_backend() else {
+            return false;
+        };
+        match configured.get_queue_depth().await {
+            Ok(depth) => depth > 0 || backend.in_flight() > 0,
+            Err(error) => {
+                self.problem(format!("delivery queue depth: {error}"));
+                false
+            }
+        }
     }
 }
 

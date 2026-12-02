@@ -18,6 +18,8 @@ use crate::templates::complete_observation;
 /// Each record operation's arguments, beside `call` and `organization_id`.
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
+        "store.get_voice_delivery" => &["room_id", "channel_id", "session_id", "idempotency_key"],
+        "store.claim_voice_delivery" | "store.complete_voice_delivery" => &["record"],
         "store.get_conversation" => &["room_id", "limit", "after_index"],
         "store.get_event_count" => &["room_id", "event_filter"],
         "store.get_binding" => &["room_id", "channel_id"],
@@ -38,6 +40,9 @@ pub(crate) async fn call(
     spec: &Value,
 ) -> Option<Result<Called, Unreadable>> {
     Some(match name {
+        "store.get_voice_delivery"
+        | "store.claim_voice_delivery"
+        | "store.complete_voice_delivery" => voice_delivery(run, name, spec).await,
         "store.get_conversation" | "store.get_event_count" => events(run, name, spec).await,
         "store.get_binding" | "store.list_bindings" => bindings(run, name, spec).await,
         "store.delete_participant" | "store.list_participants" => {
@@ -45,6 +50,42 @@ pub(crate) async fn call(
         }
         "store.add_observation" | "store.list_observations" => observations(run, name, spec).await,
         _ => return None,
+    })
+}
+
+/// The store computes the identity and arbitrates competing attempts (RFC §22.1).
+async fn voice_delivery(run: &Run, name: &str, spec: &Value) -> Result<Called, Unreadable> {
+    use roomkit::{StoreError, VoiceDeliveryRecord};
+
+    let reader = run.reader();
+    let store = reader.store();
+    if name == "store.get_voice_delivery" {
+        let identity = VoiceDeliveryRecord::new(
+            field(spec, "room_id")?,
+            field(spec, "channel_id")?,
+            run.realtime_session_id(field(spec, "session_id")?),
+            field::<String>(spec, "idempotency_key")?,
+            "",
+        );
+        return Ok(stored(
+            run,
+            name,
+            store
+                .get_voice_delivery(&identity.room_id, &identity.key_hash())
+                .await,
+        ));
+    }
+    let mut record: VoiceDeliveryRecord = field(spec, "record")?;
+    record.session_id = run.realtime_session_id(record.session_id);
+    Ok(if name == "store.claim_voice_delivery" {
+        match store.claim_voice_delivery(record).await {
+            Err(StoreError::Value(message)) if message == "Room does not exist" => {
+                Err(crate::errors::named("room_not_found"))
+            }
+            result => stored(run, name, result),
+        }
+    } else {
+        stored(run, name, store.complete_voice_delivery(record).await)
     })
 }
 

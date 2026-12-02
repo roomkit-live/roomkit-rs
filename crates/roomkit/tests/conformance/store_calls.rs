@@ -203,6 +203,7 @@ pub(crate) fn stored<T: serde::Serialize>(
     outcome: Result<T, StoreError>,
 ) -> Called {
     match outcome {
+        Err(StoreError::VoiceDeliveryUnsupported) => Err(named("not_supported")),
         Err(StoreError::TaskNotFound(_)) => Err(named("task_not_found")),
         Err(StoreError::ParticipantExists { .. }) => Err(named("participant_exists")),
         Err(StoreError::EventIndexTaken { .. }) => Err(named("event_index_taken")),

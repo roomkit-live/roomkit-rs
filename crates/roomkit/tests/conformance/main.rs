@@ -58,6 +58,7 @@ mod platform;
 mod process_tests;
 mod processes;
 mod realtime_session;
+mod redelivering_queue;
 mod report_claims;
 mod room_calls;
 mod room_queries;

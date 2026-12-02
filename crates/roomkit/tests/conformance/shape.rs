@@ -63,6 +63,7 @@ const KIT: &[&str] = &[
     "inbound_rate_limit",
     "persistence_policy",
     "store_faults",
+    "store_voice_reservations",
     "store_spans",
     "injects_context",
     "store_owner",
@@ -105,6 +106,7 @@ const DELIVERY_BACKEND: &[&str] = &[
     "retry_delay_ms",
     "max_retry_delay_ms",
     "max_queue_size",
+    "redelivers_acknowledged",
     "max_dead_letter_size",
 ];
 const CHANNEL: &[&str] = &[

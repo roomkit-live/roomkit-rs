@@ -83,6 +83,8 @@ const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines", "transport_provider"];
 
 /// Shared cases runnable with the public realtime session lifecycle and audio flows (§12.2, §12.4).
 const REALTIME_SESSION_CASES: &[&str] = &[
+    "idempotency/a-process-local-store-forgets-a-voice-reservation-at-its-process-s-restart",
+    "idempotency/a-shared-store-keeps-a-voice-reservation-across-a-restart-until-its-room-is-deleted",
     "realtime/a-blank-text-reaches-no-session",
     "realtime/a-broadcast-text-enters-under-its-author-s-label",
     "realtime/a-call-goes-to-the-channel-s-handler-first-and-to-on-tool-call-hooks-without-one",
@@ -115,6 +117,9 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/a-hook-injection-enters-the-session-silently",
     "realtime/a-hook-on-the-model-s-words-posts-at-the-depth-of-what-it-hears",
     "realtime/a-host-that-sent-a-result-is-busy-until-the-answer-starts",
+    "realtime/a-keyed-injection-is-one-per-room-channel-and-session",
+    "realtime/a-keyed-injection-is-reserved-in-the-store-before-its-provider-is-called",
+    "realtime/a-keyed-injection-repeated-with-other-text-is-a-conflict-a-keyed-publication-is-not",
     "realtime/a-late-cancellation-leaves-the-served-call-alone",
     "realtime/a-model-s-transcribed-answer-names-no-event-it-responds-to",
     "realtime/a-paused-session-forwards-none-of-the-caller-s-audio-until-it-is-resumed",
@@ -128,6 +133,7 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/a-realtime-tool-call-is-as-deep-as-the-model-s-answer-and-so-is-what-its-hooks-post",
     "realtime/a-realtime-tool-call-s-depth-is-its-session-s-answer-s",
     "realtime/a-reconfiguration-that-reconnects-the-provider-returns-the-session-to-connecting",
+    "realtime/a-repeated-keyed-injection-reuses-its-outcome-unless-nothing-was-sent-and-retry-is-allowed",
     "realtime/a-report-an-ending-catches-keeps-the-outcome-already-decided",
     "realtime/a-session-auditor-records-each-final-words-of-the-user-and-the-model-as-speech",
     "realtime/a-session-ended-while-paused-is-ended",
@@ -138,6 +144,8 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/a-spared-handler-still-working-at-the-close-is-waited-for",
     "realtime/a-start-for-another-organization-s-room-creates-no-session",
     "realtime/a-start-whose-provider-fails-to-connect-ends-its-session",
+    "realtime/a-store-without-voice-reservations-refuses-a-keyed-injection-before-sending",
+    "realtime/a-voice-reservation-outlives-the-acknowledgement-of-its-queued-delivery",
     "realtime/an-abandoned-call-interrupts-its-handler",
     "realtime/an-addressed-delivery-takes-the-text-pipeline-not-the-session",
     "realtime/an-answer-that-starts-during-the-send-is-not-missed",
@@ -148,11 +156,13 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/an-ending-session-cancels-its-waiting-call-once",
     "realtime/an-event-s-metadata-chooses-no-injection-role",
     "realtime/an-explicit-session-takes-its-delivery-alone-and-a-channel-named-alone-needs-one-session",
+    "realtime/an-injection-cut-raised-or-left-unrecorded-is-unknown-and-never-injected-again",
     "realtime/an-injection-reports-what-the-provider-knows-of-its-sending",
     "realtime/an-instruction-enters-the-session-as-system",
     "realtime/an-observer-s-post-at-the-limit-enters-the-session-silently-and-leaves-no-record",
     "realtime/an-output-that-could-not-be-sent-is-not-waited-for",
     "realtime/an-undeclared-tool-is-refused-and-still-reported",
+    "realtime/an-unresolved-injection-is-never-authorized-again-by-a-repeat-or-a-restart",
     "realtime/at-the-depth-limit-a-broadcast-or-a-delivery-enters-the-session-silently",
     "realtime/audio-received-while-the-provider-connects-reaches-it-in-order-before-the-session-starts",
     "realtime/each-session-of-a-channel-fires-its-own-audio-levels-once-per-100-ms",
@@ -168,6 +178,7 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/the-provider-s-speech-edges-fire-their-hooks",
     "realtime/the-session-s-transcriptions-fire-their-hook-and-reach-the-room",
     "realtime/the-user-speaking-over-a-full-duplex-model-interrupts-nothing",
+    "store/a-voice-reservation-is-claimed-by-one-attempt-whose-owner-alone-completes-it",
     "verification/a-speech-to-speech-transcript-is-neither-labelled-nor-held",
 ];
 

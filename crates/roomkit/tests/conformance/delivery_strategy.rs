@@ -17,7 +17,7 @@ use roomkit::{
 use serde_json::{Value, json};
 
 use crate::calls::{Called, Unreadable, optional};
-use crate::run::{Run, lock};
+use crate::run::Run;
 
 /// The members of `setup.kit.delivery_strategy`.
 pub(crate) const STRATEGY: &[&str] = &["kind", "buffer_ms", "playback_timeout_ms", "separator"];
@@ -91,7 +91,13 @@ pub(crate) fn kit_delivery(
     backend: Option<roomkit::InMemoryDeliveryBackend>,
 ) -> RoomKitOptions<crate::Store> {
     if let Some(backend) = backend {
-        options.delivery_backend = Some(Arc::new(backend));
+        options.delivery_backend = Some(
+            if kit["delivery_backend"]["redelivers_acknowledged"] == true {
+                Arc::new(crate::redelivering_queue::RedeliveringQueue::new(backend))
+            } else {
+                Arc::new(backend)
+            },
+        );
     }
     options.delivery_strategy = kit
         .get("delivery_strategy")
@@ -152,16 +158,17 @@ pub(crate) fn call_strategy(spec: &Value) -> Result<Option<Strategy>, Unreadable
 
 /// The kit's in-memory delivery backend (`setup.kit.delivery_backend`),
 /// read once the kit closed too.
-fn backend(run: &Run) -> Result<roomkit::InMemoryDeliveryBackend, Unreadable> {
-    lock(&run.backend)
-        .clone()
+fn backend(run: &Run) -> Result<Arc<dyn roomkit::DeliveryBackend<crate::Store>>, Unreadable> {
+    run.kit()
+        .delivery_backend()
         .ok_or_else(|| "the kit holds no in-memory delivery backend (setup.kit)".to_owned())
 }
 
 /// `delivery_backend.get_queue_depth`: how many items the backend holds
 /// pending, those waiting out a retry included.
 pub(crate) async fn queue_depth(run: &Arc<Run>) -> Result<Called, Unreadable> {
-    let depth = roomkit::DeliveryBackend::<crate::Store>::get_queue_depth(&backend(run)?)
+    let depth = backend(run)?
+        .get_queue_depth()
         .await
         .map_err(|error| format!("get_queue_depth: {error}"))?;
     Ok(Ok(json!(depth)))
@@ -175,7 +182,8 @@ pub(crate) async fn dequeue(run: &Arc<Run>, spec: &Value) -> Result<Called, Unre
         timeout: Duration::from_millis(optional::<u64>(spec, "timeout_ms")?.unwrap_or(5000)),
     };
     let backend = backend(run)?;
-    let items = roomkit::DeliveryBackend::<crate::Store>::dequeue(&backend, WORKER_ID, options)
+    let items = backend
+        .dequeue(WORKER_ID, options)
         .await
         .map_err(|error| format!("dequeue: {error}"))?;
     Ok(Ok(items
