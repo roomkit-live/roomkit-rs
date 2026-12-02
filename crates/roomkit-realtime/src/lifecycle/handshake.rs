@@ -79,7 +79,7 @@ impl Inner {
         if self.provider.supports_tools() {
             catalogue.prompt(&mut config.system_prompt, policy.as_ref())?;
         }
-        *lock(&entry.tools) = catalogue;
+        lock(&entry.tools).install(catalogue);
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
             self.provider
@@ -141,21 +141,12 @@ impl Inner {
         if let Some(candidate) = &replacement {
             effective.tools = self.declaration(policy.as_ref(), candidate, true);
         }
-        if self.provider.supports_tools() {
-            let current = lock(&entry.tools).clone();
-            let candidate = replacement.as_ref().unwrap_or(&current);
-            if current.active || candidate.active || candidate.skills.is_some() {
-                if effective.system_prompt.is_none() {
-                    effective.system_prompt = lock(&entry.session.metadata)
-                        .get("system_prompt")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned);
-                }
-                candidate.prompt(&mut effective.system_prompt, policy.as_ref())?;
-                if current.active && !candidate.active && effective.system_prompt.is_none() {
-                    effective.system_prompt = Some(String::new());
-                }
-            }
+        let current = lock(&entry.tools).clone();
+        let candidate = replacement.as_ref().unwrap_or(&current);
+        effective.system_prompt =
+            self.session_prompt(entry, candidate, effective.system_prompt, policy.as_ref())?;
+        if current.active && !candidate.active && effective.system_prompt.is_none() {
+            effective.system_prompt = Some(String::new());
         }
         let mut ending = entry.ending.subscribe();
         tokio::select! {
@@ -171,7 +162,7 @@ impl Inner {
             if let Some(tools) = &options.tools {
                 metadata.insert("tools".into(), serde_json::json!(tools));
                 if let Some(catalogue) = replacement {
-                    *lock(&entry.tools) = catalogue;
+                    lock(&entry.tools).install(catalogue);
                 }
             }
         }

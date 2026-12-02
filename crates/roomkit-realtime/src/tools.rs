@@ -99,13 +99,7 @@ pub(crate) fn validate_host_names(
         if search != Some(false) && fixed && name == "call_tool" {
             return Err("call_tool is reserved by fixed-declaration Tool Search".into());
         }
-        if search != Some(false) && matches!(name, "find_tools" | "list_tools")
-            || skills
-                && matches!(
-                    name,
-                    "activate_skill" | "read_skill_reference" | "run_skill_script"
-                )
-        {
+        if crate::search::reserved(name, search != Some(false), fixed, skills) {
             let hint = if matches!(name, "find_tools" | "list_tools") {
                 " or pass tool_search=False"
             } else {

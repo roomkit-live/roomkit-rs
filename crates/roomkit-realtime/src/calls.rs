@@ -187,7 +187,7 @@ impl Inner {
             })
         };
         let delivered = self.send_answer(entry, &reservation, &event, &answer).await;
-        if delivered && !answer.error && !event.refused {
+        if delivered && !event.cancelled && answer.retain {
             let publication = if let Some(skill) = answer.skill.take() {
                 self.publish_skill(entry, *skill).await
             } else {

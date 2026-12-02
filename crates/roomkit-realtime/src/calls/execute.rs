@@ -18,11 +18,20 @@ pub(super) struct Answer {
     pub(super) error: bool,
     pub(super) matches: Option<Vec<String>>,
     pub(super) whole: bool,
+    pub(super) retain: bool,
     pub(super) skill: Option<Box<roomkit_ai::LoadedSkill>>,
 }
 
 impl Answer {
     pub(super) fn refused(event: &mut ToolCallEvent, text: String) -> Self {
+        event.refused = true;
+        Self {
+            retain: false,
+            ..Self::failure(text)
+        }
+    }
+
+    fn invalid(event: &mut ToolCallEvent, text: String) -> Self {
         event.refused = true;
         Self::failure(text)
     }
@@ -33,6 +42,7 @@ impl Answer {
             error: true,
             matches: None,
             whole: false,
+            retain: true,
             skill: None,
         }
     }
@@ -88,7 +98,7 @@ impl Inner {
                     let catalogue = lock(&entry.tools).clone();
                     if let Some(session) = &catalogue.skills {
                         let missing =
-                            session.missing(&skill, &catalogue.callable(), policy.as_ref())?;
+                            session.missing(&skill, &catalogue.permitted(policy.as_ref()))?;
                         if !missing.is_empty() {
                             let reason = texts::error_envelope(&format!(
                                 "Required tools not available: {}",
@@ -147,8 +157,7 @@ impl Inner {
                     .prepare(
                         entry,
                         requested,
-                        &catalogue.callable(),
-                        policy,
+                        &catalogue.permitted(policy),
                         catalogue.serves("call_tool"),
                     )
                     .await?,
@@ -171,7 +180,9 @@ impl Inner {
         let schema = {
             let catalogue = lock(&entry.tools);
             let declared = catalogue.schema(&event.name);
-            if (catalogue.active || !catalogue.tools.is_empty()) && declared.is_none() {
+            if (catalogue.reserved(&event.name) || catalogue.active || !catalogue.tools.is_empty())
+                && declared.is_none()
+            {
                 let reason = if catalogue.active {
                     texts::no_such_tool(&event.name)
                 } else {
@@ -198,27 +209,17 @@ impl Inner {
                 catalogue.skills.clone()
             }
         };
-        if let Some(skills) = skills {
-            let refusal = match skills.gated(&event.name) {
-                Some(why) => Some(why),
-                None => {
-                    skills
-                        .execution_refusal(&entry.session, &event.name)
-                        .await?
-                }
-            };
-            if let Some(why) = refusal {
-                return Ok(Gate::Refused(Answer::refused(
-                    event,
-                    texts::error_envelope(&why),
-                )));
-            }
+        if let Some(why) = skills.and_then(|skills| skills.gated(&event.name)) {
+            return Ok(Gate::Refused(Answer::refused(
+                event,
+                texts::error_envelope(&why),
+            )));
         }
         if let Some(schema) = &schema {
             match roomkit_ai::repaired_arguments(schema, &event.arguments) {
                 Ok(arguments) => event.arguments = arguments,
                 Err(why) => {
-                    return Ok(Gate::Refused(Answer::refused(
+                    return Ok(Gate::Refused(Answer::invalid(
                         event,
                         texts::invalid_arguments(&event.name, &why),
                     )));
@@ -226,7 +227,7 @@ impl Inner {
             }
         }
         if let Some(why) = mismatch(schema.as_ref(), event) {
-            return Ok(Gate::Refused(Answer::refused(
+            return Ok(Gate::Refused(Answer::invalid(
                 event,
                 texts::invalid_arguments(&event.name, &why),
             )));
@@ -254,7 +255,7 @@ impl Inner {
             if let Some(arguments) = decision.arguments {
                 event.arguments = arguments;
                 if let Some(why) = mismatch(schema.as_ref(), event) {
-                    return Ok(Gate::Refused(Answer::refused(
+                    return Ok(Gate::Refused(Answer::invalid(
                         event,
                         texts::invalid_rewritten_arguments(&event.name, &why),
                     )));
@@ -326,6 +327,7 @@ async fn judge(
         error: blocked || answer.is_none(),
         matches: None,
         whole: false,
+        retain: blocked || answer.is_some(),
         skill: None,
         text: answer.unwrap_or_else(|| texts::unserved(&event.name)),
     })

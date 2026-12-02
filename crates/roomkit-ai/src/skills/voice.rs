@@ -23,6 +23,45 @@ pub fn missing(registry: &SkillRegistry, name: &str) -> String {
     )
 }
 
+/// Suggest reachable tools whose names match a missing skill. At most eight are named,
+/// and every match remains available for native discovery.
+pub fn tool_hint<'a>(
+    name: &str,
+    reachable: impl Iterator<Item = &'a str>,
+    fixed: bool,
+) -> Option<(String, Vec<String>)> {
+    let wanted = name.to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut matching: Vec<_> = reachable
+        .filter(|tool| tool.to_lowercase().contains(&wanted))
+        .map(str::to_owned)
+        .collect();
+    if matching.is_empty() {
+        return None;
+    }
+    matching.sort();
+    matching.dedup();
+    let named = matching
+        .iter()
+        .take(8)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let name = super::quoted_name(name);
+    let hint = if fixed {
+        format!(
+            "{name} is not a skill, but these TOOLS match — read one's complete schema with list_tools(name=...), then call it with call_tool: {named}."
+        )
+    } else {
+        format!(
+            "{name} is not a skill, but these TOOLS match and are now in your tool list — call one directly instead: {named}."
+        )
+    };
+    Some((hint, matching))
+}
+
 /// The gate and an MCP alias both apply to the bare name.
 pub fn matches_gate(pattern: &str, name: &str) -> bool {
     crate::tools::glob_matches(pattern, name)

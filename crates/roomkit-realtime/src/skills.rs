@@ -21,7 +21,6 @@ pub enum SkillDeliveryMode {
 #[derive(Clone)]
 pub(crate) struct Support {
     registry: Arc<SkillRegistry>,
-    view: Arc<SkillRegistry>,
     executor: Option<Arc<dyn ScriptExecutor>>,
     mode: SkillDeliveryMode,
     fixed: bool,
@@ -40,11 +39,7 @@ impl Support {
         } else {
             SkillDeliveryMode::OnDemand
         });
-        let view = if registry.has_served() && mode == SkillDeliveryMode::InlineFull {
-            Arc::new(voice_skills::inline_view(registry)?)
-        } else {
-            Arc::clone(registry)
-        };
+        let view = Self::view(registry, mode)?;
         if !view.has_entries() {
             return Ok(None);
         }
@@ -63,11 +58,20 @@ impl Support {
         }
         Ok(Some(Self {
             registry: Arc::clone(registry),
-            view,
             executor: options.script_executor.as_ref().map(Arc::clone),
             mode,
             fixed,
         }))
+    }
+    fn view(
+        registry: &Arc<SkillRegistry>,
+        mode: SkillDeliveryMode,
+    ) -> Result<Arc<SkillRegistry>, ChannelError> {
+        if mode == SkillDeliveryMode::InlineFull && registry.has_served() {
+            Ok(Arc::new(voice_skills::inline_view(registry)?))
+        } else {
+            Ok(Arc::clone(registry))
+        }
     }
     pub(crate) fn session(&self) -> Session {
         Session {
@@ -177,8 +181,12 @@ impl Session {
         let scripts = self.support.executor.is_some()
             && policy.is_none_or(|p| roomkit_ai::call_admitted(p, "run_skill_script"));
         let inline = self.support.mode == SkillDeliveryMode::InlineFull;
-        let mut block =
-            voice_skills::manifest(&self.support.registry, &self.support.view, inline, scripts)?;
+        let mut block = voice_skills::manifest(
+            &self.support.registry,
+            &*Support::view(&self.support.registry, self.support.mode)?,
+            inline,
+            scripts,
+        )?;
         if !inline && !self.support.fixed {
             let active = voice_skills::activated(&self.active)?;
             if !active.is_empty() {

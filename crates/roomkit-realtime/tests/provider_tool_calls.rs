@@ -4,6 +4,8 @@
 mod abandoned;
 #[path = "provider_tool_calls/reissue.rs"]
 mod reissue;
+#[path = "provider_tool_calls/skills.rs"]
+mod skills;
 use roomkit::model::{ChannelId, Metadata, ParticipantId, RoomId};
 use roomkit_ai::{ToolHandler, ToolResult};
 use roomkit_realtime::{
@@ -14,6 +16,14 @@ use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 async fn call(options: RealtimeVoiceChannelOptions, wire: RealtimeToolArguments) -> String {
+    call_named(options, "lookup", wire).await
+}
+
+async fn call_named(
+    options: RealtimeVoiceChannelOptions,
+    name: &str,
+    wire: RealtimeToolArguments,
+) -> String {
     let provider = Arc::new(MockRealtimeProvider::default());
     let channel = RealtimeVoiceChannel::new(
         ChannelId::new("agent").unwrap(),
@@ -32,7 +42,7 @@ async fn call(options: RealtimeVoiceChannelOptions, wire: RealtimeToolArguments)
         .await
         .unwrap();
     provider
-        .simulate_tool_call(&session, "id", "lookup", Some(wire))
+        .simulate_tool_call(&session, "id", name, Some(wire))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), channel.drain_media(&session))

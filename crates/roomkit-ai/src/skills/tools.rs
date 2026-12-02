@@ -480,10 +480,6 @@ impl DynToolset for SkillTools {
     }
 }
 
-/// The most tools a hint names; the call reveals them all. Python's
-/// `tools_hint`.
-const HINT_MAX_NAMES: usize = 8;
-
 /// What an activation of `name`, no skill among `skills`, answers: its refusal,
 /// or, when tools the turn may call match the name, the same words served with a
 /// hint naming them, which the call reveals as `find_tools` reveals its matches
@@ -503,28 +499,11 @@ fn not_a_skill(
         ),
         ("available_skills", json!(skills)),
     ];
-    let wanted = name.to_lowercase();
-    let mut matching: Vec<String> = context
-        .hintable
-        .iter()
-        .filter(|tool| !wanted.is_empty() && tool.to_lowercase().contains(&wanted))
-        .cloned()
-        .collect();
-    if matching.is_empty() {
+    let Some((hint, matching)) =
+        super::voice::tool_hint(name, context.hintable.iter().map(String::as_str), false)
+    else {
         return Err(ToolError::Refused(texts::object(&answer)));
-    }
-    matching.sort();
-    let named = matching
-        .iter()
-        .take(HINT_MAX_NAMES)
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let hint = format!(
-        "{} is not a skill, but these TOOLS match and are now in your tool list — call one \
-         directly instead: {named}.",
-        quoted_name(name)
-    );
+    };
     answer.push(("tools_hint", json!(hint)));
     if let Some(search) = &context.search {
         search.reveal_once_served(&call.id, matching);

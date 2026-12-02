@@ -15,6 +15,7 @@ pub(crate) struct Catalogue {
     pub(crate) active: bool,
     pub(crate) skills: Option<crate::skills::Session>,
     fixed: bool,
+    search_enabled: bool,
     pinned: HashSet<String>,
     threshold: usize,
     exposed: HashSet<String>,
@@ -29,6 +30,14 @@ pub(super) fn name(tool: &Value) -> Option<&str> {
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
 }
+pub(crate) fn reserved(name: &str, search: bool, fixed: bool, skills: bool) -> bool {
+    (search && (matches!(name, "find_tools" | "list_tools") || fixed && name == "call_tool"))
+        || (skills
+            && matches!(
+                name,
+                "activate_skill" | "read_skill_reference" | "run_skill_script"
+            ))
+}
 impl Catalogue {
     pub(crate) fn replaced(
         &self,
@@ -37,11 +46,23 @@ impl Catalogue {
         fixed: bool,
         skills: Option<crate::skills::Session>,
     ) -> Result<Self, ChannelError> {
-        let count = tools
-            .iter()
-            .filter_map(name)
-            .filter(|n| skills.as_ref().is_none_or(|s| !s.serves(n)))
-            .count();
+        let search_enabled = settings.tool_search != Some(false);
+        if search_enabled && fixed && tools.iter().any(|tool| name(tool) == Some("call_tool")) {
+            return Err("call_tool is reserved by fixed-declaration Tool Search".into());
+        }
+        let mut seen = HashSet::new();
+        let mut tools: Vec<_> = tools
+            .into_iter()
+            .rev()
+            .filter(|tool| {
+                name(tool).is_none_or(|n| {
+                    !reserved(n, search_enabled, fixed, skills.is_some())
+                        && seen.insert(n.to_owned())
+                })
+            })
+            .collect();
+        tools.reverse();
+        let count = seen.len();
         let fixed_gates = fixed
             && skills
                 .as_ref()
@@ -50,6 +71,7 @@ impl Catalogue {
             tools,
             generation: self.generation.wrapping_add(1),
             fixed,
+            search_enabled,
             active: settings
                 .tool_search
                 .unwrap_or(fixed_gates || count > settings.tool_search_threshold),
@@ -60,13 +82,14 @@ impl Catalogue {
             current_response: self.current_response,
             ..Self::default()
         };
-        if fixed
-            && settings.tool_search != Some(false)
-            && catalogue.tools.iter().any(|t| name(t) == Some("call_tool"))
-        {
-            return Err("call_tool is reserved by fixed-declaration Tool Search".into());
-        }
         Ok(catalogue)
+    }
+    pub(crate) fn install(&mut self, mut replacement: Self) {
+        // Provider callbacks and skill retirement continue while a replacement is in flight.
+        replacement.response = self.response;
+        replacement.current_response = self.current_response;
+        replacement.skills = self.skills.take().or(replacement.skills);
+        *self = replacement;
     }
     pub(crate) fn response(&mut self, start: bool) {
         if start {
@@ -75,6 +98,9 @@ impl Catalogue {
         } else {
             self.current_response = None;
         }
+    }
+    pub(crate) fn reserved(&self, name: &str) -> bool {
+        reserved(name, self.search_enabled, self.fixed, self.skills.is_some())
     }
     pub(crate) fn serves(&self, name: &str) -> bool {
         self.active
@@ -113,8 +139,21 @@ impl Catalogue {
             || policy.is_none_or(|p| roomkit_ai::call_admitted(p, name))
                 && self.skills.as_ref().is_none_or(|s| s.gated(name).is_none())
     }
+    pub(crate) fn permitted(&self, policy: Option<&ToolPolicy>) -> Vec<Value> {
+        self.callable()
+            .into_iter()
+            .filter(|tool| {
+                name(tool).is_none_or(|n| {
+                    self.exempt(n) || policy.is_none_or(|p| roomkit_ai::call_admitted(p, n))
+                })
+            })
+            .collect()
+    }
     pub(crate) fn callable(&self) -> Vec<Value> {
         let mut all = self.tools.clone();
+        if self.active {
+            all.extend(definitions::definitions(self.fixed));
+        }
         if let Some(skills) = &self.skills {
             all.extend(skills.definitions());
         }
@@ -202,6 +241,24 @@ impl Inner {
             skills,
         )
     }
+    pub(crate) fn session_prompt(
+        &self,
+        entry: &Entry,
+        catalogue: &Catalogue,
+        supplied: Option<String>,
+        policy: Option<&ToolPolicy>,
+    ) -> Result<Option<String>, ChannelError> {
+        let mut prompt = supplied.or_else(|| {
+            lock(&entry.session.metadata)
+                .get("system_prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        if self.provider.supports_tools() {
+            catalogue.prompt(&mut prompt, policy)?;
+        }
+        Ok(prompt)
+    }
     pub(crate) fn declaration(
         &self,
         policy: Option<&ToolPolicy>,
@@ -245,6 +302,7 @@ impl Inner {
         if changed {
             let options = crate::ReconfigureOptions {
                 tools: Some(pending.visible(policy.as_ref())),
+                system_prompt: self.session_prompt(entry, &pending, None, policy.as_ref())?,
                 ..crate::ReconfigureOptions::default()
             };
             let mut ending = entry.ending.subscribe();

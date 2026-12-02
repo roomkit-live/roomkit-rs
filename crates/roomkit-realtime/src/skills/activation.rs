@@ -1,6 +1,6 @@
 use super::{Session, SkillDeliveryMode};
 use roomkit::ChannelError;
-use roomkit_ai::{LoadedSkill, ToolPolicy, dumps, missing_required_tools, voice_skills};
+use roomkit_ai::{LoadedSkill, dumps, missing_required_tools, voice_skills};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -21,16 +21,12 @@ impl Session {
         &self,
         skill: &LoadedSkill,
         tools: &[Value],
-        policy: Option<&ToolPolicy>,
     ) -> Result<Vec<String>, ChannelError> {
         let registry = &self.support.registry;
         let mut active = self.active_names();
         active.insert(skill.name().to_owned());
         let closed: Vec<_> = registry.closed_tool_names(&active).into_iter().collect();
-        let names = tools
-            .iter()
-            .filter_map(crate::search::name)
-            .filter(|n| Self::exempt(n) || policy.is_none_or(|p| roomkit_ai::call_admitted(p, n)));
+        let names = tools.iter().filter_map(crate::search::name);
         Ok(missing_required_tools(
             skill.metadata(),
             names,
@@ -43,7 +39,6 @@ impl Session {
         entry: &crate::lifecycle::Entry,
         requested: &str,
         tools: &[Value],
-        policy: Option<&ToolPolicy>,
         fixed_search: bool,
     ) -> Result<Prepared, ChannelError> {
         let name = voice_skills::registry_name(requested);
@@ -65,9 +60,9 @@ impl Session {
                 entry.retire_skill(&name);
                 return Ok(Prepared::missing(&err.to_string(), &available));
             }
-            Ok(None) => return Ok(self.unknown(&name, tools, policy, fixed_search)),
+            Ok(None) => return Ok(self.unknown(&name, tools, fixed_search)),
         };
-        let missing = self.missing(&skill, tools, policy)?;
+        let missing = self.missing(&skill, tools)?;
         if !missing.is_empty() {
             return Ok(Prepared {
                 text: roomkit_ai::texts::error_envelope(&format!(
@@ -85,7 +80,7 @@ impl Session {
         if body {
             reply.insert(
                 "required_tools".into(),
-                json!(self.required_schemas(&skill, tools, policy)?),
+                json!(self.required_schemas(&skill, tools)?),
             );
             if active {
                 reply.insert("already_active".into(), json!(true));
@@ -98,51 +93,22 @@ impl Session {
             refused: false,
         })
     }
-    fn unknown(
-        &self,
-        name: &str,
-        tools: &[Value],
-        policy: Option<&ToolPolicy>,
-        fixed: bool,
-    ) -> Prepared {
+    fn unknown(&self, name: &str, tools: &[Value], fixed: bool) -> Prepared {
         let registry = &self.support.registry;
         let unavailable = registry.get_unavailable_reason(name);
         let error = voice_skills::missing(registry, name);
         let available = registry.skill_names();
-        let text = name.to_lowercase();
-        if unavailable.is_some() || text.is_empty() {
+        let reachable = tools.iter().filter_map(crate::search::name).filter(|n| {
+            !matches!(*n, "find_tools" | "list_tools" | "call_tool")
+                && !self.serves(n)
+                && self.gated(n).is_none()
+        });
+        let Some((hint, matched)) = unavailable
+            .is_none()
+            .then(|| voice_skills::tool_hint(name, reachable, fixed))
+            .flatten()
+        else {
             return Prepared::missing(&error, &available);
-        }
-        let mut matched: Vec<_> = tools
-            .iter()
-            .filter_map(crate::search::name)
-            .filter(|n| {
-                n.to_lowercase().contains(&text)
-                    && !self.serves(n)
-                    && self.gated(n).is_none()
-                    && policy.is_none_or(|p| roomkit_ai::call_admitted(p, n))
-            })
-            .map(str::to_owned)
-            .collect();
-        matched.sort();
-        matched.dedup();
-        if matched.is_empty() {
-            return Prepared::missing(&error, &available);
-        }
-        let named = matched
-            .iter()
-            .take(8)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let hint = if fixed {
-            format!(
-                "'{name}' is not a skill, but these TOOLS match — read one's complete schema with list_tools(name=...), then call it with call_tool: {named}."
-            )
-        } else {
-            format!(
-                "'{name}' is not a skill, but these TOOLS match and are now in your tool list — call one directly instead: {named}."
-            )
         };
         Prepared {
             text: dumps(&json!({"error":error,"available_skills":available,"tools_hint":hint})),
@@ -155,7 +121,6 @@ impl Session {
         &self,
         skill: &LoadedSkill,
         catalogue: &[Value],
-        policy: Option<&ToolPolicy>,
     ) -> Result<Vec<Value>, ChannelError> {
         let mut seen = HashSet::new();
         let mut schemas = Vec::new();
@@ -164,9 +129,7 @@ impl Session {
                 let Some(name) = crate::search::name(schema) else {
                     continue;
                 };
-                if policy.is_some_and(|p| !roomkit_ai::call_admitted(p, name))
-                    || seen.contains(name)
-                {
+                if seen.contains(name) {
                     continue;
                 }
                 if self
@@ -200,7 +163,7 @@ impl crate::channel::Inner {
         let Some(session) = &mut pending.skills else {
             return Ok(());
         };
-        session.commit(skill.clone());
+        let newly_active = session.commit(skill.clone());
         let prompt_changes = session.support.mode == SkillDeliveryMode::OnDemand
             && session
                 .active
@@ -208,14 +171,9 @@ impl crate::channel::Inner {
                 .any(|active| !active.instructions().trim().is_empty());
         let gates_change = !skill.metadata().gated_tool_names().is_empty();
         if self.provider.supports_mid_session_reconfigure() && (prompt_changes || gates_change) {
-            let mut prompt = lock(&entry.session.metadata)
-                .get("system_prompt")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            pending.prompt(&mut prompt, policy.as_ref())?;
             let options = crate::ReconfigureOptions {
                 tools: self.declaration(policy.as_ref(), &pending, true),
-                system_prompt: prompt,
+                system_prompt: self.session_prompt(entry, &pending, None, policy.as_ref())?,
                 ..crate::ReconfigureOptions::default()
             };
             let mut ending = entry.ending.subscribe();
@@ -225,7 +183,8 @@ impl crate::channel::Inner {
                 result = self.provider.reconfigure(std::sync::Arc::clone(&entry.session), &options) => result?,
             }
         }
-        if entry.live()
+        if newly_active
+            && entry.live()
             && let Some(session) = &mut lock(&entry.tools).skills
         {
             session.commit(skill);

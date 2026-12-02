@@ -117,3 +117,40 @@ async fn a_skill_losing_a_prerequisite_in_a_hook_is_refused_for_model_and_observ
     .unwrap();
     assert!(result.is_empty(), "{result:?}");
 }
+
+#[tokio::test]
+async fn an_invalid_call_retains_its_schema_and_the_sessions_prompt() {
+    let scenario = json!({
+        "setup":{"channels":[{"id":"rt","type":"realtime_voice","realtime":{
+            "system_prompt":"Speak French.","tool_search":true,
+            "tools":{"lookup":{"parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}}
+        }}],"rooms":[{"id":"r","bindings":[{"channel_id":"rt"}]}]},
+        "steps":[
+            {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"p"},
+            {"call":"realtime.tool_call","channel_id":"rt","call_id":"bad","name":"lookup","arguments":{}},{"idle":true},
+            {"call":"realtime.read","channel_id":"rt","expect":{"result":{
+                "declared":[{"lookup":{"$absent":true}},{"lookup":"$any"}],
+                "reconfigures":[{"system_prompt":{"$contains":["Speak French.","find_tools"]}}],"handlers":[]
+            }}}]
+    });
+    let result = crate::harness::run(&scenario).await;
+    assert!(result.is_empty(), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_fixed_session_supplies_the_schema_of_a_required_search_tool() {
+    let scenario = json!({
+        "setup":{"channels":[{"id":"rt","type":"realtime_voice","realtime":{
+            "tool_policy":{"deny":["*"]},"tool_search":true,
+            "supports_context_preservation":true,"supports_mid_session_reconfigure":false,
+            "skill_delivery_mode":"on_demand",
+            "skills":[{"name":"guide","description":"Search the catalogue","instructions":"Use search.","requires":["find_tools"]}]
+        }}],"rooms":[{"id":"r","bindings":[{"channel_id":"rt"}]}]},
+        "steps":[
+            {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"p"},
+            {"call":"realtime.tool_call","channel_id":"rt","call_id":"activate","name":"activate_skill","arguments":{"name":"guide"}},{"idle":true},
+            {"call":"realtime.read","channel_id":"rt","expect":{"result":{"results":[{"call_id":"activate","result":{"$contains":["required_tools","find_tools","parameters"]}}]}}}]
+    });
+    let result = crate::harness::run(&scenario).await;
+    assert!(result.is_empty(), "{result:?}");
+}
