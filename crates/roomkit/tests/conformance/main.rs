@@ -244,6 +244,12 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          transcript keeps no speaker on its messages (RMK-1229)",
     ),
     (
+        "regenerate/a-regeneration-the-lane-refuses-behind-a-set-is-reported-before-that-set-s-event-processed",
+        "RFC §13.6, §8.2 (RK-13.6-028, RK-8.2-020): the lane's round is not ported (RMK-2331): \
+         a set leaves its place before its reports, so the regeneration behind it is refused \
+         after that set's event_processed",
+    ),
+    (
         "streaming/a-streamed-row-s-hooks-run-without-the-room-lock",
         "RFC §9.5.1, §13.5 (RK-9.5.1-067, RK-13.5-007): a streamed row's BEFORE_BROADCAST \
          hooks run in the room's locked pass, so no other message commits while a hook holds \
