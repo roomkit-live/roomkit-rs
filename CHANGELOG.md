@@ -470,12 +470,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agent's turn start while the body still runs, as Python's (RFC §13.5,
   RMK-2322, RMK-2330): the turn waited in the room's lane for the hook's
   section to end. Its answer takes the room's lock and commits after the
-  hook's event, as before. A hook on the buffered answer of a set the
-  room's lane ran, or on an event the hooks of such an answer injected,
-  still has the turn wait for its section, as Python's lane ends that set
-  first; a hook on an event a message's own pass injected, on a delegated
-  task's answer or on a streamed answer's row does not, whatever the event
-  responds to. A release's answer made from a hook still waits for the
+  hook's event, as before. A hook on a pass in the round of a set the
+  room's lane ran (the set's buffered answer, or an event that answer's
+  work sent or injected) still has the turn wait for its section, where
+  Python's waits for the whole round; a hook on an event a message's own
+  pass injected, on a delegated task's answer or on a streamed answer's
+  row does not, whatever the event responds to. A release's answer made from a hook still waits for the
   hook's work (RFC §11.7.6).
 
 - An ACP channel's `context_contributor` is handed the room whole, as host

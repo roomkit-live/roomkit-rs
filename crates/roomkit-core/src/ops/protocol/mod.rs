@@ -127,16 +127,15 @@ pub struct Effect {
     pub hook_injected: bool,
     /// Whether this request, a SYNC hook, runs on a pass in the round of a
     /// delivery set the room's lane ran: a buffered answer the set gave
-    /// once its turn came (RFC §10.1 step 14), or an event the hooks of
-    /// such an answer's pass injected (RFC §9.4). Work the hook's body
-    /// places in that lane waits for the set's round, as the Python
-    /// implementation's lane commits a set's buffered answers, and what
-    /// their hooks inject, before its next round (`_finish`,
-    /// `_run_reentry_pass`). `false` for any other request, a hook of an
-    /// event a message's own pass injected, of a streamed answer's row or
-    /// of an answer to a set its caller ran itself (a delegated turn's, RFC
-    /// §23.3) among them: Python runs those passes outside every round of
-    /// the lane.
+    /// once its turn came (RFC §10.1 step 14), an event a hook of such a
+    /// pass sent, adopted in its section (RFC §9.5.1), or an event their
+    /// hooks injected (RFC §9.4), which the Python implementation's lane
+    /// commits in that round (`_finish`, `_run_reentry_pass`). A
+    /// regeneration the hook's body makes waits for the hook's section.
+    /// `false` for any other request, a hook of an event a message's own
+    /// pass injected, of a streamed answer's row or of an answer to a set
+    /// its caller ran itself (a delegated turn's, RFC §23.3) among them:
+    /// Python runs those passes outside every round of the lane.
     pub in_lane_round: bool,
 }
 

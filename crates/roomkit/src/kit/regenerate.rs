@@ -106,13 +106,15 @@ impl<S: ConversationStore> RoomKit<S> {
     /// (a `SYNC` hook run under it, as `BEFORE_BROADCAST`), it goes so too:
     /// the agents' turn starts while the body runs, and their answers commit
     /// once the section released the lock, after the hook's event. A hook
-    /// on the buffered answer of a set the room's lane ran, or on an event
-    /// the hooks of such an answer injected, is the work of that set: there
-    /// the turn starts once the hook's section is over, as Python's lane
-    /// ends that set's round, its answers included, first. A hook on an
-    /// event a message's own pass injected, on a delegated task's answer or
-    /// on a streamed answer's row is no set's work, whatever the event
-    /// responds to: there the turn starts while the body runs.
+    /// on a pass in the round of a set the room's lane ran, the set's
+    /// buffered answer or an event that answer's work sent or injected, is
+    /// the work of that set: there the turn starts once the hook's section
+    /// is over. Python's starts once the whole round is over, the passes
+    /// that follow that section in it included: the lane's round is not
+    /// ported (RMK-2331). A hook on an event a message's own pass injected,
+    /// on a delegated task's answer or on a streamed answer's row is no
+    /// set's work, whatever the event responds to: there the turn starts
+    /// while the body runs.
     ///
     /// A discussion queues one turn of its own for each agent that answered
     /// the trigger, falling back to the agents it originally asked. Those

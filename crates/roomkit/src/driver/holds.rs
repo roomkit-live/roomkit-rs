@@ -26,8 +26,8 @@
 //! as on a host's, its place runs in the lane while the body runs
 //! (`take_host_lease`), as Python's, unless that section is taken for a
 //! pass in the round of a set the lane ran (its buffered answer's, or an
-//! event that answer's hooks injected), which the regeneration waits for,
-//! as Python's lane ends that round first
+//! event that answer's work sent or injected): the regeneration waits for
+//! that section, where Python's waits for the whole round
 //! (`ExecutionContext::hooks_in_a_lane_round`).
 //!
 //! The run reads the execution context of the task that runs it:

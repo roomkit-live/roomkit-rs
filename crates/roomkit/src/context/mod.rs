@@ -512,7 +512,7 @@ impl ExecutionContext {
     /// Whether a call of this context that runs under a live lease on
     /// `room_id`'s lock is a hook on a pass run in the round of a set the
     /// room's lane ran (`Effect::in_lane_round`), a buffered answer of that
-    /// set or an event the hooks of such an answer injected: the section
+    /// set or an event that answer's work sent or injected: the section
     /// holding the lock is then taken in that round, as the Python
     /// implementation's delivery lane commits a set's buffered answers
     /// (`_finish`, `_run_reentry_pass`). Not a hook on an event a message's

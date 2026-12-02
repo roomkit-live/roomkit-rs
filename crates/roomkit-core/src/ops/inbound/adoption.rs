@@ -902,10 +902,16 @@ impl Machine {
             let entry = Some(adopted.id);
             cx.io.notify(Notice::Span(SpanNote::Injecting { entry }));
         }
+        // Nested in the section of a pass in a set's round, its code a hook
+        // of that pass, the entry runs in that round too, as Python's nested
+        // call joins that section's queue (`_queue_of`), which the round
+        // runs (`_run_reentry_pass`).
+        let in_round = adopted.nested.is_some() && cx.io.runs_in_lane_round(adopted.origin);
         let pass = CommitPass::new(PassOrigin::Adopted(adopted.id), event)
             .bounded(adopted.bound)
             .checking(direct)
-            .participating(participation);
+            .participating(participation)
+            .in_lane_round(in_round);
         let mut pass = Box::new(pass);
         within(cx, &adopted, |cx| pass.start(cx));
         self.adopted.running.push(AdoptedRun {

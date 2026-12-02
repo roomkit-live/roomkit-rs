@@ -88,6 +88,10 @@ struct Outstanding {
     bound: Bound,
     locked: Option<RoomId>,
     admitted: Option<RoomId>,
+    /// Whether it is a hook on a pass in the round of a set the room's lane
+    /// ran (`Effect::in_lane_round`): an entry its code makes, nested in
+    /// its section, runs in that round too.
+    in_lane_round: bool,
 }
 
 /// An operation's side of the protocol.
@@ -285,6 +289,7 @@ impl Io {
             bound,
             locked: locked.clone(),
             admitted: self.admitted.clone(),
+            in_lane_round: false,
         };
         self.outstanding.insert(id, outstanding);
         let effect = Effect {
@@ -456,6 +461,17 @@ impl Io {
         if let Some(issued) = issued {
             issued.in_lane_round = true;
         }
+        if let Some(outstanding) = self.outstanding.get_mut(&effect) {
+            outstanding.in_lane_round = true;
+        }
+    }
+
+    /// Whether `effect`, an effect not answered yet, is a hook on a pass in
+    /// the round of a set the room's lane ran (`Effect::in_lane_round`).
+    pub(crate) fn runs_in_lane_round(&self, effect: EffectId) -> bool {
+        self.outstanding
+            .get(&effect)
+            .is_some_and(|outstanding| outstanding.in_lane_round)
     }
 
     /// Emits `notice` on the next step.
