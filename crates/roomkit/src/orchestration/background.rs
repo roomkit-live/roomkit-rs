@@ -22,7 +22,7 @@ use crate::orchestration::StatusLevel;
 use crate::orchestration::worker_run::CutEntries;
 use crate::store::ConversationStore;
 use crate::stream::KIT_CLOSED;
-use crate::tasks::handback::{hand_back, not_handed_back};
+use crate::tasks::handback::{HandbackOrigin, hand_back, not_handed_back};
 use crate::tasks::{Kind, Marks, Phase};
 
 /// What a run's caller reads when its work raised: the framework's words,
@@ -104,10 +104,7 @@ where
 {
     kit.inner.open()?;
     let weak = kit.downgrade();
-    let run = crate::voice::within_voice_session(
-        crate::get_current_voice_session(),
-        run_in_background(weak, run, chain_depth),
-    );
+    let run = run_in_background(weak, run, HandbackOrigin::capture(chain_depth));
     kit.inner
         .tasks
         // A run of its own, apart from the call that started it, which
@@ -124,7 +121,7 @@ where
 /// called from its hand-back's own turn cuts Python's run, whose turn runs
 /// apart from it; here that turn runs within the run, which the close
 /// spares: its delivery then says `kit_closed`, and the run reads the same.
-async fn run_in_background<S, T>(kit: WeakRoomKit<S>, run: BackgroundRun<T>, chain_depth: u32)
+async fn run_in_background<S, T>(kit: WeakRoomKit<S>, run: BackgroundRun<T>, origin: HandbackOrigin)
 where
     S: ConversationStore,
     T: Send + 'static,
@@ -171,7 +168,7 @@ where
     };
     ending.release(outcome.is_some());
     let text = told(outcome.as_ref());
-    let handing = hand_back(&kit, &room_id, &notify, text, chain_depth, Metadata::new());
+    let handing = hand_back(&kit, &room_id, &notify, text, &origin, Metadata::new());
     let handed = tokio::select! {
         biased;
         () = cut_by_close(&kit, &marks) => None,

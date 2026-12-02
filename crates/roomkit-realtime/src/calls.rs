@@ -181,7 +181,7 @@ impl Inner {
             response,
         } = &mut call.destination
         {
-            let catalogue = lock(&entry.tools);
+            let catalogue = self.session_catalogue(entry);
             if call.refusal.is_none() {
                 call.refusal = catalogue.unwrap(&mut call.name, &mut call.arguments);
             }

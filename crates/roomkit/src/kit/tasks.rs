@@ -34,7 +34,9 @@ use crate::store::ConversationStore;
 use crate::store::PatchRoomMetadataOptions;
 use crate::tasks::background::validate_hand_back;
 use crate::tasks::brief::{conversation_block, worker_description};
-use crate::tasks::handback::{CALLER_HANDS_BACK, MAX_RESULT_CHARS, bounded_to, hand_back};
+use crate::tasks::handback::{
+    CALLER_HANDS_BACK, HandbackOrigin, MAX_RESULT_CHARS, bounded_to, hand_back,
+};
 use crate::tasks::text::{bounded_text, identifier, one_line, quoted};
 use crate::tasks::{
     DelegatedTask, DelegatedTaskOptions, DelegatedTaskResult, OnCompleteCallback, ResultTool,
@@ -647,11 +649,11 @@ impl<S: ConversationStore> RoomKit<S> {
         let kit = self.downgrade();
         let post_status = options.post_status;
         let max_result_chars = options.max_result_chars;
-        let session = crate::get_current_voice_session();
+        let origin = HandbackOrigin::capture(chain_depth);
         let user = options.on_complete.clone();
         let (hand_back, asked) = (task.hand_back.clone(), task.task.clone());
         Arc::new(move |result: DelegatedTaskResult| {
-            let session = session.clone();
+            let origin = origin.clone();
             let kit = kit.upgrade();
             let (notify, hand_back, asked, user) = (
                 notify.clone(),
@@ -677,9 +679,8 @@ impl<S: ConversationStore> RoomKit<S> {
                 } else if hand_back == "post" {
                     kit.post_result(&result, &notify, chain_depth, &asked).await;
                 } else {
-                    let delivery =
-                        kit.hand_back(&result, &notify, chain_depth, &asked, max_result_chars);
-                    crate::voice::within_voice_session(session, delivery).await;
+                    kit.hand_back(&result, &notify, &origin, &asked, max_result_chars)
+                        .await;
                 }
                 if let Some(user) = user {
                     user(result).await;
@@ -924,7 +925,7 @@ impl<S: ConversationStore> RoomKit<S> {
         &self,
         result: &DelegatedTaskResult,
         notify: &ChannelId,
-        chain_depth: u32,
+        origin: &HandbackOrigin,
         task: &str,
         max_result_chars: std::num::NonZeroUsize,
     ) {
@@ -934,7 +935,7 @@ impl<S: ConversationStore> RoomKit<S> {
             return;
         }
         if let Err(error) = self
-            .relay_result(result, notify, chain_depth, task, max_result_chars)
+            .relay_result(result, notify, origin, task, max_result_chars)
             .await
         {
             if error == RoomKitError::KitClosed && self.inner.tasks.is_closing() {
@@ -951,7 +952,7 @@ impl<S: ConversationStore> RoomKit<S> {
         &self,
         result: &DelegatedTaskResult,
         notify: &ChannelId,
-        chain_depth: u32,
+        origin: &HandbackOrigin,
         task: &str,
         max_result_chars: std::num::NonZeroUsize,
     ) -> Result<(), RoomKitError> {
@@ -962,7 +963,7 @@ impl<S: ConversationStore> RoomKit<S> {
         });
         let text = delegation_result_text(result, task, worker, max_result_chars);
         let metadata = hand_back_metadata(result, task);
-        hand_back(self, room_id, notify, text, chain_depth, metadata)
+        hand_back(self, room_id, notify, text, origin, metadata)
             .await
             .map(|_| ())
     }

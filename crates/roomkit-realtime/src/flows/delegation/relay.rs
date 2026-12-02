@@ -158,7 +158,7 @@ impl Inner {
         let policy = lock(&self.options).tool_policy.clone();
         let policy = policy.as_ref().map(|p| p.resolve(role)).transpose()?;
         let (tools, unavailable) = {
-            let catalogue = lock(&entry.tools);
+            let catalogue = self.session_catalogue(entry);
             let mut permitted = Vec::new();
             let mut unavailable = std::collections::BTreeMap::new();
             for tool in &catalogue.tools {

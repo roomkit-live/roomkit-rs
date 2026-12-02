@@ -164,7 +164,7 @@ impl crate::channel::Inner {
             return Ok(());
         }
         let policy = self.session_policy(&entry.session).await?;
-        let mut pending = lock(&entry.tools).clone();
+        let mut pending = self.session_catalogue(entry);
         let Some(session) = &mut pending.skills else {
             return Ok(());
         };

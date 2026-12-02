@@ -1,12 +1,11 @@
 //! The delegate tool belongs to its channel. A strategy's tools belong to one room.
-use crate::{RealtimeVoiceChannel, channel::Inner, lifecycle::Entry, mock::lock, search};
+use crate::{RealtimeVoiceChannel, channel::Inner, mock::lock, search};
 use roomkit::{
     ConversationStore, RoomKitError, model::RoomId, tasks::DelegateHandler, turns::wire::OwnerTool,
 };
 pub use roomkit_ai::tasks::SetupDelegationOptions as SetupRealtimeDelegationOptions;
 use roomkit_ai::{ToolHandler, owner_tool_result};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 
 const DELEGATE: &str = "delegate_task";
 
@@ -81,7 +80,7 @@ impl Inner {
                 !self.provider.supports_mid_session_reconfigure(),
                 self.skills.is_some(),
             )
-            || self.human.as_ref().is_some_and(|h| h.serves(name))
+            || self.human.as_ref().is_some_and(|h| h.declares(name))
             || self
                 .backend
                 .as_ref()
@@ -116,25 +115,13 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    pub(crate) fn add_strategy_tools(
-        &self,
-        entry: &Entry,
-        tools: &mut Vec<Value>,
-        always: &mut HashSet<String>,
-    ) {
-        let global: Vec<_> = lock(&self.delegates)
+    pub(crate) fn strategy_declarations(&self, room: &RoomId) -> Vec<Value> {
+        let mut tools: Vec<_> = lock(&self.delegates)
             .iter()
-            .map(|d| d.definition.clone())
+            .map(|delegate| delegate.definition.clone())
             .collect();
-        let room = self.room_tools(&entry.session.room_id);
-        for declaration in global.into_iter().chain(room.into_iter().map(|r| r.tool)) {
-            let Some(name) = search::name(&declaration) else {
-                continue;
-            };
-            always.insert(name.to_owned());
-            tools.retain(|tool| search::name(tool) != Some(name));
-            tools.push(declaration);
-        }
+        tools.extend(self.room_tools(room).into_iter().map(|entry| entry.tool));
+        tools
     }
 
     pub(crate) fn strategy_tool(&self, room: &RoomId, name: &str) -> Option<(ToolHandler, bool)> {

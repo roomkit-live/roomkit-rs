@@ -49,7 +49,9 @@ impl Inner {
             .as_ref()
             .and_then(|overrides| overrides.get(name))
             .copied();
-        if let Some(human) = self.human.as_ref().filter(|h| h.serves(name)) {
+        if agent_handler.is_none()
+            && let Some(human) = self.human.as_ref().filter(|h| h.serves(name))
+        {
             return (Some(human.tool_handler()), bound.flatten());
         }
         (
@@ -72,6 +74,8 @@ impl Inner {
         stage: StageCall,
     ) -> Result<Handled, ChannelError> {
         let policy = stage.policy.as_ref();
+        let from_person =
+            stage.handler.is_none() && self.human.as_ref().is_some_and(|h| h.serves(&event.name));
         let (handler, timeout) = self.tool_handler(&event.name, stage.handler, stage.waits);
         let call = ToolCallContext {
             room_id: event.room_id.clone(),
@@ -82,7 +86,8 @@ impl Inner {
         if lock(&entry.tools).skills.is_none() && handler.is_none() {
             return Ok(Handled::Unserved);
         }
-        let options = context(entry, wiring, carrying, depth, call.clone(), policy).await?;
+        let tools = context_tools(&self.session_catalogue(entry), policy)?;
+        let options = context(entry, wiring, carrying, depth, call.clone(), tools).await?;
         let serving = roomkit_ai::tool_turn_context(
             options,
             roomkit::without_turn_record(async {
@@ -118,10 +123,6 @@ impl Inner {
         );
         let result =
             roomkit::voice::within_voice_session(Some(Arc::clone(&entry.session)), serving).await?;
-        let from_person = self
-            .human
-            .as_ref()
-            .is_some_and(|human| human.serves(&event.name));
         Ok(outcome(event, &call, result, from_person))
     }
 }
@@ -132,7 +133,7 @@ async fn context(
     carrying: Option<&RoomContext>,
     depth: u32,
     call: ToolCallContext,
-    policy: Option<&roomkit_ai::ToolPolicy>,
+    tools: Option<Vec<roomkit_ai::AiTool>>,
 ) -> Result<ToolTurnContextOptions, ChannelError> {
     let room = match (carrying, wiring) {
         (Some(context), _) => Some(context.room.clone()),
@@ -140,7 +141,7 @@ async fn context(
         _ => None,
     };
     Ok(ToolTurnContextOptions {
-        tools: catalogue(entry, policy)?,
+        tools,
         room_id: call.room_id.clone(),
         room: room.map(Arc::new),
         actor_id: Some(entry.session.participant_id.to_string()),
@@ -150,11 +151,10 @@ async fn context(
     })
 }
 
-fn catalogue(
-    entry: &Entry,
+fn context_tools(
+    catalogue: &crate::search::Catalogue,
     policy: Option<&roomkit_ai::ToolPolicy>,
 ) -> Result<Option<Vec<roomkit_ai::AiTool>>, ChannelError> {
-    let catalogue = lock(&entry.tools);
     let declared = catalogue.callable();
     if declared.is_empty() {
         return Ok(None);

@@ -1,8 +1,8 @@
 //! A voice tool is installed on the channel and runs in the session that called it.
 #![expect(clippy::unwrap_used, reason = "a failed setup must fail the test")]
 use roomkit::{
-    RoomKit, RoomKitError,
-    model::{ChannelId, ParticipantId, RoomId},
+    RoomKit, RoomKitError, RoomKitOptions,
+    model::{ChannelId, Metadata, ParticipantId, RoomId},
     tasks::{DelegateHandler, DelegateHandlerOptions},
 };
 use roomkit_ai::{ToolHandler, ToolResult, tasks::build_delegate_tool};
@@ -31,7 +31,7 @@ fn channel(
 // Python: tests/tasks/test_delegate.py::TestSetupRealtimeDelegation.
 #[tokio::test]
 async fn setup_before_registration_preserves_the_host_and_serves_the_custom_delegate_name() {
-    let kit = RoomKit::new(Default::default());
+    let kit = RoomKit::new(RoomKitOptions::default());
     let handler = DelegateHandler::new(&kit, DelegateHandlerOptions::default());
     let echo = ToolHandler::new(|_, _| async {
         let session = roomkit::get_current_voice_session().unwrap();
@@ -58,9 +58,18 @@ async fn setup_before_registration_preserves_the_host_and_serves_the_custom_dele
         SetupRealtimeDelegationOptions { tool: Some(tool) },
     )
     .unwrap();
-    setup_realtime_delegation(&channel, &handler, Default::default()).unwrap();
+    setup_realtime_delegation(
+        &channel,
+        &handler,
+        SetupRealtimeDelegationOptions::default(),
+    )
+    .unwrap();
     assert!(matches!(
-        setup_realtime_delegation(&channel, &handler, Default::default()),
+        setup_realtime_delegation(
+            &channel,
+            &handler,
+            SetupRealtimeDelegationOptions::default()
+        ),
         Err(RoomKitError::Runtime(_))
     ));
     let session = channel
@@ -68,7 +77,7 @@ async fn setup_before_registration_preserves_the_host_and_serves_the_custom_dele
             RoomId::new("office").unwrap(),
             ParticipantId::new("caller").unwrap(),
             Arc::new(()),
-            Default::default(),
+            roomkit_realtime::StartSessionOptions::default(),
         )
         .await
         .unwrap();
@@ -107,7 +116,7 @@ async fn setup_before_registration_preserves_the_host_and_serves_the_custom_dele
 // Python: the channel registry rejects collisions at setup as well as on reconfiguration.
 #[tokio::test]
 async fn host_reconfiguration_and_setup_refuse_a_name_already_owned_by_the_other() {
-    let kit = RoomKit::new(Default::default());
+    let kit = RoomKit::new(RoomKitOptions::default());
     let handler = DelegateHandler::new(&kit, DelegateHandlerOptions::default());
     let definition = json!({"name":"delegate_task","description":"Host delegate","parameters":{"type":"object","properties":{}}});
     let (host, _) = channel(RealtimeVoiceChannelOptions {
@@ -115,11 +124,16 @@ async fn host_reconfiguration_and_setup_refuse_a_name_already_owned_by_the_other
         ..Default::default()
     });
     assert!(matches!(
-        setup_realtime_delegation(&host, &handler, Default::default()),
+        setup_realtime_delegation(&host, &handler, SetupRealtimeDelegationOptions::default()),
         Err(RoomKitError::ToolNameCollision(_))
     ));
-    let (delegating, _) = channel(Default::default());
-    setup_realtime_delegation(&delegating, &handler, Default::default()).unwrap();
+    let (delegating, _) = channel(RealtimeVoiceChannelOptions::default());
+    setup_realtime_delegation(
+        &delegating,
+        &handler,
+        SetupRealtimeDelegationOptions::default(),
+    )
+    .unwrap();
     let error = delegating
         .configure(ConfigureOptions {
             tools: Some(vec![definition]),
@@ -137,13 +151,12 @@ async fn host_reconfiguration_and_setup_refuse_a_name_already_owned_by_the_other
 // Python: tests/tasks/test_delegate.py::TestSetupRealtimeDelegation::test_outside_a_tool_call_returns_error
 #[tokio::test]
 async fn a_delegate_invoked_outside_a_call_returns_the_same_tool_error() {
-    let kit = RoomKit::new(Default::default());
-    let handler = DelegateHandler::new(&kit, Default::default());
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let handler = DelegateHandler::new(&kit, DelegateHandlerOptions::default());
     let delegate = handler
         .voice_delegate(ChannelId::new("phone").unwrap(), None)
         .unwrap();
-    let roomkit::OwnerToolAnswer::Served(result) = (delegate.serve)(Default::default()).await
-    else {
+    let roomkit::OwnerToolAnswer::Served(result) = (delegate.serve)(Metadata::new()).await else {
         panic!("the delegate must answer even when called outside a session")
     };
     assert_eq!(

@@ -243,7 +243,10 @@ async fn an_async_loop_registers_its_agents_without_attaching_them() {
     assert!(kit.get_channel(&id("writer")).is_some());
     assert!(kit.get_channel(&id("editor")).is_some());
     let bound = kit
-        .list_bindings(&RoomId::new("r1").unwrap(), Default::default())
+        .list_bindings(
+            &RoomId::new("r1").unwrap(),
+            roomkit::ListBindingsOptions::default(),
+        )
         .await
         .unwrap();
     let ids: Vec<_> = bound

@@ -80,16 +80,18 @@ impl Inner {
         let mut config = self.configuration(&entry.session, stage)?;
         let tools = config.tools.take();
         let configured = tools.is_some();
-        let catalogue = self.candidate(entry, tools.unwrap_or_default());
+        let candidate = self.candidate(entry, tools.unwrap_or_default());
         let policy = self.session_policy(&entry.session).await?;
-        config.tools = self.declaration(policy.as_ref(), &catalogue, configured);
+        config.tools = self.declaration(policy.as_ref(), &candidate.effective, configured);
         if self.provider.supports_tools() {
             config.system_prompt = self
                 .server_instructions
                 .after(config.system_prompt.as_deref());
-            catalogue.prompt(&mut config.system_prompt, policy.as_ref())?;
+            candidate
+                .effective
+                .prompt(&mut config.system_prompt, policy.as_ref())?;
         }
-        lock(&entry.tools).install(catalogue);
+        lock(&entry.tools).install(candidate.base);
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
             self.provider
@@ -148,10 +150,10 @@ impl Inner {
             .as_ref()
             .map(|t| self.candidate(entry, t.clone()));
         if let Some(candidate) = &replacement {
-            effective.tools = self.declaration(policy.as_ref(), candidate, true);
+            effective.tools = self.declaration(policy.as_ref(), &candidate.effective, true);
         }
-        let current = lock(&entry.tools).clone();
-        let candidate = replacement.as_ref().unwrap_or(&current);
+        let current = self.session_catalogue(entry);
+        let candidate = replacement.as_ref().map_or(&current, |c| &c.effective);
         effective.system_prompt =
             self.session_prompt(entry, candidate, effective.system_prompt, policy.as_ref())?;
         if current.active && !candidate.active && effective.system_prompt.is_none() {
@@ -170,8 +172,8 @@ impl Inner {
             }
             if let Some(tools) = &options.tools {
                 metadata.insert("tools".into(), serde_json::json!(tools));
-                if let Some(catalogue) = replacement {
-                    lock(&entry.tools).install(catalogue);
+                if let Some(candidate) = replacement {
+                    lock(&entry.tools).install(candidate.base);
                 }
             }
         }

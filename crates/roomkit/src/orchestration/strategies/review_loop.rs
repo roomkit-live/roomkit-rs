@@ -159,12 +159,12 @@ impl Loop {
             .collect::<Result<Vec<HeldAgent>, _>>()?;
         let producer = agents.remove(0);
         // Async voice sessions keep all agents on the kit; a text room attaches its producer.
-        let unattached = if self.async_delivery {
-            &self.named
-        } else {
-            self.reviewers()
-        };
-        kit.register_strategy_agents(unattached)?;
+        kit.register_strategy_agents(self.reviewers())?;
+        if self.async_delivery
+            && let Some(producer) = self.named.first()
+        {
+            kit.register_strategy_agents(std::slice::from_ref(producer))?;
+        }
         let run = LoopRun {
             producer: producer.clone(),
             reviewers: agents,

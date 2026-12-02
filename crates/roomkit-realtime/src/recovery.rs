@@ -37,7 +37,7 @@ impl Inner {
         }
         let spoken = spoken::recognize(text)?;
         let arguments = {
-            let catalogue = lock(&entry.tools);
+            let catalogue = self.session_catalogue(entry);
             let tool = catalogue
                 .tools
                 .iter()

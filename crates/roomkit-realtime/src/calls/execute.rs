@@ -113,7 +113,7 @@ impl Inner {
                 answer.matches = Some(reply.matches);
                 if let Some(skill) = reply.skill {
                     let policy = self.session_policy(&entry.session).await?;
-                    let catalogue = lock(&entry.tools).clone();
+                    let catalogue = self.session_catalogue(entry);
                     if let Some(session) = &catalogue.skills {
                         let missing =
                             session.missing(&skill, &catalogue.permitted(policy.as_ref()))?;
@@ -147,7 +147,7 @@ impl Inner {
         event: &ToolCallEvent,
         policy: Option<&roomkit_ai::ToolPolicy>,
     ) -> Result<Option<crate::search::DiscoveryReply>, ChannelError> {
-        let catalogue = lock(&entry.tools).clone();
+        let catalogue = self.session_catalogue(entry);
         if !catalogue.serves(&event.name) && !catalogue.skill_tool(&event.name) {
             return Ok(None);
         }
@@ -182,7 +182,8 @@ impl Inner {
         policy: Option<&roomkit_ai::ToolPolicy>,
         kind: super::CallKind,
     ) -> Result<Gate, ChannelError> {
-        let schema = match access_schema(&lock(&entry.tools), &event.name, policy, kind) {
+        let schema = match access_schema(&self.session_catalogue(entry), &event.name, policy, kind)
+        {
             Ok(schema) => schema.or_else(|| lock(&self.pipeline).as_ref()?.parameters(&event.name)),
             Err(reason) => return Ok(Gate::Refused(Answer::refused(event, reason))),
         };

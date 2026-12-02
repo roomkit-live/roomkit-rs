@@ -58,6 +58,22 @@ pub(crate) fn result_text(header: &str, body: &str) -> String {
     )
 }
 
+/// Where a background result returns after its caller's turn has finished.
+#[derive(Clone)]
+pub(crate) struct HandbackOrigin {
+    pub(crate) chain_depth: u32,
+    session_id: Option<String>,
+}
+
+impl HandbackOrigin {
+    pub(crate) fn capture(chain_depth: u32) -> Self {
+        Self {
+            chain_depth,
+            session_id: crate::get_current_voice_session().map(|session| session.id.clone()),
+        }
+    }
+}
+
 /// Delivers `text` in `room_id` to `notify`, at `chain_depth`, with
 /// `metadata`: an intelligence channel is told it as an instruction
 /// addressed to it, closed on [`RESULT_TURN_NOTE`]; any other channel is
@@ -75,7 +91,7 @@ pub(crate) async fn hand_back<S: ConversationStore>(
     room_id: &RoomId,
     notify: &ChannelId,
     text: String,
-    chain_depth: u32,
+    origin: &HandbackOrigin,
     metadata: Metadata,
 ) -> Result<Option<DeliveryOutcome>, RoomKitError> {
     if kit.inner.tasks.is_closing() {
@@ -95,7 +111,7 @@ pub(crate) async fn hand_back<S: ConversationStore>(
         let options = DeliverOptions {
             addressed_to: Some(vec![notify.clone()]),
             instruction: true,
-            chain_depth,
+            chain_depth: origin.chain_depth,
             metadata,
             ..DeliverOptions::default()
         };
@@ -105,7 +121,7 @@ pub(crate) async fn hand_back<S: ConversationStore>(
             .as_ref()
             .is_some_and(|channel| crate::hosts_realtime_model(channel.as_ref()));
         let session_id = if realtime {
-            crate::get_current_voice_session().map(|s| s.id.clone())
+            origin.session_id.clone()
         } else {
             None
         };
@@ -113,7 +129,7 @@ pub(crate) async fn hand_back<S: ConversationStore>(
             channel_id: Some(notify.clone()),
             session_id,
             instruction: realtime,
-            chain_depth,
+            chain_depth: origin.chain_depth,
             metadata,
             ..DeliverOptions::default()
         };

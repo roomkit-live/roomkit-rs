@@ -1,6 +1,7 @@
 //! The complete host catalogue and the subset currently visible to a voice model.
 mod definitions;
 mod query;
+mod session;
 use crate::{RealtimeVoiceChannelOptions, channel::Inner, lifecycle::Entry, mock::lock};
 pub(crate) use query::DiscoveryReply;
 use roomkit::ChannelError;
@@ -247,58 +248,6 @@ impl Catalogue {
     }
 }
 impl Inner {
-    pub(crate) fn candidate(&self, entry: &Entry, tools: Vec<Value>) -> Catalogue {
-        let mut tools = tools;
-        let mut always = HashSet::new();
-        let pipeline = lock(&self.pipeline).clone();
-        if let Some(pipeline) = pipeline {
-            always.insert(crate::pipeline::HANDOFF.to_string());
-            tools.retain(|tool| {
-                let accepted = pipeline.admits_declaration(tool);
-                if !accepted {
-                    tracing::warn!(
-                        tool = name(tool),
-                        "omitting a different definition of a pipeline tool"
-                    );
-                }
-                accepted
-            });
-        }
-        self.add_strategy_tools(entry, &mut tools, &mut always);
-        if let Some(human) = &self.human {
-            always.extend(human.definitions.iter().filter_map(name).map(str::to_owned));
-            tools.extend(human.definitions.iter().cloned());
-        }
-        if let Some(backend) = &self.backend {
-            let reserved = backend.served_names();
-            tools.retain(|tool| {
-                let conflict = name(tool).is_some_and(|n| reserved.contains(n));
-                if conflict {
-                    tracing::warn!(
-                        tool = name(tool),
-                        "a tool served by the reasoning backend was omitted"
-                    );
-                }
-                !conflict
-            });
-        }
-        let catalogue = lock(&entry.tools);
-        let skills = catalogue
-            .skills
-            .clone()
-            .or_else(|| self.skills.as_ref().map(crate::skills::Support::session));
-        let replacement = catalogue.replaced(
-            tools,
-            &lock(&self.options),
-            !self.provider.supports_mid_session_reconfigure(),
-            skills,
-            always,
-        );
-        if let Some(human) = &self.human {
-            human.warn_unoffered(&replacement.tools, &self.id);
-        }
-        replacement
-    }
     pub(crate) fn session_prompt(
         &self,
         entry: &Entry,
@@ -350,7 +299,7 @@ impl Inner {
             return Ok(());
         }
         let policy = self.session_policy(&entry.session).await?;
-        let mut pending = lock(&entry.tools).clone();
+        let mut pending = self.session_catalogue(entry);
         if generation != pending.generation
             || !pending.active
             || !pending.admitted(called, policy.as_ref())
