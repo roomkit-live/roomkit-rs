@@ -1115,7 +1115,7 @@ fn acp_directories(acp: &Value, path: &str, found: &mut Vec<String>) {
 
 /// A scripted agent's `mcp_servers` and their tools (README, "Scripted
 /// agents").
-fn mcp_servers(servers: &Value, path: &str, found: &mut Vec<String>) {
+pub(crate) fn mcp_servers(servers: &Value, path: &str, found: &mut Vec<String>) {
     for (index, server) in items(servers) {
         let server_path = format!("{path}.mcp_servers[{index}]");
         members(server, MCP_SERVER, &server_path, found);

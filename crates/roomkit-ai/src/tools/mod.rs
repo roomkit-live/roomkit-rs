@@ -71,7 +71,7 @@ pub(crate) use self::context::{
 pub use self::context::{
     ToolTurnContextOptions, current_tool_actor_id, current_tool_allowed_names, current_tool_call,
     current_tool_chain_depth, current_tool_requester, current_tool_room, current_tool_room_id,
-    tool_turn_context, turn_report_claim,
+    set_session_tool_policy, tool_turn_context, turn_report_claim,
 };
 pub use self::external::{
     BeforeToolDecision, ExternalToolFuture, ExternalToolHandler, ExternalToolHandlerState,

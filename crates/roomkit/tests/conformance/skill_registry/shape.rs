@@ -90,10 +90,14 @@ fn members(op: &Value, made: &HashSet<String>, found: &mut Vec<String>) -> Optio
         "snapshot" => (&[], &[]),
         "install_channel" => {
             if !op["channel"].is_object()
-                || op["channel"].get("model").is_none()
+                || (op["channel"].get("model").is_none() && op["channel"].get("realtime").is_none())
+                || op["channel"]["realtime"].get("skills").is_some()
                 || op["channel"].get("skills").is_some()
             {
-                found.push("install requires a model and selected registry".to_owned());
+                found.push(
+                    "install requires a model or realtime channel and the selected registry"
+                        .to_owned(),
+                );
             }
             (&["channel"], &[])
         }

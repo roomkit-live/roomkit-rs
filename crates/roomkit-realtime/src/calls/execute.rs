@@ -18,6 +18,7 @@ pub(super) struct Answer {
     pub(super) error: bool,
     pub(super) matches: Option<Vec<String>>,
     pub(super) whole: bool,
+    pub(super) skill: Option<Box<roomkit_ai::LoadedSkill>>,
 }
 
 impl Answer {
@@ -32,6 +33,7 @@ impl Answer {
             error: true,
             matches: None,
             whole: false,
+            skill: None,
         }
     }
 }
@@ -53,15 +55,23 @@ impl Inner {
         if let Some(body) = refusal {
             return Ok(Answer::refused(event, body));
         }
-        let carrying = match self.authorize(entry, event, wiring).await? {
+        let policy = self.session_policy(&entry.session).await?;
+        let carrying = match self
+            .authorize(entry, event, wiring, policy.as_ref())
+            .await?
+        {
             Gate::Allowed(context) => context,
             Gate::Refused(answer) => return Ok(answer),
         };
         if entry.session.state() == roomkit::voice::VoiceSessionState::Ended {
             return Ok(super::cancelled(event, super::ENDED));
         }
-        if let Some(reply) = self.discover(entry, event).await? {
-            let whole = event.name == "list_tools" && event.arguments.contains_key("name");
+        if let Some(reply) = self.discover(entry, event, policy.as_ref()).await? {
+            if reply.refused {
+                return Ok(Answer::refused(event, reply.text));
+            }
+            let whole = event.name == "activate_skill"
+                || event.name == "list_tools" && event.arguments.contains_key("name");
             let mut answer = judge(
                 wiring,
                 carrying.as_deref(),
@@ -73,11 +83,34 @@ impl Inner {
             if !answer.error {
                 answer.whole = whole && answer.text == reply.text;
                 answer.matches = Some(reply.matches);
+                if let Some(skill) = reply.skill {
+                    let policy = self.session_policy(&entry.session).await?;
+                    let catalogue = lock(&entry.tools).clone();
+                    if let Some(session) = &catalogue.skills {
+                        let missing =
+                            session.missing(&skill, &catalogue.callable(), policy.as_ref())?;
+                        if !missing.is_empty() {
+                            let reason = texts::error_envelope(&format!(
+                                "Required tools not available: {}",
+                                missing.join(", ")
+                            ));
+                            return Ok(Answer::refused(event, reason));
+                        }
+                    }
+                    answer.skill = Some(skill);
+                }
             }
             return Ok(answer);
         }
         let served = match self
-            .run_handler(entry, event, wiring, carrying.as_deref(), depth)
+            .run_handler(
+                entry,
+                event,
+                wiring,
+                carrying.as_deref(),
+                depth,
+                policy.as_ref(),
+            )
             .await?
         {
             Handled::Error(answer) => return Ok(answer),
@@ -91,15 +124,40 @@ impl Inner {
         &self,
         entry: &Entry,
         event: &ToolCallEvent,
+        policy: Option<&roomkit_ai::ToolPolicy>,
     ) -> Result<Option<crate::search::DiscoveryReply>, ChannelError> {
-        if !lock(&entry.tools).serves(&event.name) {
+        let catalogue = lock(&entry.tools).clone();
+        if !catalogue.serves(&event.name) && !catalogue.skill_tool(&event.name) {
             return Ok(None);
         }
-        let policy = self.session_policy(&entry.session).await?;
-        Ok(Some(lock(&entry.tools).query(
+        if catalogue.skill_tool(&event.name) {
+            let Some(skills) = &catalogue.skills else {
+                return Ok(None);
+            };
+            if event.name != "activate_skill" {
+                return Ok(None);
+            }
+            let requested = event
+                .arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            return Ok(Some(
+                skills
+                    .prepare(
+                        entry,
+                        requested,
+                        &catalogue.callable(),
+                        policy,
+                        catalogue.serves("call_tool"),
+                    )
+                    .await?,
+            ));
+        }
+        Ok(Some(catalogue.query(
             &event.name,
             &event.arguments,
-            policy.as_ref(),
+            policy,
         )?))
     }
 
@@ -108,6 +166,7 @@ impl Inner {
         entry: &Entry,
         event: &mut ToolCallEvent,
         wiring: Option<&TurnWiring>,
+        policy: Option<&roomkit_ai::ToolPolicy>,
     ) -> Result<Gate, ChannelError> {
         let schema = {
             let catalogue = lock(&entry.tools);
@@ -122,14 +181,38 @@ impl Inner {
             }
             declared.and_then(|tool| tool.get("parameters").cloned())
         };
-        if let Some(policy) = self.session_policy(&entry.session).await?
-            && !lock(&entry.tools).serves(&event.name)
-            && !roomkit_ai::call_admitted(&policy, &event.name)
+        if let Some(policy) = policy
+            && !lock(&entry.tools).exempt(&event.name)
+            && !roomkit_ai::call_admitted(policy, &event.name)
         {
             return Ok(Gate::Refused(Answer::refused(
                 event,
                 texts::not_permitted(&event.name),
             )));
+        }
+        let skills = {
+            let catalogue = lock(&entry.tools);
+            if catalogue.exempt(&event.name) {
+                None
+            } else {
+                catalogue.skills.clone()
+            }
+        };
+        if let Some(skills) = skills {
+            let refusal = match skills.gated(&event.name) {
+                Some(why) => Some(why),
+                None => {
+                    skills
+                        .execution_refusal(&entry.session, &event.name)
+                        .await?
+                }
+            };
+            if let Some(why) = refusal {
+                return Ok(Gate::Refused(Answer::refused(
+                    event,
+                    texts::error_envelope(&why),
+                )));
+            }
         }
         if let Some(schema) = &schema {
             match roomkit_ai::repaired_arguments(schema, &event.arguments) {
@@ -197,7 +280,10 @@ async fn judge(
     served: Option<String>,
     execution: &super::Execution,
 ) -> Result<Answer, ChannelError> {
-    let claim = || !execution.reported.swap(true, Ordering::AcqRel);
+    // Activation prerequisites are checked again after synchronous hooks finish.
+    // Its single report must carry that final verdict.
+    let defer_report = event.name == "activate_skill";
+    let claim = || !defer_report && !execution.reported.swap(true, Ordering::AcqRel);
     event.result = served.as_ref().map(|text| Value::String(text.clone()));
     let verdict = match wiring {
         Some(w) => {
@@ -240,6 +326,7 @@ async fn judge(
         error: blocked || answer.is_none(),
         matches: None,
         whole: false,
+        skill: None,
         text: answer.unwrap_or_else(|| texts::unserved(&event.name)),
     })
 }

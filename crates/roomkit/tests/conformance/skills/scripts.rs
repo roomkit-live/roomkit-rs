@@ -96,13 +96,23 @@ impl super::SkillDirectories {
         spec: &Value,
         options: &mut AiChannelOptions,
     ) -> Result<(), String> {
+        if let Some(executor) = self.executor_for(spec, spec["id"].as_str().unwrap_or_default())? {
+            options.script_executor = Some(executor);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn executor_for(
+        &self,
+        spec: &Value,
+        id: &str,
+    ) -> Result<Option<Arc<dyn ScriptExecutor>>, String> {
         let Some(executor) = spec.get("script_executor") else {
-            return Ok(());
+            return Ok(None);
         };
         let executor = Arc::new(ScriptedExecutor::new(executor)?);
-        options.script_executor = Some(Arc::<ScriptedExecutor>::clone(&executor));
-        lock(&self.executors).insert(spec["id"].as_str().unwrap_or_default().to_owned(), executor);
-        Ok(())
+        lock(&self.executors).insert(id.to_owned(), Arc::clone(&executor));
+        Ok(Some(executor))
     }
 
     pub(crate) fn script_snapshots(&self) -> BTreeMap<String, Value> {

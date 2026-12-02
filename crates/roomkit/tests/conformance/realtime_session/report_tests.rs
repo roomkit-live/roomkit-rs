@@ -84,3 +84,36 @@ async fn overlapping_late_calls_hold_the_microphone_across_the_sessions_removal(
     .unwrap();
     assert!(result.is_empty(), "{result:?}");
 }
+
+#[tokio::test]
+async fn a_skill_losing_a_prerequisite_in_a_hook_is_refused_for_model_and_observers() {
+    let scenario = json!({
+        "setup":{
+            "channels":[{"id":"rt","type":"realtime_voice","realtime":{
+                "tools":{"lookup":{"result":"ok"}},
+                "tool_policy":{"role_overrides":{"observer":{"deny":["lookup"]}}},
+                "skills":[{"name":"guide","description":"Read the guide","instructions":"Use lookup.","requires":["lookup"]}]
+            }},{"id":"ws","type":"websocket"}],
+            "rooms":[{"id":"r","bindings":[{"channel_id":"rt"},{"channel_id":"ws"}]}],
+            "hooks":[
+                {"name":"pause","trigger":"on_tool_call","execution":"sync","reactions":[{"gate":"judging"}]},
+                {"name":"observed","trigger":"on_tool_call","execution":"async"}
+            ]},
+        "steps":[
+            {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"p"},
+            {"call":"realtime.tool_call","channel_id":"rt","call_id":"c","name":"activate_skill","arguments":{"name":"guide"}},
+            {"wait_for":"judging"},
+            {"call":"add_member","room_id":"r","channel_id":"ws","participant_id":"p","role":"observer"},
+            {"open":"judging"},{"idle":true},
+            {"call":"realtime.read","channel_id":"rt","expect":{"result":{"results":[{"call_id":"c","result":{"$contains":"Required tools not available: lookup"}}]}}}],
+        "expect":{"hooks":{"observed":[{"tool_call":{"tool_call_id":"c","refused":true,"is_error":true,
+                                                    "result":{"$contains":"Required tools not available: lookup"}}}]}}
+    });
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        crate::harness::run(&scenario),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_empty(), "{result:?}");
+}

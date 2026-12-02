@@ -2093,9 +2093,14 @@ members = ["auto_connect", "connect", "get_session", "list_sessions", "send_dtmf
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Transport-managed sessions, telephony and traces remain outside this slice of the media port."
 
+[[exception]]
+rust = "roomkit_realtime::SkillDeliveryMode"
+approved = "2026-12-02"
+reason = "language: the two Python skill_delivery_mode string values are a Rust enum."
+
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["human_input_handler", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "reasoning_backend", "reasoning_timeout_s"]
+params = ["human_input_handler", "pipeline", "recording", "server_instructions", "tool_recovery", "reasoning_backend", "reasoning_timeout_s"]
 scope = "media"
 reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
 

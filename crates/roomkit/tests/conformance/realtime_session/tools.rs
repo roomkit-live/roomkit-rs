@@ -82,6 +82,35 @@ impl Scripts {
             .map(|names| names.iter().map(|name| self.declaration(name)).collect()))
     }
 
+    pub(super) fn with_servers(
+        &self,
+        config: &Value,
+        process: Option<&str>,
+        servers: &[Arc<crate::mcp_servers::Server>],
+    ) -> Result<(Vec<Value>, Option<ToolHandler>), String> {
+        let entries = crate::mcp_servers::declared(servers)?;
+        let (listed, source_handler) =
+            roomkit_ai::extract_tools(entries).map_err(|e| e.to_string())?;
+        let mut definitions = self.defaults();
+        definitions.extend(listed.into_iter().map(|t| {
+            json!({
+                "name":t.name, "description":t.description, "parameters":t.parameters
+            })
+        }));
+        if let Some(native) = optional::<Vec<Value>>(config, "native_tools")? {
+            definitions.extend(native);
+        }
+        let mut handlers = crate::mcp_servers::handlers(servers)?;
+        handlers.extend(source_handler);
+        handlers.extend(self.handler(config, process));
+        let handler = if handlers.len() > 1 {
+            Some(roomkit_ai::compose_tool_handlers(handlers).map_err(|e| e.to_string())?)
+        } else {
+            handlers.pop()
+        };
+        Ok((definitions, handler))
+    }
+
     pub(super) fn handler(&self, config: &Value, process: Option<&str>) -> Option<ToolHandler> {
         if config["tool_handler"] == false {
             return None;

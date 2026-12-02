@@ -8,6 +8,8 @@ use std::collections::HashSet;
 pub(crate) struct DiscoveryReply {
     pub(crate) text: String,
     pub(crate) matches: Vec<String>,
+    pub(crate) skill: Option<Box<roomkit_ai::LoadedSkill>>,
+    pub(crate) refused: bool,
 }
 impl Catalogue {
     pub(crate) fn unwrap(&self, requested: &mut String, args: &mut Metadata) -> Option<String> {
@@ -44,8 +46,8 @@ impl Catalogue {
         args: &Metadata,
         policy: Option<&ToolPolicy>,
     ) -> Result<DiscoveryReply, ChannelError> {
-        let reachable: Vec<_> = self
-            .tools
+        let all = self.callable();
+        let reachable: Vec<_> = all
             .iter()
             .filter(|t| name(t).is_some_and(|n| self.admitted(n, policy)))
             .collect();
@@ -66,6 +68,8 @@ impl Catalogue {
             return Ok(DiscoveryReply {
                 text,
                 matches: Vec::new(),
+                skill: None,
+                refused: false,
             });
         }
         let entries = reachable
@@ -82,6 +86,12 @@ impl Catalogue {
             .collect();
         let (text, matches) = if tool == "find_tools" {
             excluded.extend(self.pinned.iter().cloned());
+            excluded.extend(
+                all.iter()
+                    .filter_map(name)
+                    .filter(|name| self.skill_tool(name))
+                    .map(str::to_owned),
+            );
             discovery::find(
                 &tools,
                 args.get("query").and_then(Value::as_str).unwrap_or(""),
@@ -103,6 +113,11 @@ impl Catalogue {
                 Vec::new(),
             )
         };
-        Ok(DiscoveryReply { text, matches })
+        Ok(DiscoveryReply {
+            text,
+            matches,
+            skill: None,
+            refused: false,
+        })
     }
 }

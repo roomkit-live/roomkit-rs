@@ -14,7 +14,7 @@ use crate::lifecycle::Entry;
 use crate::mock::lock;
 
 /// Settings shared by this channel's sessions (RFC §12.4).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RealtimeVoiceChannelOptions {
     /// Whether closing the channel also closes the transport; true by default.
     pub owns_transport: bool,
@@ -26,6 +26,12 @@ pub struct RealtimeVoiceChannelOptions {
     pub tools: Option<Vec<serde_json::Value>>,
     /// Policy controlling the tools available to the session participant.
     pub tool_policy: Option<roomkit_ai::ToolPolicy>,
+    /// Skills whose instructions and tools can be activated in a session.
+    pub skills: Option<Arc<roomkit_ai::SkillRegistry>>,
+    /// Host executor for scripts bundled with local skills.
+    pub script_executor: Option<Arc<dyn roomkit_ai::ScriptExecutor>>,
+    /// How to deliver skill instructions. Defaults to the provider's reconfiguration capability.
+    pub skill_delivery_mode: Option<crate::SkillDeliveryMode>,
     /// Force Tool Search on or off. None activates it for a large catalogue.
     pub tool_search: Option<bool>,
     /// Number of deferrable tools above which automatic search activates.
@@ -54,6 +60,35 @@ pub struct RealtimeVoiceChannelOptions {
     pub output_sample_rate: u32,
 }
 
+impl std::fmt::Debug for RealtimeVoiceChannelOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RealtimeVoiceChannelOptions")
+            .field("owns_transport", &self.owns_transport)
+            .field("system_prompt", &self.system_prompt)
+            .field("voice", &self.voice)
+            .field("tools", &self.tools)
+            .field("tool_policy", &self.tool_policy)
+            .field("skills", &self.skills)
+            .field("skill_delivery_mode", &self.skill_delivery_mode)
+            .field("tool_search", &self.tool_search)
+            .field("tool_search_threshold", &self.tool_search_threshold)
+            .field("tool_search_pinned", &self.tool_search_pinned)
+            .field("tool_handler", &self.tool_handler)
+            .field("mute_on_tool_call", &self.mute_on_tool_call)
+            .field("tool_result_max_length", &self.tool_result_max_length)
+            .field("tool_timeout_seconds", &self.tool_timeout_seconds)
+            .field("tool_timeouts", &self.tool_timeouts)
+            .field("temperature", &self.temperature)
+            .field("transport_sample_rate", &self.transport_sample_rate)
+            .field("emit_transcription_events", &self.emit_transcription_events)
+            .field("input_sample_rate", &self.input_sample_rate)
+            .field("output_sample_rate", &self.output_sample_rate)
+            .field("has_script_executor", &self.script_executor.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for RealtimeVoiceChannelOptions {
     fn default() -> Self {
         Self {
@@ -63,6 +98,9 @@ impl Default for RealtimeVoiceChannelOptions {
             tools: None,
             tool_handler: None,
             tool_policy: None,
+            skills: None,
+            script_executor: None,
+            skill_delivery_mode: None,
             tool_search: None,
             tool_search_threshold: 20,
             tool_search_pinned: Vec::new(),
@@ -98,6 +136,7 @@ pub(crate) struct Sessions {
 pub(crate) struct Inner {
     pub(crate) id: ChannelId,
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
+    pub(crate) skills: Option<crate::skills::Support>,
     pub(crate) transport: Arc<dyn VoiceBackend>,
     pub(crate) options: Mutex<RealtimeVoiceChannelOptions>,
     pub(crate) spared: Mutex<Vec<std::sync::Weak<crate::calls::Execution>>>,
@@ -132,7 +171,16 @@ impl RealtimeVoiceChannel {
     ) -> Result<Self, ChannelError> {
         crate::tools::validate_defaults(&channel_id, options.tools.as_deref())?;
         crate::tools::validate_bounds(&options)?;
+        let skills = crate::skills::Support::new(&options, provider.as_ref())?;
+        crate::tools::validate_host_names(
+            &channel_id,
+            options.tools.as_deref(),
+            options.tool_search,
+            !provider.supports_mid_session_reconfigure(),
+            skills.is_some(),
+        )?;
         let inner = Arc::new(Inner {
+            skills,
             id: channel_id,
             provider,
             transport,

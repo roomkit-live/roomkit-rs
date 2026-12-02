@@ -87,6 +87,12 @@ pub fn tool_turn_context<F: Future>(
     }
 }
 
+/// Install the effective session policy for MCP handlers inside a fresh tool turn.
+#[doc(hidden)]
+pub fn set_session_tool_policy(policy: super::ToolPolicy) {
+    resolve_tool_policy(Arc::new(move |alias| super::alias_admitted(&policy, alias)));
+}
+
 fn check_one_room(options: &ToolTurnContextOptions) -> Result<(), AiError> {
     if let (Some(room), Some(room_id)) = (&options.room, &options.room_id)
         && room.id != *room_id

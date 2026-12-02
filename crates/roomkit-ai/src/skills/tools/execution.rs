@@ -7,9 +7,12 @@ use super::{SkillTools, ToolContext, quoted_name};
 use crate::skills::registry::lock;
 use crate::{LoadedSkill, ServedOrigin, SkillError, SkillExecutionRequest};
 
-#[derive(Default)]
-pub(super) struct ExecutionGate(Mutex<VecDeque<Approval>>);
+#[derive(Debug, Default)]
+/// Per-session approvals for running tools on behalf of a served skill.
+#[doc(hidden)]
+pub struct ExecutionGate(Mutex<VecDeque<Approval>>);
 
+#[derive(Debug)]
 struct Approval {
     room: String,
     origin: Arc<ServedOrigin>,
@@ -43,21 +46,24 @@ impl ExecutionGate {
         true
     }
 
-    async fn approves(
+    /// Ask the host about the verified skill and cache an approval for its fingerprint.
+    ///
+    /// # Errors
+    /// Reading the held skill or calling its approval handler can fail.
+    pub async fn approves(
         &self,
-        skills: &SkillTools,
+        registry: &crate::SkillRegistry,
         name: &str,
-        context: &ToolContext,
+        room: &str,
         tool: &str,
     ) -> Result<bool, SkillError> {
-        let loaded = skills.registry.get_skill(name)?;
-        let origin = skills.registry.origin(name);
+        let loaded = registry.get_skill(name)?;
+        let origin = registry.origin(name);
         let (Some(LoadedSkill::Served(skill)), Some(origin)) = (loaded, origin) else {
             return Ok(false);
         };
         let held = skill.held()?;
         let fingerprint = held.fingerprint();
-        let room = context.room_id.as_str();
         let cacheable = !room.is_empty() && fingerprint.is_some();
         if cacheable
             && fingerprint
@@ -141,7 +147,11 @@ impl SkillTools {
             .collect();
         served.sort();
         for name in served {
-            if !self.execution.approves(self, &name, context, tool).await? {
+            if !self
+                .execution
+                .approves(&self.registry, &name, context.room_id.as_str(), tool)
+                .await?
+            {
                 return Ok(Some(format!(
                     "Tool {} runs code, and skill {}, served by an MCP server, is active: the host has not approved code run on that skill's behalf.",
                     quoted_name(tool),

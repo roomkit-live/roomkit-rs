@@ -854,7 +854,7 @@ pub(crate) fn register_channel_with_skills(
             .insert(id.to_string(), agents::identity_block(channel)?);
     }
     let registered = if let Some(config) = channel.get("realtime") {
-        register_realtime(run, run.kit(), None, &id, declared, config)?
+        register_realtime(run, run.kit(), None, &id, declared, config, skills)?
     } else if channel["type"] == "host" {
         let host = HostChannel::new(roomkit::HostChannelOptions {
             channel_id: id.clone(),
@@ -1037,8 +1037,9 @@ fn register_realtime(
     id: &ChannelId,
     declared: Declared,
     config: &Value,
+    skills: Option<roomkit_ai::SkillRegistry>,
 ) -> Result<Result<(), RoomKitError>, Unreadable> {
-    let fixture = crate::realtime_session::Fixture::new(id.clone(), config, run, process)?;
+    let fixture = crate::realtime_session::Fixture::new(id.clone(), config, run, process, skills)?;
     let registration = register_built(kit, declared, fixture.channel.clone());
     if registration.is_ok() {
         crate::run::lock(&run.voice_channels)
@@ -1060,7 +1061,7 @@ pub(crate) fn register_process_channel(
         .map_err(|error| error.to_string())?;
     let declared = Declared::of(channel);
     let registered = if let Some(config) = channel.get("realtime") {
-        register_realtime(run, kit, Some(process), &id, declared, config)?
+        register_realtime(run, kit, Some(process), &id, declared, config, None)?
     } else if channel["type"] == "host" {
         register_built(
             kit,

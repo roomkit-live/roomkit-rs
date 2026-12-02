@@ -175,7 +175,7 @@ impl Inner {
         event.session = Some(Arc::clone(&entry.session));
         let wiring = lock(&self.wiring).clone();
         let execution = &reservation.call;
-        let answer = tokio::select! {
+        let mut answer = tokio::select! {
             biased;
             why = execution.interrupted() => cancelled(&mut event, why),
             result = async {
@@ -187,11 +187,11 @@ impl Inner {
             })
         };
         let delivered = self.send_answer(entry, &reservation, &event, &answer).await;
-        if delivered
-            && !answer.error
-            && !event.refused
-            && let Err(error) = self
-                .update_declaration(
+        if delivered && !answer.error && !event.refused {
+            let publication = if let Some(skill) = answer.skill.take() {
+                self.publish_skill(entry, *skill).await
+            } else {
+                self.update_declaration(
                     entry,
                     call.catalogue_generation,
                     call.response,
@@ -199,8 +199,10 @@ impl Inner {
                     answer.matches.as_deref(),
                 )
                 .await
-        {
-            tracing::warn!(%error, "could not update a voice session's tool declarations");
+            };
+            if let Err(error) = publication {
+                tracing::warn!(%error, "could not update a voice session's tool declarations");
+            }
         }
         if !execution.reported.load(Ordering::Acquire)
             && let Some(wiring) = wiring

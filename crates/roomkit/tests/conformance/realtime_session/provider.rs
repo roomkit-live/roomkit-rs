@@ -85,6 +85,12 @@ impl RealtimeVoiceProvider for Provider {
         self.mock.full_duplex()
     }
 
+    fn supports_context_preservation(&self) -> bool {
+        self.config
+            .get("supports_context_preservation")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
     fn supports_mid_session_reconfigure(&self) -> bool {
         self.config
             .get("supports_mid_session_reconfigure")

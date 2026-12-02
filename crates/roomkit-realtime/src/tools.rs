@@ -23,6 +23,13 @@ impl crate::RealtimeVoiceChannel {
     pub fn configure(&self, options: ConfigureOptions) -> Result<(), ChannelError> {
         validate_defaults(&self.0.id, options.tools.as_deref())?;
         let mut defaults = crate::mock::lock(&self.0.options);
+        validate_host_names(
+            &self.0.id,
+            options.tools.as_deref(),
+            defaults.tool_search,
+            !self.0.provider.supports_mid_session_reconfigure(),
+            self.0.skills.is_some(),
+        )?;
         if let Some(prompt) = options.system_prompt {
             defaults.system_prompt = Some(prompt);
         }
@@ -81,9 +88,41 @@ pub(crate) fn validate_defaults(
     Ok(())
 }
 
+pub(crate) fn validate_host_names(
+    channel: &ChannelId,
+    tools: Option<&[Value]>,
+    search: Option<bool>,
+    fixed: bool,
+    skills: bool,
+) -> Result<(), ChannelError> {
+    for name in names(tools) {
+        if search != Some(false) && fixed && name == "call_tool" {
+            return Err("call_tool is reserved by fixed-declaration Tool Search".into());
+        }
+        if search != Some(false) && matches!(name, "find_tools" | "list_tools")
+            || skills
+                && matches!(
+                    name,
+                    "activate_skill" | "read_skill_reference" | "run_skill_script"
+                )
+        {
+            let hint = if matches!(name, "find_tools" | "list_tools") {
+                " or pass tool_search=False"
+            } else {
+                ""
+            };
+            return Err(format!("Tool '{name}' is a tool channel '{channel}' serves itself: rename it{hint} (RFC §21.1)").into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_bounds(
     options: &crate::RealtimeVoiceChannelOptions,
 ) -> Result<(), ChannelError> {
+    if options.tool_search_threshold == 0 {
+        return Err("tool_search_threshold must be a positive integer".into());
+    }
     if options.tool_result_max_length == 0 {
         return Err("tool_result_max_length must be a positive integer".into());
     }

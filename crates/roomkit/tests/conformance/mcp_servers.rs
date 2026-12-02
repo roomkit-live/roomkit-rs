@@ -80,7 +80,8 @@ impl McpServers {
     ) -> Result<(), String> {
         for channel in channels.as_array().into_iter().flatten() {
             let id = channel["id"].as_str().unwrap_or_default();
-            for spec in channel["mcp_servers"].as_array().into_iter().flatten() {
+            let config = channel.get("realtime").unwrap_or(channel);
+            for spec in config["mcp_servers"].as_array().into_iter().flatten() {
                 let server = serve(spec, reports).await?;
                 lock(&self.by_channel)
                     .entry(id.to_owned())

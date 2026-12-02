@@ -13,8 +13,8 @@ use super::activation::{self, Activations};
 use super::files;
 use super::{LoadedSkill, SkillError};
 
-mod execution;
-mod served;
+pub(super) mod execution;
+pub(super) mod served;
 use super::registry::SkillRegistry;
 use super::served::catalog::served_name_for;
 use super::texts::{

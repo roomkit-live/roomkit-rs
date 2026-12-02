@@ -3,7 +3,7 @@ mod definitions;
 mod query;
 use crate::{RealtimeVoiceChannelOptions, channel::Inner, lifecycle::Entry, mock::lock};
 pub(crate) use query::DiscoveryReply;
-use roomkit::{ChannelError, voice::VoiceSession};
+use roomkit::ChannelError;
 use roomkit_ai::{ToolPolicy, discovery};
 use serde_json::Value;
 use std::{collections::HashSet, sync::Arc};
@@ -13,6 +13,7 @@ pub(crate) struct Catalogue {
     pub(crate) tools: Vec<Value>,
     pub(crate) generation: u64,
     pub(crate) active: bool,
+    pub(crate) skills: Option<crate::skills::Session>,
     fixed: bool,
     pinned: HashSet<String>,
     threshold: usize,
@@ -34,15 +35,25 @@ impl Catalogue {
         tools: Vec<Value>,
         settings: &RealtimeVoiceChannelOptions,
         fixed: bool,
+        skills: Option<crate::skills::Session>,
     ) -> Result<Self, ChannelError> {
-        let count = tools.iter().filter_map(name).count();
+        let count = tools
+            .iter()
+            .filter_map(name)
+            .filter(|n| skills.as_ref().is_none_or(|s| !s.serves(n)))
+            .count();
+        let fixed_gates = fixed
+            && skills
+                .as_ref()
+                .is_some_and(crate::skills::Session::has_gates);
         let catalogue = Self {
             tools,
             generation: self.generation.wrapping_add(1),
             fixed,
             active: settings
                 .tool_search
-                .unwrap_or(count > settings.tool_search_threshold),
+                .unwrap_or(fixed_gates || count > settings.tool_search_threshold),
+            skills,
             threshold: settings.tool_search_threshold,
             pinned: settings.tool_search_pinned.iter().cloned().collect(),
             response: self.response,
@@ -69,7 +80,16 @@ impl Catalogue {
         self.active
             && (matches!(name, "find_tools" | "list_tools") || self.fixed && name == "call_tool")
     }
-    pub(crate) fn prompt(&self, prompt: &mut Option<String>) {
+    pub(crate) fn prompt(
+        &self,
+        prompt: &mut Option<String>,
+        policy: Option<&ToolPolicy>,
+    ) -> Result<(), ChannelError> {
+        if let Some(skills) = &self.skills {
+            let text = prompt.get_or_insert_with(String::new);
+            text.push_str("\n\n");
+            text.push_str(&skills.prompt(policy)?);
+        }
         if self.active {
             let preamble = if self.fixed {
                 definitions::FIXED_PREAMBLE
@@ -80,9 +100,25 @@ impl Catalogue {
             text.push_str("\n\n");
             text.push_str(preamble);
         }
+        Ok(())
     }
-    fn admitted(&self, name: &str, policy: Option<&ToolPolicy>) -> bool {
-        self.serves(name) || policy.is_none_or(|p| roomkit_ai::call_admitted(p, name))
+    pub(crate) fn exempt(&self, name: &str) -> bool {
+        self.serves(name) || self.skills.is_some() && crate::skills::Session::exempt(name)
+    }
+    pub(crate) fn skill_tool(&self, name: &str) -> bool {
+        self.skills.as_ref().is_some_and(|s| s.serves(name))
+    }
+    pub(crate) fn admitted(&self, name: &str, policy: Option<&ToolPolicy>) -> bool {
+        self.exempt(name)
+            || policy.is_none_or(|p| roomkit_ai::call_admitted(p, name))
+                && self.skills.as_ref().is_none_or(|s| s.gated(name).is_none())
+    }
+    pub(crate) fn callable(&self) -> Vec<Value> {
+        let mut all = self.tools.clone();
+        if let Some(skills) = &self.skills {
+            all.extend(skills.definitions());
+        }
+        all
     }
     fn visible(&self, policy: Option<&ToolPolicy>) -> Vec<Value> {
         let mut result = if self.active {
@@ -92,7 +128,7 @@ impl Catalogue {
         };
         let mut seen: HashSet<String> = result.iter().filter_map(name).map(str::to_owned).collect();
         result.extend(
-            self.tools
+            self.callable()
                 .iter()
                 .filter(|tool| {
                     let Some(n) = name(tool) else {
@@ -100,6 +136,7 @@ impl Catalogue {
                     };
                     self.admitted(n, policy)
                         && (!self.active
+                            || self.skill_tool(n)
                             || self.pinned.contains(n)
                             || !self.fixed
                                 && (self.retained.contains(n) || self.exposed.contains(n)))
@@ -115,15 +152,14 @@ impl Catalogue {
                 .into_iter()
                 .find(|t| name(t) == Some(requested));
         }
-        self.tools
-            .iter()
+        self.callable()
+            .into_iter()
             .find(|t| name(t) == Some(requested))
-            .cloned()
     }
     fn reveal(&mut self, names: &[String], response: Option<u64>) -> bool {
         let names: HashSet<_> = names
             .iter()
-            .filter(|n| !self.pinned.contains(*n) && !self.serves(n))
+            .filter(|n| !self.pinned.contains(*n) && !self.serves(n) && !self.skill_tool(n))
             .cloned()
             .collect();
         if self.fixed || names.is_empty() {
@@ -154,23 +190,30 @@ impl Inner {
         entry: &Entry,
         tools: Vec<Value>,
     ) -> Result<Catalogue, ChannelError> {
-        lock(&entry.tools).replaced(
+        let catalogue = lock(&entry.tools);
+        let skills = catalogue
+            .skills
+            .clone()
+            .or_else(|| self.skills.as_ref().map(crate::skills::Support::session));
+        catalogue.replaced(
             tools,
             &lock(&self.options),
             !self.provider.supports_mid_session_reconfigure(),
+            skills,
         )
     }
-    pub(crate) async fn declaration(
+    pub(crate) fn declaration(
         &self,
-        session: &VoiceSession,
+        policy: Option<&ToolPolicy>,
         catalogue: &Catalogue,
         configured: bool,
-    ) -> Result<Option<Vec<Value>>, ChannelError> {
-        if !self.provider.supports_tools() || !configured && !catalogue.active {
-            return Ok(None);
+    ) -> Option<Vec<Value>> {
+        if !self.provider.supports_tools()
+            || !configured && !catalogue.active && catalogue.skills.is_none()
+        {
+            return None;
         }
-        let policy = self.session_policy(session).await?;
-        Ok(Some(catalogue.visible(policy.as_ref())))
+        Some(catalogue.visible(policy))
     }
     pub(crate) async fn update_declaration(
         &self,
@@ -180,37 +223,42 @@ impl Inner {
         called: &str,
         matches: Option<&[String]>,
     ) -> Result<(), ChannelError> {
+        if !lock(&entry.tools).active {
+            return Ok(());
+        }
         let _connection = entry.connection.lock().await;
         if !entry.live() {
             return Ok(());
         }
         let policy = self.session_policy(&entry.session).await?;
-        let tools = {
-            let mut catalogue = lock(&entry.tools);
-            if generation != catalogue.generation
-                || !catalogue.active
-                || !catalogue.admitted(called, policy.as_ref())
-            {
-                return Ok(());
-            }
-            let changed = match matches {
-                Some(names) => catalogue.reveal(names, response),
-                None => catalogue.retain(called),
-            };
-            if !changed {
-                return Ok(());
-            }
-            catalogue.visible(policy.as_ref())
-        };
-        let mut ending = entry.ending.subscribe();
-        let options = crate::ReconfigureOptions {
-            tools: Some(tools),
-            ..crate::ReconfigureOptions::default()
-        };
-        tokio::select! {
-            biased;
-            _ = ending.wait_for(|end| *end) => Ok(()),
-            result = self.provider.reconfigure(Arc::clone(&entry.session), &options) => result,
+        let mut pending = lock(&entry.tools).clone();
+        if generation != pending.generation
+            || !pending.active
+            || !pending.admitted(called, policy.as_ref())
+        {
+            return Ok(());
         }
+        let changed = match matches {
+            Some(names) => pending.reveal(names, response),
+            None => pending.retain(called),
+        };
+        if changed {
+            let options = crate::ReconfigureOptions {
+                tools: Some(pending.visible(policy.as_ref())),
+                ..crate::ReconfigureOptions::default()
+            };
+            let mut ending = entry.ending.subscribe();
+            tokio::select! {
+                biased;
+                _ = ending.wait_for(|end| *end) => return Ok(()),
+                result = self.provider.reconfigure(Arc::clone(&entry.session), &options) => result?,
+            }
+        }
+        // Only the exposure belongs to this update. Audio callbacks can advance the response meanwhile.
+        let mut catalogue = lock(&entry.tools);
+        catalogue.exposed = pending.exposed;
+        catalogue.exposed_response = pending.exposed_response;
+        catalogue.retained = pending.retained;
+        Ok(())
     }
 }

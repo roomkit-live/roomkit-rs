@@ -21,6 +21,8 @@ mod mock;
 mod policy;
 mod provider;
 mod search;
+mod skills;
+pub use skills::SkillDeliveryMode;
 mod tools;
 pub use tools::ConfigureOptions;
 

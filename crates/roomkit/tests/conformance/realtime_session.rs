@@ -43,7 +43,12 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tool_search_pinned",
             "tool_search_threshold",
             "supports_mid_session_reconfigure",
+            "supports_context_preservation",
+            "skills",
+            "script_executor",
+            "skill_delivery_mode",
             "native_tools",
+            "mcp_servers",
             "supports_tools",
             "mute_on_tool_call",
             "full_duplex",
@@ -58,6 +63,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     if let Some(policy) = config.get("tool_policy") {
         crate::shape::tool_policy(policy, &format!("{path}.realtime.tool_policy"), found);
     }
+    crate::shape::mcp_servers(&config["mcp_servers"], &format!("{path}.realtime"), found);
     tools::validate(config, path, found);
     provider::validate_injections(config, &format!("{path}.realtime"), found);
     if config
@@ -138,6 +144,7 @@ impl Fixture {
         config: &Value,
         run: &Arc<Run>,
         process: Option<&str>,
+        skills: Option<roomkit_ai::SkillRegistry>,
     ) -> Result<Arc<Self>, Unreadable> {
         let provider = Arc::new(Provider {
             mock: MockRealtimeProvider::new(roomkit_realtime::MockRealtimeProviderOptions {
@@ -161,31 +168,40 @@ impl Fixture {
             failure: Mutex::default(),
         });
         let tools = tools::Scripts::new(config, run)?;
+        let (declarations, handler) =
+            tools.with_servers(config, process, &run.mcp.of(id.as_str()))?;
         let reports = io::observe_usage(&provider.mock, run, config)?;
         let transport = Arc::new(RecordingTransport::default());
+        let skills = if let Some(given) = skills {
+            Some(given)
+        } else if let Some(local) = config.get("skills") {
+            Some(run.skills.registry(local, &Value::Null)?)
+        } else {
+            None
+        };
+        let executor = run.skills.executor_for(config, id.as_str())?;
+        let mode = match config.get("skill_delivery_mode").and_then(Value::as_str) {
+            Some("inline_full") => Some(roomkit_realtime::SkillDeliveryMode::InlineFull),
+            Some("on_demand") => Some(roomkit_realtime::SkillDeliveryMode::OnDemand),
+            Some(other) => return Err(format!("unknown skill delivery mode {other}")),
+            None => None,
+        };
         let channel = RealtimeVoiceChannel::new(
             id,
             Arc::<Provider>::clone(&provider),
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
                 voice: optional(config, "voice")?,
-                tools: Some(
-                    tools
-                        .defaults()
-                        .into_iter()
-                        .chain(
-                            optional::<Vec<Value>>(config, "native_tools")?
-                                .into_iter()
-                                .flatten(),
-                        )
-                        .collect(),
-                ),
+                tools: Some(declarations),
                 tool_policy: optional(config, "tool_policy")?,
+                skills: skills.map(Arc::new),
+                script_executor: executor,
+                skill_delivery_mode: mode,
                 tool_search: optional(config, "tool_search")?,
                 tool_search_threshold: optional(config, "tool_search_threshold")?.unwrap_or(20),
                 tool_search_pinned: optional(config, "tool_search_pinned")?.unwrap_or_default(),
                 mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
-                tool_handler: tools.handler(config, process),
+                tool_handler: handler,
                 system_prompt: optional(config, "system_prompt")?,
                 ..Default::default()
             },

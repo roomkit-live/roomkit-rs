@@ -36,6 +36,8 @@ mod texts;
 mod tool_names;
 pub(crate) mod tools;
 mod validation;
+#[doc(hidden)]
+pub mod voice;
 
 pub use self::error::SkillError;
 pub use self::executor::{ScriptExecutor, ScriptResult};

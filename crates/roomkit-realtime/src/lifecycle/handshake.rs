@@ -74,10 +74,11 @@ impl Inner {
         let tools = config.tools.take();
         let configured = tools.is_some();
         let catalogue = self.candidate(entry, tools.unwrap_or_default())?;
-        config.tools = self
-            .declaration(&entry.session, &catalogue, configured)
-            .await?;
-        catalogue.prompt(&mut config.system_prompt);
+        let policy = self.session_policy(&entry.session).await?;
+        config.tools = self.declaration(policy.as_ref(), &catalogue, configured);
+        if self.provider.supports_tools() {
+            catalogue.prompt(&mut config.system_prompt, policy.as_ref())?;
+        }
         *lock(&entry.tools) = catalogue;
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
@@ -130,6 +131,7 @@ impl Inner {
         if !entry.live() || entry.session.state() == VoiceSessionState::Ended {
             return Ok(());
         }
+        let policy = self.session_policy(&entry.session).await?;
         let mut effective = options.clone();
         let replacement = options
             .tools
@@ -137,18 +139,23 @@ impl Inner {
             .map(|t| self.candidate(entry, t.clone()))
             .transpose()?;
         if let Some(candidate) = &replacement {
-            effective.tools = self.declaration(&entry.session, candidate, true).await?;
+            effective.tools = self.declaration(policy.as_ref(), candidate, true);
         }
-        if effective.system_prompt.is_none() {
-            effective.system_prompt = lock(&entry.session.metadata)
-                .get("system_prompt")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned);
-        }
-        if let Some(current) = &replacement {
-            current.prompt(&mut effective.system_prompt);
-        } else {
-            lock(&entry.tools).prompt(&mut effective.system_prompt);
+        if self.provider.supports_tools() {
+            let current = lock(&entry.tools).clone();
+            let candidate = replacement.as_ref().unwrap_or(&current);
+            if current.active || candidate.active || candidate.skills.is_some() {
+                if effective.system_prompt.is_none() {
+                    effective.system_prompt = lock(&entry.session.metadata)
+                        .get("system_prompt")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                }
+                candidate.prompt(&mut effective.system_prompt, policy.as_ref())?;
+                if current.active && !candidate.active && effective.system_prompt.is_none() {
+                    effective.system_prompt = Some(String::new());
+                }
+            }
         }
         let mut ending = entry.ending.subscribe();
         tokio::select! {
