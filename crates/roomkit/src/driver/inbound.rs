@@ -787,9 +787,9 @@ pub(crate) enum WhileHeld {
     /// host's lock, whose code is no work of the room (RFC §22.1), and a
     /// regeneration's under either lock, as the Python implementation
     /// places a regeneration's plan under no hold whatever lock its caller
-    /// holds (`_enqueue_regeneration`; no RFC unit says when its turn
-    /// starts), but under a section taken for a buffered answer's pass
-    /// ([`lent_under`]).
+    /// holds (`_enqueue_regeneration`), and as RFC §9.5.1 has it
+    /// (RK-9.5.1-073), but under a section taken for a buffered answer's
+    /// pass ([`lent_under`]), which that unit leaves out.
     Runs,
     /// Once the hold is over: a release's answer, as Python's waits for
     /// any hold of the lock (`held_lease`), and as RFC §11.7.6 has it wait

@@ -184,8 +184,9 @@ impl<S: ConversationStore> RoomKit<S> {
         }
         // Made under a host's lock, or a section's lent to a hook's body,
         // its turn runs while the lock is held, as Python's, whose plan
-        // waits for no hold: no RFC unit says when it starts (RMK-2311,
-        // RMK-2322).
+        // waits for no hold, and as RFC §9.5.1 has it (RK-9.5.1-073), but
+        // for a hook on a buffered answer, which that unit leaves out
+        // (`driver::inbound::lent_under`).
         let runs = driver::WhileHeld::Runs;
         let ran = driver::run_rerun(&self.inner, REGENERATE, room_id, regenerate, None, runs).await;
         let result = ran.output??;
