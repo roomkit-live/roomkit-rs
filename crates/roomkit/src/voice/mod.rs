@@ -13,7 +13,7 @@ mod session;
 #[doc(hidden)]
 pub mod transcription;
 mod wiring;
-pub(crate) use wiring::{admit, observe, within_event};
+pub(crate) use wiring::{admit, within_event};
 
 pub use audio::{AudioChunk, AudioFormat, AudioFrame, AudioFrameError, AudioFrameOptions};
 pub use session::{VoiceSession, VoiceSessionEndedError, VoiceSessionOptions, VoiceSessionState};

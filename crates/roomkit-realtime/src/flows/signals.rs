@@ -152,7 +152,9 @@ impl Inner {
         if role == TranscriptionRole::Assistant {
             lock(&entry.flows.playback).last_text.clone_from(&text);
         }
-        if self.options.emit_transcription_events && !text.trim().is_empty() {
+        if self.options.emit_transcription_events
+            && !roomkit_core::rules::transcript::is_blank(&text)
+        {
             wiring
                 .voice_transcript(
                     s,

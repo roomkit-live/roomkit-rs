@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 
+#[path = "session_races/accept.rs"]
+mod accept;
 #[path = "session_races/text.rs"]
 mod text;
 

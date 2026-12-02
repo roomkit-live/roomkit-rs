@@ -15,6 +15,7 @@ use roomkit_core::rules::{
 use std::sync::atomic::Ordering;
 
 /// Keyword arguments of a channel's direct text injection (RFC §12.4).
+/// Providers receive the resulting role and silence flag in [`InjectTextOptions`].
 #[derive(Clone, Debug)]
 pub struct SessionInjectTextOptions {
     /// Content is a user message by default. Instructions use the system role.
@@ -72,7 +73,7 @@ impl RealtimeVoiceChannel {
         let Some(entry) = self
             .0
             .entry(session)
-            .filter(|entry| entry.session.state() != VoiceSessionState::Ended)
+            .filter(|entry| entry.live() && entry.session.state() != VoiceSessionState::Ended)
         else {
             return Ok(Some(VoiceInjectionResult {
                 status: InjectionStatus::NotSent,
@@ -97,11 +98,13 @@ impl RealtimeVoiceChannel {
         {
             return Ok(result);
         }
-        if !upstream.silent && session.state() != VoiceSessionState::Ended {
+        if !upstream.silent && entry.live() && session.state() != VoiceSessionState::Ended {
             entry.flows.heard_depth.store(depth, Ordering::Release);
         }
         if let Some(wiring) = wiring {
-            wiring.voice_text_injected(session, self.0.provider.name(), text, &upstream.role, from);
+            wiring
+                .voice_text_injected(session, self.0.provider.name(), text, &upstream.role, from)
+                .await;
         }
         Ok(result)
     }

@@ -291,7 +291,7 @@ fn session_entry(session: &SessionStartedEvent) -> SessionAuditEntry {
 }
 
 fn speech_entry(event: RealtimeTranscriptionEvent) -> Option<SessionAuditEntry> {
-    if !event.is_final || event.text.trim().is_empty() {
+    if !event.is_final || roomkit_core::rules::transcript::is_blank(&event.text) {
         return None;
     }
     let role = match event.role {

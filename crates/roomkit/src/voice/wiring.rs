@@ -6,7 +6,6 @@ use crate::model::{ChannelType, EventSource, Metadata, RoomEvent, RoomId, TextCo
 use crate::store::ConversationStore;
 use crate::turns::{EmitOptions, TurnWiring};
 use crate::{HookTrigger, RoomKitError};
-use roomkit_core::ops::Notice;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -74,7 +73,7 @@ impl TurnWiring {
 
     /// Report a successful text injection to the hosting room's observers.
     #[doc(hidden)]
-    pub fn voice_text_injected(
+    pub async fn voice_text_injected(
         &self,
         session: &VoiceSession,
         provider: &str,
@@ -97,10 +96,9 @@ impl TurnWiring {
                 json!({"event_id": from.id, "channel_id": from.source.channel_id}),
             );
         }
-        self.kit.spawn_observer(
-            self.kit
-                .voice_observers(HookTrigger::OnRealtimeTextInjected, event),
-        );
+        self.kit
+            .voice_observers(HookTrigger::OnRealtimeTextInjected, event)
+            .await;
     }
 
     /// The monotonic clock used to throttle voice levels on this kit.
@@ -289,35 +287,4 @@ fn session_data(session: &VoiceSession) -> Metadata {
         ("participant_id".into(), json!(session.participant_id)),
         ("channel_id".into(), json!(session.channel_id)),
     ])
-}
-
-pub(crate) async fn observe<S: ConversationStore>(
-    kit: &Arc<crate::kit::Inner<S>>,
-    trigger: HookTrigger,
-    event: RoomEvent,
-) {
-    let config = kit.config();
-    let hooks = config.hooks.observers(
-        trigger,
-        roomkit_core::rules::hook_registry::HookSubject::from(&event).in_room(&event.room_id),
-    );
-    if hooks.is_empty() {
-        return;
-    }
-    let Ok(Some(context)) =
-        crate::driver::load_context(&*kit.store, &event.room_id, config.recent_events()).await
-    else {
-        return;
-    };
-    drop(crate::driver::perform(
-        kit,
-        Notice::AsyncHooks {
-            trigger,
-            hooks,
-            event: Box::new(event),
-            context: Box::new(context),
-            after_delivery: None,
-            then: None,
-        },
-    ));
 }

@@ -37,7 +37,9 @@ async fn a_direct_injection_returns_while_its_observer_is_held() {
         HookTrigger::OnRealtimeTextInjected,
         move |event: roomkit::model::RoomEvent, _| {
             let hold = Arc::clone(&hold);
-            entered.send(event).unwrap();
+            entered
+                .send((event, roomkit::turns::TurnWiring::voice_injection_depth(0)))
+                .unwrap();
             async move {
                 hold.notified().await;
             }
@@ -52,12 +54,29 @@ async fn a_direct_injection_returns_while_its_observer_is_held() {
         role: "system".into(),
         ..Default::default()
     };
-    let sent = within(channel.inject_text(&session, "Welcome", &options))
-        .await
-        .unwrap()
-        .unwrap();
+    let sent = within(roomkit::turns::TurnWiring::within_voice_transcript(
+        4,
+        channel.inject_text(&session, "Welcome", &options),
+    ))
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(sent.status, roomkit_realtime::InjectionStatus::Sent);
-    let event = within(events.recv()).await.unwrap();
+    let (late, mut late_events) = mpsc::unbounded_channel();
+    kit.hook(
+        HookTrigger::OnRealtimeTextInjected,
+        move |_: roomkit::model::RoomEvent, _| {
+            late.send(()).unwrap();
+            async {}
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..HookOptions::default()
+        },
+    )
+    .unwrap();
+    let (event, floor) = within(events.recv()).await.unwrap();
+    assert_eq!(floor, 4);
     assert_eq!(
         event.source.participant_id.as_ref(),
         Some(&session.participant_id)
@@ -77,6 +96,7 @@ async fn a_direct_injection_returns_while_its_observer_is_held() {
     );
     release.notify_one();
     kit.close().await.unwrap();
+    assert!(late_events.try_recv().is_err());
 }
 
 // Python: tests/test_realtime_host_parity.py::test_a_broadcast_is_announced_as_the_injection_it_is
@@ -90,6 +110,7 @@ async fn a_broadcast_announces_which_event_entered_the_session() {
     let (kit, channel, provider, _) = setup().await;
     let session = start(&channel).await.unwrap();
     let (heard, mut events) = mpsc::unbounded_channel();
+    // Room observer notifications bypass message filters, as RoomHooks.fire does.
     kit.hook(
         HookTrigger::OnRealtimeTextInjected,
         move |event: RoomEvent, _| {
@@ -98,6 +119,7 @@ async fn a_broadcast_announces_which_event_entered_the_session() {
         },
         HookOptions {
             execution: HookExecution::Async,
+            channel_ids: Some([ChannelId::new("email").unwrap()].into()),
             ..HookOptions::default()
         },
     )
@@ -128,6 +150,67 @@ async fn a_broadcast_announces_which_event_entered_the_session() {
         [(session.id.clone(), "@src: “hello”".into(), "user".into())]
     );
     kit.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn information_separators_alone_are_neither_injected_nor_recorded_as_speech() {
+    use roomkit::model::{ChannelBinding, EventSource, Room, RoomContext, RoomEvent, TextContent};
+    use roomkit::orchestration::{JsonlSessionAuditor, SessionAuditor};
+    use roomkit::store::ListEventsOptions;
+    use roomkit::{AttachChannelOptions, Channel, ConversationStore};
+    let (kit, channel, provider, _) = setup().await;
+    let path = std::env::temp_dir().join(format!("roomkit-speech-{}.jsonl", uuid::Uuid::new_v4()));
+    let auditor = Arc::new(JsonlSessionAuditor::new(&path).unwrap());
+    Arc::clone(&auditor).attach(&kit).unwrap();
+    kit.attach_channel(
+        &super::room(),
+        &channel.channel_id(),
+        AttachChannelOptions::default(),
+    )
+    .await
+    .unwrap();
+    let session = start(&channel).await.unwrap();
+    let blank = "\u{1c}\u{1d}\u{1e}\u{1f}";
+    let origin = EventSource::new("src".parse().unwrap(), roomkit::model::ChannelType::SMS);
+    let binding = ChannelBinding::new(channel.channel_id(), super::room(), channel.channel_type());
+    channel
+        .on_event(
+            RoomEvent::new(super::room(), origin, TextContent::new(blank)),
+            binding,
+            RoomContext::new(Room::new(super::room())),
+        )
+        .await
+        .unwrap();
+    provider
+        .simulate_transcription(
+            &session,
+            blank,
+            roomkit_realtime::SimulateTranscriptionOptions::default(),
+        )
+        .await
+        .unwrap();
+    channel.end_session(&session).await;
+    let events = kit
+        .store()
+        .list_events(&super::room(), ListEventsOptions::default())
+        .await
+        .unwrap();
+    kit.close().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    let speech = auditor
+        .entries()
+        .into_iter()
+        .filter(|e| e.r#type == "speech")
+        .count();
+    let words = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.content, roomkit::model::EventContent::Text(content) if content.body == blank
+            )
+        })
+        .count();
+    assert_eq!((provider.injected_texts().len(), words, speech), (0, 0, 0));
 }
 
 // Python: tests/test_realtime_host_parity.py::test_an_injection_into_an_ended_session_is_not_sent

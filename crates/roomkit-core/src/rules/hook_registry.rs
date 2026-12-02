@@ -422,6 +422,7 @@ impl HookTrigger {
         matches!(
             self,
             Self::OnSessionStarted
+                | Self::OnRealtimeTextInjected
                 | Self::OnDeliveryStatus
                 | Self::OnStatusPosted
                 | Self::OnFeedback

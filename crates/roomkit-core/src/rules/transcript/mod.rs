@@ -308,7 +308,7 @@ pub fn voice_broadcast_text(
     context: &RoomContext,
     reader: &ChannelId,
 ) -> Option<String> {
-    if text.trim().is_empty() {
+    if is_blank(text) {
         return None;
     }
     let visible = crate::rules::permissions::visible_events(context, reader);
