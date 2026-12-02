@@ -184,7 +184,7 @@ impl Sends {
         *lock(&self.clock) = clock;
     }
 
-    fn clock(&self) -> Arc<dyn Clock> {
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
         Arc::clone(&lock(&self.clock))
     }
 

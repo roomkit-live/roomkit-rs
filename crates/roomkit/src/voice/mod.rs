@@ -1,7 +1,13 @@
 //! Voice sessions and the audio transport shared by voice channels (RFC §12.2).
 
 mod audio;
+mod events;
+pub use events::{
+    AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
+    SpeechBoundary,
+};
 mod capabilities;
+pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
 mod session;
 mod wiring;
@@ -44,6 +50,10 @@ impl std::fmt::Debug for VoiceAudio<'_> {
     }
 }
 
+/// PCM bytes received from a client or realtime provider (RFC §12.2).
+pub type AudioReceivedCallback =
+    Arc<dyn Fn(Arc<VoiceSession>, Bytes) -> VoiceFuture<'static> + Send + Sync>;
+
 /// A notification from a transport whose client disconnected.
 pub type TransportDisconnectCallback = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
@@ -77,6 +87,13 @@ pub trait VoiceBackend: Send + Sync + 'static {
     ) -> VoiceFuture<'a> {
         Box::pin(async { Ok(()) })
     }
+    /// Subscribe to client audio. A shared backend may return an unsubscribe operation.
+    fn on_audio_received(
+        &self,
+        _callback: AudioReceivedCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
     /// Register a remote-disconnect observer. A transport may provide an
     /// unsubscribe operation for channels sharing its lifetime.
     fn on_client_disconnected(
@@ -84,6 +101,14 @@ pub trait VoiceBackend: Send + Sync + 'static {
         _callback: TransportDisconnectCallback,
     ) -> Option<Box<dyn FnOnce() + Send>> {
         None
+    }
+    /// Signal that all audio of one provider response reached the transport.
+    fn end_of_response(&self, _session: &VoiceSession) {}
+    /// Stop playback immediately when the caller interrupts a response.
+    fn interrupt(&self, _session: &VoiceSession) {}
+    /// Whether the transport is currently playing audio.
+    fn is_playing(&self, _session: &VoiceSession) -> bool {
+        false
     }
     /// Disconnect one session.
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;

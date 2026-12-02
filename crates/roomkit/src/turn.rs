@@ -1577,6 +1577,8 @@ pub(crate) trait TurnKit: Send + Sync {
         channel_type: &ChannelType,
     ) -> Vec<(HookSpec, TurnHook)>;
 
+    fn voice_instant(&self) -> tokio::time::Instant;
+
     /// The kit's clock, now.
     fn now(&self) -> Timestamp;
 
@@ -1909,6 +1911,11 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
         self.upgrade()
             .map(|inner| inner.turn_hooks(trigger, agent, channel_type))
             .unwrap_or_default()
+    }
+
+    fn voice_instant(&self) -> tokio::time::Instant {
+        self.upgrade()
+            .map_or_else(tokio::time::Instant::now, |kit| kit.sends.clock().now())
     }
 
     fn now(&self) -> Timestamp {

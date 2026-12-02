@@ -69,6 +69,18 @@ pub enum HookTrigger {
     OnTaskCreated,
     /// After a speech-to-text transcription; can modify it.
     OnTranscription,
+    /// The provider detected the start of caller speech.
+    OnSpeechStart,
+    /// The provider detected the end of caller speech.
+    OnSpeechEnd,
+    /// Provisional words from a transcriber.
+    OnPartialTranscription,
+    /// Caller speech interrupted playback.
+    OnBargeIn,
+    /// Input PCM level for one voice session.
+    OnInputAudioLevel,
+    /// Output PCM level for one voice session.
+    OnOutputAudioLevel,
     /// Before text-to-speech synthesis; can block or modify the text.
     BeforeTts,
     /// Before a tool executes; can block or override the call.
@@ -218,6 +230,12 @@ impl HookTrigger {
             | Self::OnSpeakDecision
             | Self::OnVerificationRequired => HookExecution::Sync,
             Self::AfterBroadcast
+            | Self::OnSpeechStart
+            | Self::OnSpeechEnd
+            | Self::OnPartialTranscription
+            | Self::OnBargeIn
+            | Self::OnInputAudioLevel
+            | Self::OnOutputAudioLevel
             | Self::OnEventUpdated
             | Self::OnEventDeleted
             | Self::OnRoomCreated
@@ -263,6 +281,12 @@ impl HookTrigger {
         match self {
             Self::OnTranscription | Self::BeforeTts | Self::BeforeToolUse => true,
             Self::OnToolCall
+            | Self::OnSpeechStart
+            | Self::OnSpeechEnd
+            | Self::OnPartialTranscription
+            | Self::OnBargeIn
+            | Self::OnInputAudioLevel
+            | Self::OnOutputAudioLevel
             | Self::BeforeBroadcast
             | Self::AfterBroadcast
             | Self::OnEventUpdated
@@ -340,6 +364,12 @@ impl HookTrigger {
             | Self::OnAiThinking
             | Self::OnSpeakDecision => true,
             Self::OnSpeakQueue
+            | Self::OnSpeechStart
+            | Self::OnSpeechEnd
+            | Self::OnPartialTranscription
+            | Self::OnBargeIn
+            | Self::OnInputAudioLevel
+            | Self::OnOutputAudioLevel
             | Self::OnDispatchDecision
             | Self::BeforeBroadcast
             | Self::AfterBroadcast

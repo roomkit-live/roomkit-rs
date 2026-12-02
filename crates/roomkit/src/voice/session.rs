@@ -108,6 +108,14 @@ impl VoiceSession {
             .clone()
     }
 
+    /// Replace this session's last provider report. An empty map ends the turn (§12.4.2).
+    pub fn set_last_usage(&self, usage: Metadata) {
+        *self
+            .last_usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = usage;
+    }
+
     /// The provider and channel observe the same connection state.
     pub fn state(&self) -> VoiceSessionState {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner)

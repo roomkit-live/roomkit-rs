@@ -37,6 +37,51 @@ pub(crate) fn within_event<F: Future>(future: F) -> impl Future<Output = F::Outp
 }
 
 impl TurnWiring {
+    /// The monotonic clock used to throttle voice levels on this kit.
+    #[doc(hidden)]
+    pub fn voice_instant(&self) -> tokio::time::Instant {
+        self.kit.voice_instant()
+    }
+
+    /// Send a final transcript through the room's regular event pipeline.
+    ///
+    /// # Errors
+    /// Returns the same error as injecting a text event from the source channel.
+    #[doc(hidden)]
+    pub async fn voice_transcript(
+        &self,
+        session: &VoiceSession,
+        provider: &str,
+        text: String,
+        assistant: bool,
+    ) -> Result<(), RoomKitError> {
+        let mut event = roomkit_core::model::DirectEvent::new(
+            session.channel_id.clone(),
+            TextContent::new(text),
+        );
+        event.provider = Some(provider.to_owned());
+        event.chain_depth = u32::from(assistant);
+        if !assistant {
+            event.participant_id = Some(session.participant_id.clone());
+            event.created_at = crate::model::Timestamp::from_unix_millis(
+                self.kit.now().as_unix_millis().saturating_sub(2000),
+            )
+            .ok();
+        }
+        event.metadata = Metadata::from_iter([
+            ("voice_session_id".into(), json!(session.id)),
+            ("source".into(), json!("realtime_voice")),
+            (
+                "role".into(),
+                json!(if assistant { "assistant" } else { "user" }),
+            ),
+        ]);
+        self.kit
+            .send_event(session.room_id.clone(), event)
+            .await
+            .map(|_| ())
+    }
+
     /// Check kit shutdown and the caller's room scope before opening audio (RFC §12.4, §17.2).
     #[doc(hidden)]
     pub async fn admit_voice_session(
