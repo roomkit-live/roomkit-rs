@@ -2059,6 +2059,12 @@ reason = "language: names the callable passed to RealtimeVoiceProvider.on_error.
 
 [[exception]]
 rust = "roomkit::voice::VoiceBackend"
+members = ["accept_shared"]
+approved = "2026-12-02"
+reason = "language: long-lived transport callbacks retain Python's session identity using an Arc. The default forwards to borrowed accept."
+
+[[exception]]
+rust = "roomkit::voice::VoiceBackend"
 members = ["send_message"]
 approved = "2026-12-01"
 reason = "language: a default transport method represents the optional send_message method discovered by the Python realtime channel."

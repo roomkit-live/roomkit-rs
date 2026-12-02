@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice transports can retain the shared session for audio and disconnect
+  callbacks by implementing `VoiceBackend::accept_shared` (RMK-2355).
+
 - Realtime sessions now report interrupted tool calls once, release abandoned
   call IDs for reuse, and let handlers finish a shutdown they initiated.
   Input muting lasts until the last muting call ends (RMK-2346).

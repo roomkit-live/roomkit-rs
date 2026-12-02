@@ -85,7 +85,9 @@ impl Inner {
             Ok::<(), ChannelError>(())
         };
         let accept = async |handle| {
-            self.transport.accept(&entry.session, handle).await?;
+            self.transport
+                .accept_shared(Arc::clone(&entry.session), handle)
+                .await?;
             entry
                 .flows
                 .negotiate(&entry.session, &lock(&self.options))?;

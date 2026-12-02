@@ -80,6 +80,16 @@ pub trait VoiceBackend: Send + Sync + 'static {
     ) -> VoiceFuture<'a> {
         Box::pin(async { Ok(()) })
     }
+    /// Bind the channel's shared session. Transports that run a reader after
+    /// acceptance retain this handle for their audio and disconnect callbacks.
+    /// Existing transports receive the same session through [`Self::accept`].
+    fn accept_shared(
+        &self,
+        session: Arc<VoiceSession>,
+        connection: VoiceConnection,
+    ) -> VoiceFuture<'_> {
+        Box::pin(async move { self.accept(&session, connection).await })
+    }
     /// Send a PCM block or play a stream of chunks.
     fn send_audio<'a>(
         &'a self,

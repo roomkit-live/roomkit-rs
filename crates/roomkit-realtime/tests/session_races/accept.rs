@@ -64,3 +64,47 @@ async fn a_transport_cannot_inject_until_its_session_is_published() {
     );
     channel.close().await;
 }
+
+struct RetainingTransport(std::sync::OnceLock<Arc<VoiceSession>>);
+
+impl VoiceBackend for RetainingTransport {
+    fn name(&self) -> &'static str {
+        "retaining"
+    }
+
+    fn accept_shared(&self, session: Arc<VoiceSession>, _: VoiceConnection) -> VoiceFuture<'_> {
+        Box::pin(async move {
+            self.0.set(session).map_err(|_| "accepted twice")?;
+            Ok(())
+        })
+    }
+    fn send_audio<'a>(&'a self, _: &'a VoiceSession, _: VoiceAudio<'a>) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    fn disconnect<'a>(&'a self, _: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn the_transport_retains_the_same_session_as_the_channel() {
+    let transport = Arc::new(RetainingTransport(std::sync::OnceLock::new()));
+    let channel = RealtimeVoiceChannel::new(
+        "rt".parse().unwrap(),
+        Arc::new(MockRealtimeProvider::default()),
+        Arc::<RetainingTransport>::clone(&transport),
+        RealtimeVoiceChannelOptions::default(),
+    )
+    .unwrap();
+    let session = channel
+        .start_session(
+            super::room(),
+            super::alice(),
+            Arc::new(()),
+            StartSessionOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(transport.0.get().unwrap(), &session));
+    channel.close().await;
+}

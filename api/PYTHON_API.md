@@ -25,6 +25,7 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit::voice::VoiceFuture`, `TransportDisconnectCallback`, `roomkit_realtime::RealtimeErrorCallback` | `VoiceBackend`, `RealtimeVoiceProvider` | Boxed futures and shared callbacks preserve asynchronous dispatch through trait objects. |
 | `roomkit::voice::AudioFrameError` | `AudioFrame` | Constructor validation returns the equivalent of Python’s `ValueError`. |
 | `roomkit::voice::VoiceSession::set_state` | `VoiceSession.state` | The setter returns an error for transitions out of the ended state. The constructor initializes private usage storage. |
+| `roomkit::voice::VoiceBackend::accept_shared` | `VoiceBackend.accept` | A transport reader retains the shared session for later callbacks. The default forwards to the existing borrowed method (RMK-2355). |
 | `roomkit::voice::VoiceBackend::send_message` | `MockRealtimeTransport.send_message` | The default method accepts lifecycle notifications for transports implementing the optional Python method. |
 | `roomkit_realtime::MockRealtimeProvider`, `MockRealtimeTransport` | `MockRealtimeProvider`, `MockRealtimeTransport` | Accessors read synchronized snapshots of the mocks’ observed calls, audio, text, tool results and messages. |
 | `roomkit_realtime::InjectionStatus`, `TranscriptionRole`, `SpeechEventType`, `DelegationTarget` | `VoiceInjectionResult.status`, `RealtimeTranscriptionEvent.role`, `RealtimeSpeechEvent.type`, `RealtimeDelegationEvent.target` | Each enum represents the Python field’s literal values. |
