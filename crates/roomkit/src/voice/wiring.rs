@@ -299,17 +299,10 @@ pub(crate) async fn observe<S: ConversationStore>(
     use crate::context::ExecutionContext;
     use roomkit_core::rules::hook_registry::HookSubject;
 
-    let config = kit.config();
-    if !config.hooks.has_hooks(Some(trigger)) {
+    if !kit.config().hooks.has_hooks(Some(trigger)) {
         return;
     }
-    let Ok(Some(context)) = crate::driver::load_context(
-        &*kit.store,
-        &event.room_id,
-        config.recent_events().read_by_the_caller(),
-    )
-    .await
-    else {
+    let Some(context) = kit.observed_context(&event.room_id).await else {
         return;
     };
     let subject = HookSubject::from(&event).in_room(&event.room_id);

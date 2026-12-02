@@ -640,7 +640,7 @@ impl<S: ConversationStore> Inner<S> {
     /// The context the observers of a room's trigger read (RFC §10.1 step
     /// 3), as the Python implementation's `_build_context` builds it; `None`
     /// for a room the store lacks, or a store that fails the read.
-    async fn observed_context(&self, room_id: &RoomId) -> Option<RoomContext> {
+    pub(crate) async fn observed_context(&self, room_id: &RoomId) -> Option<RoomContext> {
         let recent_events = self.config().recent_events().read_by_the_caller();
         match driver::load_context(&*self.store, room_id, recent_events).await {
             Ok(context) => context,
