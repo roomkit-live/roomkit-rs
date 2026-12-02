@@ -6,6 +6,7 @@
 use roomkit::AddRoomHookOptions;
 use roomkit::ArchiveRoomOptions;
 use roomkit::AttachChannelOptions;
+use roomkit::BuzzChannelOptions;
 use roomkit::CheckAllTimersOptions;
 use roomkit::CheckRoomTimersOptions;
 use roomkit::CloseRoomOptions;
@@ -757,6 +758,12 @@ fn http_channel_options_defaults_as_python() {
 fn discord_channel_options_defaults_as_python() {
     // roomkit.DiscordChannel(provider) = None
     assert!(DiscordChannelOptions::default().provider.is_none());
+}
+
+#[test]
+fn buzz_channel_options_defaults_as_python() {
+    // roomkit.BuzzChannel(provider) = None
+    assert!(BuzzChannelOptions::default().provider.is_none());
 }
 
 #[test]

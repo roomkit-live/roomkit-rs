@@ -70,6 +70,7 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::providers::email" = ["roomkit.providers.email"]
 "roomkit::providers::http" = ["roomkit.providers.http"]
 "roomkit::providers::discord" = ["roomkit.providers.discord"]
+"roomkit::providers::buzz" = ["roomkit.providers.buzz"]
 "roomkit::delivery" = ["roomkit.delivery", "roomkit"]
 "roomkit::orchestration" = ["roomkit.orchestration"]
 "roomkit::orchestration::strategies" = ["roomkit.orchestration.strategies"]
@@ -269,6 +270,12 @@ rust = "roomkit::discord_channel"
 python = "roomkit.DiscordChannel"
 py_spec = "sha256:b1781e3db300a2c5cb8f32e4316f6e92d746dfa0155df305e1e6b7fbb40e3437"
 reason = "language: Python's factory is a function named as a class, DiscordChannel(channel_id, *, provider=None); Rust names a function in snake case"
+
+[[map]]
+rust = "roomkit::buzz_channel"
+python = "roomkit.BuzzChannel"
+py_spec = "sha256:b1781e3db300a2c5cb8f32e4316f6e92d746dfa0155df305e1e6b7fbb40e3437"
+reason = "language: Python's factory is a function named as a class, BuzzChannel(channel_id, *, provider=None); Rust names a function in snake case"
 
 [[map]]
 rust = "roomkit::telegram_channel"
@@ -1969,6 +1976,22 @@ reason = "language: an entry of Python's MockDiscordProvider.sent, a dict {event
 rust = "roomkit::providers::discord::SentReaction"
 approved = "2026-12-02"
 reason = "language: an entry of Python's MockDiscordProvider.reactions, a dict {channel_id, message_id, emoji}, is a struct"
+
+[[exception]]
+rust = "roomkit::providers::buzz::MockBuzzProvider"
+approved = "2026-12-02"
+reason = "Python's mock records its sends and reactions in its instance attributes sent and reactions, which the snapshot does not list; Rust reads them through methods, its clones sharing them"
+members = ["sent", "reactions"]
+
+[[exception]]
+rust = "roomkit::providers::buzz::SentMessage"
+approved = "2026-12-02"
+reason = "language: an entry of Python's MockBuzzProvider.sent, a dict {event, to}, is a struct"
+
+[[exception]]
+rust = "roomkit::providers::buzz::SentReaction"
+approved = "2026-12-02"
+reason = "language: an entry of Python's MockBuzzProvider.reactions, a dict {action, target, emoji} or {action, target} for a reaction retracted, is a struct whose emoji is none for the latter"
 
 [[exception]]
 rust = "roomkit::providers::messenger::MockMessengerProvider"

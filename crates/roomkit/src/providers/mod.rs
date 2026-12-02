@@ -1,6 +1,7 @@
 //! The providers' side of the channels, as far as the kit reads it: Python's
 //! `roomkit.providers`.
 
+pub mod buzz;
 pub mod discord;
 pub mod email;
 pub mod http;

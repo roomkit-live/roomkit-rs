@@ -44,6 +44,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   corrections and hook-injected messages silent, and record final speech in
   the session audit. Drivers constructing `Effect` directly set
   `hook_injected` for deliveries of a hook's injected events (RMK-2338).
+- The Buzz channel over its provider (RFC §5.7, §6.2, RMK-2360):
+  `roomkit::providers::buzz`, Python's `roomkit.providers.buzz`, holds
+  `BuzzRelayProvider` (`name`, `send(event, to)`, `send_reaction` and
+  `remove_reaction` refused by default as Python's `NotImplementedError`,
+  `close`) and its public mock `MockBuzzProvider`; `buzz_channel` and
+  `BuzzChannelOptions` are Python's `BuzzChannel` factory: text, 65,536
+  characters, threading and reactions, addressed by chat, the Buzz channel
+  a message was posted in and its recipient both read under
+  `buzz_channel_id`. `TransportProvider::buzz` hands a transport channel's
+  deliveries to it, any keyword refused as Python's `TypeError`. The
+  conformance runner builds the buzz platform channel.
 - The Discord channel over its provider (RFC §5.7, §6.2, RMK-2347):
   `roomkit::providers::discord`, Python's `roomkit.providers.discord`,
   holds `DiscordProvider` (`name`, `send(event, to)`, `send_reaction`

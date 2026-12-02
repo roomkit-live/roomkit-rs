@@ -1,8 +1,9 @@
 //! A transport channel driven by its configuration (RFC §6.1, §5.7):
 //! Python's `roomkit.TransportChannel`, and the email, SMS, RCS, Messenger,
-//! Telegram, Teams, webhook and Discord channels built on it (Appendix A.2,
-//! A.1, A.7, A.5, A.13, A.6, §6.3, §6.2).
+//! Telegram, Teams, webhook, Discord and Buzz channels built on it (Appendix
+//! A.2, A.1, A.7, A.5, A.13, A.6, §6.3, §6.2).
 
+mod buzz;
 mod delivery;
 mod discord;
 mod email;
@@ -26,6 +27,7 @@ use roomkit_core::rules::addresses::{
 };
 use serde_json::Value;
 
+pub use self::buzz::{BuzzChannelOptions, buzz_channel};
 pub use self::discord::{DiscordChannelOptions, discord_channel};
 pub use self::email::{EmailChannelOptions, email_channel};
 pub use self::http::{HttpChannelOptions, http_channel};
