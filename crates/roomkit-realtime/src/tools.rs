@@ -23,6 +23,11 @@ impl crate::RealtimeVoiceChannel {
     pub fn configure(&self, options: ConfigureOptions) -> Result<(), ChannelError> {
         validate_defaults(&self.0.id, options.tools.as_deref())?;
         let mut defaults = crate::mock::lock(&self.0.options);
+        validate_backend_names(
+            &self.0.id,
+            options.tools.as_deref(),
+            self.0.backend.as_deref(),
+        )?;
         validate_host_names(
             &self.0.id,
             options.tools.as_deref(),
@@ -111,9 +116,25 @@ pub(crate) fn validate_host_names(
     Ok(())
 }
 
+pub(crate) fn validate_backend_names(
+    channel: &ChannelId,
+    tools: Option<&[Value]>,
+    backend: Option<&dyn crate::ReasoningBackend>,
+) -> Result<(), ChannelError> {
+    if let Some(backend) = backend {
+        let served = backend.served_names();
+        if let Some(name) = names(tools).find(|n| served.contains(*n)) {
+            return Err(format!("Tool '{name}' on channel '{channel}' is served by its reasoning backend itself (RFC §12.4.1); give the tool another name").into());
+        }
+    }
+    Ok(())
+}
 pub(crate) fn validate_bounds(
     options: &crate::RealtimeVoiceChannelOptions,
 ) -> Result<(), ChannelError> {
+    if options.reasoning_timeout_s.is_zero() {
+        return Err("reasoning_timeout_s must be positive".into());
+    }
     if options.tool_search_threshold == 0 {
         return Err("tool_search_threshold must be a positive integer".into());
     }

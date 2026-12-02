@@ -56,7 +56,7 @@ impl Scripted for PartialTranscriptionEvent {
     }
 }
 impl Scripted for RealtimeDelegationEvent {
-    const MEMBER: &'static str = "voice";
+    const MEMBER: &'static str = "delegation";
     fn record(&self) -> Value {
         let mut v = voice(&self.session);
         v["delegation_id"] = json!(self.delegation_id);

@@ -18,6 +18,10 @@ use crate::mock::lock;
 pub struct RealtimeVoiceChannelOptions {
     /// Whether closing the channel also closes the transport; true by default.
     pub owns_transport: bool,
+    /// Application backend owned by the channel for integrator-side delegations.
+    pub reasoning_backend: Option<Arc<dyn crate::ReasoningBackend>>,
+    /// Bound on one integrator delegation, including role lookup and tool execution.
+    pub reasoning_timeout_s: std::time::Duration,
     /// Default system instructions.
     pub system_prompt: Option<String>,
     /// Default voice identifier.
@@ -64,6 +68,8 @@ impl std::fmt::Debug for RealtimeVoiceChannelOptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RealtimeVoiceChannelOptions")
+            .field("reasoning_timeout_s", &self.reasoning_timeout_s)
+            .field("has_reasoning_backend", &self.reasoning_backend.is_some())
             .field("owns_transport", &self.owns_transport)
             .field("system_prompt", &self.system_prompt)
             .field("voice", &self.voice)
@@ -93,6 +99,8 @@ impl Default for RealtimeVoiceChannelOptions {
     fn default() -> Self {
         Self {
             owns_transport: true,
+            reasoning_backend: None,
+            reasoning_timeout_s: std::time::Duration::from_secs(120),
             system_prompt: None,
             voice: None,
             tools: None,
@@ -136,6 +144,7 @@ pub(crate) struct Sessions {
 pub(crate) struct Inner {
     pub(crate) id: ChannelId,
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
+    pub(crate) backend: Option<Arc<dyn crate::ReasoningBackend>>,
     pub(crate) skills: Option<crate::skills::Support>,
     pub(crate) transport: Arc<dyn VoiceBackend>,
     pub(crate) options: Mutex<RealtimeVoiceChannelOptions>,
@@ -171,6 +180,15 @@ impl RealtimeVoiceChannel {
     ) -> Result<Self, ChannelError> {
         crate::tools::validate_defaults(&channel_id, options.tools.as_deref())?;
         crate::tools::validate_bounds(&options)?;
+        let backend = options
+            .reasoning_backend
+            .clone()
+            .filter(|_| provider.supports_integrator_delegation());
+        crate::tools::validate_backend_names(
+            &channel_id,
+            options.tools.as_deref(),
+            backend.as_deref(),
+        )?;
         let skills = crate::skills::Support::new(&options, provider.as_ref())?;
         crate::tools::validate_host_names(
             &channel_id,
@@ -180,6 +198,7 @@ impl RealtimeVoiceChannel {
             skills.is_some(),
         )?;
         let inner = Arc::new(Inner {
+            backend,
             skills,
             id: channel_id,
             provider,

@@ -18,6 +18,7 @@ pub(super) fn validate(config: &Value, path: &str, found: &mut Vec<String>) {
                         "in_task",
                         "reconnect",
                         "result",
+                        "fails",
                         "returns_context",
                         "parameters",
                         "declared",
@@ -145,6 +146,14 @@ impl Scripts {
                     if let Some(ms) = script["delay_ms"].as_u64() {
                         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                     }
+                }
+                if let Some(error) = script["fails"].as_str() {
+                    completion.returned = true;
+                    lock(&log).push(json!({"name":name,"outcome":"failed"}));
+                    return Err(ToolError::Raised {
+                        kind: "RuntimeError".into(),
+                        message: error.into(),
+                    });
                 }
                 let mut record = json!({"name":name,"outcome":"returned"});
                 let result = if script["returns_context"] == true {

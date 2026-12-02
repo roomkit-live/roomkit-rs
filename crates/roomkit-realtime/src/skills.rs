@@ -119,6 +119,9 @@ impl Session {
         self.active.iter().map(|s| s.name().to_owned()).collect()
     }
     pub(crate) fn gated(&self, tool: &str) -> Option<String> {
+        self.gate_reason(tool, true)
+    }
+    pub(crate) fn gate_reason(&self, tool: &str, can_activate: bool) -> Option<String> {
         if Self::exempt(tool)
             || !self
                 .support
@@ -137,6 +140,8 @@ impl Session {
             .any(|p| voice_skills::matches_gate(p, tool))
         {
             "gated by a skill that is not available here."
+        } else if !can_activate {
+            "gated by a skill the conversation has not activated."
         } else {
             "gated by a skill. Activate the skill first using activate_skill."
         };

@@ -23,7 +23,7 @@ impl Inner {
     pub(crate) fn cut_session_calls(&self, entry: &Entry) {
         let mut book = lock(&entry.calls);
         book.owners.clear();
-        book.awaiting = false;
+        book.answer_started();
         for call in &book.running {
             if call.is_caller() || *call.joining_close.borrow() {
                 if !call.spared.swap(true, Ordering::AcqRel) {

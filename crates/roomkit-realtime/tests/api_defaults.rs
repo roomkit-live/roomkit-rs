@@ -61,6 +61,13 @@ fn voice_tool_and_skill_options_match_python() {
 #[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(reasoning_backend) = None
+    assert!(defaults.reasoning_backend.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(reasoning_timeout_s) = 120.0
+    assert_eq!(
+        defaults.reasoning_timeout_s,
+        std::time::Duration::from_secs(120)
+    );
     // roomkit.RealtimeVoiceChannel.__init__(mute_on_tool_call) = False
     assert!(!defaults.mute_on_tool_call);
     // roomkit.RealtimeVoiceChannel.__init__(tool_handler) = None
@@ -204,4 +211,43 @@ fn configure_options_match_python() {
     assert!(defaults.voice.is_none());
     // roomkit.RealtimeVoiceChannel.configure(tools) = None
     assert!(defaults.tools.is_none());
+}
+
+#[test]
+fn reasoning_constructors_and_rendering_match_python() {
+    let output = ReasoningOutput::new("Checking.");
+    // roomkit.ReasoningOutput.__init__(spoken) = True
+    assert!(output.spoken);
+    // roomkit.ReasoningOutput.__init__(is_final) = False
+    assert!(!output.is_final);
+    let result = ToolCallResult::new("found");
+    // roomkit.ToolCallResult.__init__(is_error) = False
+    assert!(!result.is_error);
+    // roomkit.ToolCallResult.__init__(refused) = False
+    assert!(!result.refused);
+    let lines = [
+        TranscriptLine {
+            role: TranscriptionRole::User,
+            text: "hi".into(),
+        },
+        TranscriptLine {
+            role: TranscriptionRole::Assistant,
+            text: "hello".into(),
+        },
+    ];
+    // roomkit.voice.realtime.render_transcript_request(instruction) = "Act on the user's most recent request in the conversation above."
+    assert_eq!(
+        render_transcript_request(&lines, true, &RenderTranscriptRequestOptions::default()),
+        "Voice conversation so far:\nUSER: “hi”\nASSISTANT: “hello”\n\nAct on the user's most recent request in the conversation above."
+    );
+    assert_eq!(
+        render_transcript_request(
+            &[],
+            false,
+            &RenderTranscriptRequestOptions {
+                instruction: "Go.".into()
+            }
+        ),
+        "Go."
+    );
 }

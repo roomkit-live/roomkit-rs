@@ -1,4 +1,6 @@
 //! Realtime speech-to-speech channels and provider contracts (RFC §12.4).
+mod reasoning;
+pub use reasoning::*;
 mod callbacks;
 mod calls;
 pub use callbacks::*;

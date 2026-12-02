@@ -63,6 +63,7 @@ impl Playback {
             drained
                 && self.caller == CallerSpeech::Silent
                 && !self.responding
+                && *entry.delegations.running.borrow() == 0
                 && lock(&entry.calls).settled(),
         );
     }

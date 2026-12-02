@@ -78,6 +78,19 @@ impl Provider {
 }
 
 impl RealtimeVoiceProvider for Provider {
+    fn supports_integrator_delegation(&self) -> bool {
+        self.mock.supports_integrator_delegation()
+    }
+    fn submit_delegation_output<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        id: &'a str,
+        text: &'a str,
+        spoken: bool,
+    ) -> VoiceFuture<'a> {
+        self.mock
+            .submit_delegation_output(session, id, text, spoken)
+    }
     fn on_delegation(&self, callback: roomkit_realtime::RealtimeDelegationCallback) {
         self.mock.on_delegation(callback);
     }

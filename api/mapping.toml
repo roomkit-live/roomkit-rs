@@ -2100,7 +2100,7 @@ reason = "language: the two Python skill_delivery_mode string values are a Rust 
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["human_input_handler", "pipeline", "recording", "server_instructions", "tool_recovery", "reasoning_backend", "reasoning_timeout_s"]
+params = ["human_input_handler", "pipeline", "recording", "server_instructions", "tool_recovery"]
 scope = "media"
 reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
 
@@ -2121,12 +2121,6 @@ python = "roomkit.voice.realtime.RealtimeVoiceProvider"
 members = ["available_models", "available_voices", "list_voices", "send_event", "inject_image"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Provider catalogs and extended media delivery remain outside this slice of the media port."
-
-[[missing]]
-python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["submit_delegation_output"]
-scope = "media"
-reason = "Realtime session lifecycle is implemented. Tool orchestration and reasoning delegation remain outside this slice of the media port."
 
 [[exception]]
 rust = "roomkit_realtime::RealtimeAudioCallback"
@@ -2205,3 +2199,8 @@ rust = "roomkit_realtime::MockRealtimeProvider::simulate_tool_call"
 params = ["arguments"]
 approved = "2026-12-01"
 reason = "None supplies the empty argument mapping the Python mock uses when arguments are omitted."
+
+[[exception]]
+rust = "roomkit_realtime::ReasoningStream"
+approved = "2026-12-02"
+reason = "language: a trait method returns a nameable stream, as AIProvider.stream does (decision 18)."

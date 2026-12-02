@@ -142,6 +142,27 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
             )))
         })
     }
+    fn submit_delegation_output<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        id: &'a str,
+        text: &'a str,
+        spoken: bool,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            record(
+                &self.calls,
+                "submit_delegation_output",
+                session,
+                Metadata::from_iter([
+                    ("delegation_id".into(), json!(id)),
+                    ("text".into(), json!(text)),
+                    ("spoken".into(), json!(spoken)),
+                ]),
+            );
+            Ok(())
+        })
+    }
     fn submit_tool_result<'a>(
         &'a self,
         session: &'a VoiceSession,

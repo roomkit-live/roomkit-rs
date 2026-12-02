@@ -23,6 +23,13 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) fn for_backend(&self, refused: bool, limit: usize) -> crate::ToolCallResult {
+        crate::ToolCallResult {
+            text: texts::bounded_result(&self.text, limit),
+            is_error: self.error,
+            refused,
+        }
+    }
     pub(super) fn refused(event: &mut ToolCallEvent, text: String) -> Self {
         event.refused = true;
         Self {
@@ -67,7 +74,7 @@ impl Inner {
         }
         let policy = self.session_policy(&entry.session).await?;
         let carrying = match self
-            .authorize(entry, event, wiring, policy.as_ref())
+            .authorize(entry, event, wiring, policy.as_ref(), execution.backend)
             .await?
         {
             Gate::Allowed(context) => context,
@@ -76,7 +83,9 @@ impl Inner {
         if entry.session.state() == roomkit::voice::VoiceSessionState::Ended {
             return Ok(super::cancelled(event, super::ENDED));
         }
-        if let Some(reply) = self.discover(entry, event, policy.as_ref()).await? {
+        if !execution.backend
+            && let Some(reply) = self.discover(entry, event, policy.as_ref()).await?
+        {
             if reply.refused {
                 return Ok(Answer::refused(event, reply.text));
             }
@@ -169,45 +178,12 @@ impl Inner {
         event: &mut ToolCallEvent,
         wiring: Option<&TurnWiring>,
         policy: Option<&roomkit_ai::ToolPolicy>,
+        backend: bool,
     ) -> Result<Gate, ChannelError> {
-        let schema = {
-            let catalogue = lock(&entry.tools);
-            let declared = catalogue.schema(&event.name);
-            if (catalogue.reserved(&event.name) || catalogue.active || !catalogue.tools.is_empty())
-                && declared.is_none()
-            {
-                let reason = if catalogue.active {
-                    texts::no_such_tool(&event.name)
-                } else {
-                    texts::not_declared(&event.name)
-                };
-                return Ok(Gate::Refused(Answer::refused(event, reason)));
-            }
-            declared.and_then(|tool| tool.get("parameters").cloned())
+        let schema = match access_schema(&lock(&entry.tools), &event.name, policy, backend) {
+            Ok(schema) => schema,
+            Err(reason) => return Ok(Gate::Refused(Answer::refused(event, reason))),
         };
-        if let Some(policy) = policy
-            && !lock(&entry.tools).exempt(&event.name)
-            && !roomkit_ai::call_admitted(policy, &event.name)
-        {
-            return Ok(Gate::Refused(Answer::refused(
-                event,
-                texts::not_permitted(&event.name),
-            )));
-        }
-        let skills = {
-            let catalogue = lock(&entry.tools);
-            if catalogue.exempt(&event.name) {
-                None
-            } else {
-                catalogue.skills.clone()
-            }
-        };
-        if let Some(why) = skills.and_then(|skills| skills.gated(&event.name)) {
-            return Ok(Gate::Refused(Answer::refused(
-                event,
-                texts::error_envelope(&why),
-            )));
-        }
         if let Some(schema) = &schema {
             match roomkit_ai::repaired_arguments(schema, &event.arguments) {
                 Ok(arguments) => event.arguments = arguments,
@@ -257,6 +233,45 @@ impl Inner {
         }
         Ok(Gate::Allowed(carrying.map(Box::new)))
     }
+}
+
+fn access_schema(
+    catalogue: &crate::search::Catalogue,
+    name: &str,
+    policy: Option<&roomkit_ai::ToolPolicy>,
+    backend: bool,
+) -> Result<Option<Value>, String> {
+    let declared = if backend {
+        if let Some(reason) = catalogue.backend_refusal(name, policy) {
+            return Err(texts::error_envelope(&reason));
+        }
+        catalogue
+            .tools
+            .iter()
+            .find(|tool| crate::search::name(tool) == Some(name))
+            .cloned()
+    } else {
+        let declared = catalogue.schema(name);
+        if declared.is_none()
+            && (catalogue.reserved(name) || catalogue.active || !catalogue.tools.is_empty())
+        {
+            return Err(if catalogue.active {
+                texts::no_such_tool(name)
+            } else {
+                texts::not_declared(name)
+            });
+        }
+        if !catalogue.exempt(name) {
+            if policy.is_some_and(|p| !roomkit_ai::call_admitted(p, name)) {
+                return Err(texts::not_permitted(name));
+            }
+            if let Some(reason) = catalogue.skills.as_ref().and_then(|s| s.gated(name)) {
+                return Err(texts::error_envelope(&reason));
+            }
+        }
+        declared
+    };
+    Ok(declared.and_then(|tool| tool.get("parameters").cloned()))
 }
 
 enum Gate {

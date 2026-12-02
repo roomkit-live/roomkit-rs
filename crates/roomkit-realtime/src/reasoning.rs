@@ -1,0 +1,212 @@
+//! Application reasoning for realtime voice delegations (RFC §12.4.1).
+use crate::TranscriptionRole;
+use futures_core::Stream;
+use roomkit::{
+    ChannelError,
+    model::Metadata,
+    voice::{VoiceFuture, VoiceSession},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    pin::Pin,
+    sync::Arc,
+};
+
+/// One speaker's words since the previous handover.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct TranscriptLine {
+    /// Speaker of this line.
+    pub role: TranscriptionRole,
+    /// The speaker's consecutive transcript fragments.
+    pub text: String,
+}
+
+/// Default instruction after the voice model's conversation.
+const DEFAULT_TRANSCRIPT_INSTRUCTION: &str =
+    "Act on the user's most recent request in the conversation above.";
+
+/// Optional instruction following the voice conversation rendered for a text model.
+#[derive(Clone, Debug)]
+pub struct RenderTranscriptRequestOptions {
+    /// Instruction to append after the transcript.
+    pub instruction: String,
+}
+
+impl Default for RenderTranscriptRequestOptions {
+    fn default() -> Self {
+        Self {
+            instruction: DEFAULT_TRANSCRIPT_INSTRUCTION.to_owned(),
+        }
+    }
+}
+
+/// Render the voice conversation as one user message for a separate text model.
+pub fn render_transcript_request(
+    transcript: &[TranscriptLine],
+    first: bool,
+    options: &RenderTranscriptRequestOptions,
+) -> String {
+    let mut lines = Vec::new();
+    if !transcript.is_empty() {
+        lines.push(
+            if first {
+                "Voice conversation so far:"
+            } else {
+                "Voice conversation since the previous delegation:"
+            }
+            .into(),
+        );
+        for line in transcript
+            .iter()
+            .filter(|line| !line.text.trim().is_empty())
+        {
+            let speaker = match line.role {
+                TranscriptionRole::User => "USER",
+                TranscriptionRole::Assistant => "ASSISTANT",
+            };
+            let words = roomkit_core::rules::transcript::quoted(&line.text, 4000);
+            lines.push(format!("{speaker}: {words}"));
+        }
+        lines.push(String::new());
+    }
+    lines.push(options.instruction.clone());
+    lines.join("\n")
+}
+
+/// An answer or progress update to return to the voice model.
+#[derive(Clone, Debug)]
+pub struct ReasoningOutput {
+    /// Text to append to the model's conversation.
+    pub text: String,
+    /// Ask the voice model to relay this output aloud.
+    pub spoken: bool,
+    /// Whether the backend considers this its final answer.
+    pub is_final: bool,
+}
+
+impl Default for ReasoningOutput {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            spoken: true,
+            is_final: false,
+        }
+    }
+}
+
+impl ReasoningOutput {
+    /// A spoken progress update. Set `is_final` on the answer.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+}
+/// One session tool's model-facing outcome.
+#[derive(Clone, Debug, Default)]
+pub struct ToolCallResult {
+    /// Bounded result or error as the backend's model reads it.
+    pub text: String,
+    /// Whether the call failed, was cancelled or was refused.
+    pub is_error: bool,
+    /// Whether the gate or a handler refused to serve the call.
+    pub refused: bool,
+}
+
+impl ToolCallResult {
+    /// A successful tool result.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+}
+
+type Execute<T> = Arc<dyn Fn(String, Metadata) -> VoiceFuture<'static, T> + Send + Sync>;
+type Report = Arc<dyn Fn(roomkit::ToolCallEvent) -> VoiceFuture<'static> + Send + Sync>;
+
+/// The session, words and tools handed to an application backend.
+#[derive(Clone)]
+pub struct ReasoningRequest {
+    /// The session that delegated this work.
+    pub session: Arc<VoiceSession>,
+    /// Provider-assigned identifier echoed with each output.
+    pub delegation_id: String,
+    /// Partial transcript fragments assembled since the previous successful handover.
+    pub transcript: Vec<TranscriptLine>,
+    /// True for the first request delivered to the backend in this session.
+    pub first: bool,
+    /// Application tools admitted at handover.
+    pub tools: Vec<serde_json::Value>,
+    /// Unavailable tool names with the gate's explanation.
+    pub unavailable: BTreeMap<String, String>,
+    /// Role read at handover. Calls consult the current role.
+    pub participant_role: Option<String>,
+    /// Execute a tool through the session's gate and read its bounded text result.
+    pub execute_tool: Option<Execute<String>>,
+    /// Execute a tool through the same gate with its error and refusal flags.
+    pub execute_tool_call: Option<Execute<ToolCallResult>>,
+    /// Report a call the backend refused, failed or cancelled before it reached the gate.
+    pub report_refusal: Option<Report>,
+    /// Report the outcome of a call served by the backend's own provider.
+    pub report_call: Option<Report>,
+}
+
+impl ReasoningRequest {
+    /// Construct a request with no tools or callbacks.
+    pub fn new(
+        session: Arc<VoiceSession>,
+        delegation_id: impl Into<String>,
+        transcript: Vec<TranscriptLine>,
+        first: bool,
+    ) -> Self {
+        Self {
+            session,
+            delegation_id: delegation_id.into(),
+            transcript,
+            first,
+            tools: Vec::new(),
+            unavailable: BTreeMap::new(),
+            participant_role: None,
+            execute_tool: None,
+            execute_tool_call: None,
+            report_call: None,
+            report_refusal: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for ReasoningRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReasoningRequest")
+            .field("delegation_id", &self.delegation_id)
+            .field("session_id", &self.session.id)
+            .field("first", &self.first)
+            .field("transcript_lines", &self.transcript.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Stream of progress and answer outputs, including errors encountered after yielding progress.
+pub type ReasoningStream<'a> =
+    Pin<Box<dyn Stream<Item = Result<ReasoningOutput, ChannelError>> + Send + 'a>>;
+
+/// The application serving integrator-side delegations.
+pub trait ReasoningBackend: Send + Sync + 'static {
+    /// Serve the request and yield outputs as they become available.
+    fn run(&self, request: ReasoningRequest) -> ReasoningStream<'_>;
+    /// Tool names the backend's own model serves outside the session.
+    fn served_names(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+    /// Release state owned by one session.
+    fn session_ended<'a>(&'a self, _session_id: &'a str) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Release resources owned by this backend.
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}

@@ -1,6 +1,9 @@
 //! Notify the room when its model delegates work to hosted or integrator reasoning.
+mod ledger;
+mod relay;
 use super::{Entry, Inner, Signal, lock};
 use crate::{DelegationTarget, RealtimeDelegationEvent};
+pub(crate) use ledger::Ledger;
 use roomkit::{model::ChannelType, turns::TurnWiring, voice::VoiceSessionState};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -31,14 +34,17 @@ impl Inner {
     }
 
     pub(super) async fn observe_delegation(
-        &self,
-        entry: &Entry,
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
         id: String,
         target: DelegationTarget,
         depth: u32,
     ) {
         if entry.session.state() == VoiceSessionState::Ended {
             return;
+        }
+        if target == DelegationTarget::Integrator {
+            self.start_delegation(entry, id.clone(), depth);
         }
         let Some(wiring) = lock(&self.wiring).clone() else {
             return;

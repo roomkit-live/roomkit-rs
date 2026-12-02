@@ -19,18 +19,34 @@ pub(crate) struct Book {
     notifying_mute: bool,
     owners: HashMap<String, Arc<Execution>>,
     running: Vec<Arc<Execution>>,
-    pub(super) awaiting: bool,
+    awaiting: usize,
+    generation: u64,
 }
 
 impl Book {
     pub(crate) fn tasks(&self) -> watch::Receiver<usize> {
         self.tasks.subscribe()
     }
+    pub(crate) fn has_spared_backend(&self) -> bool {
+        self.running
+            .iter()
+            .any(|call| call.backend && call.spared())
+    }
     pub(crate) fn settled(&self) -> bool {
-        !self.running.iter().any(|call| call.booked) && !self.awaiting
+        !self.running.iter().any(|call| call.booked) && self.awaiting == 0
     }
     pub(crate) fn answer_started(&mut self) -> bool {
-        std::mem::take(&mut self.awaiting)
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.awaiting) != 0
+    }
+    pub(crate) fn expect_answer(&mut self) -> u64 {
+        self.awaiting += 1;
+        self.generation
+    }
+    pub(crate) fn withdraw(&mut self, generation: u64) {
+        if self.generation == generation {
+            self.awaiting = self.awaiting.saturating_sub(1);
+        }
     }
     fn muting(&self) -> bool {
         self.running.iter().any(|c| c.mutes)
@@ -70,6 +86,7 @@ pub(crate) struct Execution {
     session_id: String,
     mutes: bool,
     booked: bool,
+    pub(super) backend: bool,
     pub(super) origin: roomkit_ai::ToolCallOrigin,
     pub(super) reported: AtomicBool,
     pub(super) report_interrupts: watch::Sender<()>,
@@ -80,6 +97,9 @@ pub(crate) struct Execution {
 }
 
 impl Execution {
+    pub(super) fn spared(&self) -> bool {
+        self.spared.load(Ordering::Acquire)
+    }
     fn is_caller(&self) -> bool {
         self.origin.is_current()
     }
@@ -88,7 +108,7 @@ impl Execution {
             self.joining_close.send_replace(true);
         }
     }
-    fn cut(&self, reason: &'static str) {
+    pub(super) fn cut(&self, reason: &'static str) {
         self.report_interrupts.send_replace(());
         self.stop.send_if_modified(|stop| {
             if stop.is_some() {
@@ -127,7 +147,7 @@ impl Execution {
             }
         }
     }
-    async fn wait(&self) {
+    pub(super) async fn wait(&self) {
         let mut done = self.done.subscribe();
         drop(done.wait_for(|finished| *finished).await);
     }
@@ -162,6 +182,7 @@ impl Reservation {
             id: call.id.clone(),
             session_id: entry.session.id.clone(),
             booked,
+            backend: call.backend.is_some(),
             mutes: booked && mutes && call.mute_input,
             origin: roomkit_ai::ToolCallOrigin::default(),
             reported: AtomicBool::new(false),
@@ -196,16 +217,15 @@ impl Reservation {
         }
     }
 
-    pub(super) fn begin_send(&self) -> bool {
+    pub(super) fn begin_send(&self) -> Option<u64> {
         let mut book = lock(&self.entry.calls);
         if *self.entry.ending.borrow()
             || self.entry.session.state() == roomkit::voice::VoiceSessionState::Ended
             || !book.release(&self.call)
         {
-            return false;
+            return None;
         }
-        book.awaiting = true;
-        true
+        Some(book.expect_answer())
     }
 }
 

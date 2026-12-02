@@ -39,6 +39,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 roomkit-realtime.workspace = true
 agent-client-protocol-schema.workspace = true
 pretty_assertions.workspace = true

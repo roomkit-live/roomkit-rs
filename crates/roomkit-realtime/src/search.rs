@@ -130,6 +130,26 @@ impl Catalogue {
     pub(crate) fn skill_tool(&self, name: &str) -> bool {
         self.skills.as_ref().is_some_and(|s| s.serves(name))
     }
+    pub(crate) fn backend_refusal(
+        &self,
+        requested: &str,
+        policy: Option<&ToolPolicy>,
+    ) -> Option<String> {
+        if self.reserved(requested)
+            || !self.tools.is_empty()
+                && !self.tools.iter().any(|tool| name(tool) == Some(requested))
+        {
+            return Some(format!("Tool '{requested}' is not declared."));
+        }
+        if policy.is_some_and(|p| !roomkit_ai::call_admitted(p, requested)) {
+            return Some(format!(
+                "Tool '{requested}' is not permitted by the agent's tool policy."
+            ));
+        }
+        self.skills
+            .as_ref()
+            .and_then(|s| s.gate_reason(requested, false))
+    }
     pub(crate) fn admitted(&self, name: &str, policy: Option<&ToolPolicy>) -> bool {
         self.exempt(name)
             || policy.is_none_or(|p| roomkit_ai::call_admitted(p, name))
@@ -221,6 +241,20 @@ impl Catalogue {
 }
 impl Inner {
     pub(crate) fn candidate(&self, entry: &Entry, tools: Vec<Value>) -> Catalogue {
+        let mut tools = tools;
+        if let Some(backend) = &self.backend {
+            let reserved = backend.served_names();
+            tools.retain(|tool| {
+                let conflict = name(tool).is_some_and(|n| reserved.contains(n));
+                if conflict {
+                    tracing::warn!(
+                        tool = name(tool),
+                        "a tool served by the reasoning backend was omitted"
+                    );
+                }
+                !conflict
+            });
+        }
         let catalogue = lock(&entry.tools);
         let skills = catalogue
             .skills

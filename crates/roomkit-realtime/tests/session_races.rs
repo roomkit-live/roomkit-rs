@@ -16,6 +16,8 @@ use tokio::sync::{Notify, mpsc};
 
 #[path = "session_races/accept.rs"]
 mod accept;
+#[path = "session_races/reasoning.rs"]
+mod reasoning;
 #[path = "session_races/text.rs"]
 mod text;
 #[path = "session_races/tool_hooks.rs"]

@@ -162,6 +162,18 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     ) -> VoiceFuture<'a> {
         self.submit_tool_result(session, call_id, result)
     }
+    /// Return an integrator backend's output to the model. Required in integrator mode.
+    fn submit_delegation_output<'a>(
+        &'a self,
+        _session: &'a VoiceSession,
+        _delegation_id: &'a str,
+        _text: &'a str,
+        _spoken: bool,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async {
+            Err("This provider does not accept integrator delegation outputs".into())
+        })
+    }
     /// Register an observer for calls the model no longer awaits.
     fn on_tool_call_cancelled(&self, _callback: crate::RealtimeToolCallCancelledCallback) {}
     /// Register an observer for reasoning delegated by the model (RFC §12.4.1).

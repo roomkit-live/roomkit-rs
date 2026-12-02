@@ -1591,6 +1591,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "getrandom 0.4.3",
  "jiff 0.2.38",
  "pretty_assertions",
@@ -1720,6 +1721,8 @@ name = "roomkit-realtime"
 version = "0.3.0"
 dependencies = [
  "bytes",
+ "futures-core",
+ "futures-util",
  "roomkit",
  "roomkit-ai",
  "roomkit-core",

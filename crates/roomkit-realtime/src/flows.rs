@@ -6,6 +6,7 @@ mod transcripts;
 use rates::Rates;
 use transcripts::Words;
 mod delegation;
+pub(crate) use delegation::Ledger;
 mod playback;
 mod signals;
 use crate::{
@@ -277,6 +278,7 @@ impl RealtimeVoiceChannel {
     #[doc(hidden)]
     pub async fn drain_media(&self, session: &VoiceSession) {
         if let Some(entry) = self.0.entry(session) {
+            entry.delegations.drain().await;
             entry.flows.transcripts.wait().await;
             let mut tasks = lock(&entry.calls).tasks();
             drop(tasks.wait_for(|count| *count == 0).await);

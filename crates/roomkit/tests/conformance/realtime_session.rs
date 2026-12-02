@@ -2,6 +2,9 @@
 pub(crate) mod hooks;
 mod io;
 mod provider;
+mod reasoning;
+#[cfg(test)]
+mod reasoning_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
@@ -54,6 +57,10 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "full_duplex",
             "inject_result",
             "inject_script",
+            "reasoning",
+            "reasoning_error",
+            "reasoning_timeout_ms",
+            "tool_result_max_length",
             "submit_gate",
             "submit_error",
         ],
@@ -135,6 +142,7 @@ pub(crate) struct Fixture {
     transport: Arc<RecordingTransport>,
     started: Mutex<Vec<Arc<VoiceSession>>>,
     tools: tools::Scripts,
+    reasoning: Arc<reasoning::Script>,
     reports: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -186,11 +194,22 @@ impl Fixture {
             Some(other) => return Err(format!("unknown skill delivery mode {other}")),
             None => None,
         };
+        let reasoning = Arc::new(reasoning::Script::new(config, run)?);
         let channel = RealtimeVoiceChannel::new(
             id,
             Arc::<Provider>::clone(&provider),
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
+                reasoning_backend: reasoning.configured().then(
+                    || -> Arc<dyn roomkit_realtime::ReasoningBackend> {
+                        Arc::<reasoning::Script>::clone(&reasoning)
+                    },
+                ),
+                reasoning_timeout_s: std::time::Duration::from_millis(
+                    optional(config, "reasoning_timeout_ms")?.unwrap_or(120_000),
+                ),
+                tool_result_max_length: optional(config, "tool_result_max_length")?
+                    .unwrap_or(16384),
                 voice: optional(config, "voice")?,
                 tools: Some(declarations),
                 tool_policy: optional(config, "tool_policy")?,
@@ -213,6 +232,7 @@ impl Fixture {
             transport,
             started: Mutex::default(),
             reports,
+            reasoning,
             tools,
         }))
     }
@@ -233,7 +253,9 @@ impl Fixture {
                 output
             })
             .collect();
-        let mut observation = json!({
+        json!({
+            "backend_requests": self.reasoning.requests(),
+            "backend_calls": self.reasoning.calls(),
             "delegation_outputs": delegation_outputs,
             "handlers": *lock(&self.tools.log),
             "declared": *lock(&self.provider.declared),
@@ -251,12 +273,7 @@ impl Fixture {
             "provider_audio": self.provider.mock.sent_audio().into_iter().map(|(_, audio)| BASE64_STANDARD.encode(&audio)).collect::<Vec<_>>(),
             "provider_calls": transport::provider_calls(&calls),
             "transport_calls": self.transport.calls(),
-        });
-        // Without an installed reasoning backend there is no recipient for requests.
-        if self.provider.config.get("reasoning").is_none() {
-            observation["backend_requests"] = json!([]);
-        }
-        observation
+        })
     }
     async fn cancel(&self, session: &Arc<VoiceSession>, spec: &Value) -> Result<(), Unreadable> {
         let ids: Vec<String> = field(spec, "call_ids")?;

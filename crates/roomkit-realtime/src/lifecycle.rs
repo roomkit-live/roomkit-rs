@@ -16,6 +16,7 @@ tokio::task_local! {
 
 pub(crate) struct Entry {
     pub(crate) session: Arc<VoiceSession>,
+    pub(crate) delegations: crate::flows::Ledger,
     pub(crate) flows: crate::flows::SessionFlows,
     pub(crate) tools: std::sync::Mutex<crate::search::Catalogue>,
     pub(crate) calls: std::sync::Mutex<crate::calls::Book>,
@@ -23,6 +24,7 @@ pub(crate) struct Entry {
     active: AtomicBool,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) ending: watch::Sender<bool>,
+    pub(crate) calls_cut: watch::Sender<bool>,
     failure: std::sync::Mutex<Option<String>>,
     ended: watch::Sender<bool>,
     owner: std::sync::Weak<Inner>,
@@ -34,6 +36,7 @@ impl Entry {
         Arc::new(Self {
             session,
             owner,
+            delegations: crate::flows::Ledger::default(),
             flows: crate::flows::SessionFlows::new(deferred),
             tools: std::sync::Mutex::default(),
             calls: std::sync::Mutex::default(),
@@ -41,6 +44,7 @@ impl Entry {
             active: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
             ending: watch::Sender::new(ended),
+            calls_cut: watch::Sender::new(ended),
             failure: std::sync::Mutex::default(),
             ended: watch::Sender::new(ended),
         })
@@ -188,6 +192,7 @@ impl Inner {
             return;
         }
         self.cut_session_calls(entry);
+        entry.calls_cut.send_replace(true);
         for call in entry.flows.stop() {
             self.start_call(entry, call.without_muting());
         }
@@ -215,6 +220,11 @@ impl Inner {
 
     async fn disconnect(&self, entry: &Arc<Entry>) {
         self.join_interrupted(entry).await;
+        // A backend tool that initiated teardown is waiting for this disconnection.
+        // All other streams release their borrowed session state before cleanup.
+        if !lock(&entry.calls).has_spared_backend() {
+            entry.delegations.drain().await;
+        }
         entry.flows.await_playback().await;
         // Ending excludes new operations. Join an existing handshake or reconfiguration,
         // then let the provider's closing callbacks reenter this channel.
@@ -237,6 +247,12 @@ impl Inner {
             && let Some(wiring) = wiring
         {
             wiring.voice_session_ended(&entry.session).await;
+        }
+        if entry.active.load(Ordering::Acquire)
+            && let Some(backend) = &self.backend
+            && let Err(error) = backend.session_ended(&entry.session.id).await
+        {
+            tracing::warn!(%error, "reasoning backend session cleanup failed");
         }
         self.retire_session(entry);
         entry.ended.send_replace(true);
@@ -275,6 +291,12 @@ impl Inner {
         }
         self.settle_late_calls().await;
         self.settle_spared().await;
+        let backend = lock(&self.options).reasoning_backend.clone();
+        if let Some(backend) = backend
+            && let Err(error) = backend.close().await
+        {
+            tracing::warn!(%error, "reasoning backend close failed");
+        }
         if let Err(error) = self.provider.close().await {
             tracing::warn!(%error, "voice provider close failed");
         }

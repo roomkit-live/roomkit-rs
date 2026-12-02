@@ -111,6 +111,9 @@ impl Inner {
         if queue.closed {
             return;
         }
+        if !words.done && self.backend.is_some() {
+            entry.delegations.record(words.role, &words.text);
+        }
         queue.accepted += 1;
         queue.words.push_back(words);
         if queue.running {

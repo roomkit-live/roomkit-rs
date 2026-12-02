@@ -244,6 +244,19 @@ impl TurnWiring {
         code: String,
         message: String,
     ) {
+        self.voice_session_error(session, provider, "realtime_provider", code, message);
+    }
+
+    /// Deliver an error from the voice provider or the integrator backend to the room.
+    #[doc(hidden)]
+    pub fn voice_session_error(
+        &self,
+        session: &VoiceSession,
+        provider: &str,
+        category: &str,
+        code: String,
+        message: String,
+    ) {
         let mut event = RoomEvent::new(
             session.room_id.clone(),
             source(session, provider),
@@ -257,7 +270,7 @@ impl TurnWiring {
             .insert("error_type".into(), serde_json::Value::String(code));
         event
             .metadata
-            .insert("error_category".into(), json!("realtime_provider"));
+            .insert("error_category".into(), json!(category));
         self.kit
             .spawn_observer(self.kit.voice_observers(HookTrigger::OnError, event));
     }
