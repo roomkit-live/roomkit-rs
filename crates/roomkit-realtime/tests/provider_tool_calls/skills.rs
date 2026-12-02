@@ -42,7 +42,7 @@ async fn a_script_runs_in_the_participants_call_and_times_out() {
     let executor = Arc::new(WaitingScript::default());
     let options = RealtimeVoiceChannelOptions {
         skills: Some(skills),
-        script_executor: Some(executor.clone()),
+        script_executor: Some(Arc::<WaitingScript>::clone(&executor)),
         tool_timeout_seconds: None,
         tool_timeouts: Some(BTreeMap::from([(
             "run_skill_script".into(),

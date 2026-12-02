@@ -73,7 +73,7 @@ impl Inner {
         let mut config = self.configuration(&entry.session)?;
         let tools = config.tools.take();
         let configured = tools.is_some();
-        let catalogue = self.candidate(entry, tools.unwrap_or_default())?;
+        let catalogue = self.candidate(entry, tools.unwrap_or_default());
         let policy = self.session_policy(&entry.session).await?;
         config.tools = self.declaration(policy.as_ref(), &catalogue, configured);
         if self.provider.supports_tools() {
@@ -136,8 +136,7 @@ impl Inner {
         let replacement = options
             .tools
             .as_ref()
-            .map(|t| self.candidate(entry, t.clone()))
-            .transpose()?;
+            .map(|t| self.candidate(entry, t.clone()));
         if let Some(candidate) = &replacement {
             effective.tools = self.declaration(policy.as_ref(), candidate, true);
         }

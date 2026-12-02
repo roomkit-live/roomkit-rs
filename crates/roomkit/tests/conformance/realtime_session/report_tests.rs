@@ -148,8 +148,10 @@ async fn a_fixed_session_supplies_the_schema_of_a_required_search_tool() {
         }}],"rooms":[{"id":"r","bindings":[{"channel_id":"rt"}]}]},
         "steps":[
             {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"p"},
+            {"call":"realtime.reconfigure","channel_id":"rt","tools":["call_tool","activate_skill"]},
+            {"call":"realtime.tool_call","channel_id":"rt","call_id":"schema","name":"list_tools","arguments":{"name":"find_tools"}},{"idle":true},
             {"call":"realtime.tool_call","channel_id":"rt","call_id":"activate","name":"activate_skill","arguments":{"name":"guide"}},{"idle":true},
-            {"call":"realtime.read","channel_id":"rt","expect":{"result":{"results":[{"call_id":"activate","result":{"$contains":["required_tools","find_tools","parameters"]}}]}}}]
+            {"call":"realtime.read","channel_id":"rt","expect":{"result":{"results":[{"call_id":"schema","result":{"$contains":"No tool named 'find_tools' exists."}},{"call_id":"activate","result":{"$contains":["required_tools","find_tools","parameters"]}}]}}}]
     });
     let result = crate::harness::run(&scenario).await;
     assert!(result.is_empty(), "{result:?}");

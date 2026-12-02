@@ -153,14 +153,7 @@ impl Inner {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             return Ok(Some(
-                skills
-                    .prepare(
-                        entry,
-                        requested,
-                        &catalogue.permitted(policy),
-                        catalogue.serves("call_tool"),
-                    )
-                    .await?,
+                skills.prepare(entry, requested, &catalogue, policy).await?,
             ));
         }
         Ok(Some(catalogue.query(
@@ -255,7 +248,7 @@ impl Inner {
             if let Some(arguments) = decision.arguments {
                 event.arguments = arguments;
                 if let Some(why) = mismatch(schema.as_ref(), event) {
-                    return Ok(Gate::Refused(Answer::invalid(
+                    return Ok(Gate::Refused(Answer::refused(
                         event,
                         texts::invalid_rewritten_arguments(&event.name, &why),
                     )));

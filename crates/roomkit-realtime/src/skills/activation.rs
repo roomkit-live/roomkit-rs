@@ -38,9 +38,10 @@ impl Session {
         &self,
         entry: &crate::lifecycle::Entry,
         requested: &str,
-        tools: &[Value],
-        fixed_search: bool,
+        catalogue: &crate::search::Catalogue,
+        policy: Option<&roomkit_ai::ToolPolicy>,
     ) -> Result<Prepared, ChannelError> {
+        let tools = catalogue.permitted(policy);
         let name = voice_skills::registry_name(requested);
         let registry = &self.support.registry;
         let inline = self.support.mode == SkillDeliveryMode::InlineFull;
@@ -60,9 +61,9 @@ impl Session {
                 entry.retire_skill(&name);
                 return Ok(Prepared::missing(&err.to_string(), &available));
             }
-            Ok(None) => return Ok(self.unknown(&name, tools, fixed_search)),
+            Ok(None) => return Ok(self.unknown(&name, &tools, catalogue)),
         };
-        let missing = self.missing(&skill, tools)?;
+        let missing = self.missing(&skill, &tools)?;
         if !missing.is_empty() {
             return Ok(Prepared {
                 text: roomkit_ai::texts::error_envelope(&format!(
@@ -80,7 +81,7 @@ impl Session {
         if body {
             reply.insert(
                 "required_tools".into(),
-                json!(self.required_schemas(&skill, tools)?),
+                json!(self.required_schemas(&skill, &tools)?),
             );
             if active {
                 reply.insert("already_active".into(), json!(true));
@@ -93,19 +94,23 @@ impl Session {
             refused: false,
         })
     }
-    fn unknown(&self, name: &str, tools: &[Value], fixed: bool) -> Prepared {
+    fn unknown(
+        &self,
+        name: &str,
+        tools: &[Value],
+        catalogue: &crate::search::Catalogue,
+    ) -> Prepared {
         let registry = &self.support.registry;
         let unavailable = registry.get_unavailable_reason(name);
         let error = voice_skills::missing(registry, name);
         let available = registry.skill_names();
-        let reachable = tools.iter().filter_map(crate::search::name).filter(|n| {
-            !matches!(*n, "find_tools" | "list_tools" | "call_tool")
-                && !self.serves(n)
-                && self.gated(n).is_none()
-        });
+        let reachable = tools
+            .iter()
+            .filter_map(crate::search::name)
+            .filter(|n| !catalogue.reserved(n) && !self.serves(n) && self.gated(n).is_none());
         let Some((hint, matched)) = unavailable
             .is_none()
-            .then(|| voice_skills::tool_hint(name, reachable, fixed))
+            .then(|| voice_skills::tool_hint(name, reachable, catalogue.serves("call_tool")))
             .flatten()
         else {
             return Prepared::missing(&error, &available);

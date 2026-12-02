@@ -45,11 +45,8 @@ impl Catalogue {
         settings: &RealtimeVoiceChannelOptions,
         fixed: bool,
         skills: Option<crate::skills::Session>,
-    ) -> Result<Self, ChannelError> {
+    ) -> Self {
         let search_enabled = settings.tool_search != Some(false);
-        if search_enabled && fixed && tools.iter().any(|tool| name(tool) == Some("call_tool")) {
-            return Err("call_tool is reserved by fixed-declaration Tool Search".into());
-        }
         let mut seen = HashSet::new();
         let mut tools: Vec<_> = tools
             .into_iter()
@@ -67,7 +64,7 @@ impl Catalogue {
             && skills
                 .as_ref()
                 .is_some_and(crate::skills::Session::has_gates);
-        let catalogue = Self {
+        Self {
             tools,
             generation: self.generation.wrapping_add(1),
             fixed,
@@ -81,8 +78,7 @@ impl Catalogue {
             response: self.response,
             current_response: self.current_response,
             ..Self::default()
-        };
-        Ok(catalogue)
+        }
     }
     pub(crate) fn install(&mut self, mut replacement: Self) {
         // Provider callbacks and skill retirement continue while a replacement is in flight.
@@ -224,11 +220,7 @@ impl Catalogue {
     }
 }
 impl Inner {
-    pub(crate) fn candidate(
-        &self,
-        entry: &Entry,
-        tools: Vec<Value>,
-    ) -> Result<Catalogue, ChannelError> {
+    pub(crate) fn candidate(&self, entry: &Entry, tools: Vec<Value>) -> Catalogue {
         let catalogue = lock(&entry.tools);
         let skills = catalogue
             .skills

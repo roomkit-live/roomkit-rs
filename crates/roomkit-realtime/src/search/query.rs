@@ -57,7 +57,7 @@ impl Catalogue {
         {
             let text = reachable
                 .iter()
-                .find(|t| name(t) == Some(target))
+                .find(|t| !self.serves(target) && name(t) == Some(target))
                 .map_or_else(
                     || texts::no_such_tool(target),
                     |schema| {
