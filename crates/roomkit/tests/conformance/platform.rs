@@ -4,15 +4,17 @@
 //! declares (Calls, `channel.read`), and what each mock was handed
 //! (Expectations, `provider_sends`). Python's `_script` platform channels.
 //!
-//! The email, SMS, RCS, Messenger, Telegram, Teams and webhook channels are
-//! ported (Appendix A.2, A.1, A.7, A.5, A.13, A.6, §6.3): a scenario whose `platform` channel is of another type is
-//! refused as unreadable, and is listed in `KNOWN_FAILURES` until its type's
-//! contract comes (RMK-2240).
+//! The email, SMS, RCS, Messenger, Telegram, Teams, webhook and Discord
+//! channels are ported (Appendix A.2, A.1, A.7, A.5, A.13, A.6, §6.3, §6.2):
+//! a scenario whose `platform` channel is of another type is refused as
+//! unreadable, and is listed in `KNOWN_FAILURES` until its type's contract
+//! comes (RMK-2240).
 
 use std::collections::BTreeMap;
 
 use roomkit::Channel;
 use roomkit::model::ChannelId;
+use roomkit::providers::discord::MockDiscordProvider;
 use roomkit::providers::email::MockEmailProvider;
 use roomkit::providers::http::MockHttpProvider;
 use roomkit::providers::messenger::MockMessengerProvider;
@@ -21,10 +23,10 @@ use roomkit::providers::sms::MockSmsProvider;
 use roomkit::providers::teams::MockTeamsProvider;
 use roomkit::providers::telegram::MockTelegramProvider;
 use roomkit::{
-    EmailChannelOptions, HttpChannelOptions, MessengerChannelOptions, RcsChannelOptions,
-    SmsChannelOptions, TeamsChannelOptions, TelegramChannelOptions, TransportChannel,
-    TransportProvider, email_channel, http_channel, messenger_channel, rcs_channel, sms_channel,
-    teams_channel, telegram_channel,
+    DiscordChannelOptions, EmailChannelOptions, HttpChannelOptions, MessengerChannelOptions,
+    RcsChannelOptions, SmsChannelOptions, TeamsChannelOptions, TelegramChannelOptions,
+    TransportChannel, TransportProvider, discord_channel, email_channel, http_channel,
+    messenger_channel, rcs_channel, sms_channel, teams_channel, telegram_channel,
 };
 use serde_json::{Value, json};
 
@@ -67,6 +69,7 @@ const TYPES: &[(&str, &[(&str, Kind)])] = &[
     ("rcs", &[("fallback", Kind::Boolean)]),
     ("telegram", &[]),
     ("webhook", &[]),
+    ("discord", &[]),
     ("cli", &[]),
 ];
 
@@ -178,6 +181,14 @@ pub(crate) fn built(
             };
             Ok(http_channel(channel_id, options))
         }
+        Some("discord") => {
+            let mock = MockDiscordProvider::new();
+            kept(run, &channel_id, Mocked::Discord(mock.clone()));
+            let options = DiscordChannelOptions {
+                provider: Some(TransportProvider::discord(mock)),
+            };
+            Ok(discord_channel(channel_id, options))
+        }
         other => Err(format!(
             "platform: the {other:?} channel is not ported to roomkit-rs yet (RMK-2240)"
         )),
@@ -231,6 +242,7 @@ enum Mocked {
     Telegram(MockTelegramProvider),
     Teams(MockTeamsProvider),
     Http(MockHttpProvider),
+    Discord(MockDiscordProvider),
 }
 
 impl Mocked {
@@ -238,8 +250,8 @@ impl Mocked {
     /// event as delivered, the recipient and the sender, with the subject
     /// for an email, each the empty string where the channel passed none;
     /// for RCS, the event, the recipient and the fallback setting; for
-    /// Messenger, Telegram, Teams and the webhook, the event and the
-    /// recipient.
+    /// Messenger, Telegram, Teams, the webhook and Discord, the event and
+    /// the recipient.
     fn sends(&self) -> Vec<(String, Value)> {
         match self {
             Self::Email(mock) => mock
@@ -300,6 +312,14 @@ impl Mocked {
                 })
                 .collect(),
             Self::Http(mock) => mock
+                .sent()
+                .into_iter()
+                .map(|sent| {
+                    let room = sent.event.room_id.to_string();
+                    (room, json!({"event": sent.event, "to": sent.to}))
+                })
+                .collect(),
+            Self::Discord(mock) => mock
                 .sent()
                 .into_iter()
                 .map(|sent| {

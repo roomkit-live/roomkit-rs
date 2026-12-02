@@ -28,6 +28,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   corrections and hook-injected messages silent, and record final speech in
   the session audit. Drivers constructing `Effect` directly set
   `hook_injected` for deliveries of a hook's injected events (RMK-2338).
+- The Discord channel over its provider (RFC §5.7, §6.2, RMK-2347):
+  `roomkit::providers::discord`, Python's `roomkit.providers.discord`,
+  holds `DiscordProvider` (`name`, `send(event, to)`, `send_reaction`
+  refused by default as Python's `NotImplementedError`, `close`) and its
+  public mock `MockDiscordProvider`; `discord_channel` and
+  `DiscordChannelOptions` are Python's `DiscordChannel` factory: text, rich
+  and media, 2,000 characters, threading, reactions, rich text and media,
+  addressed by chat, the Discord channel a message was posted in read under
+  `channel_id` and its recipient a binding's `discord_channel_id`.
+  `TransportProvider::discord` hands a transport channel's deliveries to
+  it, any keyword refused as Python's `TypeError`. The conformance runner
+  builds the discord platform channel.
 - The webhook channel over its provider (RFC §6.3, RMK-2326):
   `roomkit::providers::http`, Python's `roomkit.providers.http`, holds
   `HttpProvider` (`name`, `send(event, to)`, `close`) and its public mock

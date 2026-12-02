@@ -10,6 +10,7 @@ use roomkit_core::model::{Metadata, ProviderResult, RoomEvent};
 use serde_json::Value;
 
 use crate::channel::{BoxFuture, ChannelError};
+use crate::providers::discord::DiscordProvider;
 use crate::providers::email::{self, EmailProvider};
 use crate::providers::http::HttpProvider;
 use crate::providers::messenger::MessengerProvider;
@@ -74,6 +75,12 @@ impl TransportProvider {
     /// keyword fails the delivery, as Python's `TypeError` refuses it.
     pub fn http(provider: impl HttpProvider) -> Self {
         Self(Arc::new(Http(provider)))
+    }
+
+    /// A Discord provider: its send takes no keyword, so any keyword fails
+    /// the delivery, as Python's `TypeError` refuses it.
+    pub fn discord(provider: impl DiscordProvider) -> Self {
+        Self(Arc::new(Discord(provider)))
     }
 
     /// The provider's name: Python's `provider.name`.
@@ -264,6 +271,31 @@ impl<P: MessengerProvider> Sends for Messenger<P> {
 struct Teams<P>(P);
 
 impl<P: TeamsProvider> Sends for Teams<P> {
+    fn name(&self) -> String {
+        self.0.name().to_owned()
+    }
+
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        to: &'a str,
+        keywords: &'a Metadata,
+    ) -> BoxFuture<'a, Result<ProviderResult, ChannelError>> {
+        Box::pin(async move {
+            options_of(self.0.name(), keywords, &[])?;
+            self.0.send(event, to).await
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.close())
+    }
+}
+
+/// A Discord provider behind the handle.
+struct Discord<P>(P);
+
+impl<P: DiscordProvider> Sends for Discord<P> {
     fn name(&self) -> String {
         self.0.name().to_owned()
     }

@@ -14,6 +14,7 @@ use roomkit::CreateRoomOptions;
 use roomkit::DefaultInboundRoomRouterOptions;
 use roomkit::DeleteEventOptions;
 use roomkit::DetachChannelOptions;
+use roomkit::DiscordChannelOptions;
 use roomkit::EmailChannelOptions;
 use roomkit::GetBindingOptions;
 use roomkit::GetRoomOptions;
@@ -750,6 +751,12 @@ fn sms_send_options_defaults_as_python() {
 fn http_channel_options_defaults_as_python() {
     // roomkit.HTTPChannel(provider) = None
     assert!(HttpChannelOptions::default().provider.is_none());
+}
+
+#[test]
+fn discord_channel_options_defaults_as_python() {
+    // roomkit.DiscordChannel(provider) = None
+    assert!(DiscordChannelOptions::default().provider.is_none());
 }
 
 #[test]
