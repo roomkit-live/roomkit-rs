@@ -209,19 +209,24 @@ impl Inner {
                 earlier.await;
             }
         };
-        let work = roomkit_ai::within_delegated_tool_policy(kind == CallKind::Backend, async move {
-            let depth = call.depth;
-            let origin = reservation.call.origin.clone();
-            let work = inner.serve(&active, call, reservation, words);
-            let work = if kind == CallKind::Transcript {
-                active.session.within_realtime_span(work)
-            } else {
-                Box::pin(work)
-            };
-            if let Err(error) = TurnWiring::within_voice_transcript(depth, origin.scope(work)).await {
-                tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
-            }
-        });
+        let work = roomkit_ai::within_delegated_tool_policy(
+            kind == CallKind::Backend,
+            async move {
+                let depth = call.depth;
+                let origin = reservation.call.origin.clone();
+                let work = inner.serve(&active, call, reservation, words);
+                let work = if kind == CallKind::Transcript {
+                    active.session.within_realtime_span(work)
+                } else {
+                    Box::pin(work)
+                };
+                if let Err(error) =
+                    TurnWiring::within_voice_transcript(depth, origin.scope(work)).await
+                {
+                    tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
+                }
+            },
+        );
         // A delegation hands over a parallel round in model order. Give each
         // call its first poll in that order, then let their handlers overlap.
         if let Some(starts) = starts {

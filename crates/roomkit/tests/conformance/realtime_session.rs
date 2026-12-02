@@ -209,26 +209,6 @@ impl Fixture {
                     Arc::<reasoning::Script>::clone(&reasoning)
                 })
         };
-        let mut options = RealtimeVoiceChannelOptions::default();
-        if let Some(bound) = config.get("tool_timeout_ms") {
-            options.tool_timeout_seconds = crate::agents::milliseconds(bound, "tool_timeout_ms")?;
-        }
-        if let Some(bounds) = config.get("tool_timeouts_ms").filter(|v| !v.is_null()) {
-            let bounds = bounds
-                .as_object()
-                .ok_or("tool_timeouts_ms must be an object")?;
-            options.tool_timeouts = Some(
-                bounds
-                    .iter()
-                    .map(|(name, bound)| {
-                        Ok((
-                            name.clone(),
-                            crate::agents::milliseconds(bound, "tool_timeouts_ms")?,
-                        ))
-                    })
-                    .collect::<Result<_, String>>()?,
-            );
-        }
         let channel = RealtimeVoiceChannel::new(
             id,
             Arc::<Provider>::clone(&provider),
@@ -253,7 +233,7 @@ impl Fixture {
                 mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
                 tool_handler: handler,
                 system_prompt: optional(config, "system_prompt")?,
-                ..options
+                ..tools::options_with_timeouts(config)?
             },
         )
         .map_err(|error| crate::agents::Unbuilt::Refused(error.to_string()))?;
