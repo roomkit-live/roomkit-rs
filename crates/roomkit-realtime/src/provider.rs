@@ -184,6 +184,17 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
     /// Disconnect one upstream session.
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
+    /// Submit a refusal or failure. Providers can mark it on their wire.
+    fn submit_tool_error<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        result: &'a str,
+    ) -> VoiceFuture<'a> {
+        self.submit_tool_result(session, call_id, result)
+    }
+    /// Register a subscriber for the model's tool calls.
+    fn on_tool_call(&self, _callback: crate::RealtimeToolCallCallback) {}
     /// Subscribe to generated PCM.
     fn on_audio(&self, _callback: crate::RealtimeAudioCallback) {}
     /// Subscribe to partial and final transcripts.

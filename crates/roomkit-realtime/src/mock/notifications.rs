@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub(super) struct Notifications {
+    pub(super) tool_calls: Mutex<Vec<crate::RealtimeToolCallCallback>>,
     pub(super) audio: Mutex<Vec<RealtimeAudioCallback>>,
     pub(super) transcription: Mutex<Vec<RealtimeTranscriptionCallback>>,
     pub(super) speech_start: Mutex<Vec<RealtimeSpeechStartCallback>>,
@@ -46,6 +47,33 @@ pub struct SimulateUsageOptions {
 }
 
 impl MockRealtimeProvider {
+    /// Read and deliver an incoming call as a realtime provider would.
+    ///
+    /// # Errors
+    /// Returns an error raised by a subscriber.
+    pub async fn simulate_tool_call(
+        &self,
+        session: &Arc<VoiceSession>,
+        call_id: &str,
+        name: &str,
+        arguments: Option<crate::RealtimeToolArguments>,
+    ) -> Result<(), ChannelError> {
+        let arguments = arguments
+            .unwrap_or_else(|| crate::RealtimeToolArguments::Object(Metadata::new()))
+            .read();
+        let callbacks = lock(&self.notifications.tool_calls).clone();
+        for callback in callbacks {
+            callback(
+                Arc::clone(session),
+                call_id.to_owned(),
+                name.to_owned(),
+                arguments.clone(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Deliver generated PCM to subscribers.
     ///
     /// # Errors

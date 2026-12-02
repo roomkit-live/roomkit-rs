@@ -206,6 +206,9 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
     fn on_usage(&self, cb: crate::RealtimeUsageCallback) {
         lock(&self.notifications.usage).push(cb);
     }
+    fn on_tool_call(&self, cb: crate::RealtimeToolCallCallback) {
+        lock(&self.notifications.tool_calls).push(cb);
+    }
     fn on_error(&self, callback: RealtimeErrorCallback) {
         lock(&self.errors).push(callback);
     }
