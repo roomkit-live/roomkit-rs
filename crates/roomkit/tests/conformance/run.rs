@@ -240,7 +240,7 @@ pub(crate) struct Run {
     pub(crate) chat_dialects: Mutex<BTreeMap<String, roomkit_ai::ChatDialect>>,
     /// The in-memory delivery backend the kit was built with, whose queue
     /// and worker the idle wait waits for (README, "Setup").
-    pub(crate) backend: Mutex<Option<roomkit::InMemoryDeliveryBackend>>,
+    pub(crate) backend: Mutex<Option<crate::redelivering_queue::Queue>>,
     /// The scenario's scripted strategies, by id (README, "Setup").
     pub(crate) strategies: Mutex<HashMap<String, crate::strategy_calls::Strategy>>,
     /// What `agent.build_identity_block` reads of each scripted agent with
@@ -1312,11 +1312,8 @@ impl Run {
         let Some(backend) = lock(&self.backend).clone() else {
             return false;
         };
-        let Some(configured) = self.kit().delivery_backend() else {
-            return false;
-        };
-        match configured.get_queue_depth().await {
-            Ok(depth) => depth > 0 || backend.in_flight() > 0,
+        match backend.busy().await {
+            Ok(busy) => busy,
             Err(error) => {
                 self.problem(format!("delivery queue depth: {error}"));
                 false

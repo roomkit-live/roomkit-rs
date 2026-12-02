@@ -69,7 +69,7 @@ impl InboundRoomRouter for ScriptedRouter {
 
 /// The in-memory delivery backend a scenario's `setup.kit` names (README,
 /// "Setup"), its bounds in milliseconds and counts.
-fn delivery_backend(kit: &Value) -> Option<roomkit::InMemoryDeliveryBackend> {
+fn delivery_backend(kit: &Value) -> Option<crate::redelivering_queue::Queue> {
     let spec = kit.get("delivery_backend")?;
     let defaults = roomkit::InMemoryDeliveryBackendOptions::default();
     let millis = |key: &str| spec[key].as_u64().map(Duration::from_millis);
@@ -81,7 +81,11 @@ fn delivery_backend(kit: &Value) -> Option<roomkit::InMemoryDeliveryBackend> {
         max_dead_letter_size: count("max_dead_letter_size")
             .unwrap_or(defaults.max_dead_letter_size),
     };
-    roomkit::InMemoryDeliveryBackend::new(options).ok()
+    let memory = roomkit::InMemoryDeliveryBackend::new(options).ok()?;
+    Some(crate::redelivering_queue::Queue::new(
+        memory,
+        spec["redelivers_acknowledged"] == true,
+    ))
 }
 
 /// The kit's options a scenario's setup names, over `options`: its

@@ -88,16 +88,10 @@ fn kit_strategy(spec: &Value) -> Result<Strategy, Unreadable> {
 pub(crate) fn kit_delivery(
     mut options: RoomKitOptions<crate::Store>,
     kit: &Value,
-    backend: Option<roomkit::InMemoryDeliveryBackend>,
+    backend: Option<crate::redelivering_queue::Queue>,
 ) -> RoomKitOptions<crate::Store> {
     if let Some(backend) = backend {
-        options.delivery_backend = Some(
-            if kit["delivery_backend"]["redelivers_acknowledged"] == true {
-                Arc::new(crate::redelivering_queue::RedeliveringQueue::new(backend))
-            } else {
-                Arc::new(backend)
-            },
-        );
+        options.delivery_backend = Some(backend.configured());
     }
     options.delivery_strategy = kit
         .get("delivery_strategy")
