@@ -81,6 +81,19 @@ impl Job {
         }
     }
 
+    /// The same job, an event's pass run in the round of a set the room's
+    /// lane ran when `in_round` holds (`CommitPass::in_lane_round`); a
+    /// record runs no hook.
+    #[must_use]
+    pub(super) fn in_lane_round(self, in_round: bool) -> Self {
+        match self {
+            Self::Pass(pass, origin) => {
+                Self::Pass(Box::new((*pass).in_lane_round(in_round)), origin)
+            }
+            Self::Record(..) | Self::Row(..) => self,
+        }
+    }
+
     /// The adopted entry whose answer waits for the commit of the event a
     /// hook injected, this job's (`PassOrigin::Injected`).
     pub(super) fn owed(&self) -> Option<EntryId> {

@@ -136,8 +136,8 @@ pub(crate) struct Work {
     /// calls (gap G-070); the one its section works for, for a hook, a
     /// parse or a route under a lock or in an admission order (gap G-087).
     pub(crate) budget: Option<ReentryBudget>,
-    /// Whether the call is a hook on the pass of a buffered answer of a set
-    /// the room's lane ran (`Effect::in_lane_round`, RFC §10.1 step 14): the
+    /// Whether the call is a hook on a pass run in the round of a set the
+    /// room's lane ran (`Effect::in_lane_round`, RFC §10.1 step 14): the
     /// section it runs under is taken in that set's round
     /// ([`ExecutionContext::hooks_in_a_lane_round`]).
     pub(crate) in_lane_round: bool,
@@ -510,15 +510,16 @@ impl ExecutionContext {
     }
 
     /// Whether a call of this context that runs under a live lease on
-    /// `room_id`'s lock is a hook on the pass of a buffered answer of a set
-    /// the room's lane ran (`Effect::in_lane_round`): the section holding
-    /// the lock is then taken in that set's round, as the Python
+    /// `room_id`'s lock is a hook on a pass run in the round of a set the
+    /// room's lane ran (`Effect::in_lane_round`), a buffered answer of that
+    /// set or an event the hooks of such an answer injected: the section
+    /// holding the lock is then taken in that round, as the Python
     /// implementation's delivery lane commits a set's buffered answers
-    /// (`_finish`). Not a hook on an event a hook injected, whatever it
-    /// names as what it responds to, nor on a delegated task's answer
-    /// re-entering its room, nor on a streamed answer's row: Python runs
-    /// those passes outside every round of the lane (a streamed row's hooks
-    /// off the lock, RMK-2172).
+    /// (`_finish`, `_run_reentry_pass`). Not a hook on an event a message's
+    /// own pass injected, whatever it names as what it responds to, nor on
+    /// a delegated task's answer re-entering its room, nor on a streamed
+    /// answer's row: Python runs those passes outside every round of the
+    /// lane (a streamed row's hooks off the lock, RMK-2172).
     pub(crate) fn hooks_in_a_lane_round(&self, room_id: &RoomId) -> bool {
         self.frames.iter().any(|frame| {
             frame.work.in_lane_round && frame.lease_on(room_id).is_some_and(Lease::is_live)

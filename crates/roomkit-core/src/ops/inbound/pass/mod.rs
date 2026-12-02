@@ -245,6 +245,11 @@ pub(super) struct PassReport {
     pub(super) lineage: Lineage,
     /// Whether the pass was an agent's greeting (RFC §19.1).
     pub(super) greeting: bool,
+    /// Whether the pass ran in the round of the set whose buffered answer
+    /// it committed: the passes of the events its hooks injected run in
+    /// that round too, as the Python implementation's `_run_reentry_pass`
+    /// runs them in the task that committed the answer.
+    pub(super) in_lane_round: bool,
 }
 
 /// The ASYNC hooks of `BEFORE_BROADCAST` observing the event its chain
@@ -335,9 +340,10 @@ pub(super) struct CommitPass {
     /// a room created again under its id since is another room, and the
     /// pass finds its own gone (RFC §13.5). `None` for no such set.
     room_created_at: Option<Timestamp>,
-    /// Whether the event is a buffered answer of a set the room's lane ran,
-    /// whose pass Python's lane runs in that set's round: its hooks are
-    /// marked so (`Effect::in_lane_round`).
+    /// Whether the pass runs in the round of a set the room's lane ran, a
+    /// buffered answer of that set or an event its pass's hooks injected,
+    /// as Python's lane runs it: its hooks are marked so
+    /// (`Effect::in_lane_round`).
     in_lane_round: bool,
 }
 
@@ -578,15 +584,18 @@ impl CommitPass {
         }
     }
 
-    /// The same pass, of a buffered answer a set the room's lane ran gave
-    /// when `ran_in_lane` holds: the Python implementation's lane runs it in
-    /// that set's round (`_finish`), and its hooks say so
-    /// (`Effect::in_lane_round`). A set its caller ran itself, a delegated
-    /// turn's (RFC §23.3), held no place: its answers' passes run outside
-    /// every round, as Python's `_deliver_answer` commits them.
-    pub(super) fn in_lane_round(self, ran_in_lane: bool) -> Self {
+    /// The same pass, run in the round of a set the room's lane ran when
+    /// `in_round` holds: a buffered answer that set gave, or an event the
+    /// hooks of such an answer's pass injected, which the Python
+    /// implementation's lane commits in that set's round (`_finish`,
+    /// `_run_reentry_pass`); its hooks say so (`Effect::in_lane_round`). A
+    /// set its caller ran itself, a delegated turn's (RFC §23.3), held no
+    /// place: its answers' passes run outside every round, as Python's
+    /// `_deliver_answer` commits them, and so do the events a message's
+    /// own pass injected.
+    pub(super) fn in_lane_round(self, in_round: bool) -> Self {
         Self {
-            in_lane_round: ran_in_lane,
+            in_lane_round: in_round,
             ..self
         }
     }
@@ -707,6 +716,7 @@ impl CommitPass {
             place_error: self.place_error.take().map(Box::new),
             lineage: self.lineage,
             greeting: self.greeting,
+            in_lane_round: self.in_lane_round,
         }))
     }
 

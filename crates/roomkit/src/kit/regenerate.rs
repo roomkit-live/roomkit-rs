@@ -106,11 +106,12 @@ impl<S: ConversationStore> RoomKit<S> {
     /// (a `SYNC` hook run under it, as `BEFORE_BROADCAST`), it goes so too:
     /// the agents' turn starts while the body runs, and their answers commit
     /// once the section released the lock, after the hook's event. A hook
-    /// on the buffered answer of a set the room's lane ran is the work of
-    /// that set: there the turn starts once the hook's section is over, as
-    /// Python's lane ends that set's round, its answers included, first. A
-    /// hook on an event a hook injected, on a delegated task's answer or on
-    /// a streamed answer's row is no set's work, whatever the event
+    /// on the buffered answer of a set the room's lane ran, or on an event
+    /// the hooks of such an answer injected, is the work of that set: there
+    /// the turn starts once the hook's section is over, as Python's lane
+    /// ends that set's round, its answers included, first. A hook on an
+    /// event a message's own pass injected, on a delegated task's answer or
+    /// on a streamed answer's row is no set's work, whatever the event
     /// responds to: there the turn starts while the body runs.
     ///
     /// A discussion queues one turn of its own for each agent that answered
@@ -185,7 +186,7 @@ impl<S: ConversationStore> RoomKit<S> {
         // Made under a host's lock, or a section's lent to a hook's body,
         // its turn runs while the lock is held, as Python's, whose plan
         // waits for no hold, and as RFC §9.5.1 has it (RK-9.5.1-073), but
-        // for a hook on the buffered answer of a set the lane ran, which
+        // for a hook on a pass in the round of a set the lane ran, which
         // that unit leaves out (`driver::inbound::lent_under`).
         let runs = driver::WhileHeld::Runs;
         let ran = driver::run_rerun(&self.inner, REGENERATE, room_id, regenerate, None, runs).await;

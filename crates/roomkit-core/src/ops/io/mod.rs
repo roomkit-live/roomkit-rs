@@ -448,10 +448,12 @@ impl Io {
     }
 
     /// Marks `effect`, a SYNC hook issued for the next step, as running on
-    /// the pass of a buffered answer of a set the room's lane ran
+    /// a pass in the round of a set the room's lane ran
     /// (`Effect::in_lane_round`).
     pub(crate) fn in_lane_round(&mut self, effect: EffectId) {
-        if let Some(issued) = self.issued.iter_mut().find(|issued| issued.id == effect) {
+        let issued = self.issued.iter_mut().find(|issued| issued.id == effect);
+        debug_assert!(issued.is_some(), "a hook goes out on the next step");
+        if let Some(issued) = issued {
             issued.in_lane_round = true;
         }
     }

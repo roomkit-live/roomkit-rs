@@ -220,11 +220,15 @@ impl Machine {
         // is that entry's, as Python's adopted call collects its own.
         self.note_release_error(origin.owed(), report.release_error);
         let owed = self.owed_by(origin);
+        let in_round = report.in_lane_round;
         let injected = match &report.result {
             PassResult::Delivered { event, .. }
             | PassResult::Blocked { event, .. }
             | PassResult::Stored { event, .. } => {
-                self.injected(cx, report.injected_events, event, report.lineage, owed)
+                let jobs = self.injected(cx, report.injected_events, event, report.lineage, owed);
+                jobs.into_iter()
+                    .map(|job| job.in_lane_round(in_round))
+                    .collect()
             }
             PassResult::Refused { .. }
             | PassResult::DiscussionOver
