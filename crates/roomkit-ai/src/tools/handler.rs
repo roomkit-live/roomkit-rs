@@ -173,7 +173,8 @@ pub fn compose_tool_handlers(handlers: Vec<ToolHandler>) -> Result<ToolHandler, 
 /// envelope `{"error": "Unknown tool: ..."}`, as text or as JSON, its error
 /// starting `unknown tool` in any case, as Python's
 /// `is_unknown_tool_answer` reads it.
-fn is_unknown_tool_answer(answer: &ToolResult) -> bool {
+#[doc(hidden)]
+pub fn is_unknown_tool_answer(answer: &ToolResult) -> bool {
     const UNKNOWN: &str = "unknown tool";
     let unknown = |value: &Value| {
         value

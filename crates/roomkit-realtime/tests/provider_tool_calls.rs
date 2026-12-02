@@ -49,7 +49,7 @@ async fn call(options: RealtimeVoiceChannelOptions, wire: RealtimeToolArguments)
 async fn the_handler_receives_repaired_wire_arguments_and_the_sessions_catalogue() {
     let options = RealtimeVoiceChannelOptions {
         tools: Some(vec![
-            json!({"name":"lookup","parameters":{"type":"object","properties":{"count":{"type":"integer"}}}}),
+            json!({"name":"lookup","parameters":{"type":"object","properties":{"count":{"type":"integer"},"optional":{"type":"string"}}}}),
         ]),
         tool_handler: Some(ToolHandler::new(|_, args| async move {
             assert_eq!(args["count"], 2);
@@ -103,4 +103,25 @@ async fn truncated_arguments_keep_their_own_error() {
     let result = call(options, RealtimeToolArguments::Cut(String::new())).await;
     let error: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(error["error"], "Tool call cut off");
+}
+
+#[tokio::test]
+async fn a_dynamic_handler_can_decline_with_a_text_or_object_envelope() {
+    for answer in [
+        ToolResult::Text(r#"{"error":"Unknown tool: lookup"}"#.into()),
+        ToolResult::Json(json!({"error":"Unknown tool: lookup"})),
+    ] {
+        let options = RealtimeVoiceChannelOptions {
+            tool_handler: Some(ToolHandler::new(move |_, _| {
+                let answer = answer.clone();
+                async move { Ok(answer) }
+            })),
+            ..Default::default()
+        };
+        let result = call(options, RealtimeToolArguments::Object(Metadata::new())).await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap(),
+            json!({"error":"No handler for tool lookup"})
+        );
+    }
 }

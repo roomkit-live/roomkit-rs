@@ -40,6 +40,10 @@ mod result;
 mod row_bound;
 mod row_text;
 pub(crate) mod schema;
+#[doc(hidden)]
+pub use handler::is_unknown_tool_answer;
+#[doc(hidden)]
+pub use schema::mismatch as tool_schema_mismatch;
 pub(crate) mod source;
 mod structured;
 pub(crate) mod toolbox;

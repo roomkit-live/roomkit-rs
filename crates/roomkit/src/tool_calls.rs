@@ -45,6 +45,8 @@ pub struct ToolCallEvent {
     pub result: Option<Value>,
     /// The turn's room.
     pub room_id: Option<RoomId>,
+    /// The live voice session that issued this call, when it came from a realtime provider.
+    pub session: Option<std::sync::Arc<crate::voice::VoiceSession>>,
     /// When the event was made.
     pub timestamp: Timestamp,
     /// The call ended other than served: refused, failed, blocked, served
@@ -87,6 +89,7 @@ impl ToolCallEvent {
             arguments,
             result: None,
             room_id: None,
+            session: None,
             timestamp: SystemEnvironment.now(),
             is_error: false,
             cancelled: false,
@@ -170,6 +173,7 @@ impl ToolCallReport {
             arguments: self.call.arguments.clone(),
             result: outcome.is_some().then(|| self.result.clone()),
             room_id: Some(room_id.clone()),
+            session: None,
             timestamp,
             is_error: outcome.is_some_and(|outcome| outcome != ToolCallOutcome::Served),
             cancelled: outcome == Some(ToolCallOutcome::Cancelled),

@@ -35,11 +35,7 @@ impl Answer {
 }
 
 fn mismatch(schema: Option<&Value>, event: &ToolCallEvent) -> Option<String> {
-    roomkit_ai::schema_mismatch(
-        schema?,
-        &Value::Object(event.arguments.clone()),
-        roomkit_ai::SchemaMismatchOptions::default(),
-    )
+    roomkit_ai::tool_schema_mismatch(schema?, &event.arguments)
 }
 
 impl Inner {
@@ -113,7 +109,10 @@ impl Inner {
                 event.error_detail = decision.detail;
                 let reason = decision
                     .reason
-                    .unwrap_or_else(|| format!("Tool '{}' was denied", event.name));
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or_else(|| {
+                        format!("Tool '{}' denied by pre-execution hook.", event.name)
+                    });
                 return Ok(Gate::Refused(Answer::refused(
                     event,
                     texts::error_envelope(&reason),
@@ -159,6 +158,10 @@ async fn judge(
         }
         None => None,
     };
+    event.error_detail = verdict
+        .as_ref()
+        .and_then(roomkit::ToolCallVerdict::error_detail)
+        .map(str::to_owned);
     let blocked = verdict
         .as_ref()
         .is_some_and(roomkit::ToolCallVerdict::blocked);

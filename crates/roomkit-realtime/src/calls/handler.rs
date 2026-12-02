@@ -112,6 +112,7 @@ fn outcome(
     result: Result<ToolResult, ToolError>,
 ) -> Handled {
     match result {
+        Ok(result) if roomkit_ai::is_unknown_tool_answer(&result) => Handled::Unserved,
         Ok(result) => {
             event.structured_content = call
                 .structured_content

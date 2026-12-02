@@ -1092,12 +1092,6 @@ params = ["recorders"]
 scope = "media"
 reason = "not in 0.x: recording"
 
-[[missing]]
-python = "roomkit.ToolCallEvent.__init__"
-params = ["session"]
-scope = "media"
-reason = "not in 0.x: voice and video"
-
 [[exception]]
 rust = "roomkit_ai::ToolPolicy::resolve"
 params = ["role"]

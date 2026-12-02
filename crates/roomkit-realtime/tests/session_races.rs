@@ -18,6 +18,8 @@ use tokio::sync::{Notify, mpsc};
 mod accept;
 #[path = "session_races/text.rs"]
 mod text;
+#[path = "session_races/tool_hooks.rs"]
+mod tool_hooks;
 
 async fn setup() -> (
     RoomKit,

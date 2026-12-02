@@ -16,7 +16,8 @@ use serde_json::Value;
 /// argument of another type than its property declares, in the call's
 /// order. Several missing arguments share one reason, as several undeclared;
 /// a name `required` lists twice is named once.
-pub(crate) fn mismatch(parameters: &Value, arguments: &Metadata) -> Option<String> {
+#[doc(hidden)]
+pub fn mismatch(parameters: &Value, arguments: &Metadata) -> Option<String> {
     let required = parameters.get("required").and_then(Value::as_array);
     let mut missing: Vec<&str> = Vec::new();
     for name in required.into_iter().flatten().filter_map(Value::as_str) {

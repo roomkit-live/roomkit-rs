@@ -58,9 +58,6 @@ impl Inner {
             serde_json::json!(config.system_prompt),
         );
         crate::tools::validate(&self.id, config.tools.as_deref())?;
-        if !self.provider.supports_tools() {
-            config.tools = None;
-        }
         Ok(config)
     }
 
@@ -73,7 +70,11 @@ impl Inner {
         if *entry.ending.borrow() {
             return Err("voice session ended during connection".into());
         }
-        let config = self.configuration(&entry.session)?;
+        let mut config = self.configuration(&entry.session)?;
+        let catalogue = config.tools.take();
+        if self.provider.supports_tools() {
+            config.tools.clone_from(&catalogue);
+        }
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
             self.provider
@@ -100,7 +101,7 @@ impl Inner {
                 tokio::try_join!(transport, provider)?;
             }
         }
-        *lock(&entry.tools) = config.tools.unwrap_or_default();
+        *lock(&entry.tools) = catalogue.unwrap_or_default();
         let mut sessions = lock(&self.sessions);
         entry.session.set_state(VoiceSessionState::Active)?;
         if let Some(index) = sessions
@@ -145,7 +146,7 @@ impl Inner {
             if let Some(prompt) = &options.system_prompt {
                 metadata.insert("system_prompt".into(), serde_json::json!(prompt));
             }
-            if let Some(tools) = &effective.tools {
+            if let Some(tools) = &options.tools {
                 metadata.insert("tools".into(), serde_json::json!(tools));
                 lock(&entry.tools).clone_from(tools);
             }

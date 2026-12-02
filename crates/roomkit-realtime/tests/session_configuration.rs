@@ -130,6 +130,9 @@ impl RealtimeVoiceProvider for Toolless {
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         self.mock.disconnect(session)
     }
+    fn on_tool_call(&self, callback: roomkit_realtime::RealtimeToolCallCallback) {
+        self.mock.on_tool_call(callback);
+    }
     fn on_error(&self, callback: RealtimeErrorCallback) {
         self.mock.on_error(callback);
     }
@@ -184,6 +187,25 @@ async fn a_provider_that_cannot_call_tools_is_declared_none() {
         .await
         .unwrap();
     assert_eq!(*provider.declarations.lock().unwrap(), [None, None]);
+    assert_eq!(
+        session.metadata.lock().unwrap().get("tools"),
+        Some(&json!([{"name":"lookup"}]))
+    );
+    channel.set_tool_handler(Some(roomkit_ai::ToolHandler::new(|_, _| async {
+        Ok("from handler".into())
+    })));
+    provider
+        .mock
+        .simulate_tool_call(&session, "unexpected", "invented", None)
+        .await
+        .unwrap();
+    channel.drain_media(&session).await;
+    let rows = provider.mock.tool_results();
+    let (_, _, answer) = rows.first().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(answer).unwrap(),
+        json!({"error":"Tool 'invented' is not declared."})
+    );
     channel.end_session(&session).await;
     let bad = ReconfigureOptions {
         tools: Some(vec![invalid]),

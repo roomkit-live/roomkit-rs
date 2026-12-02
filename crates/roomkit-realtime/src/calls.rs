@@ -178,6 +178,7 @@ impl Inner {
             call.arguments,
         );
         event.room_id = Some(entry.session.room_id.clone());
+        event.session = Some(Arc::clone(&entry.session));
         let wiring = lock(&self.wiring).clone();
         let answer = self
             .tool_answer(entry, &mut event, wiring.as_ref(), call.depth, call.refusal)
