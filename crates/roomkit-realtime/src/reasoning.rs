@@ -125,7 +125,38 @@ impl ToolCallResult {
 }
 
 type Execute<T> = Arc<dyn Fn(String, Metadata) -> VoiceFuture<'static, T> + Send + Sync>;
-type Report = Arc<dyn Fn(roomkit::ToolCallEvent) -> VoiceFuture<'static> + Send + Sync>;
+type Report<T> = Arc<dyn Fn(String, Metadata, String, T) -> VoiceFuture<'static> + Send + Sync>;
+
+/// Outcome of a backend call refused or cut before reaching the session's gate.
+#[derive(Clone, Debug)]
+pub struct ReportRefusalOptions {
+    /// Report cancellation in preference to a refusal.
+    pub cancelled: bool,
+    /// Report a refusal (the default). False reports an ordinary failure.
+    pub refused: bool,
+    /// Diagnostic information for the room's observers.
+    pub detail: Option<String>,
+}
+impl Default for ReportRefusalOptions {
+    fn default() -> Self {
+        Self {
+            cancelled: false,
+            refused: true,
+            detail: None,
+        }
+    }
+}
+
+/// Outcome of a call executed by the backend's own provider.
+#[derive(Clone, Debug, Default)]
+pub struct ReportCallOptions {
+    /// True for a call that failed at the provider.
+    pub is_error: bool,
+    /// Diagnostic information for the room's observers.
+    pub detail: Option<String>,
+    /// Identifier assigned by the backend's model.
+    pub tool_call_id: Option<String>,
+}
 
 /// The session, words and tools handed to an application backend.
 #[derive(Clone)]
@@ -149,9 +180,9 @@ pub struct ReasoningRequest {
     /// Execute a tool through the same gate with its error and refusal flags.
     pub execute_tool_call: Option<Execute<ToolCallResult>>,
     /// Report a call the backend refused, failed or cancelled before it reached the gate.
-    pub report_refusal: Option<Report>,
+    pub report_refusal: Option<Report<ReportRefusalOptions>>,
     /// Report the outcome of a call served by the backend's own provider.
-    pub report_call: Option<Report>,
+    pub report_call: Option<Report<ReportCallOptions>>,
 }
 
 impl ReasoningRequest {
@@ -195,6 +226,15 @@ pub type ReasoningStream<'a> =
 
 /// The application serving integrator-side delegations.
 pub trait ReasoningBackend: Send + Sync + 'static {
+    /// Concrete implementation named in a session's reasoning error event.
+    #[doc(hidden)]
+    fn backend_name(&self) -> &'static str {
+        let name = std::any::type_name::<Self>()
+            .split('<')
+            .next()
+            .unwrap_or("ReasoningBackend");
+        name.rsplit("::").next().unwrap_or(name)
+    }
     /// Serve the request and yield outputs as they become available.
     fn run(&self, request: ReasoningRequest) -> ReasoningStream<'_>;
     /// Tool names the backend's own model serves outside the session.

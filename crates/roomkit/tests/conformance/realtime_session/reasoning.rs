@@ -132,6 +132,41 @@ impl Steps {
             }
         } else if let Some(gate) = step["gate"].as_str() {
             run.gates.hold(gate).await;
+        } else if let Some(name) = step["report_refusal"].as_str() {
+            let report = self
+                .request
+                .report_refusal
+                .as_ref()
+                .ok_or("missing refusal reporter")?;
+            let call = roomkit_ai::ToolCallContext {
+                tool_call_id: super::optional(&step, "model_id")?.unwrap_or_default(),
+                ..roomkit_ai::ToolCallContext::default()
+            };
+            let options = roomkit_ai::ToolTurnContextOptions {
+                call: Some(call),
+                ..roomkit_ai::ToolTurnContextOptions::default()
+            };
+            roomkit_ai::tool_turn_context(
+                options,
+                report(
+                    name.into(),
+                    Metadata::new(),
+                    "unavailable".into(),
+                    roomkit_realtime::ReportRefusalOptions::default(),
+                ),
+            )
+            .await??;
+        } else if let Some(name) = step["report_call"].as_str() {
+            let report = self
+                .request
+                .report_call
+                .as_ref()
+                .ok_or("missing provider reporter")?;
+            let options = roomkit_realtime::ReportCallOptions {
+                tool_call_id: super::optional(&step, "model_id")?,
+                ..roomkit_realtime::ReportCallOptions::default()
+            };
+            report(name.into(), Metadata::new(), "found".into(), options).await?;
         } else if let Some(delegate) = step.get("delegate") {
             let agent = ChannelId::new(
                 delegate["agent_id"]

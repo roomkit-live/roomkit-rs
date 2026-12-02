@@ -220,11 +220,7 @@ impl Inner {
 
     async fn disconnect(&self, entry: &Arc<Entry>) {
         self.join_interrupted(entry).await;
-        // A backend tool that initiated teardown is waiting for this disconnection.
-        // All other streams release their borrowed session state before cleanup.
-        if !lock(&entry.calls).has_spared_backend() {
-            entry.delegations.drain().await;
-        }
+        entry.delegations.drain_at_end().await;
         entry.flows.await_playback().await;
         // Ending excludes new operations. Join an existing handshake or reconfiguration,
         // then let the provider's closing callbacks reenter this channel.

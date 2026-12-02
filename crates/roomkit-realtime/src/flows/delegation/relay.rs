@@ -17,12 +17,12 @@ impl Inner {
         let backend = self.backend.clone();
         let timeout = lock(&self.options).reasoning_timeout_s;
         let handover = backend.as_ref().map(|_| entry.delegations.handover(entry));
-        entry.delegations.running.send_modify(|n| *n += 1);
+        let tools = BackendTools::new(self, entry, &id);
+        entry.delegations.started(&tools);
         entry.flows.update_idle(entry);
         let (channel, active) = (Arc::clone(self), Arc::clone(entry));
         entry.runtime.spawn(TurnWiring::within_voice_transcript(depth, async move {
-            let _running = Running(Arc::clone(&active));
-            let tools = BackendTools::new(&channel, &active, &id);
+            let _running = Running(Arc::clone(&active), tools.clone());
             let relay = async {
                 match (backend, handover) {
                     (Some(backend), Some(handover)) => channel.relay(&active, &id, tools.clone(), handover, &*backend).await,
@@ -49,22 +49,50 @@ impl Inner {
         match result {
             Ok(Ok(fallback)) => fallback,
             Ok(Err(error)) => {
-                let wiring = lock(&self.wiring).clone();
-                if entry.live()
-                    && !error.is::<roomkit::TurnCutShortError>()
-                    && let Some(wiring) = wiring
-                {
-                    wiring.voice_session_error(
-                        &entry.session,
-                        self.provider.name(),
-                        "reasoning",
-                        "ReasoningError".into(),
-                        error.to_string(),
-                    );
+                if entry.live() {
+                    self.reasoning_failure(entry, error.as_ref());
                 }
                 Some(FAILURE)
             }
-            Err(_) => Some(TIMEOUT),
+            Err(_) => {
+                tracing::warn!(session_id = %entry.session.id, "reasoning delegation exceeded its deadline");
+                Some(TIMEOUT)
+            }
+        }
+    }
+
+    fn reasoning_failure(
+        &self,
+        entry: &Entry,
+        error: &(dyn std::error::Error + Send + Sync + 'static),
+    ) {
+        if error.is::<roomkit::TurnCutShortError>() {
+            tracing::warn!(session_id = %entry.session.id, %error, "reasoning turn ended before its answer");
+            return;
+        }
+        let backend = self
+            .backend
+            .as_ref()
+            .map_or("ReasoningBackend", |b| b.backend_name());
+        let provider = error.downcast_ref::<roomkit_ai::ProviderError>();
+        let kind = if provider.is_some() {
+            "ProviderError"
+        } else {
+            "ReasoningError"
+        };
+        if provider.is_some_and(|e| transient(e.status_code)) {
+            tracing::warn!(session_id = %entry.session.id, backend, %error, "reasoning delegation failed");
+        } else {
+            tracing::error!(session_id = %entry.session.id, backend, %error, "reasoning delegation failed");
+        }
+        if let Some(wiring) = lock(&self.wiring).clone() {
+            wiring.voice_session_error(
+                &entry.session,
+                backend,
+                "reasoning",
+                kind.into(),
+                error.to_string(),
+            );
         }
     }
 
@@ -182,10 +210,11 @@ impl Inner {
     }
 }
 
-struct Running(Arc<Entry>);
+struct Running(Arc<Entry>, BackendTools);
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.delegations.running.send_modify(|n| *n -= 1);
+        self.1.close();
+        self.0.delegations.finished(&self.1);
         self.0.flows.update_idle(&self.0);
     }
 }
@@ -201,5 +230,20 @@ impl Drop for ExpectAnswer<'_> {
             lock(&self.entry.calls).withdraw(self.generation);
             self.entry.flows.update_idle(self.entry);
         }
+    }
+}
+
+fn transient(status: Option<u16>) -> bool {
+    status.is_none_or(|code| code != 404 && code < 500)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reasoning_provider_errors_use_the_reference_severity() {
+        assert!(super::transient(None));
+        assert!(super::transient(Some(429)));
+        assert!(!super::transient(Some(404)));
+        assert!(!super::transient(Some(503)));
     }
 }

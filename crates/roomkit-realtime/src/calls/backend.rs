@@ -25,9 +25,22 @@ impl BackendTools {
         }
     }
 
+    pub(crate) fn same_delegation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.executions, &other.executions)
+    }
+
+    pub(crate) fn caused_end(&self) -> bool {
+        lock(&self.executions)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|call| call.spared())
+    }
+
     pub(crate) fn close(&self) {
         let calls = lock(&self.executions);
-        self.open.send_replace(false);
+        if !self.open.send_replace(false) {
+            return;
+        }
         for call in calls.iter().filter_map(Weak::upgrade) {
             if !call.spared() {
                 call.cut("The delegation ended");
@@ -62,21 +75,31 @@ impl BackendTools {
             let access = access.clone();
             Box::pin(async move { access.call(&name, arguments).await })
         }));
-        for (door, served) in [
-            (&mut request.report_call, true),
-            (&mut request.report_refusal, false),
-        ] {
-            let access = self.clone();
-            *door = Some(Arc::new(move |event| {
-                let access = access.clone();
-                Box::pin(async move { access.report(event, served).await })
-            }));
-        }
+        let access = self.clone();
+        request.report_refusal = Some(Arc::new(move |name, arguments, body, options| {
+            let access = access.clone();
+            Box::pin(async move {
+                access
+                    .report(name, arguments, body, Report::Refusal(options))
+                    .await
+            })
+        }));
+        let access = self.clone();
+        request.report_call = Some(Arc::new(move |name, arguments, body, options| {
+            let access = access.clone();
+            Box::pin(async move {
+                access
+                    .report(name, arguments, body, Report::Served(options))
+                    .await
+            })
+        }));
     }
     async fn report(
         &self,
-        mut event: roomkit::ToolCallEvent,
-        served: bool,
+        name: String,
+        arguments: Metadata,
+        body: String,
+        report: Report,
     ) -> Result<(), ChannelError> {
         let inner = self.channel.upgrade().ok_or("The delegation ended")?;
         let entry = self.entry.upgrade().ok_or("The delegation ended")?;
@@ -87,11 +110,35 @@ impl BackendTools {
         let Some(wiring) = wiring else {
             return Ok(());
         };
-        event.channel_id = inner.id.clone();
-        event.channel_type = roomkit::model::ChannelType::REALTIME_VOICE;
+        let model = roomkit_ai::current_tool_call();
+        let id = match &report {
+            Report::Served(options) => options.tool_call_id.as_deref(),
+            Report::Refusal(_) => model.as_ref().map(|call| call.tool_call_id.as_str()),
+        };
+        let mut event = roomkit::ToolCallEvent::new(
+            inner.id.clone(),
+            roomkit::model::ChannelType::REALTIME_VOICE,
+            self.call_id(id),
+            name,
+            arguments,
+        );
         event.room_id = Some(entry.session.room_id.clone());
         event.session = Some(Arc::clone(&entry.session));
-        event.tool_call_id = self.call_id(Some(&event.tool_call_id));
+        event.result = Some(body.into());
+        let served = match report {
+            Report::Refusal(options) => {
+                event.is_error = true;
+                event.cancelled = options.cancelled;
+                event.refused = options.refused && !options.cancelled;
+                event.error_detail = options.detail;
+                false
+            }
+            Report::Served(options) => {
+                event.is_error = options.is_error;
+                event.error_detail = options.detail;
+                true
+            }
+        };
         let task = entry
             .runtime
             .spawn(roomkit::turns::TurnWiring::within_voice_transcript(
@@ -107,7 +154,6 @@ impl BackendTools {
                             .report_tool_call(&event, &event.channel_id, None)
                             .await
                     } else {
-                        event.is_error = true;
                         tools
                             .observe_failed_tool_call(&event, &event.channel_id, None)
                             .await
@@ -180,4 +226,9 @@ impl Drop for CancelOnDrop {
             self.0.cut("The delegation ended");
         }
     }
+}
+
+enum Report {
+    Refusal(crate::ReportRefusalOptions),
+    Served(crate::ReportCallOptions),
 }

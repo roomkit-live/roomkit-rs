@@ -244,14 +244,12 @@ impl Fixture {
     }
     fn read(&self) -> Value {
         let calls = self.provider.mock.calls();
-        let delegation_outputs: Vec<_> = calls
-            .iter()
-            .filter(|call| call.method == "submit_delegation_output")
-            .map(|call| {
-                let mut output = call.args.clone();
-                output.shift_remove("session_id");
-                output
-            })
+        let delegation_outputs: Vec<_> = self
+            .provider
+            .mock
+            .delegation_outputs()
+            .into_iter()
+            .map(|(_, id, text, spoken)| json!({"delegation_id":id,"text":text,"spoken":spoken}))
             .collect();
         json!({
             "backend_requests": self.reasoning.requests(),

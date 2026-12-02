@@ -64,3 +64,24 @@ async fn a_backend_call_uses_the_new_role_after_the_request_was_delivered() {
     ],json!({"tools":{"lookup":{"result":"found"}},"tool_policy":{"deny":["lookup"],"role_overrides":{"member":{"mode":"replace"}}},
             "reasoning":{"runs":[[{"gate":"backend"},{"call":"lookup"}]]}})).await;
 }
+
+#[tokio::test]
+async fn external_calls_and_reasoning_errors_identify_their_own_source() {
+    let scenario = json!({
+        "setup": { "channels": [
+            {"id":"rt","type":"realtime_voice","realtime":{"reasoning":{"runs":[[{"report_refusal":"missing","model_id":"model-refusal"},{"report_call":"local","model_id":"model-served"}]]}}},
+            {"id":"err","type":"realtime_voice","realtime":{"reasoning_error":"offline"}}],
+            "hooks":[{"name":"calls","trigger":"on_tool_call","execution":"async"},{"name":"errors","trigger":"on_error","execution":"async"}],
+            "rooms":[{"id":"r","bindings":[{"channel_id":"rt"},{"channel_id":"err"}]}]},
+        "steps":[start(),words("Find it."),delegate("d"),{"idle":true},
+            {"call":"realtime.start","channel_id":"err","room_id":"r","participant_id":"p"},
+            {"call":"realtime.transcribe","channel_id":"err","role":"user","is_final":false,"text":"Try again."},
+            {"call":"realtime.delegate","channel_id":"err","delegation_id":"e","target":"integrator"},{"idle":true}],
+        "expect":{"hooks":{"calls":{"$unordered":[
+            {"tool_call":{"name":"missing","tool_call_id":"d:model-refusal","is_error":true,"refused":true,"cancelled":false}},
+            {"tool_call":{"name":"local","tool_call_id":"d:model-served","is_error":false,"refused":false,"result":"found"}}]},
+            "errors":[{"event":{"source":{"provider":"Script"},"metadata":{"error_category":"reasoning","error":"offline"}}}]}}
+    });
+    let result = crate::harness::run(&scenario).await;
+    assert!(result.is_empty(), "{result:?}");
+}

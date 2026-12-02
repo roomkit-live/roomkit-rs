@@ -21,6 +21,7 @@ struct Words {
 pub(crate) struct Ledger {
     words: Mutex<Words>,
     next: watch::Sender<u64>,
+    active: Mutex<Vec<crate::calls::BackendTools>>,
     pub(crate) running: watch::Sender<usize>,
 }
 
@@ -47,6 +48,34 @@ impl Ledger {
             entry: Arc::clone(entry),
             ticket,
             through: words.consumed + words.pending.len(),
+        }
+    }
+
+    pub(super) fn started(&self, run: &crate::calls::BackendTools) {
+        let mut active = lock(&self.active);
+        active.push(run.clone());
+        self.running.send_replace(active.len());
+    }
+    pub(super) fn finished(&self, run: &crate::calls::BackendTools) {
+        let mut active = lock(&self.active);
+        active.retain(|task| !run.same_delegation(task));
+        self.running.send_replace(active.len());
+    }
+
+    /// Only a delegation whose own call is awaiting disconnection may outlive the session.
+    pub(crate) async fn drain_at_end(&self) {
+        let mut changed = self.running.subscribe();
+        loop {
+            changed.borrow_and_update();
+            if lock(&self.active)
+                .iter()
+                .all(crate::calls::BackendTools::caused_end)
+            {
+                return;
+            }
+            if changed.changed().await.is_err() {
+                return;
+            }
         }
     }
 

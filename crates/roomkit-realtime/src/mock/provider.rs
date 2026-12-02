@@ -18,6 +18,7 @@ pub struct MockRealtimeProvider {
     pub(super) notifications: super::notifications::Notifications,
     injected_texts: Mutex<Vec<(String, String, String)>>,
     tool_results: Mutex<Vec<(String, String, String)>>,
+    delegation_outputs: Mutex<Vec<(String, String, String, bool)>>,
 }
 
 /// Constructor keywords for the in-memory provider.
@@ -62,6 +63,10 @@ impl MockRealtimeProvider {
     /// Tool results submitted to the upstream session, by call identifier.
     pub fn tool_results(&self) -> Vec<(String, String, String)> {
         lock(&self.tool_results).clone()
+    }
+    /// Each backend output recorded as session ID, delegation ID, text and spoken intent.
+    pub fn delegation_outputs(&self) -> Vec<(String, String, String, bool)> {
+        lock(&self.delegation_outputs).clone()
     }
     /// Report a recoverable or terminal error to every subscriber.
     pub fn simulate_error(&self, session: &Arc<VoiceSession>, code: &str, message: &str) {
@@ -150,6 +155,12 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
         spoken: bool,
     ) -> VoiceFuture<'a> {
         Box::pin(async move {
+            lock(&self.delegation_outputs).push((
+                session.id.clone(),
+                id.into(),
+                text.into(),
+                spoken,
+            ));
             record(
                 &self.calls,
                 "submit_delegation_output",

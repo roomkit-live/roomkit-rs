@@ -2071,7 +2071,7 @@ reason = "language: a default transport method represents the optional send_mess
 
 [[exception]]
 rust = "roomkit_realtime::MockRealtimeProvider"
-members = ["calls", "sent_audio", "injected_texts", "tool_results"]
+members = ["calls", "sent_audio", "injected_texts", "tool_results", "delegation_outputs"]
 approved = "2026-12-01"
 reason = "language: synchronized accessors return observations held in Python mock instance attributes."
 
@@ -2204,3 +2204,13 @@ reason = "None supplies the empty argument mapping the Python mock uses when arg
 rust = "roomkit_realtime::ReasoningStream"
 approved = "2026-12-02"
 reason = "language: a trait method returns a nameable stream, as AIProvider.stream does (decision 18)."
+
+[[exception]]
+rust = "roomkit_realtime::ReportRefusalOptions"
+approved = "2026-12-02"
+reason = "language: keyword arguments of the report_refusal callback retain their defaults."
+
+[[exception]]
+rust = "roomkit_realtime::ReportCallOptions"
+approved = "2026-12-02"
+reason = "language: keyword arguments of the report_call callback retain their defaults."

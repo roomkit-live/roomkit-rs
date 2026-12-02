@@ -27,11 +27,6 @@ impl Book {
     pub(crate) fn tasks(&self) -> watch::Receiver<usize> {
         self.tasks.subscribe()
     }
-    pub(crate) fn has_spared_backend(&self) -> bool {
-        self.running
-            .iter()
-            .any(|call| call.backend && call.spared())
-    }
     pub(crate) fn settled(&self) -> bool {
         !self.running.iter().any(|call| call.booked) && self.awaiting == 0
     }
