@@ -12,7 +12,7 @@ const BOUND: Duration = Duration::from_secs(3);
 
 // A manager may hold an ordinary, non-reentrant lock. The kit lends it to nested submissions.
 #[derive(Default)]
-struct PlainManager(crate::InMemoryLockManager);
+struct PlainManager(Arc<crate::InMemoryLockManager>);
 
 impl crate::RoomLockManager for PlainManager {
     fn locked<'a>(
