@@ -122,6 +122,9 @@ pub struct Effect {
     /// before its executor can start (RFC §10.1).
     /// `None` for any other request.
     pub answers: Option<AnswerOf>,
+    /// This delivery carries an event injected by a hook (RFC §9.4). A voice
+    /// host adds it to the model's context silently. False for other effects.
+    pub hook_injected: bool,
 }
 
 /// The call whose cascade an answer belongs to ([`Effect::answers`]).

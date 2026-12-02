@@ -214,6 +214,7 @@ mod tests {
             budget: None,
             decides: None,
             answers: None,
+            hook_injected: false,
         }
     }
 

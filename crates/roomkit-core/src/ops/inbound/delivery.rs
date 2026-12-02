@@ -484,7 +484,9 @@ impl DeliverySet {
                 event: target.event.clone(),
                 context: target.context.clone(),
             };
-            let effect = cx.io.issue_drawing_on(request, &self.budget);
+            let effect =
+                cx.io
+                    .issue_drawing_on(request, &self.budget, self.kind == SetKind::Injected);
             if target.role == Role::Agent {
                 cx.io.answers(effect, self.lineage.answers());
             }
@@ -903,7 +905,9 @@ impl DeliverySet {
             event: target.event.clone(),
             context: target.context.clone(),
         };
-        let effect = cx.io.issue_drawing_on(request, &self.budget);
+        let effect = cx
+            .io
+            .issue_drawing_on(request, &self.budget, self.kind == SetKind::Injected);
         self.calls.insert(effect, (index, Call::Deliver));
     }
 

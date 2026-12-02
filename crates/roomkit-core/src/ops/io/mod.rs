@@ -219,7 +219,7 @@ impl Io {
         bound: Bound,
         locked: Option<RoomId>,
     ) -> EffectId {
-        self.issue_effect(request.into(), bound, locked, None)
+        self.issue_effect(request.into(), bound, locked, None, false)
     }
 
     /// Asks the driver for `request` on behalf of a section that holds
@@ -242,8 +242,15 @@ impl Io {
         &mut self,
         request: ChannelRequest,
         budget: &ReentryBudget,
+        hook_injected: bool,
     ) -> EffectId {
-        self.issue_effect(request.into(), Bound::Unbounded, None, Some(budget.clone()))
+        self.issue_effect(
+            request.into(),
+            Bound::Unbounded,
+            None,
+            Some(budget.clone()),
+            hook_injected,
+        )
     }
 
     fn issue_effect(
@@ -252,6 +259,7 @@ impl Io {
         bound: Bound,
         locked: Option<RoomId>,
         budget: Option<ReentryBudget>,
+        hook_injected: bool,
     ) -> EffectId {
         let id = self.next_id;
         self.next_id = id.next();
@@ -288,6 +296,7 @@ impl Io {
             budget,
             decides: None,
             answers: None,
+            hook_injected,
         };
         let held_back_until = if let Request::Hold(
             HoldRequest::AcquireLock { room_id } | HoldRequest::AcquireLockForRecord { room_id },
@@ -326,6 +335,7 @@ impl Io {
             budget: None,
             decides: None,
             answers: None,
+            hook_injected: false,
         });
     }
 

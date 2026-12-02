@@ -117,6 +117,8 @@ pub(crate) struct Frame {
 /// What a frame records of the request whose call it is.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Work {
+    /// The current delivery came from a hook's injected events (RFC §9.4).
+    pub(crate) hook_injected: bool,
     /// The room whose lock the operation holds on the call's behalf
     /// (`Effect::locked`).
     pub(crate) locked: Option<RoomId>,
@@ -272,6 +274,7 @@ impl Work {
         };
         Self {
             locked: effect.locked.clone(),
+            hook_injected: effect.hook_injected,
             admitted: effect.admitted.clone(),
             delivering,
             response_depth,
@@ -656,6 +659,14 @@ impl ExecutionContext {
             })
     }
 
+    pub(crate) fn hook_injected_delivery(&self) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .find(|frame| frame.runs() && frame.work.delivering.is_some())
+            .is_some_and(|frame| frame.work.hook_injected)
+    }
+
     /// The room's work a direct change of a stored event in `room_id`, made
     /// in this context, is made in (RFC §10.3 "A direct change from the
     /// room's work", gap G-087), and the least depth of the calls its
@@ -1010,7 +1021,26 @@ mod tests {
             budget: None,
             decides: None,
             answers: None,
+            hook_injected: false,
         }
+    }
+
+    #[test]
+    fn only_the_current_delivery_carries_its_hook_origin() {
+        let (run, _queue) = RunShared::new();
+        run.calling(effect());
+        let delivery = on_event(ChannelCategory::Transport, 0);
+        let injected = Effect {
+            hook_injected: true,
+            ..delivery.clone()
+        };
+        let context =
+            ExecutionContext::default().within(Frame::new(&run, effect(), Work::of(&injected)));
+        assert!(context.hook_injected_delivery());
+        let nested = context.within(Frame::new(&run, effect(), Work::of(&delivery)));
+        assert!(!nested.hook_injected_delivery());
+        run.answered(effect());
+        assert!(!context.hook_injected_delivery());
     }
 
     /// RFC §10.6, §8.3: a turn's frame gives the calls made within it the
