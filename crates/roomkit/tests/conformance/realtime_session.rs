@@ -127,7 +127,7 @@ impl Fixture {
             Arc::<MockRealtimeTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
                 voice: optional(config, "voice")?,
-                tools: tools.defaults(),
+                tools: Some(tools.defaults()),
                 tool_handler: tools.handler(config),
                 system_prompt: optional(config, "system_prompt")?,
                 ..Default::default()

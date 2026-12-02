@@ -64,14 +64,12 @@ impl Scripts {
         json!({"name":name,"description":name,"parameters":schema})
     }
 
-    pub(super) fn defaults(&self) -> Option<Vec<Value>> {
-        Some(
-            self.definitions
-                .iter()
-                .filter(|(_, s)| s["declared"] != false)
-                .map(|(n, _)| self.declaration(n))
-                .collect(),
-        )
+    pub(super) fn defaults(&self) -> Vec<Value> {
+        self.definitions
+            .iter()
+            .filter(|(_, script)| script["declared"] != false)
+            .map(|(name, _)| self.declaration(name))
+            .collect()
     }
 
     pub(super) fn selected(&self, spec: &Value) -> Result<Option<Vec<Value>>, Unreadable> {
@@ -86,7 +84,7 @@ impl Scripts {
         let (defs, log, run) = (
             Arc::clone(&self.definitions),
             Arc::clone(&self.log),
-            self.run.clone(),
+            Weak::clone(&self.run),
         );
         Some(ToolHandler::new(move |name, _| {
             let (script, log, run) = (defs.get(&name).cloned(), Arc::clone(&log), run.upgrade());
