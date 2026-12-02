@@ -256,3 +256,33 @@ async fn an_async_loop_registers_its_agents_without_attaching_them() {
     assert_eq!(ids, [id("sms")]);
     kit.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_refused_async_producer_leaves_the_reviewers_unregistered() {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    kit.register_channel(RecordingTransport::new(
+        id("writer"),
+        ChannelType::SMS,
+        RecordingTransportOptions::default(),
+    ))
+    .unwrap();
+    let strategy = Loop::new(
+        StrategyAgent::channel(agent("writer", "Writer", &[])),
+        LoopOptions {
+            reviewer: Some(StrategyAgent::channel(reviewer("editor", "Editor", &[]))),
+            async_delivery: true,
+            ..LoopOptions::default()
+        },
+    )
+    .unwrap();
+    let result = kit
+        .create_room(CreateRoomOptions {
+            room_id: Some(RoomId::new("r").unwrap()),
+            orchestration: Some(Some(Arc::new(strategy))),
+            ..CreateRoomOptions::default()
+        })
+        .await;
+    assert!(matches!(result, Err(roomkit::RoomKitError::Value(_))));
+    assert!(kit.get_channel(&id("editor")).is_none());
+    kit.close().await.unwrap();
+}
