@@ -134,6 +134,23 @@ fn quoted(text: &str) -> String {
     crate::skills::dumps(&Value::String(text.to_owned()))
 }
 
+/// `text` cut to `limit` characters with a note saying so, as the
+/// reference implementation's `bounded_result` cuts a tool's result for a
+/// model that reads it whole: the note counts within the bound.
+pub fn bounded_result(text: &str, limit: usize) -> String {
+    let chars = text.chars().count();
+    if chars <= limit {
+        return text.to_owned();
+    }
+    let notice = format!("\n... [truncated: the result was {chars} characters]");
+    let room = limit.saturating_sub(notice.chars().count());
+    let kept: String = text.chars().take(room).collect();
+    if room == 0 {
+        return text.chars().take(limit).collect();
+    }
+    format!("{kept}{notice}")
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -177,21 +194,4 @@ mod tests {
             (Some("Tool call cut off"), Some("lookup"))
         );
     }
-}
-
-/// `text` cut to `limit` characters with a note saying so, as the
-/// reference implementation's `bounded_result` cuts a tool's result for a
-/// model that reads it whole: the note counts within the bound.
-pub fn bounded_result(text: &str, limit: usize) -> String {
-    let chars = text.chars().count();
-    if chars <= limit {
-        return text.to_owned();
-    }
-    let notice = format!("\n... [truncated: the result was {chars} characters]");
-    let room = limit.saturating_sub(notice.chars().count());
-    let kept: String = text.chars().take(room).collect();
-    if room == 0 {
-        return text.chars().take(limit).collect();
-    }
-    format!("{kept}{notice}")
 }
