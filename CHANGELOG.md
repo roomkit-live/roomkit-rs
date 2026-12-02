@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime voice sessions receive room text with its author's label, keep
+  corrections and hook-injected messages silent, and record final speech in
+  the session audit. Drivers constructing `Effect` directly set
+  `hook_injected` for deliveries of a hook's injected events (RMK-2338).
 - The webhook channel over its provider (RFC §6.3, RMK-2326):
   `roomkit::providers::http`, Python's `roomkit.providers.http`, holds
   `HttpProvider` (`name`, `send(event, to)`, `close`) and its public mock

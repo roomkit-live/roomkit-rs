@@ -22,7 +22,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     };
     crate::shape::members(
         config,
-        &["reconnects_on_reconfigure", "on_usage"],
+        &["reconnects_on_reconfigure", "on_usage", "system_prompt"],
         &format!("{path}.realtime"),
         found,
     );
@@ -72,6 +72,7 @@ struct Provider {
     // Observed on entry, before the gate or a scripted connection failure.
     connecting: Mutex<Option<Arc<VoiceSession>>>,
     connects: Mutex<Vec<Value>>,
+    injections: Mutex<Vec<Value>>,
     gate: Mutex<Option<String>>,
     failure: Mutex<Option<String>>,
 }
@@ -107,7 +108,10 @@ impl RealtimeVoiceProvider for Provider {
         text: &'a str,
         options: &'a roomkit_realtime::InjectTextOptions,
     ) -> VoiceFuture<'a, Option<roomkit_realtime::VoiceInjectionResult>> {
-        self.mock.inject_text(session, text, options)
+        Box::pin(async move {
+            lock(&self.injections).push(json!({"session_id":session.id, "text":text, "role":options.role, "silent":options.silent}));
+            self.mock.inject_text(session, text, options).await
+        })
     }
     fn submit_tool_result<'a>(
         &'a self,
@@ -168,6 +172,7 @@ impl Fixture {
             mock: MockRealtimeProvider::default(),
             run: Arc::downgrade(run),
             connects: Mutex::default(),
+            injections: Mutex::default(),
             connecting: Mutex::default(),
             gate: Mutex::default(),
             failure: Mutex::default(),
@@ -178,7 +183,10 @@ impl Fixture {
             id,
             Arc::<Provider>::clone(&provider),
             Arc::<MockRealtimeTransport>::clone(&transport),
-            RealtimeVoiceChannelOptions::default(),
+            RealtimeVoiceChannelOptions {
+                system_prompt: optional(config, "system_prompt")?,
+                ..Default::default()
+            },
         )
         .map_err(|error| error.to_string())?;
         Ok(Arc::new(Self {
@@ -205,6 +213,7 @@ impl Fixture {
                 .collect::<Vec<_>>()
         };
         json!({
+            "injections": *lock(&self.provider.injections),
             "usage_reports": *lock(&self.reports),
             "last_usage": self.session().map(|s| s.last_usage()).filter(|map| !map.is_empty()),
             "transport_audio": self.transport.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),

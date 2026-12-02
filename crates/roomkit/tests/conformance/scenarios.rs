@@ -83,15 +83,26 @@ const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines", "transport_provider"];
 
 /// Shared cases runnable with the public realtime session lifecycle and audio flows (§12.2, §12.4).
 const REALTIME_SESSION_CASES: &[&str] = &[
+    "realtime/a-blank-text-reaches-no-session",
+    "realtime/a-broadcast-text-enters-under-its-author-s-label",
+    "realtime/a-correction-enters-the-session-silently",
+    "realtime/a-direct-injection-from-a-hook-or-a-turn-is-at-least-as-deep-as-that-work",
     "realtime/a-failed-start-discards-the-audio-it-retained",
+    "realtime/a-hook-injection-enters-the-session-silently",
+    "realtime/a-hook-on-the-model-s-words-posts-at-the-depth-of-what-it-hears",
+    "realtime/a-model-s-transcribed-answer-names-no-event-it-responds-to",
     "realtime/a-paused-session-forwards-none-of-the-caller-s-audio-until-it-is-resumed",
     "realtime/a-provider-error-reaches-the-room",
+    "realtime/a-realtime-session-carries-no-task-notes",
     "realtime/a-reconfiguration-that-reconnects-the-provider-returns-the-session-to-connecting",
+    "realtime/a-session-auditor-records-each-final-words-of-the-user-and-the-model-as-speech",
     "realtime/a-session-ended-while-paused-is-ended",
     "realtime/a-session-is-connecting-until-its-provider-is-ready-then-active-until-it-ends",
     "realtime/a-start-for-another-organization-s-room-creates-no-session",
     "realtime/a-start-whose-provider-fails-to-connect-ends-its-session",
+    "realtime/an-answer-to-an-injection-is-one-deeper-and-a-silent-one-changes-nothing",
     "realtime/an-ended-session-takes-no-other-state",
+    "realtime/an-event-s-metadata-chooses-no-injection-role",
     "realtime/audio-received-while-the-provider-connects-reaches-it-in-order-before-the-session-starts",
     "realtime/each-session-of-a-channel-fires-its-own-audio-levels-once-per-100-ms",
     "realtime/ending-a-session-disconnects-its-provider-and-its-transport",
@@ -102,6 +113,7 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/the-next-usage-report-replaces-the-snapshot",
     "realtime/the-provider-s-speech-edges-fire-their-hooks",
     "realtime/the-session-s-transcriptions-fire-their-hook-and-reach-the-room",
+    "verification/a-speech-to-speech-transcript-is-neither-labelled-nor-held",
 ];
 
 const NO_EXECUTOR: &str = "§10.6.7: this pass has no turn executor beside the kit";

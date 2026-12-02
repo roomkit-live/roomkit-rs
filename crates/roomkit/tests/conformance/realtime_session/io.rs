@@ -15,6 +15,7 @@ use std::{
 pub(super) fn arguments(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "realtime.audio" => &["channel_id", "room_id", "source", "frames"],
+        "realtime.inject" => &["channel_id", "text", "role"],
         "realtime.speech" | "realtime.response" => &["channel_id", "edge"],
         "realtime.transcribe" => &["channel_id", "text", "role", "is_final"],
         "realtime.usage" => &["channel_id", "input_tokens", "output_tokens", "details"],
@@ -67,6 +68,16 @@ pub(super) async fn call(f: &Fixture, name: &str, spec: &Value) -> Result<Called
     .ok_or_else(|| "no session for scripted realtime operation".to_owned())?;
     let provider = &f.provider.mock;
     match name {
+        "realtime.inject" => {
+            let options = roomkit_realtime::SessionInjectTextOptions {
+                role: field(spec, "role")?,
+                ..Default::default()
+            };
+            f.channel
+                .inject_text(&session, &field::<String>(spec, "text")?, &options)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
         "realtime.audio" => {
             let source: String = field(spec, "source")?;
             for frame in field::<Vec<String>>(spec, "frames")? {

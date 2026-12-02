@@ -976,7 +976,7 @@ members = [
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
     "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
     "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF",
-    "ON_REALTIME_DELEGATION", "ON_REALTIME_TEXT_INJECTED",
+    "ON_REALTIME_DELEGATION",
     "ON_RECORDING_STARTED", "ON_RECORDING_STOPPED", "ON_SCREEN_SHARE_STARTED",
     "ON_SCREEN_SHARE_STOPPED", "ON_SPEAKER_CHANGE",
     "ON_TTS_CANCELLED", "ON_TURN_COMPLETE",
@@ -2085,13 +2085,13 @@ reason = "Configuration for audio processing, tools, reasoning, recording and re
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"
-members = ["configure", "inject_image", "inject_text", "realtime_model_plugged", "start_audio_stream", "tool_handler"]
+members = ["configure", "inject_image", "realtime_model_plugged", "start_audio_stream", "tool_handler"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Channel delivery, tool configuration and streaming remain outside this slice of the media port."
 
 [[missing]]
 python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["send_activity_end", "send_activity_start", "start_audio_stream", "truncate_audio", "is_responding"]
+members = ["send_activity_end", "send_activity_start", "truncate_audio", "is_responding"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio flow, speech activity and usage remain outside this slice of the media port."
 
