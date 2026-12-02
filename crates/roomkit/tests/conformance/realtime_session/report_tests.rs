@@ -159,29 +159,31 @@ async fn a_fixed_session_supplies_the_schema_of_a_required_search_tool() {
 
 #[tokio::test]
 async fn recovered_calls_report_their_final_delivery_outcome() {
-    let scenario = json!({
-        "setup":{"kit":{"telemetry":true},"channels":[{"id":"rt","type":"realtime_voice","realtime":{
-            "tools":{"lookup":{"result":"found","parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}},
-            "inject_script":[{"fails":"socket closed"},{"fails":"socket closed"},{"gate":"writing"}]}}],
-            "rooms":[{"id":"r","bindings":[{"channel_id":"rt"}]}],
-            "hooks":[{"name":"reports","trigger":"on_tool_call","execution":"async"}]},
-        "steps":[
-            {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"p"},
-            {"call":"realtime.transcribe","channel_id":"rt","text":"call:lookup{n:1}","role":"assistant","is_final":true},{"idle":true},
-            {"call":"realtime.transcribe","channel_id":"rt","text":"call:lookup{n:wrong}","role":"assistant","is_final":true},{"idle":true},
-            {"call":"realtime.transcribe","channel_id":"rt","text":"call:lookup{n:2}","role":"assistant","is_final":true},
-            {"wait_for":"writing"},{"call":"realtime.end","channel_id":"rt"},{"idle":true},
-            {"call":"telemetry.spans","site":"owner","kind":"realtime.tool_recovery","expect":{"result":[
-                {"status":"error","error_message":"tool lookup failed"},
-                {"status":"ok","attributes":{"realtime.tool_denied":true}},
-                {"status":"cancelled","error_message":null}
-            ]}}],
-        "expect":{"hooks":{"reports":[
-            {"tool_call":{"name":"lookup","is_error":false}},
-            {"tool_call":{"name":"lookup","refused":true,"is_error":true}},
-            {"tool_call":{"name":"lookup","is_error":false}}
-        ]}}
-    });
-    let failures = crate::harness::run(&scenario).await;
-    assert!(failures.is_empty(), "{failures:?}");
+    for (argument, refused) in [("2", false), ("wrong", true)] {
+        let scenario = json!({
+            "setup":{"kit":{"telemetry":true},"channels":[{"id":"rt","type":"realtime_voice","realtime":{
+                "tools":{"lookup":{"result":"found","parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}},
+                "inject_script":[{"fails":"socket closed"},{"fails":"socket closed"},{"gate":"writing"}]}}],
+                "rooms":[{"id":"r","bindings":[{"channel_id":"rt"}]}],
+                "hooks":[{"name":"reports","trigger":"on_tool_call","execution":"async"}]},
+            "steps":[
+                {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"p"},
+                {"call":"realtime.transcribe","channel_id":"rt","text":"call:lookup{n:1}","role":"assistant","is_final":true},{"idle":true},
+                {"call":"realtime.transcribe","channel_id":"rt","text":"call:lookup{n:wrong}","role":"assistant","is_final":true},{"idle":true},
+                {"call":"realtime.transcribe","channel_id":"rt","text":format!("call:lookup{{n:{argument}}}"),"role":"assistant","is_final":true},
+                {"wait_for":"writing"},{"call":"realtime.end","channel_id":"rt"},{"idle":true},
+                {"call":"telemetry.spans","site":"owner","kind":"realtime.tool_recovery","expect":{"result":[
+                    {"status":"error","error_message":"tool lookup failed"},
+                    {"status":"ok","attributes":{"realtime.tool_denied":true}},
+                    {"status":"cancelled","error_message":null}
+                ]}}],
+            "expect":{"hooks":{"reports":[
+                {"tool_call":{"name":"lookup","is_error":false}},
+                {"tool_call":{"name":"lookup","refused":true,"is_error":true}},
+                {"tool_call":{"name":"lookup","is_error":refused,"refused":refused,"cancelled":false}}
+            ]}}
+        });
+        let failures = crate::harness::run(&scenario).await;
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 }

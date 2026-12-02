@@ -3,10 +3,14 @@ use super::{Destination, Entry, Execution, Inner, Reservation, execute, lock, te
 use roomkit::{ChannelError, model::ToolCallOutcome, turns::TurnWiring};
 use std::sync::atomic::Ordering;
 
-type BackendReply = (
-    tokio::sync::oneshot::Sender<crate::ToolCallResult>,
-    crate::ToolCallResult,
-);
+pub(super) enum Delivery {
+    Finished,
+    Interrupted,
+    Backend(
+        tokio::sync::oneshot::Sender<crate::ToolCallResult>,
+        crate::ToolCallResult,
+    ),
+}
 
 impl Inner {
     pub(super) async fn deliver_answer(
@@ -16,7 +20,7 @@ impl Inner {
         event: &mut roomkit::ToolCallEvent,
         answer: &mut execute::Answer,
         destination: Destination,
-    ) -> Option<BackendReply> {
+    ) -> Delivery {
         match destination {
             Destination::Provider {
                 generation,
@@ -29,17 +33,16 @@ impl Inner {
                     self.publish_after_result(entry, &event.name, generation, response, answer)
                         .await;
                 }
-                None
+                Delivery::Finished
             }
             Destination::Transcript => {
                 self.inject_recovered(entry, event, answer, &reservation.call)
-                    .await;
-                None
+                    .await
             }
-            Destination::Backend(reply) => Some((
+            Destination::Backend(reply) => Delivery::Backend(
                 reply,
                 answer.for_backend(event.refused, lock(&self.options).tool_result_max_length),
-            )),
+            ),
         }
     }
 
@@ -93,7 +96,7 @@ impl Inner {
         event: &mut roomkit::ToolCallEvent,
         answer: &mut execute::Answer,
         execution: &Execution,
-    ) {
+    ) -> Delivery {
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "only a served or refused call has a distinct result header"
@@ -101,7 +104,7 @@ impl Inner {
         let verb = match answer.outcome {
             ToolCallOutcome::Refused => "denied",
             ToolCallOutcome::Served => "completed",
-            ToolCallOutcome::Cancelled => return,
+            ToolCallOutcome::Cancelled => return Delivery::Interrupted,
             _ => "failed",
         };
         let result =
@@ -119,7 +122,7 @@ impl Inner {
                 if !answer.is_error() {
                     *answer = super::cancelled(event, why);
                 }
-                return;
+                return Delivery::Interrupted;
             },
             sent = channel.inject_text(&entry.session, &text, &options) => sent,
         };
@@ -133,6 +136,7 @@ impl Inner {
                 *answer = execute::Answer::failure(texts::failed(&event.name, kind));
             }
         }
+        Delivery::Finished
     }
 
     async fn send_answer(

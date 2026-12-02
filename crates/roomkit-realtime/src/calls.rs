@@ -271,7 +271,7 @@ impl Inner {
                 execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
             })
         };
-        let backend_result = self
+        let delivery = self
             .deliver_answer(
                 entry,
                 &reservation,
@@ -280,7 +280,13 @@ impl Inner {
                 call.destination,
             )
             .await;
-        let outcome = answer.outcome;
+        // A cut while injecting ends the span even if the tool's observers
+        // are still owed a refusal decided before the cut.
+        let outcome = if matches!(delivery, delivery::Delivery::Interrupted) {
+            ToolCallOutcome::Cancelled
+        } else {
+            answer.outcome
+        };
         let reported = if !execution.reported.load(Ordering::Acquire)
             && let Some(wiring) = wiring
         {
@@ -294,7 +300,7 @@ impl Inner {
             span.finish(outcome, &event.name);
         }
         reported?;
-        if let Some((reply, result)) = backend_result {
+        if let delivery::Delivery::Backend(reply, result) = delivery {
             drop(reply.send(result));
         }
         Ok(())
