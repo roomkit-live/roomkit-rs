@@ -109,3 +109,22 @@ macro_rules! register {
     }};
 }
 pub(crate) use register;
+
+pub(crate) async fn add_room(
+    run: &std::sync::Arc<crate::run::Run>,
+    kit: &crate::Kit,
+    room: &roomkit::model::RoomId,
+    hook: &Value,
+    trigger: roomkit::HookTrigger,
+    execution: roomkit::HookExecution,
+    options: &roomkit::AddRoomHookOptions,
+) -> Option<Result<(), roomkit::RoomKitError>> {
+    macro_rules! attach {
+        ($handler:expr) => {
+            kit.add_room_hook(room, trigger, execution, $handler, options.clone())
+                .await
+                .map(drop)
+        };
+    }
+    register!(run, hook, trigger, attach)
+}

@@ -1128,6 +1128,17 @@ async fn room_hook_call(
     Ok(finish(run, name, removed, |removed| Value::Bool(*removed)))
 }
 
+fn room_hook_options(spec: &Value, hook: &Value) -> Result<AddRoomHookOptions, Unreadable> {
+    let defaults = AddRoomHookOptions::default();
+    Ok(AddRoomHookOptions {
+        priority: optional(hook, "priority")?.unwrap_or(defaults.priority),
+        name: hook["name"].as_str().unwrap_or_default().to_owned(),
+        fail_closed: optional(hook, "fail_closed")?.unwrap_or(defaults.fail_closed),
+        needs_lock: optional(hook, "needs_lock")?.unwrap_or(defaults.needs_lock),
+        organization_id: organization_id(spec),
+    })
+}
+
 /// Adds the hook `spec` describes for the room `room` alone: a room's hook
 /// declares no filter and keeps the default timeout.
 fn add_room_hook(
@@ -1137,15 +1148,8 @@ fn add_room_hook(
 ) -> Result<impl Future<Output = Result<(), RoomKitError>>, Unreadable> {
     let hook = &spec["hook"];
     let trigger: HookTrigger = field(hook, "trigger")?;
-    let defaults = AddRoomHookOptions::default();
     let execution = optional(hook, "execution")?.unwrap_or(HookOptions::default().execution);
-    let options = AddRoomHookOptions {
-        priority: optional(hook, "priority")?.unwrap_or(defaults.priority),
-        name: hook["name"].as_str().unwrap_or_default().to_owned(),
-        fail_closed: optional(hook, "fail_closed")?.unwrap_or(defaults.fail_closed),
-        needs_lock: optional(hook, "needs_lock")?.unwrap_or(defaults.needs_lock),
-        organization_id: organization_id(spec),
-    };
+    let options = room_hook_options(spec, hook)?;
     let (kit, room) = (run.kit_of(spec)?, room.clone());
     let router = hook
         .get("router")
@@ -1174,16 +1178,12 @@ fn add_room_hook(
             let added = kit.add_room_hook(&room, trigger, execution, router.as_hook(), options);
             return added.await.map(drop);
         }
-        macro_rules! attach_voice {
-            ($handler:expr) => {
-                kit.add_room_hook(&room, trigger, execution, $handler, options.clone())
-                    .await
-            };
-        }
-        if let Some(added) =
-            crate::realtime_session::hooks::register!(run, hook, trigger, attach_voice)
+        if let Some(result) = crate::realtime_session::hooks::add_room(
+            run, &kit, &room, hook, trigger, execution, &options,
+        )
+        .await
         {
-            return added.map(drop);
+            return result;
         }
         let added = match (tool, trigger) {
             (Some(tool), _) => {
