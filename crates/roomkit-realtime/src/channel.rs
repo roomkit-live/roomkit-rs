@@ -26,6 +26,10 @@ pub struct RealtimeVoiceChannelOptions {
     pub tools: Option<Vec<serde_json::Value>>,
     /// Default temperature.
     pub temperature: Option<f64>,
+    /// Default client PCM rate when the transport supplies no negotiated rate.
+    pub transport_sample_rate: Option<u32>,
+    /// Store final transcripts in the room history.
+    pub emit_transcription_events: bool,
     /// Input PCM sample rate in Hz.
     pub input_sample_rate: u32,
     /// Output PCM sample rate in Hz.
@@ -40,6 +44,8 @@ impl Default for RealtimeVoiceChannelOptions {
             voice: None,
             tools: None,
             temperature: None,
+            transport_sample_rate: None,
+            emit_transcription_events: true,
             input_sample_rate: 16_000,
             output_sample_rate: 24_000,
         }
@@ -123,6 +129,7 @@ impl RealtimeVoiceChannel {
                         inner.client_disconnected(&session);
                     }
                 }));
+        inner.subscribe_flows();
         Ok(Self(inner))
     }
 

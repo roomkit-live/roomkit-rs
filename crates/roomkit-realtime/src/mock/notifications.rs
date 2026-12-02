@@ -1,0 +1,192 @@
+//! Provider notifications emitted by the in-memory peer.
+use super::{MockRealtimeProvider, lock};
+use crate::{
+    RealtimeAudioCallback, RealtimeSpeechStartCallback, RealtimeTranscriptionCallback,
+    RealtimeUsageCallback, TranscriptionRole,
+};
+use bytes::Bytes;
+use roomkit::{ChannelError, model::Metadata, voice::VoiceSession};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+pub(super) struct Notifications {
+    pub(super) audio: Mutex<Vec<RealtimeAudioCallback>>,
+    pub(super) transcription: Mutex<Vec<RealtimeTranscriptionCallback>>,
+    pub(super) speech_start: Mutex<Vec<RealtimeSpeechStartCallback>>,
+    pub(super) speech_end: Mutex<Vec<RealtimeSpeechStartCallback>>,
+    pub(super) response_start: Mutex<Vec<RealtimeSpeechStartCallback>>,
+    pub(super) response_end: Mutex<Vec<RealtimeSpeechStartCallback>>,
+    pub(super) usage: Mutex<Vec<RealtimeUsageCallback>>,
+    usage_tasks: Mutex<tokio::task::JoinSet<()>>,
+}
+
+/// Optional arguments of a simulated provider transcription.
+#[derive(Debug, Clone, Copy)]
+pub struct SimulateTranscriptionOptions {
+    /// Speaker reported by the provider.
+    pub role: TranscriptionRole,
+    /// Whether this completes the utterance.
+    pub is_final: bool,
+}
+impl Default for SimulateTranscriptionOptions {
+    fn default() -> Self {
+        Self {
+            role: TranscriptionRole::Assistant,
+            is_final: true,
+        }
+    }
+}
+
+/// Optional provider breakdown for a simulated usage report.
+#[derive(Clone, Debug, Default)]
+pub struct SimulateUsageOptions {
+    /// Details that extend or override the two token totals.
+    pub details: Option<Metadata>,
+}
+
+impl MockRealtimeProvider {
+    /// Deliver generated PCM to subscribers.
+    ///
+    /// # Errors
+    /// Returns an error raised by an audio subscriber.
+    pub async fn simulate_audio(
+        &self,
+        session: &Arc<VoiceSession>,
+        audio: Bytes,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.audio).clone();
+        for cb in callbacks {
+            cb(Arc::clone(session), audio.clone()).await?;
+        }
+        Ok(())
+    }
+    /// Deliver words as a partial or final transcription.
+    ///
+    /// # Errors
+    /// Returns an error raised by a transcription subscriber.
+    pub async fn simulate_transcription(
+        &self,
+        session: &Arc<VoiceSession>,
+        text: &str,
+        options: SimulateTranscriptionOptions,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.transcription).clone();
+        for cb in callbacks {
+            cb(
+                Arc::clone(session),
+                text.into(),
+                options.role,
+                options.is_final,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    /// Report a speech start to observers.
+    ///
+    /// # Errors
+    /// Returns an error raised by a subscriber.
+    pub async fn simulate_speech_start(
+        &self,
+        session: &Arc<VoiceSession>,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.speech_start).clone();
+        fire_boundary(callbacks, session).await
+    }
+    /// Report a speech end to observers.
+    ///
+    /// # Errors
+    /// Returns an error raised by a subscriber.
+    pub async fn simulate_speech_end(
+        &self,
+        session: &Arc<VoiceSession>,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.speech_end).clone();
+        fire_boundary(callbacks, session).await
+    }
+    /// Report a response start to observers.
+    ///
+    /// # Errors
+    /// Returns an error raised by a subscriber.
+    pub async fn simulate_response_start(
+        &self,
+        session: &Arc<VoiceSession>,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.response_start).clone();
+        fire_boundary(callbacks, session).await
+    }
+    /// Report a response end to observers.
+    ///
+    /// # Errors
+    /// Returns an error raised by a subscriber.
+    pub async fn simulate_response_end(
+        &self,
+        session: &Arc<VoiceSession>,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.response_end).clone();
+        fire_boundary(callbacks, session).await
+    }
+    /// Replace the session snapshot and notify subscribers independently of the receive loop.
+    pub async fn simulate_usage(
+        &self,
+        session: &Arc<VoiceSession>,
+        input_tokens: u64,
+        output_tokens: u64,
+        options: SimulateUsageOptions,
+    ) {
+        let mut usage = Metadata::from_iter([
+            ("input_tokens".into(), json!(input_tokens)),
+            ("output_tokens".into(), json!(output_tokens)),
+        ]);
+        usage.extend(options.details.into_iter().flatten());
+        session.set_last_usage(usage.clone());
+        let callbacks = lock(&self.notifications.usage).clone();
+        if callbacks.is_empty() {
+            return;
+        }
+        let session = Arc::clone(session);
+        // Begin delivery in report order. A subscriber that yields must never hold up the provider.
+        let mut delivery = Box::pin(async move {
+            for cb in callbacks {
+                if let Err(error) = cb(Arc::clone(&session), usage.clone()).await {
+                    tracing::warn!(%error, "realtime usage observer failed");
+                }
+            }
+        });
+        let (started, first_poll) = tokio::sync::oneshot::channel();
+        {
+            let mut tasks = lock(&self.notifications.usage_tasks);
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn(async move {
+                let mut started = Some(started);
+                std::future::poll_fn(|cx| {
+                    let progress = delivery.as_mut().poll(cx);
+                    if let Some(first) = started.take() {
+                        let _ = first.send(());
+                    }
+                    progress
+                })
+                .await;
+            });
+        }
+        let _ = first_poll.await;
+    }
+}
+
+async fn fire_boundary(
+    callbacks: Vec<RealtimeSpeechStartCallback>,
+    session: &Arc<VoiceSession>,
+) -> Result<(), ChannelError> {
+    for cb in callbacks {
+        cb(Arc::clone(session)).await?;
+    }
+    Ok(())
+}
+
+impl Notifications {
+    pub(super) async fn close(&self) {
+        let mut tasks = std::mem::take(&mut *lock(&self.usage_tasks));
+        tasks.shutdown().await;
+    }
+}

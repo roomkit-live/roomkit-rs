@@ -81,6 +81,7 @@ impl Inner {
         };
         let accept = async |handle| {
             self.transport.accept(&entry.session, handle).await?;
+            entry.flows.negotiate(&entry.session, &self.options)?;
             stamp(&entry.session, "transport_ready_at");
             Ok::<(), ChannelError>(())
         };

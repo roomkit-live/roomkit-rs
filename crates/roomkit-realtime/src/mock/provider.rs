@@ -15,6 +15,7 @@ pub struct MockRealtimeProvider {
     calls: Mutex<Vec<MockCall>>,
     sent_audio: Mutex<Vec<(String, Bytes)>>,
     errors: Mutex<Vec<RealtimeErrorCallback>>,
+    pub(super) notifications: super::notifications::Notifications,
     injected_texts: Mutex<Vec<(String, String, String)>>,
     tool_results: Mutex<Vec<(String, String, String)>>,
 }
@@ -176,12 +177,34 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
     }
     fn close(&self) -> VoiceFuture<'_> {
         Box::pin(async move {
+            self.notifications.close().await;
             lock(&self.calls).push(MockCall {
                 method: "close".into(),
                 args: Metadata::new(),
             });
             Ok(())
         })
+    }
+    fn on_audio(&self, cb: crate::RealtimeAudioCallback) {
+        lock(&self.notifications.audio).push(cb);
+    }
+    fn on_transcription(&self, cb: crate::RealtimeTranscriptionCallback) {
+        lock(&self.notifications.transcription).push(cb);
+    }
+    fn on_speech_start(&self, cb: crate::RealtimeSpeechStartCallback) {
+        lock(&self.notifications.speech_start).push(cb);
+    }
+    fn on_speech_end(&self, cb: crate::RealtimeSpeechEndCallback) {
+        lock(&self.notifications.speech_end).push(cb);
+    }
+    fn on_response_start(&self, cb: crate::RealtimeResponseStartCallback) {
+        lock(&self.notifications.response_start).push(cb);
+    }
+    fn on_response_end(&self, cb: crate::RealtimeResponseEndCallback) {
+        lock(&self.notifications.response_end).push(cb);
+    }
+    fn on_usage(&self, cb: crate::RealtimeUsageCallback) {
+        lock(&self.notifications.usage).push(cb);
     }
     fn on_error(&self, callback: RealtimeErrorCallback) {
         lock(&self.errors).push(callback);

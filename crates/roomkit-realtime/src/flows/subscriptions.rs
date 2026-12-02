@@ -1,0 +1,65 @@
+//! Subscribe the channel to its two peers without retaining it.
+use super::{Inner, Signal, lock};
+use roomkit::voice::VoiceSession;
+use std::sync::Arc;
+
+impl Inner {
+    pub(crate) fn subscribe_flows(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let remove = self
+            .transport
+            .on_audio_received(Arc::new(move |session, bytes| {
+                let inner = weak.upgrade();
+                Box::pin(async move {
+                    if let Some(inner) = inner
+                        && let Some(entry) = inner.entry(&session)
+                    {
+                        inner.client_audio(&entry, bytes).await?;
+                    }
+                    Ok(())
+                })
+            }));
+        if let Some(remove) = remove {
+            let mut unsubscribe = lock(&self.unsubscribe);
+            let earlier = unsubscribe.take();
+            *unsubscribe = Some(Box::new(move || {
+                remove();
+                if let Some(earlier) = earlier {
+                    earlier();
+                }
+            }));
+        }
+        let weak = Arc::downgrade(self);
+        let dispatch =
+            move |session: Arc<VoiceSession>, signal| -> roomkit::voice::VoiceFuture<'static> {
+                let inner = weak.upgrade();
+                Box::pin(async move {
+                    if let Some(inner) = inner
+                        && let Some(entry) = inner.entry(&session)
+                    {
+                        inner.receive_signal(&entry, signal).await?;
+                    }
+                    Ok(())
+                })
+            };
+        let audio = dispatch.clone();
+        self.provider
+            .on_audio(Arc::new(move |s, b| audio(s, Signal::Audio(b))));
+        let transcribe = dispatch.clone();
+        self.provider
+            .on_transcription(Arc::new(move |s, text, role, done| {
+                transcribe(s, Signal::Transcription(text, role, done))
+            }));
+        let start = dispatch.clone();
+        self.provider
+            .on_speech_start(Arc::new(move |s| start(s, Signal::Speech(true))));
+        let end = dispatch.clone();
+        self.provider
+            .on_speech_end(Arc::new(move |s| end(s, Signal::Speech(false))));
+        let start = dispatch.clone();
+        self.provider
+            .on_response_start(Arc::new(move |s| start(s, Signal::Response(true))));
+        self.provider
+            .on_response_end(Arc::new(move |s| dispatch(s, Signal::Response(false))));
+    }
+}

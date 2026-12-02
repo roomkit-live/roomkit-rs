@@ -1,4 +1,6 @@
 //! Calls recorded by the public in-memory provider and transport (RFC §12.4).
+mod notifications;
+pub use notifications::{SimulateTranscriptionOptions, SimulateUsageOptions};
 mod provider;
 mod transport;
 pub use provider::{MockRealtimeProvider, MockRealtimeProviderOptions};

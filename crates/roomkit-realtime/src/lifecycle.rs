@@ -15,18 +15,20 @@ tokio::task_local! {
 
 pub(crate) struct Entry {
     pub(crate) session: Arc<VoiceSession>,
+    pub(crate) flows: crate::flows::SessionFlows,
     connection: Mutex<()>,
     active: AtomicBool,
-    runtime: tokio::runtime::Handle,
-    ending: watch::Sender<bool>,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) ending: watch::Sender<bool>,
     failure: std::sync::Mutex<Option<String>>,
     ended: watch::Sender<bool>,
 }
 
 impl Entry {
-    fn new(session: VoiceSession) -> Arc<Self> {
+    fn new(session: VoiceSession, deferred: bool) -> Arc<Self> {
         Arc::new(Self {
             session: Arc::new(session),
+            flows: crate::flows::SessionFlows::new(deferred),
             connection: Mutex::new(()),
             active: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
@@ -65,16 +67,20 @@ impl Inner {
         connection: crate::SessionConnection,
         metadata: Metadata,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
-        let entry = Entry::new(VoiceSession::new(
-            uuid::Uuid::new_v4().simple().to_string(),
-            room,
-            participant,
-            self.id.clone(),
-            roomkit::voice::VoiceSessionOptions {
-                metadata,
-                ..Default::default()
-            },
-        ));
+        let deferred = matches!(&connection, crate::SessionConnection::Deferred(_));
+        let entry = Entry::new(
+            VoiceSession::new(
+                uuid::Uuid::new_v4().simple().to_string(),
+                room,
+                participant,
+                self.id.clone(),
+                roomkit::voice::VoiceSessionOptions {
+                    metadata,
+                    ..Default::default()
+                },
+            ),
+            deferred,
+        );
         {
             let mut sessions = lock(&self.sessions);
             if sessions.closing {
@@ -102,11 +108,12 @@ impl Inner {
     }
 
     async fn open_and_publish(
-        &self,
-        entry: &Entry,
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
         connection: crate::SessionConnection,
     ) -> Result<(), ChannelError> {
         self.connect(entry, connection).await?;
+        self.open_flows(entry).await?;
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = wiring {
             wiring
@@ -116,7 +123,9 @@ impl Inner {
         if !entry.live() {
             return Err("voice session ended during connection".into());
         }
-        self.notify_client(&entry.session, "session_started").await
+        self.notify_client(&entry.session, "session_started")
+            .await?;
+        self.release_signals(entry).await
     }
 
     pub(crate) fn entry(&self, session: &VoiceSession) -> Option<Arc<Entry>> {
@@ -155,10 +164,16 @@ impl Inner {
         }
     }
 
-    fn begin_end(self: &Arc<Self>, entry: &Arc<Entry>) {
+    pub(crate) fn fail_start(self: &Arc<Self>, entry: &Arc<Entry>, reason: &str) {
+        *lock(&entry.failure) = Some(reason.to_owned());
+        self.begin_end(entry);
+    }
+
+    pub(crate) fn begin_end(self: &Arc<Self>, entry: &Arc<Entry>) {
         if entry.ending.send_replace(true) {
             return;
         }
+        entry.flows.stop();
         drop(entry.session.set_state(VoiceSessionState::Ended));
         let (channel, entry) = (Arc::clone(self), Arc::clone(entry));
         let runtime = entry.runtime.clone();
@@ -182,6 +197,7 @@ impl Inner {
     }
 
     async fn disconnect(&self, entry: &Entry) {
+        entry.flows.await_playback().await;
         {
             let _guard = entry.connection.lock().await;
             if entry.active.load(Ordering::Acquire)

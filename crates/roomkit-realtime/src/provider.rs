@@ -180,6 +180,20 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
     /// Disconnect one upstream session.
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
+    /// Subscribe to generated PCM.
+    fn on_audio(&self, _callback: crate::RealtimeAudioCallback) {}
+    /// Subscribe to partial and final transcripts.
+    fn on_transcription(&self, _callback: crate::RealtimeTranscriptionCallback) {}
+    /// Subscribe to server-detected speech starts.
+    fn on_speech_start(&self, _callback: crate::RealtimeSpeechStartCallback) {}
+    /// Subscribe to server-detected speech ends.
+    fn on_speech_end(&self, _callback: crate::RealtimeSpeechEndCallback) {}
+    /// Subscribe to the start of each generated response.
+    fn on_response_start(&self, _callback: crate::RealtimeResponseStartCallback) {}
+    /// Subscribe to the end of each generated response.
+    fn on_response_end(&self, _callback: crate::RealtimeResponseEndCallback) {}
+    /// Subscribe to usage reports from this provider.
+    fn on_usage(&self, _callback: crate::RealtimeUsageCallback) {}
     /// Subscribe to errors reported by the provider.
     fn on_error(&self, callback: RealtimeErrorCallback);
     /// Apply a new configuration, reconnecting by default (RFC §12.2).

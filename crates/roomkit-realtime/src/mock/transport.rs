@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct MockRealtimeTransport {
     connections: Mutex<HashMap<String, VoiceConnection>>,
+    incoming: Arc<Mutex<Vec<roomkit::voice::AudioReceivedCallback>>>,
     disconnects: Arc<Mutex<Vec<roomkit::voice::TransportDisconnectCallback>>>,
     calls: Mutex<Vec<MockCall>>,
     sent_audio: Mutex<Vec<(String, Bytes)>>,
@@ -26,6 +27,22 @@ impl std::fmt::Debug for MockRealtimeTransport {
 }
 
 impl MockRealtimeTransport {
+    /// Deliver a block of caller audio to the transport subscribers.
+    ///
+    /// # Errors
+    /// Returns an error raised by an audio subscriber.
+    pub async fn simulate_client_audio(
+        &self,
+        session: &Arc<VoiceSession>,
+        audio: Bytes,
+    ) -> Result<(), roomkit::ChannelError> {
+        let callbacks = lock(&self.incoming).clone();
+        for cb in callbacks {
+            cb(Arc::clone(session), audio.clone()).await?;
+        }
+        Ok(())
+    }
+
     /// Simulate a client dropping its connection.
     pub fn simulate_client_disconnect(&self, session: &Arc<VoiceSession>) {
         lock(&self.connections).remove(&session.id);
@@ -53,6 +70,19 @@ impl MockRealtimeTransport {
     }
 }
 
+fn subscribe<T: ?Sized + Send + Sync + 'static>(
+    observers: &Arc<Mutex<Vec<Arc<T>>>>,
+    callback: Arc<T>,
+) -> Box<dyn FnOnce() + Send> {
+    lock(observers).push(Arc::clone(&callback));
+    let weak = Arc::downgrade(observers);
+    Box::new(move || {
+        if let Some(observers) = weak.upgrade() {
+            lock(&observers).retain(|entry| !Arc::ptr_eq(entry, &callback));
+        }
+    })
+}
+
 impl VoiceBackend for MockRealtimeTransport {
     fn name(&self) -> &'static str {
         "MockRealtimeTransport"
@@ -70,17 +100,17 @@ impl VoiceBackend for MockRealtimeTransport {
             Ok(())
         })
     }
+    fn on_audio_received(
+        &self,
+        callback: roomkit::voice::AudioReceivedCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        Some(subscribe(&self.incoming, callback))
+    }
     fn on_client_disconnected(
         &self,
         callback: roomkit::voice::TransportDisconnectCallback,
     ) -> Option<Box<dyn FnOnce() + Send>> {
-        lock(&self.disconnects).push(Arc::clone(&callback));
-        let observers = Arc::downgrade(&self.disconnects);
-        Some(Box::new(move || {
-            if let Some(observers) = observers.upgrade() {
-                lock(&observers).retain(|entry| !Arc::ptr_eq(entry, &callback));
-            }
-        }))
+        Some(subscribe(&self.disconnects, callback))
     }
     fn accept<'a>(
         &'a self,
