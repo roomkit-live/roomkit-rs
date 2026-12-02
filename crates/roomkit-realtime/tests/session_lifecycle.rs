@@ -41,6 +41,23 @@ fn channel(
     )
 }
 
+#[test]
+fn registered_and_concrete_views_expose_the_same_realtime_model() {
+    let (channel, _, _) = channel(true);
+    let kit = RoomKit::new(RoomKitOptions::default());
+    assert!(roomkit::hosts_realtime_model(&channel));
+    kit.register_channel(channel).unwrap();
+    let view = kit.get_channel(&ChannelId::new("voice").unwrap()).unwrap();
+    assert!(roomkit::hosts_realtime_model(view.as_ref()));
+    assert_eq!(
+        view.realtime_model_host()
+            .unwrap()
+            .get_room_sessions(&room())
+            .len(),
+        0
+    );
+}
+
 fn room() -> RoomId {
     RoomId::new("room").unwrap()
 }

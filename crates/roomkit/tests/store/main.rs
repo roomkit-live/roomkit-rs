@@ -13,6 +13,7 @@ mod connection_store;
 mod held_index;
 mod received_events;
 mod room_filter;
+mod voice_delivery;
 
 use roomkit::InMemoryStore;
 use roomkit::testing::check_conversation_store;

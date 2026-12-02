@@ -33,6 +33,8 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tools",
             "tool_handler",
             "supports_tools",
+            "inject_result",
+            "inject_script",
             "submit_gate",
             "submit_error",
         ],
@@ -40,6 +42,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
         found,
     );
     tools::validate(config, path, found);
+    provider::validate_injections(config, &format!("{path}.realtime"), found);
     if let Some(script) = config.get("on_usage") {
         crate::shape::members(
             script,
@@ -64,11 +67,13 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "channel_id",
             "room_id",
             "participant_id",
+            "session_id",
             "organization_id",
             "fail",
             "gate",
         ],
-        "realtime.end" | "realtime.read" => &["channel_id"],
+        "realtime.read" => &["channel_id"],
+        "realtime.end" => &["channel_id", "session_id"],
         "realtime.set_state" => &["channel_id", "state"],
         "realtime.error" => &["channel_id", "code", "message"],
         "realtime.reconfigure" => &[
@@ -114,6 +119,7 @@ impl Fixture {
             run: Arc::downgrade(run),
             connects: Mutex::default(),
             injections: Mutex::default(),
+            inject_calls: Mutex::default(),
             connecting: Mutex::default(),
             gate: Mutex::default(),
             failure: Mutex::default(),
@@ -163,6 +169,7 @@ impl Fixture {
             "reconfigures": *lock(&self.provider.reconfigures),
             "results": self.provider.mock.tool_results().into_iter().map(|(_, id, result)|json!({"call_id":id,"result":result})).collect::<Vec<_>>(),
             "injections": *lock(&self.provider.injections),
+            "inject_calls": *lock(&self.provider.inject_calls),
             "usage_reports": *lock(&self.reports),
             "last_usage": self.session().map(|s| s.last_usage()).filter(|map| !map.is_empty()),
             "transport_audio": self.transport.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),
@@ -173,6 +180,27 @@ impl Fixture {
             "transport_calls": disconnections(self.transport.calls()),
         })
     }
+    fn named_session(
+        &self,
+        run: &Run,
+        spec: &Value,
+        default: Arc<VoiceSession>,
+    ) -> Result<Arc<VoiceSession>, Unreadable> {
+        let Some(name) = spec["session_id"].as_str() else {
+            return Ok(default);
+        };
+        let obs = lock(&run.observed);
+        lock(&self.started)
+            .iter()
+            .find(|session| {
+                obs.realtime_sessions
+                    .get(&session.id)
+                    .is_some_and(|alias| alias == name)
+            })
+            .cloned()
+            .ok_or_else(|| format!("no session named {name}"))
+    }
+
     async fn start(&self, spec: &Value) -> Result<Called, Unreadable> {
         *lock(&self.provider.gate) = optional(spec, "gate")?;
         *lock(&self.provider.failure) = optional(spec, "fail")?;
@@ -191,6 +219,16 @@ impl Fixture {
             .await
         {
             Ok(session) => {
+                if let (Some(name), Some(run)) =
+                    (spec["session_id"].as_str(), self.provider.run.upgrade())
+                {
+                    let mut obs = lock(&run.observed);
+                    if obs.realtime_sessions.values().any(|n| n == name) {
+                        return Err(format!("a session is named {name} already"));
+                    }
+                    obs.realtime_sessions
+                        .insert(session.id.clone(), name.to_owned());
+                }
                 lock(&self.started).push(session);
                 Ok(Ok(Value::Null))
             }
@@ -233,7 +271,10 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         .session()
         .ok_or_else(|| format!("{id} has no session"))?;
     match name {
-        "realtime.end" => fixture.channel.end_session(&session).await,
+        "realtime.end" => {
+            let selected = fixture.named_session(run, spec, session)?;
+            fixture.channel.end_session(&selected).await;
+        }
         "realtime.set_state" => {
             if session.set_state(field(spec, "state")?).is_err() {
                 return Ok(Err(named("session_ended")));

@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Proactive deliveries can target a live model session, wait for it to become
+  idle, and submit instructions with the system role. Keyed voice injections
+  retain a separate outcome per session in the memory store (RMK-2342).
+
 - Realtime voice channels serve provider tool calls through room hooks and the
   application handler, retain each session's declarations, and wait for the
   model to answer a submitted result (RMK-2341).

@@ -199,7 +199,7 @@ pub(crate) async fn call(
         "deliver" => {
             let room = room_id(spec)?;
             let content = field::<String>(spec, "content")?;
-            let options = deliver_options(spec)?;
+            let options = deliver_options(run, spec)?;
             let outcome = run.kit_of(spec)?.deliver(&room, content, options).await;
             let called = finish(run, name, outcome, dump);
             let id = called
@@ -679,14 +679,23 @@ pub(crate) fn send_event_options(spec: &Value) -> Result<SendEventOptions, Unrea
     Ok(options)
 }
 
-fn deliver_options(spec: &Value) -> Result<DeliverOptions<crate::Store>, Unreadable> {
+fn deliver_options(run: &Run, spec: &Value) -> Result<DeliverOptions<crate::Store>, Unreadable> {
+    let mut session_id: Option<String> = optional(spec, "session_id")?;
+    if let Some(name) = session_id.as_mut()
+        && let Some((id, _)) = crate::run::lock(&run.observed)
+            .realtime_sessions
+            .iter()
+            .find(|(_, alias)| *alias == name)
+    {
+        name.clone_from(id);
+    }
     Ok(DeliverOptions {
         channel_id: optional(spec, "channel_id")?,
         strategy: crate::delivery_strategy::call_strategy(spec)?,
         metadata: optional(spec, "metadata")?.unwrap_or_default(),
         addressed_to: optional(spec, "addressed_to")?,
         idempotency_key: optional(spec, "idempotency_key")?,
-        session_id: optional(spec, "session_id")?,
+        session_id,
         chain_depth: optional(spec, "chain_depth")?.unwrap_or_default(),
         instruction: optional(spec, "instruction")?.unwrap_or_default(),
         organization_id: organization_id(spec),

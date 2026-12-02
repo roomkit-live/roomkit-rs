@@ -2,6 +2,24 @@
 use roomkit_realtime::*;
 
 #[test]
+fn model_host_injection_and_idle_defaults_match_python() {
+    let defaults = SessionInjectTextOptions::default();
+    // roomkit.RealtimeModelHost.inject_text(role) = 'user'
+    assert_eq!(defaults.role, "user");
+    // roomkit.RealtimeModelHost.inject_text(silent) = False
+    assert!(!defaults.silent);
+    // roomkit.RealtimeModelHost.inject_text(start_audio_stream) = False
+    assert!(!defaults.start_audio_stream);
+    // roomkit.RealtimeModelHost.inject_text(chain_depth) = 0
+    assert_eq!(defaults.chain_depth, 0);
+    let idle = WaitIdleOptions::default();
+    // roomkit.RealtimeModelHost.wait_idle(timeout) = 15.0
+    assert_eq!(idle.timeout, std::time::Duration::from_secs(15));
+    // roomkit.RealtimeModelHost.wait_idle(session_ids) = None
+    assert!(idle.session_ids.is_none());
+}
+
+#[test]
 fn session_inject_text_options_match_python() {
     let defaults = SessionInjectTextOptions::default();
     // roomkit.RealtimeVoiceChannel.inject_text(role) = 'user'

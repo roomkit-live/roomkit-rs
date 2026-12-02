@@ -32,6 +32,7 @@ pub(crate) fn is_lifecycle_record(event: &Value) -> bool {
 /// What a run produced, in the RFC's serialized form, before normalization.
 #[derive(Debug, Default)]
 pub(crate) struct Observed {
+    pub(crate) realtime_sessions: HashMap<String, String>,
     pub(crate) literal_rooms: BTreeSet<String>,
     pub(crate) created_rooms: Vec<String>,
     pub(crate) timelines: BTreeMap<String, Vec<Value>>,
@@ -146,6 +147,7 @@ impl Observed {
 
 /// Rewrites the ids, indexes and instants of one run's records.
 pub(crate) struct Normalizer {
+    sessions: HashMap<String, String>,
     rooms: HashMap<String, String>,
     events: HashMap<String, String>,
     lifecycle: HashMap<String, Vec<i64>>,
@@ -189,6 +191,7 @@ impl Normalizer {
         instants.sort_by_key(|instant| instant_key(instant));
         instants.dedup_by_key(|instant| instant_key(instant));
         let mut normalizer = Self {
+            sessions: observed.realtime_sessions.clone(),
             rooms,
             events,
             lifecycle,
@@ -332,11 +335,15 @@ impl Normalizer {
     fn key(&self, key: &str) -> String {
         self.events
             .get(key)
+            .or_else(|| self.sessions.get(key))
             .cloned()
             .unwrap_or_else(|| key.to_owned())
     }
 
     fn string(&mut self, text: &str, key: Option<&str>) -> String {
+        if let Some(name) = self.sessions.get(text) {
+            return name.clone();
+        }
         if let Some(alias) = self.rooms.get(text) {
             return alias.clone();
         }

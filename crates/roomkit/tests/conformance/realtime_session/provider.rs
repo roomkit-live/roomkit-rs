@@ -1,6 +1,43 @@
 //! The scripted provider records its wire before entering any declared gate.
 use super::*;
 
+pub(super) fn validate_injections(config: &Value, path: &str, found: &mut Vec<String>) {
+    if let Some(result) = config.get("inject_result") {
+        validate_result(result, &format!("{path}.inject_result"), found);
+    }
+    let Some(script) = config.get("inject_script") else {
+        return;
+    };
+    let Some(steps) = script.as_array().filter(|s| !s.is_empty()) else {
+        found.push(format!("{path}.inject_script: expected a nonempty list"));
+        return;
+    };
+    for (index, step) in steps.iter().enumerate() {
+        let path = format!("{path}.inject_script[{index}]");
+        crate::shape::members(step, &["gate", "fails", "result"], &path, found);
+        for key in ["gate", "fails"] {
+            if step.get(key).is_some_and(|v| !v.is_string()) {
+                found.push(format!("{path}.{key}: expected a string"));
+            }
+        }
+        if let Some(result) = step.get("result") {
+            validate_result(result, &format!("{path}.result"), found);
+        }
+    }
+}
+
+fn validate_result(result: &Value, path: &str, found: &mut Vec<String>) {
+    if result.is_null() {
+        return;
+    }
+    crate::shape::members(result, &["status", "reason", "retryable"], path, found);
+    if let Err(error) =
+        serde_json::from_value::<roomkit_realtime::VoiceInjectionResult>(result.clone())
+    {
+        found.push(format!("{path}: {error}"));
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("scripted connection failure: {0}")]
 pub(super) struct ConnectFailure(String);
@@ -15,6 +52,7 @@ pub(super) struct Provider {
     pub(super) connecting: Mutex<Option<Arc<VoiceSession>>>,
     pub(super) connects: Mutex<Vec<Value>>,
     pub(super) injections: Mutex<Vec<Value>>,
+    pub(super) inject_calls: Mutex<Vec<Value>>,
     pub(super) gate: Mutex<Option<String>>,
     pub(super) failure: Mutex<Option<String>>,
 }
@@ -76,8 +114,42 @@ impl RealtimeVoiceProvider for Provider {
         options: &'a roomkit_realtime::InjectTextOptions,
     ) -> VoiceFuture<'a, Option<roomkit_realtime::VoiceInjectionResult>> {
         Box::pin(async move {
-            lock(&self.injections).push(json!({"session_id":session.id, "text":text, "role":options.role, "silent":options.silent}));
-            self.mock.inject_text(session, text, options).await
+            let index = {
+                let mut calls = lock(&self.inject_calls);
+                let index = calls.len();
+                calls.push(json!({"session_id":session.id,"text":text}));
+                index
+            };
+            let default = self.mock.inject_text(session, text, options).await?;
+            let result = if let Some(script) = self.config["inject_script"].as_array() {
+                let step = script
+                    .get(index)
+                    .or_else(|| script.last())
+                    .ok_or("empty injection script")?;
+                if let (Some(gate), Some(run)) = (step["gate"].as_str(), self.run.upgrade()) {
+                    run.gates.hold(gate).await;
+                }
+                if let Some(failure) = step["fails"].as_str() {
+                    return Err(ConnectFailure(failure.to_owned()).into());
+                }
+                match step.get("result") {
+                    Some(value) => serde_json::from_value(value.clone())?,
+                    None => Some(roomkit_realtime::VoiceInjectionResult::new(
+                        roomkit_realtime::InjectionStatus::Sent,
+                    )),
+                }
+            } else if let Some(value) = self.config.get("inject_result") {
+                serde_json::from_value(value.clone())?
+            } else {
+                default
+            };
+            if result
+                .as_ref()
+                .is_none_or(|answer| answer.status != roomkit_realtime::InjectionStatus::NotSent)
+            {
+                lock(&self.injections).push(json!({"session_id":session.id,"text":text,"role":options.role,"silent":options.silent}));
+            }
+            Ok(result)
         })
     }
     fn submit_tool_result<'a>(

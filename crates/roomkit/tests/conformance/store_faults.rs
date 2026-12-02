@@ -52,6 +52,9 @@ pub(crate) type Hold =
 /// The operations a fault may name: those of the store's interface this
 /// store wraps.
 const OPERATIONS: &[&str] = &[
+    "claim_voice_delivery",
+    "complete_voice_delivery",
+    "get_voice_delivery",
     "add_binding",
     "add_event",
     "add_event_auto_index",
@@ -379,6 +382,45 @@ impl<S: ConversationStore> ConversationStore for FaultingStore<S> {
             .await
     }
 
+    async fn get_voice_delivery(
+        &self,
+        room_id: &RoomId,
+        key_hash: &str,
+    ) -> Result<Option<roomkit::VoiceDeliveryRecord>, StoreError> {
+        self.faults
+            .run(
+                "get_voice_delivery",
+                Some(room_id),
+                Box::pin(self.inner.get_voice_delivery(room_id, key_hash)),
+            )
+            .await
+    }
+    async fn claim_voice_delivery(
+        &self,
+        record: roomkit::VoiceDeliveryRecord,
+    ) -> Result<roomkit::VoiceDeliveryRecord, StoreError> {
+        let room = record.room_id.clone();
+        self.faults
+            .run(
+                "claim_voice_delivery",
+                Some(&room),
+                Box::pin(self.inner.claim_voice_delivery(record)),
+            )
+            .await
+    }
+    async fn complete_voice_delivery(
+        &self,
+        record: roomkit::VoiceDeliveryRecord,
+    ) -> Result<bool, StoreError> {
+        let room = record.room_id.clone();
+        self.faults
+            .run(
+                "complete_voice_delivery",
+                Some(&room),
+                Box::pin(self.inner.complete_voice_delivery(record)),
+            )
+            .await
+    }
     async fn get_room(&self, room_id: &RoomId) -> Result<Option<Room>, StoreError> {
         self.faults
             .run(
