@@ -160,6 +160,12 @@ struct Adopted {
     /// The channel its event comes from, which its `process_timeout` names
     /// before the room lock (RFC §8.2).
     channel_id: Option<ChannelId>,
+    /// Whether it is nested in the section of a pass in the round of a set
+    /// the room's lane ran, its origin a hook of that pass, read when it is
+    /// adopted, while that hook runs: its own pass runs in that round too,
+    /// as Python's nested call joins that section's queue (`_queue_of`),
+    /// which the round runs (`_run_reentry_pass`).
+    in_lane_round: bool,
 }
 
 /// Whose deadline bounds an adopted entry up to its commit (RFC §13.6,
@@ -582,6 +588,7 @@ impl Machine {
         if !io.is_outstanding(origin) || !(nested || beside) {
             return Err(Box::new(entry));
         }
+        let in_lane_round = nested && io.runs_in_lane_round(origin);
         let nested = nested.then(|| room_id.clone());
         let id = self.adopted.next_id();
         // Nested in an adopted entry's own section, its origin works within
@@ -612,6 +619,7 @@ impl Machine {
             origin_deadline: io.bound_of(origin).deadline(),
             own_deadline: None,
             channel_id: channel_of(&entry),
+            in_lane_round,
         };
         self.adopted.adopted.push((adopted, Box::new(entry)));
         Ok(id)
@@ -902,11 +910,7 @@ impl Machine {
             let entry = Some(adopted.id);
             cx.io.notify(Notice::Span(SpanNote::Injecting { entry }));
         }
-        // Nested in the section of a pass in a set's round, its code a hook
-        // of that pass, the entry runs in that round too, as Python's nested
-        // call joins that section's queue (`_queue_of`), which the round
-        // runs (`_run_reentry_pass`).
-        let in_round = adopted.nested.is_some() && cx.io.runs_in_lane_round(adopted.origin);
+        let in_round = adopted.in_lane_round;
         let pass = CommitPass::new(PassOrigin::Adopted(adopted.id), event)
             .bounded(adopted.bound)
             .checking(direct)
