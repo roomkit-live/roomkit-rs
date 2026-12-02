@@ -60,6 +60,7 @@ async fn a_text_provider_keeps_its_tool_round_and_releases_ended_history() {
     first
         .tools
         .extend([json!(null), json!({}), json!({"name":""})]);
+    first.tools[0]["tags"] = json!(7);
     first.execute_tool = Some(Arc::new(|_, _| Box::pin(async { Ok("C14".into()) })));
     let outputs: Vec<_> = backend.run(first).try_collect().await.unwrap();
     assert_eq!(
@@ -266,6 +267,14 @@ async fn a_request_that_cannot_start_leaves_conversation_history_intact() {
     let mut invalid = question(&session, false);
     invalid.transcript[0].text = "Never delivered".into();
     invalid.tools = vec![json!({"name": "bad name", "parameters": {"type": "object"}})];
+    assert!(
+        backend
+            .run(invalid.clone())
+            .try_collect::<Vec<_>>()
+            .await
+            .is_err()
+    );
+    invalid.tools = vec![json!({"name": 7})];
     assert!(backend.run(invalid).try_collect::<Vec<_>>().await.is_err());
     backend
         .run(question(&session, false))

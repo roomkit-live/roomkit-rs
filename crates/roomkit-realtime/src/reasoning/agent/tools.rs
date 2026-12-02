@@ -23,10 +23,15 @@ impl Relay {
             .filter_map(serde_json::Value::as_object)
             .filter(|tool| {
                 tool.get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|name| !name.is_empty())
+                    .and_then(roomkit_core::model::truthy_python_str)
+                    .is_some()
             })
-            .cloned()
+            .map(|tool| {
+                ["name", "description", "parameters"]
+                    .into_iter()
+                    .filter_map(|key| tool.get(key).map(|value| (key.to_owned(), value.clone())))
+                    .collect()
+            })
             .collect()
     }
     pub(super) fn handler(&self) -> ToolHandler {
