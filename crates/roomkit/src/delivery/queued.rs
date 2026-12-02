@@ -218,6 +218,7 @@ impl<S: ConversationStore> Queued<S> {
         }
         waiter.my_turn = None;
         let holds = PassOn {
+            mine,
             state: Arc::clone(&self.state),
             armed: true,
         };
@@ -389,6 +390,7 @@ impl<S> Drop for Carried<S> {
 /// The drain a caller holds: dropped before it handed it on, its caller
 /// cut, it hands it on to the callers behind it (RFC §22.2).
 struct PassOn<S> {
+    mine: u64,
     state: Arc<Mutex<Drain<S>>>,
     armed: bool,
 }
@@ -402,6 +404,12 @@ impl<S> PassOn<S> {
 impl<S> Drop for PassOn<S> {
     fn drop(&mut self) {
         if self.armed {
+            // Cancellation while waiting for idle leaves the head in the queue.
+            self.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .queue
+                .retain(|item| item.id != self.mine);
             pass_on(&self.state);
         }
     }
@@ -443,6 +451,7 @@ fn withdrawn() -> RoomKitError {
 
 #[cfg(test)]
 mod tests {
+    mod model_host;
     use std::sync::Arc;
     use std::time::Duration;
 

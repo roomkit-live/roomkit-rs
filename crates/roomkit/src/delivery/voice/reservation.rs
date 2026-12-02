@@ -7,10 +7,13 @@ use crate::{
         strategy::DeliveryContext,
         voice_record::hash,
     },
+    locks::HeldLock,
     model::{ChannelId, RoomId},
     voice::{InjectionStatus, SessionInjectTextOptions, VoiceInjectionResult, VoiceSession},
 };
 use std::sync::Arc;
+mod attempt;
+use attempt::Attempt;
 
 fn record<S>(
     ctx: &DeliveryContext<S>,
@@ -65,7 +68,7 @@ pub(in crate::delivery) async fn replay_explicit<S: ConversationStore>(
         return Ok(None);
     };
     let request = record(ctx, id, session, key);
-    let lease = ctx.kit.inner.locks.lock(&lock_key(&request)?).await?;
+    let lease = HeldLock::for_host(&*ctx.kit.lock_manager(), &lock_key(&request)?).await?;
     let outcome = match ctx
         .kit
         .store()
@@ -89,68 +92,62 @@ pub(super) async fn deliver<S: ConversationStore>(
     session: &Arc<VoiceSession>,
 ) -> Result<DeliveryOutcome, RoomKitError> {
     let Some(key) = ctx.idempotency_key.as_ref() else {
-        return Ok(submit(ctx, id, pinned, session).await);
+        return Ok(submit(ctx, id, pinned, session, &mut false).await);
     };
     let request = record(ctx, id, &session.id, key);
     let slot = lock_key(&request)?;
-    let lease = ctx.kit.inner.locks.lock(&slot).await?;
-    let outcome = keyed(ctx, id, pinned, session, request).await;
-    lease.release().await?;
-    Ok(outcome)
+    let lease = HeldLock::for_host(&*ctx.kit.lock_manager(), &slot).await?;
+    if let Some(refusal) = reserve(ctx, id, pinned, session, &request).await {
+        lease.release().await?;
+        return Ok(refusal);
+    }
+    let mut attempt = Attempt::new(ctx.kit.clone(), lease, request);
+    let outcome = submit(ctx, id, pinned, session, &mut attempt.started).await;
+    attempt.finish(outcome).await
 }
 
-async fn keyed<S: ConversationStore>(
+async fn reserve<S: ConversationStore>(
     ctx: &DeliveryContext<S>,
     id: &ChannelId,
     pinned: &Pinned,
     session: &Arc<VoiceSession>,
-    mut request: VoiceDeliveryRecord,
-) -> DeliveryOutcome {
+    request: &VoiceDeliveryRecord,
+) -> Option<DeliveryOutcome> {
     let store = ctx.kit.store();
     match store
         .get_voice_delivery(&ctx.room_id, &request.key_hash())
         .await
     {
         Ok(Some(stored)) => {
-            if let Some(out) = replay(&stored, &request) {
-                return out;
+            if let Some(out) = replay(&stored, request) {
+                return Some(out);
             }
         }
         Ok(None) => {}
-        Err(err) => return store_error(&err, "voice_reservation_failed"),
+        Err(err) => return Some(store_error(&err, "voice_reservation_failed")),
     }
     match validate(ctx, id, pinned, session).await {
         Ok(Ok(_)) => {}
-        Ok(Err(out)) => return out,
+        Ok(Err(out)) => return Some(out),
         Err(err) => {
-            return problem(
+            return Some(problem(
                 Status::Failed,
                 "voice_reservation_failed",
                 &err.to_string(),
                 true,
-            );
+            ));
         }
     }
     match store.claim_voice_delivery(request.clone()).await {
         Ok(owner) if owner.attempt_id != request.attempt_id => {
-            return replay(&owner, &request)
-                .unwrap_or_else(|| unknown("voice_reservation_contended"));
+            return Some(
+                replay(&owner, request).unwrap_or_else(|| unknown("voice_reservation_contended")),
+            );
         }
         Ok(_) => {}
-        Err(err) => return store_error(&err, "voice_reservation_failed"),
+        Err(err) => return Some(store_error(&err, "voice_reservation_failed")),
     }
-    let out = submit(ctx, id, pinned, session).await;
-    request.outcome = Some(out.clone());
-    match store.complete_voice_delivery(request).await {
-        Ok(true) => out,
-        Ok(false) => unknown("voice_reservation_owner_changed"),
-        Err(err) => problem(
-            Status::Unknown,
-            "voice_outcome_not_persisted",
-            &err.to_string(),
-            false,
-        ),
-    }
+    None
 }
 
 async fn submit<S: ConversationStore>(
@@ -158,6 +155,7 @@ async fn submit<S: ConversationStore>(
     id: &ChannelId,
     pinned: &Pinned,
     session: &Arc<VoiceSession>,
+    started: &mut bool,
 ) -> DeliveryOutcome {
     let silent = match validate(ctx, id, pinned, session).await {
         Ok(Ok(value)) => value,
@@ -180,6 +178,7 @@ async fn submit<S: ConversationStore>(
         chain_depth: if silent { 0 } else { ctx.chain_depth },
         ..Default::default()
     };
+    *started = true;
     let call = host.inject_text(session, &ctx.content, &options);
     let out = match crate::voice::within_delivery(ctx.runtime_record.is_some(), call).await {
         Ok(result) => reported(result, &session.id),

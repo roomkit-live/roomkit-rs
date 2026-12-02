@@ -75,7 +75,11 @@ impl<S: ConversationStore> RoomKit<S> {
             {
                 continue;
             }
-            if is_voice(&binding.channel_type) {
+            if is_voice(&binding.channel_type)
+                || self
+                    .get_channel(&binding.channel_id)
+                    .is_some_and(|registered| crate::hosts_realtime_model(registered.as_ref()))
+            {
                 voice = Some(binding.channel_id);
             } else if text.is_none() {
                 text = Some(binding.channel_id);
