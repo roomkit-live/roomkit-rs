@@ -17,13 +17,21 @@ impl Inner {
         entry: &Arc<Entry>,
         signal: Signal,
     ) -> Result<(), ChannelError> {
-        if !entry.live() {
+        // A ready transport can issue calls while its provider is connecting.
+        // Deferred transports reach this point only when their journal drains.
+        if !entry.live() && !matches!(signal, Signal::ToolCall(_) | Signal::CancelCalls(_)) {
             return Ok(());
         }
         if self.provider.full_duplex() && starts_answer(&signal) {
             entry.flows.note_model_output(entry);
         }
         match signal {
+            Signal::ToolCall(call) => self.start_call(entry, call),
+            Signal::CancelCalls(ids) => {
+                if !*entry.ending.borrow() {
+                    lock(&entry.calls).abandon(&ids);
+                }
+            }
             Signal::Audio(data) => self.output(entry, data),
             Signal::Response(start) => {
                 self.response(entry, start);
@@ -34,7 +42,6 @@ impl Inner {
                 .await?;
             }
             Signal::Speech(start) => self.speech(entry, start).await?,
-            Signal::ToolCall(call) => self.start_call(entry, call),
             Signal::Delegation { id, target, depth } => {
                 self.observe_delegation(entry, id, target, depth).await;
             }
@@ -228,9 +235,10 @@ fn starts_answer(signal: &Signal) -> bool {
         Signal::Transcription(words) => {
             !words.done && words.role == TranscriptionRole::Assistant && !words.text.is_empty()
         }
-        Signal::Speech(_)
+        Signal::ToolCall(_)
+        | Signal::CancelCalls(_)
+        | Signal::Speech(_)
         | Signal::Response(_)
-        | Signal::ToolCall(_)
         | Signal::Delegation { .. } => false,
     }
 }

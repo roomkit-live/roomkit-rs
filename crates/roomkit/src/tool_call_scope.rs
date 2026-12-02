@@ -37,9 +37,20 @@ pub fn current_tool_call_scopes() -> Vec<Arc<dyn ToolCallScope>> {
     scopes
 }
 
+/// Wake a channel waiting for handlers when another caller joins this shutdown.
+#[doc(hidden)]
+pub fn shutdown_caller_changes() -> Option<tokio::sync::watch::Receiver<()>> {
+    CLOSING_CALLERS
+        .try_with(|callers| callers.changed.subscribe())
+        .ok()
+}
+
 /// Every caller of the kit's one shutdown, including callers joining later.
 #[derive(Default)]
-pub(crate) struct CallerScopes(Mutex<Vec<Call>>);
+pub(crate) struct CallerScopes {
+    scopes: Mutex<Vec<Call>>,
+    changed: tokio::sync::watch::Sender<()>,
+}
 
 impl std::fmt::Debug for CallerScopes {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -53,16 +64,20 @@ impl std::fmt::Debug for CallerScopes {
 impl CallerScopes {
     pub(crate) fn join(&self) {
         let current = current_tool_call_scopes();
-        let mut scopes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut scopes = self.scopes.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = scopes.len();
         for scope in current {
             if !scopes.iter().any(|held| Arc::ptr_eq(held, &scope)) {
                 scopes.push(scope);
             }
         }
+        if scopes.len() != count {
+            self.changed.send_replace(());
+        }
     }
 
     fn snapshot(&self) -> Vec<Call> {
-        self.0
+        self.scopes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

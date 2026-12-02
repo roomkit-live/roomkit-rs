@@ -80,6 +80,26 @@ struct Call {
     cut: Signal,
 }
 
+/// The execution that a tool call lends to its gate, handler and observers.
+/// Carried by the kit's tool scope across child tasks and shutdown callers.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct ToolCallOrigin(Arc<Call>);
+
+impl ToolCallOrigin {
+    pub async fn scope<F: Future>(&self, work: F) -> F::Output {
+        let context = crate::tools::closing_context().in_call(Arc::clone(&self.0));
+        crate::tools::within_closing_context(context, work).await
+    }
+
+    pub fn is_current(&self) -> bool {
+        crate::tools::closing_context()
+            .calls
+            .iter()
+            .any(|call| Arc::ptr_eq(call, &self.0))
+    }
+}
+
 /// One loop, registered until its stream ends or is dropped.
 #[derive(Debug, Default)]
 pub(crate) struct Turn {
@@ -131,15 +151,15 @@ impl Turn {
             turn: Arc::clone(self),
             call: Arc::clone(&call),
         };
-        let context = crate::tools::closing_context().in_call(Arc::clone(&call));
-        crate::tools::within_closing_context(context, async {
-            tokio::select! {
-                biased;
-                () = call.cut.wait() => None,
-                answer = work => Some(answer),
-            }
-        })
-        .await
+        ToolCallOrigin(Arc::clone(&call))
+            .scope(async {
+                tokio::select! {
+                    biased;
+                    () = call.cut.wait() => None,
+                    answer = work => Some(answer),
+                }
+            })
+            .await
     }
 }
 

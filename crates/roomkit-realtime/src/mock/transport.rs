@@ -145,6 +145,14 @@ impl VoiceBackend for MockRealtimeTransport {
             Ok(())
         })
     }
+    fn set_input_muted(&self, session: &VoiceSession, muted: bool) {
+        record(
+            &self.calls,
+            "set_input_muted",
+            session,
+            Metadata::from_iter([("muted".into(), json!(muted))]),
+        );
+    }
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {
             lock(&self.connections).remove(&session.id);

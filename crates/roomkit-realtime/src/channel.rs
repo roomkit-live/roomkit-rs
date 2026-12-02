@@ -26,6 +26,8 @@ pub struct RealtimeVoiceChannelOptions {
     pub tools: Option<Vec<serde_json::Value>>,
     /// Application handler for the tools declared by this channel.
     pub tool_handler: Option<roomkit_ai::ToolHandler>,
+    /// Mute the transport's microphone while at least one provider tool call runs.
+    pub mute_on_tool_call: bool,
     /// Maximum length of model-facing tool results, in Unicode characters.
     pub tool_result_max_length: usize,
     /// Time allowed for an application handler. None leaves it unbounded.
@@ -52,6 +54,7 @@ impl Default for RealtimeVoiceChannelOptions {
             voice: None,
             tools: None,
             tool_handler: None,
+            mute_on_tool_call: false,
             tool_result_max_length: 16384,
             tool_timeout_seconds: Some(std::time::Duration::from_secs(10)),
             tool_timeouts: None,
@@ -84,6 +87,7 @@ pub(crate) struct Inner {
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
     pub(crate) transport: Arc<dyn VoiceBackend>,
     pub(crate) options: Mutex<RealtimeVoiceChannelOptions>,
+    pub(crate) spared: Mutex<Vec<std::sync::Weak<crate::calls::Execution>>>,
     pub(crate) sessions: Mutex<Sessions>,
     pub(crate) wiring: Mutex<Option<TurnWiring>>,
     pub(crate) unsubscribe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -120,6 +124,7 @@ impl RealtimeVoiceChannel {
             provider,
             transport,
             options: Mutex::new(options),
+            spared: Mutex::default(),
             sessions: Mutex::default(),
             wiring: Mutex::default(),
             unsubscribe: Mutex::default(),

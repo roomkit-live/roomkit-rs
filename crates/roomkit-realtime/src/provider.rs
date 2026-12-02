@@ -162,6 +162,8 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     ) -> VoiceFuture<'a> {
         self.submit_tool_result(session, call_id, result)
     }
+    /// Register an observer for calls the model no longer awaits.
+    fn on_tool_call_cancelled(&self, _callback: crate::RealtimeToolCallCancelledCallback) {}
     /// Register an observer for reasoning delegated by the model (RFC §12.4.1).
     fn on_delegation(&self, _callback: crate::RealtimeDelegationCallback) {}
     /// Register a subscriber for the model's tool calls.

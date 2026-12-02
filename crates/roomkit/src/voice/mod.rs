@@ -111,6 +111,8 @@ pub trait VoiceBackend: Send + Sync + 'static {
     }
     /// Signal that all audio of one provider response reached the transport.
     fn end_of_response(&self, _session: &VoiceSession) {}
+    /// Ask the transport to mute or restore the session's microphone.
+    fn set_input_muted(&self, _session: &VoiceSession, _muted: bool) {}
     /// Stop playback immediately when the caller interrupts a response.
     fn interrupt(&self, _session: &VoiceSession) {}
     /// Whether the transport is currently playing audio.

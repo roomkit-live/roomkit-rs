@@ -11,12 +11,11 @@ use roomkit::{
 };
 use roomkit_ai::{AiToolResultPart, ToolResult, texts};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 pub(super) struct Answer {
     pub(super) text: String,
     pub(super) error: bool,
-    pub(super) reported: bool,
 }
 
 impl Answer {
@@ -26,11 +25,7 @@ impl Answer {
     }
 
     pub(super) fn failure(text: String) -> Self {
-        Self {
-            text,
-            error: true,
-            reported: false,
-        }
+        Self { text, error: true }
     }
 }
 
@@ -46,6 +41,7 @@ impl Inner {
         wiring: Option<&TurnWiring>,
         depth: u32,
         refusal: Option<String>,
+        execution: &super::Execution,
     ) -> Result<Answer, ChannelError> {
         if let Some(body) = refusal {
             return Ok(Answer::refused(event, body));
@@ -62,7 +58,7 @@ impl Inner {
             Handled::Served(text) => Some(text),
             Handled::Unserved => None,
         };
-        judge(wiring, carrying.as_deref(), event, served).await
+        judge(wiring, carrying.as_deref(), event, served, execution).await
     }
 
     async fn authorize(
@@ -146,9 +142,9 @@ async fn judge(
     carrying: Option<&RoomContext>,
     event: &mut ToolCallEvent,
     served: Option<String>,
+    execution: &super::Execution,
 ) -> Result<Answer, ChannelError> {
-    let claimed = AtomicBool::new(false);
-    let claim = || !claimed.swap(true, Ordering::AcqRel);
+    let claim = || !execution.reported.swap(true, Ordering::AcqRel);
     event.result = served.as_ref().map(|text| Value::String(text.clone()));
     let verdict = match wiring {
         Some(w) => {
@@ -190,6 +186,5 @@ async fn judge(
     Ok(Answer {
         error: blocked || answer.is_none(),
         text: answer.unwrap_or_else(|| texts::unserved(&event.name)),
-        reported: claimed.into_inner(),
     })
 }

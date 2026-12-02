@@ -62,6 +62,10 @@ impl RealtimeToolArguments {
     }
 }
 
+/// The provider has abandoned the outstanding calls named for this session.
+pub type RealtimeToolCallCancelledCallback =
+    Arc<dyn Fn(Arc<VoiceSession>, Vec<String>) -> VoiceFuture<'static> + Send + Sync>;
+
 /// A provider delivers a session, call id, tool name and arguments to the host.
 pub type RealtimeToolCallCallback = Arc<
     dyn Fn(Arc<VoiceSession>, String, String, RealtimeToolArguments) -> VoiceFuture<'static>

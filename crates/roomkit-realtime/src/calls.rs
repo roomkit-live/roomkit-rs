@@ -9,29 +9,11 @@ use roomkit::{
     voice::VoiceSessionState,
 };
 use roomkit_ai::texts;
-use std::{
-    collections::HashSet,
-    sync::{Arc, atomic::Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
-#[derive(Default)]
-pub(crate) struct Book {
-    tasks: tokio::sync::watch::Sender<usize>,
-    held: HashSet<String>,
-    awaiting: bool,
-}
-
-impl Book {
-    pub(crate) fn tasks(&self) -> tokio::sync::watch::Receiver<usize> {
-        self.tasks.subscribe()
-    }
-    pub(crate) fn settled(&self) -> bool {
-        self.held.is_empty() && !self.awaiting
-    }
-    pub(crate) fn answer_started(&mut self) -> bool {
-        std::mem::take(&mut self.awaiting)
-    }
-}
+mod book;
+pub(crate) use book::{Book, Execution};
+use book::{ENDED, Reservation};
 
 #[derive(Debug)]
 pub(crate) struct Call {
@@ -76,99 +58,124 @@ impl Call {
             refusal: refusal.map(|body| serde_json::Value::Object(body).to_string()),
         }
     }
+
+    fn refuse_id(&mut self) {
+        self.refusal = Some(if self.id.is_empty() {
+            let what = if self.name.is_empty() {
+                "A tool call".to_owned()
+            } else {
+                format!("Tool call '{}'", self.name)
+            };
+            texts::error_envelope(&format!("{what} came without an id"))
+        } else {
+            texts::call_id_in_flight(&self.id)
+        });
+    }
 }
 
-/// Dropping the future releases only the id this call acquired.
-struct Reservation {
-    entry: Arc<Entry>,
-    id: String,
-    held: bool,
-}
-impl Reservation {
-    fn take(entry: &Arc<Entry>, call: &mut Call) -> Self {
-        let held = {
-            let mut book = lock(&entry.calls);
-            book.tasks.send_modify(|count| *count += 1);
-            !call.id.is_empty() && book.held.insert(call.id.clone())
-        };
-        if !held {
-            call.refusal = Some(if call.id.is_empty() {
-                let what = if call.name.is_empty() {
-                    "A tool call".to_owned()
-                } else {
-                    format!("Tool call '{}'", call.name)
-                };
-                texts::error_envelope(&format!("{what} came without an id"))
-            } else {
-                texts::call_id_in_flight(&call.id)
-            });
-        }
-        entry.flows.update_idle(entry);
-        Self {
-            entry: Arc::clone(entry),
-            id: call.id.clone(),
-            held,
-        }
-    }
-    fn release(&mut self) {
-        if std::mem::take(&mut self.held) {
-            lock(&self.entry.calls).held.remove(&self.id);
-            self.entry.flows.update_idle(&self.entry);
-        }
-    }
-}
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.release();
-        lock(&self.entry.calls)
-            .tasks
-            .send_modify(|count| *count -= 1);
-    }
+fn cancelled(event: &mut roomkit::ToolCallEvent, why: &str) -> execute::Answer {
+    event.cancelled = true;
+    event.refused = false;
+    event.error_detail = None;
+    execute::Answer::failure(serde_json::json!({
+        "error":"Tool call cancelled","tool":event.name,"hint":format!("{why} before its result; nothing was sent.")
+    }).to_string())
 }
 
 impl Inner {
     pub(crate) fn subscribe_calls(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         self.provider
-            .on_tool_call(Arc::new(move |session, id, name, args| {
-                let target = weak.upgrade().and_then(|inner| {
-                    let entry = inner.entry(&session)?;
-                    let call = Call::received(&entry, id, name, args);
-                    Some((inner, entry, call))
-                });
+            .on_tool_call_cancelled(Arc::new(move |session, ids| {
+                let inner = weak.upgrade();
                 Box::pin(async move {
-                    if let Some((inner, entry, call)) = target {
-                        inner.receive_tool_signal(&entry, call).await?;
+                    if let Some(inner) = inner
+                        && let Some(entry) = inner.entry(&session)
+                    {
+                        inner.provider_cancellation(&entry, ids).await?;
+                    }
+                    Ok(())
+                })
+            }));
+        let weak = Arc::downgrade(self);
+        self.provider
+            .on_tool_call(Arc::new(move |session, id, name, args| {
+                let inner = weak.upgrade();
+                Box::pin(async move {
+                    if let Some(inner) = inner {
+                        if let Some(entry) = inner.entry(&session) {
+                            let call = Call::received(&entry, id, name, args);
+                            inner.provider_call(&entry, call).await?;
+                        } else if session.channel_id == inner.id
+                            && session.state() == VoiceSessionState::Ended
+                        {
+                            inner.report_late(session, id, name, args).await?;
+                        }
                     }
                     Ok(())
                 })
             }));
     }
 
+    async fn report_late(
+        &self,
+        session: Arc<roomkit::voice::VoiceSession>,
+        id: String,
+        name: String,
+        args: RealtimeToolArguments,
+    ) -> Result<(), ChannelError> {
+        let arguments = match args {
+            RealtimeToolArguments::Object(map) => map,
+            RealtimeToolArguments::Text(text) | RealtimeToolArguments::Cut(text) => {
+                roomkit_ai::tool_arguments(&text)
+            }
+        };
+        let mut event = roomkit::ToolCallEvent::new(
+            self.id.clone(),
+            ChannelType::REALTIME_VOICE,
+            id,
+            name,
+            arguments,
+        );
+        event.room_id = Some(session.room_id.clone());
+        event.session = Some(session);
+        let answer = cancelled(&mut event, ENDED);
+        event.is_error = true;
+        event.result = Some(answer.text.into());
+        let wiring = lock(&self.wiring).clone();
+        if let Some(w) = wiring {
+            TurnWiring::within_voice_transcript(
+                1,
+                w.tools().observe_failed_tool_call(&event, &self.id, None),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn start_call(self: &Arc<Self>, entry: &Arc<Entry>, mut call: Call) {
-        let words = entry.flows.earlier_words();
-        let reservation = Reservation::take(entry, &mut call);
+        let reservation = Reservation::take(self, entry, &mut call);
         let (inner, active) = (Arc::clone(self), Arc::clone(entry));
-        let mut ending = entry.ending.subscribe();
+        let words = entry.flows.earlier_words();
         entry.runtime.spawn(async move {
             let depth = call.depth;
-            tokio::select! {
-                biased;
-                _ = ending.wait_for(|ended| *ended) => {}
-                result = TurnWiring::within_voice_transcript(depth, async { words.await; inner.serve(&active, call, reservation).await }) => {
-                    if let Err(error) = result {
-                        tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
-                    }
-                }
+            let origin = reservation.call.origin.clone();
+            if let Err(error) = TurnWiring::within_voice_transcript(
+                depth,
+                origin.scope(Box::pin(inner.serve(&active, call, reservation, words))),
+            )
+            .await
+            {
+                tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
             }
         });
     }
-
     async fn serve(
         &self,
         entry: &Entry,
         call: Call,
-        mut reservation: Reservation,
+        reservation: Reservation,
+        words: impl Future<Output = ()>,
     ) -> Result<(), ChannelError> {
         let mut event = roomkit::ToolCallEvent::new(
             self.id.clone(),
@@ -180,44 +187,64 @@ impl Inner {
         event.room_id = Some(entry.session.room_id.clone());
         event.session = Some(Arc::clone(&entry.session));
         let wiring = lock(&self.wiring).clone();
-        let answer = self
-            .tool_answer(entry, &mut event, wiring.as_ref(), call.depth, call.refusal)
-            .await
-            .unwrap_or_else(|error| {
+        let execution = &reservation.call;
+        let answer = tokio::select! {
+            biased;
+            why = execution.interrupted() => cancelled(&mut event, why),
+            result = async {
+                words.await;
+                self.tool_answer(entry, &mut event, wiring.as_ref(), call.depth, call.refusal, execution).await
+            } => result.unwrap_or_else(|error| {
                 event.error_detail = Some(error.to_string());
                 execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
-            });
-        if reservation.held && entry.live() && entry.session.state() != VoiceSessionState::Ended {
-            lock(&entry.calls).awaiting = true;
-            // A provider may issue the id again inside submit_tool_result.
-            reservation.release();
-            let limit = lock(&self.options).tool_result_max_length;
-            let model_result = texts::bounded_result(&answer.text, limit);
-            let result = if answer.error {
-                self.provider
-                    .submit_tool_error(&entry.session, &event.tool_call_id, &model_result)
-                    .await
-            } else {
-                self.provider
-                    .submit_tool_result(&entry.session, &event.tool_call_id, &model_result)
-                    .await
-            };
-            if let Err(error) = result {
-                lock(&entry.calls).awaiting = false;
-                entry.flows.update_idle(entry);
-                tracing::warn!(%error, tool = %event.name, "could not send the tool result");
-            }
-        }
-        if !answer.reported
+            })
+        };
+        self.send_answer(entry, &reservation, &event, &answer).await;
+        if !execution.reported.load(Ordering::Acquire)
             && let Some(wiring) = wiring
         {
             event.result = Some(answer.text.into());
             event.is_error = answer.error;
             wiring
                 .tools()
-                .observe_failed_tool_call(&event, &self.id, None)
+                .observe_failed_tool_call(
+                    &event,
+                    &self.id,
+                    Some(&|| !execution.reported.swap(true, Ordering::AcqRel)),
+                )
                 .await?;
         }
         Ok(())
+    }
+
+    async fn send_answer(
+        &self,
+        entry: &Entry,
+        reservation: &Reservation,
+        event: &roomkit::ToolCallEvent,
+        answer: &execute::Answer,
+    ) {
+        if !reservation.begin_send() {
+            return;
+        }
+        let limit = lock(&self.options).tool_result_max_length;
+        let model_result = texts::bounded_result(&answer.text, limit);
+        let send = if answer.error {
+            self.provider
+                .submit_tool_error(&entry.session, &event.tool_call_id, &model_result)
+        } else {
+            self.provider
+                .submit_tool_result(&entry.session, &event.tool_call_id, &model_result)
+        };
+        let result = tokio::select! {
+            biased;
+            _ = reservation.call.interrupted() => Ok(()),
+            result = send => result,
+        };
+        if let Err(error) = result {
+            lock(&entry.calls).awaiting = false;
+            entry.flows.update_idle(entry);
+            tracing::warn!(%error, tool = %event.name, "could not send the tool result");
+        }
     }
 }

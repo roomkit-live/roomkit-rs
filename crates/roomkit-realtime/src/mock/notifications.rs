@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub(super) struct Notifications {
     pub(super) delegations: Mutex<Vec<crate::RealtimeDelegationCallback>>,
+    pub(super) cancelled: Mutex<Vec<crate::RealtimeToolCallCancelledCallback>>,
     pub(super) tool_calls: Mutex<Vec<crate::RealtimeToolCallCallback>>,
     pub(super) audio: Mutex<Vec<RealtimeAudioCallback>>,
     pub(super) transcription: Mutex<Vec<RealtimeTranscriptionCallback>>,
@@ -63,6 +64,22 @@ impl Default for SimulateDelegationOptions {
 }
 
 impl MockRealtimeProvider {
+    /// Announce the outstanding calls the model abandoned.
+    ///
+    /// # Errors
+    /// Returns an error raised by an observer.
+    pub async fn simulate_tool_call_cancellation(
+        &self,
+        session: &Arc<VoiceSession>,
+        call_ids: &[String],
+    ) -> Result<(), ChannelError> {
+        let observers = lock(&self.notifications.cancelled).clone();
+        for observer in observers {
+            observer(Arc::clone(session), call_ids.to_vec()).await?;
+        }
+        Ok(())
+    }
+
     /// Announce a delegation to the registered provider observers.
     ///
     /// # Errors

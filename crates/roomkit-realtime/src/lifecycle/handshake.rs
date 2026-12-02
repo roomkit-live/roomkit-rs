@@ -75,6 +75,7 @@ impl Inner {
         if self.provider.supports_tools() {
             config.tools.clone_from(&catalogue);
         }
+        *lock(&entry.tools) = catalogue.clone().unwrap_or_default();
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
             self.provider
@@ -101,7 +102,6 @@ impl Inner {
                 tokio::try_join!(transport, provider)?;
             }
         }
-        *lock(&entry.tools) = catalogue.unwrap_or_default();
         let mut sessions = lock(&self.sessions);
         entry.session.set_state(VoiceSessionState::Active)?;
         if let Some(index) = sessions

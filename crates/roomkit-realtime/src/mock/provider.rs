@@ -209,6 +209,9 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
     fn on_delegation(&self, callback: crate::RealtimeDelegationCallback) {
         lock(&self.notifications.delegations).push(callback);
     }
+    fn on_tool_call_cancelled(&self, callback: crate::RealtimeToolCallCancelledCallback) {
+        lock(&self.notifications.cancelled).push(callback);
+    }
     fn on_tool_call(&self, cb: crate::RealtimeToolCallCallback) {
         lock(&self.notifications.tool_calls).push(cb);
     }

@@ -107,6 +107,8 @@ mod shared_context;
 mod turn_wiring;
 pub use turn_wiring::TurnWiringExt;
 mod shutdown;
+#[doc(hidden)]
+pub use shutdown::ToolCallOrigin;
 mod skills;
 pub mod speaking;
 mod steering;

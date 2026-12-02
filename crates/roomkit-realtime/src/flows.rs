@@ -23,8 +23,9 @@ use tokio::sync::watch;
 #[derive(Debug)]
 enum Signal {
     Audio(Bytes),
-    Transcription(Words),
     ToolCall(crate::calls::Call),
+    CancelCalls(Vec<String>),
+    Transcription(Words),
     Delegation {
         id: String,
         target: crate::DelegationTarget,
@@ -105,9 +106,22 @@ impl SessionFlows {
             .as_ref()
             .is_some_and(|b| b.muted || !b.access.writes())
     }
-    pub(crate) fn stop(&self) {
-        *lock(&self.handshake) = Handshake::default();
+    pub(crate) fn stop(&self) -> Vec<crate::calls::Call> {
+        let pending = std::mem::take(&mut *lock(&self.handshake)).provider;
         lock(&self.playback).stop(self);
+        pending
+            .into_iter()
+            .flat_map(|pending| pending.frames)
+            .filter_map(|signal| match signal {
+                Signal::ToolCall(call) => Some(call),
+                Signal::Audio(_)
+                | Signal::Speech(_)
+                | Signal::Response(_)
+                | Signal::Delegation { .. }
+                | Signal::CancelCalls(_)
+                | Signal::Transcription(_) => None,
+            })
+            .collect()
     }
     pub(crate) async fn await_playback(&self) {
         let mut drained = self.drained.subscribe();
@@ -116,12 +130,19 @@ impl SessionFlows {
 }
 
 impl Inner {
-    pub(crate) async fn receive_tool_signal(
+    pub(crate) async fn provider_call(
         self: &Arc<Self>,
         entry: &Arc<Entry>,
         call: crate::calls::Call,
     ) -> Result<(), ChannelError> {
         self.receive_signal(entry, Signal::ToolCall(call)).await
+    }
+    pub(crate) async fn provider_cancellation(
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
+        ids: Vec<String>,
+    ) -> Result<(), ChannelError> {
+        self.receive_signal(entry, Signal::CancelCalls(ids)).await
     }
 
     async fn receive_signal(
@@ -130,20 +151,27 @@ impl Inner {
         signal: Signal,
     ) -> Result<(), ChannelError> {
         if *entry.ending.borrow() {
-            if entry.published()
-                && let Signal::Transcription(words) = signal
-                && words.done
-            {
-                self.retain_words(entry, words);
+            match signal {
+                Signal::ToolCall(call) => self.start_call(entry, call),
+                Signal::Transcription(words) if entry.published() && words.done => {
+                    self.retain_words(entry, words);
+                }
+                Signal::Audio(_)
+                | Signal::Speech(_)
+                | Signal::Response(_)
+                | Signal::Delegation { .. }
+                | Signal::CancelCalls(_)
+                | Signal::Transcription(_) => {}
             }
             return Ok(());
         }
         let size = match &signal {
             Signal::Audio(data) => data.len(),
             Signal::Response(_)
+            | Signal::ToolCall(_)
+            | Signal::CancelCalls(_)
             | Signal::Speech(_)
             | Signal::Transcription(_)
-            | Signal::ToolCall(_)
             | Signal::Delegation { .. } => 0,
         };
         {
@@ -158,6 +186,9 @@ impl Inner {
                 }
                 drop(handshake);
                 self.fail_start(entry, "Provider startup event buffer exceeded");
+                if let Signal::ToolCall(call) = signal {
+                    self.start_call(entry, call);
+                }
                 return Ok(());
             }
         }
@@ -251,5 +282,6 @@ impl RealtimeVoiceChannel {
             drop(tasks.wait_for(|count| *count == 0).await);
             entry.flows.await_playback().await;
         }
+        self.0.drain_spared(&session.id).await;
     }
 }

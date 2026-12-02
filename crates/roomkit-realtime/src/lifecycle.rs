@@ -182,7 +182,10 @@ impl Inner {
         if entry.ending.send_replace(true) {
             return;
         }
-        entry.flows.stop();
+        self.cut_session_calls(entry);
+        for call in entry.flows.stop() {
+            self.start_call(entry, call);
+        }
         drop(entry.session.set_state(VoiceSessionState::Ended));
         let (channel, entry) = (Arc::clone(self), Arc::clone(entry));
         let runtime = entry.runtime.clone();
@@ -206,6 +209,7 @@ impl Inner {
     }
 
     async fn disconnect(&self, entry: &Entry) {
+        self.join_interrupted(entry).await;
         entry.flows.await_playback().await;
         // Ending excludes new operations. Join an existing handshake or reconfiguration,
         // then let the provider's closing callbacks reenter this channel.
@@ -236,6 +240,7 @@ impl Inner {
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>) {
+        self.mark_closing_handler();
         let mut done = self.closed.subscribe();
         let reentrant = {
             let mut sessions = lock(&self.sessions);
@@ -243,7 +248,9 @@ impl Inner {
                 sessions.closing = true;
                 let entries = sessions.entries.clone();
                 let owner = Arc::clone(self);
-                tokio::spawn(async move { owner.finish_shutdown(entries).await });
+                tokio::spawn(roomkit::keep_context(async move {
+                    owner.finish_shutdown(entries).await;
+                }));
             }
             sessions.entries.iter().any(|entry| entry.owns_teardown())
         };
@@ -263,6 +270,7 @@ impl Inner {
         for entry in &entries {
             self.end(entry).await;
         }
+        self.settle_spared().await;
         if let Err(error) = self.provider.close().await {
             tracing::warn!(%error, "voice provider close failed");
         }
