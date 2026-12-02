@@ -22,22 +22,7 @@ pub(crate) fn bounded_text(text: &str, limit: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// `text` cut to `limit` characters with a note saying so, as the
-/// reference implementation's `bounded_result` cuts a tool's result for a
-/// model that reads it whole: the note counts within the bound.
-pub(crate) fn bounded_result(text: &str, limit: usize) -> String {
-    let chars = text.chars().count();
-    if chars <= limit {
-        return text.to_owned();
-    }
-    let notice = format!("\n... [truncated: the result was {chars} characters]");
-    let room = limit.saturating_sub(notice.chars().count());
-    let kept: String = text.chars().take(room).collect();
-    if room == 0 {
-        return text.chars().take(limit).collect();
-    }
-    format!("{kept}{notice}")
-}
+pub(crate) use roomkit_ai::texts::bounded_result;
 
 /// `text`, a message the server's words make up, within the bound an error
 /// or a log line keeps, and harmless where it is shown: its control

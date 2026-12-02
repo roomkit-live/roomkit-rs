@@ -98,8 +98,9 @@ where
     }
 }
 
-/// The owner callback of a call carrying no record must read none, even
+/// A callback carrying no turn record must read none, even
 /// when a retained executor child made that call under its old record.
-pub(crate) async fn without_turn_record<F: Future>(work: F) -> F::Output {
+#[doc(hidden)]
+pub async fn without_turn_record<F: Future>(work: F) -> F::Output {
     RECORD.scope(None, work).await
 }

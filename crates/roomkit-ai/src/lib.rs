@@ -113,7 +113,8 @@ mod steering;
 mod stream;
 #[doc(hidden)]
 pub mod testing;
-mod texts;
+#[doc(hidden)]
+pub mod texts;
 mod tool_eviction;
 mod tool_loop;
 mod tool_search;
@@ -193,6 +194,8 @@ pub use self::speaking::{
 pub use self::steering::SteerOptions;
 pub use self::texts::{cut_call_error, partial_call_error, unreadable_call_error};
 pub use self::tool_search::{TOOL_FIND_TOOLS, TOOL_LIST_TOOLS, TOOL_SEARCH_INFRA_TOOL_NAMES};
+#[doc(hidden)]
+pub use self::tools::repaired_arguments;
 pub use self::tools::{
     AiTool, AiToolHandle, BeforeToolDecision, ExternalToolFuture, ExternalToolHandler,
     ExternalToolHandlerState, FireBeforeHookOptions, FireOnToolHookOptions, OnToolCancelledOptions,

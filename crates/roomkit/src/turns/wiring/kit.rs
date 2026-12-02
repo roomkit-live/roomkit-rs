@@ -27,6 +27,15 @@ impl<S: ConversationStore> WiringEnv for KitWiringEnv<S> {
             .ok_or_else(|| RoomKitError::RoomNotFound(room.clone()))
         })
     }
+    fn tool_room<'a>(
+        &'a self,
+        room: &'a RoomId,
+    ) -> TurnFuture<'a, Result<Option<crate::model::Room>, RoomKitError>> {
+        Box::pin(async move {
+            let kit = self.0.upgrade().ok_or(RoomKitError::KitClosed)?;
+            Ok(kit.store.get_room(room).await?)
+        })
+    }
     fn tool_rows<'a>(
         &'a self,
         room: &'a RoomId,

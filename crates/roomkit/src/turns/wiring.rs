@@ -31,6 +31,14 @@ pub trait WiringEnv: Send + Sync + 'static {
         room_id: &'a RoomId,
         carrying: Option<&'a RoomContext>,
     ) -> TurnFuture<'a, Result<RoomContext, RoomKitError>>;
+    /// Read the room for a tool handler that runs outside a turn.
+    #[doc(hidden)]
+    fn tool_room<'a>(
+        &'a self,
+        room: &'a RoomId,
+    ) -> TurnFuture<'a, Result<Option<crate::model::Room>, RoomKitError>> {
+        Box::pin(async move { Ok(Some(self.context(room, None).await?.room)) })
+    }
     /// Read this channel's latest tool-call rows, returned oldest first.
     fn tool_rows<'a>(
         &'a self,

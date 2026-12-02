@@ -293,6 +293,8 @@ pub use self::transport::{
 #[doc(hidden)]
 pub use self::turn::TurnChain;
 pub use self::turn::{PostStatusOptions, ToolGate, TurnHost, WaitTaskOptions, current_turn_host};
+#[doc(hidden)]
+pub use self::turn_record::without_turn_record;
 pub use self::turn_record::{Scoped, TurnRecord, current_turn_record};
 #[doc(inline)]
 pub use self::turns::current_turn_id;

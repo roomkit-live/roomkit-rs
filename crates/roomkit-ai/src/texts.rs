@@ -7,18 +7,18 @@ use serde_json::Value;
 
 /// `reason` as the model reads a refusal or a failure: `{"error":
 /// "<reason>"}`.
-pub(crate) fn error_envelope(reason: &str) -> String {
+pub fn error_envelope(reason: &str) -> String {
     format!("{{\"error\": {}}}", quoted(reason))
 }
 
 /// A call under an id another call of its round holds (RFC §12.4). Python's
 /// `call_id_in_flight_error`.
-pub(crate) fn call_id_in_flight(id: &str) -> String {
+pub fn call_id_in_flight(id: &str) -> String {
     error_envelope(&format!("Tool call '{id}' has not had its result yet"))
 }
 
 /// A call to a name the turn does not carry (RFC §21.1).
-pub(crate) fn not_declared(name: &str) -> String {
+pub fn not_declared(name: &str) -> String {
     error_envelope(&format!("Tool '{name}' is not declared."))
 }
 
@@ -59,23 +59,23 @@ pub(crate) fn not_permitted(name: &str) -> String {
 }
 
 /// A call whose arguments do not fit the tool's schema (RFC §21.1).
-pub(crate) fn invalid_arguments(name: &str, why: &str) -> String {
+pub fn invalid_arguments(name: &str, why: &str) -> String {
     error_envelope(&format!("Invalid arguments for '{name}': {why}"))
 }
 
 /// A call whose arguments a `BEFORE_TOOL_USE` hook left that do not fit the
 /// tool's schema (RFC §21.1).
-pub(crate) fn invalid_rewritten_arguments(name: &str, why: &str) -> String {
+pub fn invalid_rewritten_arguments(name: &str, why: &str) -> String {
     error_envelope(&format!("Invalid rewritten arguments for '{name}': {why}"))
 }
 
 /// A call nothing served, neither its tool nor a hook (RFC §9.3).
-pub(crate) fn unserved(name: &str) -> String {
+pub fn unserved(name: &str) -> String {
     error_envelope(&format!("No handler for tool {name}"))
 }
 
 /// A call whose tool raised an error of `kind` (RFC §9.3).
-pub(crate) fn failed(name: &str, kind: &str) -> String {
+pub fn failed(name: &str, kind: &str) -> String {
     error_envelope(&format!("Tool '{name}' failed ({kind})"))
 }
 
@@ -177,4 +177,21 @@ mod tests {
             (Some("Tool call cut off"), Some("lookup"))
         );
     }
+}
+
+/// `text` cut to `limit` characters with a note saying so, as the
+/// reference implementation's `bounded_result` cuts a tool's result for a
+/// model that reads it whole: the note counts within the bound.
+pub fn bounded_result(text: &str, limit: usize) -> String {
+    let chars = text.chars().count();
+    if chars <= limit {
+        return text.to_owned();
+    }
+    let notice = format!("\n... [truncated: the result was {chars} characters]");
+    let room = limit.saturating_sub(notice.chars().count());
+    let kept: String = text.chars().take(room).collect();
+    if room == 0 {
+        return text.chars().take(limit).collect();
+    }
+    format!("{kept}{notice}")
 }

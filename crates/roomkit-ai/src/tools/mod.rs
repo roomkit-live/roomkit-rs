@@ -26,6 +26,16 @@ pub(crate) mod owner;
 mod policy;
 pub(crate) use policy::{alias_admitted, glob_matches};
 pub(crate) mod repair;
+
+/// Apply the same schema repairs as an AI turn before a realtime call reaches its gate.
+#[doc(hidden)]
+pub fn repaired_arguments(schema: &Value, arguments: &Metadata) -> Result<Metadata, String> {
+    let repaired = repair::repair(schema, arguments);
+    match repaired.error {
+        Some(why) => Err(why),
+        None => Ok(repaired.arguments),
+    }
+}
 mod result;
 mod row_bound;
 mod row_text;
