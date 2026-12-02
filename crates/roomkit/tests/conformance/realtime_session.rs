@@ -1,4 +1,6 @@
 //! One scripted provider and transport behind a registered realtime voice channel (§12.4).
+pub(crate) mod hooks;
+mod io;
 use crate::calls::{Called, Unreadable, field, optional};
 use crate::errors::{error_of, named};
 use crate::run::{Run, lock};
@@ -20,10 +22,18 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     };
     crate::shape::members(
         config,
-        &["reconnects_on_reconfigure"],
+        &["reconnects_on_reconfigure", "on_usage"],
         &format!("{path}.realtime"),
         found,
     );
+    if let Some(script) = config.get("on_usage") {
+        crate::shape::members(
+            script,
+            &["gate", "fails"],
+            &format!("{path}.realtime.on_usage"),
+            found,
+        );
+    }
     if config
         .get("reconnects_on_reconfigure")
         .is_some_and(|value| !value.is_boolean())
@@ -48,7 +58,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "realtime.set_state" => &["channel_id", "state"],
         "realtime.error" => &["channel_id", "code", "message"],
         "realtime.reconfigure" => &["channel_id", "system_prompt", "gate"],
-        _ => return None,
+        _ => return io::arguments(call),
     })
 }
 
@@ -113,6 +123,27 @@ impl RealtimeVoiceProvider for Provider {
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         self.mock.disconnect(session)
     }
+    fn on_audio(&self, cb: roomkit_realtime::RealtimeAudioCallback) {
+        self.mock.on_audio(cb);
+    }
+    fn on_transcription(&self, cb: roomkit_realtime::RealtimeTranscriptionCallback) {
+        self.mock.on_transcription(cb);
+    }
+    fn on_speech_start(&self, cb: roomkit_realtime::RealtimeSpeechStartCallback) {
+        self.mock.on_speech_start(cb);
+    }
+    fn on_speech_end(&self, cb: roomkit_realtime::RealtimeSpeechEndCallback) {
+        self.mock.on_speech_end(cb);
+    }
+    fn on_response_start(&self, cb: roomkit_realtime::RealtimeResponseStartCallback) {
+        self.mock.on_response_start(cb);
+    }
+    fn on_response_end(&self, cb: roomkit_realtime::RealtimeResponseEndCallback) {
+        self.mock.on_response_end(cb);
+    }
+    fn on_usage(&self, cb: roomkit_realtime::RealtimeUsageCallback) {
+        self.mock.on_usage(cb);
+    }
     fn on_error(&self, callback: RealtimeErrorCallback) {
         self.mock.on_error(callback);
     }
@@ -122,8 +153,9 @@ pub(crate) struct Fixture {
     pub(crate) channel: RealtimeVoiceChannel,
     provider: Arc<Provider>,
     transport: Arc<MockRealtimeTransport>,
-    first: Mutex<Option<Arc<VoiceSession>>>,
+    started: Mutex<Vec<Arc<VoiceSession>>>,
     reconnects: bool,
+    reports: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Fixture {
@@ -140,6 +172,7 @@ impl Fixture {
             gate: Mutex::default(),
             failure: Mutex::default(),
         });
+        let reports = io::observe_usage(&provider.mock, run, config)?;
         let transport = Arc::new(MockRealtimeTransport::new());
         let channel = RealtimeVoiceChannel::new(
             id,
@@ -152,13 +185,15 @@ impl Fixture {
             channel,
             provider,
             transport,
-            first: Mutex::default(),
+            started: Mutex::default(),
+            reports,
             reconnects: optional(config, "reconnects_on_reconfigure")?.unwrap_or(false),
         }))
     }
     fn session(&self) -> Option<Arc<VoiceSession>> {
-        lock(&self.first)
-            .clone()
+        lock(&self.started)
+            .first()
+            .cloned()
             .or_else(|| lock(&self.provider.connecting).clone())
     }
     fn read(&self) -> Value {
@@ -170,6 +205,9 @@ impl Fixture {
                 .collect::<Vec<_>>()
         };
         json!({
+            "usage_reports": *lock(&self.reports),
+            "last_usage": self.session().map(|s| s.last_usage()).filter(|map| !map.is_empty()),
+            "transport_audio": self.transport.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),
             "state": self.session().map(|session| session.state()),
             "connects": *lock(&self.provider.connects),
             "provider_audio": self.provider.mock.sent_audio().into_iter().map(|(_, audio)| BASE64_STANDARD.encode(&audio)).collect::<Vec<_>>(),
@@ -195,7 +233,7 @@ impl Fixture {
             .await
         {
             Ok(session) => {
-                lock(&self.first).get_or_insert(session);
+                lock(&self.started).push(session);
                 Ok(Ok(Value::Null))
             }
             Err(error) if error.is::<ConnectFailure>() => Ok(Err(named("provider_failed"))),
@@ -218,6 +256,9 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         "realtime.start" => return fixture.start(spec).await,
         "realtime.read" => return Ok(Ok(fixture.read())),
         _ => {}
+    }
+    if io::arguments(name).is_some() {
+        return io::call(&fixture, name, spec).await;
     }
     let session = fixture
         .session()

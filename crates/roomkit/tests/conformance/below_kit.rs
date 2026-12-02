@@ -149,6 +149,9 @@ fn scripted(
             HookRegistration::new(trigger, execution, $handler)
         };
     }
+    if let Some(voice) = crate::realtime_session::hooks::register!(run, hook, trigger, on) {
+        return voice;
+    }
     match trigger {
         HookTrigger::BeforeToolUse | HookTrigger::OnToolCall => {
             on!(crate::agents::tool_hook_handler(hook, run))

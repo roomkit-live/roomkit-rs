@@ -1,0 +1,111 @@
+//! What the room's hooks observe from public voice payloads.
+use crate::ai_hooks::Scripted;
+use roomkit::voice::VoiceSession;
+use roomkit::voice::{AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, SpeechBoundary};
+use roomkit_realtime::RealtimeTranscriptionEvent;
+use serde_json::{Value, json};
+
+fn voice(session: &VoiceSession) -> Value {
+    json!({"session_id":session.id,"participant_id":session.participant_id,"room_id":session.room_id,"channel_id":session.channel_id})
+}
+
+impl<const START: bool> Scripted for SpeechBoundary<START> {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        voice(&self.0)
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+impl<const INPUT: bool> Scripted for AudioLevelEvent<INPUT> {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["level_db"] = json!(self.level_db);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+impl Scripted for BargeInEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["interrupted_text"] = json!(self.interrupted_text);
+        v["audio_position_ms"] = json!(self.audio_position_ms);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+impl Scripted for PartialTranscriptionEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["text"] = json!(self.text);
+        v["role"] = json!(self.role);
+        v["confidence"] = json!(self.confidence);
+        v["is_stable"] = json!(self.is_stable);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+impl Scripted for RealtimeTranscriptionEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["text"] = json!(self.text);
+        v["role"] = json!(self.role);
+        v["is_final"] = json!(self.is_final);
+        v["was_barge_in"] = json!(self.was_barge_in);
+        v
+    }
+    fn patched(mut self, patch: &Value) -> Result<Self, String> {
+        if let Some(text) = patch.get("text") {
+            self.text = serde_json::from_value(text.clone()).map_err(|e| e.to_string())?;
+        }
+        Ok(self)
+    }
+}
+
+// The same handler types serve kit, room and hook-engine registrations.
+macro_rules! register {
+    ($run:expr, $hook:expr, $trigger:expr, $apply:ident) => {{
+        use crate::ai_hooks::turn_hook_handler;
+        use roomkit::HookTrigger;
+        use roomkit::voice::{
+            AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, SpeechBoundary,
+        };
+        use roomkit_realtime::RealtimeTranscriptionEvent;
+        match $trigger {
+            HookTrigger::OnSpeechStart => Some($apply!(turn_hook_handler::<SpeechBoundary<true>>(
+                $hook, $run
+            ))),
+            HookTrigger::OnSpeechEnd => Some($apply!(turn_hook_handler::<SpeechBoundary<false>>(
+                $hook, $run
+            ))),
+            HookTrigger::OnInputAudioLevel => Some($apply!(turn_hook_handler::<
+                AudioLevelEvent<true>,
+            >($hook, $run))),
+            HookTrigger::OnOutputAudioLevel => Some($apply!(turn_hook_handler::<
+                AudioLevelEvent<false>,
+            >($hook, $run))),
+            HookTrigger::OnBargeIn => Some($apply!(turn_hook_handler::<BargeInEvent>($hook, $run))),
+            HookTrigger::OnPartialTranscription => Some($apply!(turn_hook_handler::<
+                PartialTranscriptionEvent,
+            >($hook, $run))),
+            HookTrigger::OnTranscription if !crate::run::lock(&$run.voice_channels).is_empty() => {
+                Some($apply!(turn_hook_handler::<RealtimeTranscriptionEvent>(
+                    $hook, $run
+                )))
+            }
+            _ => None,
+        }
+    }};
+}
+pub(crate) use register;

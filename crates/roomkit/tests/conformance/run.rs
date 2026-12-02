@@ -1218,6 +1218,10 @@ impl Run {
     /// Until `kit` runs nothing in the background, nor the run's own work.
     async fn quiet(&self, kit: &crate::Kit) {
         loop {
+            let voices: Vec<_> = lock(&self.voice_channels).values().cloned().collect();
+            for voice in voices {
+                voice.drain_playback().await;
+            }
             roomkit::testing::idle(kit).await;
             let running = lock(&self.background)
                 .values()

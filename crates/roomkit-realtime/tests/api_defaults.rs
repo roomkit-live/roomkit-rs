@@ -4,6 +4,10 @@ use roomkit_realtime::*;
 #[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(transport_sample_rate) = None
+    assert!(defaults.transport_sample_rate.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(emit_transcription_events) = True
+    assert!(defaults.emit_transcription_events);
     // roomkit.RealtimeVoiceChannel.__init__(input_sample_rate) = 16000
     assert_eq!(defaults.input_sample_rate, 16000);
     // roomkit.RealtimeVoiceChannel.__init__(output_sample_rate) = 24000
@@ -96,4 +100,27 @@ fn inject_text_options_match_python() {
     assert_eq!(defaults.role, "user");
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_text(silent) = False
     assert!(!defaults.silent);
+}
+
+#[test]
+fn realtime_flow_defaults_match_python() {
+    let idle = WaitIdleOptions::default();
+    // roomkit.RealtimeVoiceChannel.wait_idle(timeout) = 15.0
+    assert_eq!(idle.timeout, std::time::Duration::from_secs(15));
+    // roomkit.RealtimeVoiceChannel.wait_idle(session_ids) = None
+    assert!(idle.session_ids.is_none());
+    let transcription = SimulateTranscriptionOptions::default();
+    // roomkit.voice.realtime.MockRealtimeProvider.simulate_transcription(role) = 'assistant'
+    assert_eq!(transcription.role, TranscriptionRole::Assistant);
+    // roomkit.voice.realtime.MockRealtimeProvider.simulate_transcription(is_final) = True
+    assert!(transcription.is_final);
+    // roomkit.voice.realtime.MockRealtimeProvider.simulate_usage(details) = None
+    assert!(SimulateUsageOptions::default().details.is_none());
+    let partial = roomkit::voice::PartialTranscriptionEventOptions::default();
+    // roomkit.voice.PartialTranscriptionEvent.__init__(role) = 'user'
+    assert_eq!(partial.role, "user");
+    // roomkit.voice.PartialTranscriptionEvent.__init__(language) = None
+    assert!(partial.language.is_none());
+    // roomkit.voice.PartialTranscriptionEvent.__init__(timestamp) = <factory>
+    assert!(partial.timestamp.is_none());
 }

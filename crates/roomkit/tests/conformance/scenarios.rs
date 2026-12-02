@@ -81,8 +81,10 @@ fn four_workers() -> tokio::runtime::Runtime {
 /// (roomkit-ai `skills::frontmatter`, RFC §24.1).
 const PROVIDED_FEATURES: &[&str] = &["frontmatter_lines", "transport_provider"];
 
-/// Shared cases runnable with the public realtime session lifecycle (§12.2, §12.4).
+/// Shared cases runnable with the public realtime session lifecycle and audio flows (§12.2, §12.4).
 const REALTIME_SESSION_CASES: &[&str] = &[
+    "realtime/a-failed-start-discards-the-audio-it-retained",
+    "realtime/a-paused-session-forwards-none-of-the-caller-s-audio-until-it-is-resumed",
     "realtime/a-provider-error-reaches-the-room",
     "realtime/a-reconfiguration-that-reconnects-the-provider-returns-the-session-to-connecting",
     "realtime/a-session-ended-while-paused-is-ended",
@@ -90,7 +92,16 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/a-start-for-another-organization-s-room-creates-no-session",
     "realtime/a-start-whose-provider-fails-to-connect-ends-its-session",
     "realtime/an-ended-session-takes-no-other-state",
+    "realtime/audio-received-while-the-provider-connects-reaches-it-in-order-before-the-session-starts",
+    "realtime/each-session-of-a-channel-fires-its-own-audio-levels-once-per-100-ms",
     "realtime/ending-a-session-disconnects-its-provider-and-its-transport",
+    "realtime/last-usage-holds-what-the-provider-reported-last",
+    "realtime/on-usage-is-called-on-every-report-with-its-session-and-map",
+    "realtime/the-caller-s-audio-reaches-the-provider-and-the-provider-s-reaches-the-transport",
+    "realtime/the-channel-clears-the-snapshot-at-each-turn-s-end",
+    "realtime/the-next-usage-report-replaces-the-snapshot",
+    "realtime/the-provider-s-speech-edges-fire-their-hooks",
+    "realtime/the-session-s-transcriptions-fire-their-hook-and-reach-the-room",
 ];
 
 const NO_EXECUTOR: &str = "§10.6.7: this pass has no turn executor beside the kit";

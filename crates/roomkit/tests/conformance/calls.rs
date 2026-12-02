@@ -1174,6 +1174,17 @@ fn add_room_hook(
             let added = kit.add_room_hook(&room, trigger, execution, router.as_hook(), options);
             return added.await.map(drop);
         }
+        macro_rules! attach_voice {
+            ($handler:expr) => {
+                kit.add_room_hook(&room, trigger, execution, $handler, options.clone())
+                    .await
+            };
+        }
+        if let Some(added) =
+            crate::realtime_session::hooks::register!(run, hook, trigger, attach_voice)
+        {
+            return added.map(drop);
+        }
         let added = match (tool, trigger) {
             (Some(tool), _) => {
                 kit.add_room_hook(&room, trigger, execution, tool, options)
@@ -1260,6 +1271,14 @@ pub(crate) fn register_hook(
     if let Some(router) = hook.get("router") {
         let router = crate::routing_calls::router(run, router)?;
         return Ok(kit.hook(trigger, router.as_hook(), options).map(drop));
+    }
+    macro_rules! attach {
+        ($handler:expr) => {
+            kit.hook(trigger, $handler, options.clone())
+        };
+    }
+    if let Some(result) = crate::realtime_session::hooks::register!(run, hook, trigger, attach) {
+        return Ok(result.map(drop));
     }
     let registered = if trigger.is_tool_trigger() {
         kit.hook(trigger, agents::tool_hook_handler(hook, run), options)
