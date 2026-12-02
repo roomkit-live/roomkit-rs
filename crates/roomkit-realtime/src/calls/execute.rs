@@ -50,6 +50,9 @@ impl Inner {
             Gate::Allowed(context) => context,
             Gate::Refused(answer) => return Ok(answer),
         };
+        if entry.session.state() == roomkit::voice::VoiceSessionState::Ended {
+            return Ok(super::cancelled(event, super::ENDED));
+        }
         let served = match self
             .run_handler(entry, event, wiring, carrying.as_deref(), depth)
             .await?

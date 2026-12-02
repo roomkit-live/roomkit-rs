@@ -105,3 +105,51 @@ async fn a_spared_handler_can_join_a_kit_close_already_waiting_for_it() {
         .unwrap();
     channel.set_tool_handler(None);
 }
+
+#[tokio::test]
+async fn a_gate_that_ends_its_session_cannot_admit_the_handler() {
+    let (kit, channel, provider, _) = setup().await;
+    let closing = channel.clone();
+    kit.hook(
+        HookTrigger::BeforeToolUse,
+        move |event: roomkit::ToolCallEvent, _| {
+            let closing = closing.clone();
+            async move {
+                closing.end_session(&event.session.unwrap()).await;
+                Ok(roomkit::model::HookResult::allow(
+                    roomkit::model::hook::AllowOptions::default(),
+                ))
+            }
+        },
+        HookOptions::default(),
+    )
+    .unwrap();
+    let (reports, mut seen) = mpsc::unbounded_channel();
+    kit.hook(
+        HookTrigger::OnToolCall,
+        move |event: roomkit::ToolCallEvent, _| {
+            reports.send((event.cancelled, event.refused)).unwrap();
+            async {}
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let record = Arc::clone(&ran);
+    channel.set_tool_handler(Some(roomkit_ai::ToolHandler::new(move |_, _| {
+        record.store(true, std::sync::atomic::Ordering::Relaxed);
+        async { Ok("done".into()) }
+    })));
+    let session = start(&channel).await.unwrap();
+    provider
+        .simulate_tool_call(&session, "c", "lookup", None)
+        .await
+        .unwrap();
+    assert_eq!(within(seen.recv()).await, Some((true, false)));
+    assert!(!ran.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(provider.tool_results(), []);
+    kit.close().await.unwrap();
+}

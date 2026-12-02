@@ -80,6 +80,7 @@ pub struct StartSessionOptions {
 pub(crate) struct Sessions {
     pub(crate) closing: bool,
     pub(crate) entries: Vec<Arc<Entry>>,
+    pub(crate) late_calls: std::collections::HashMap<String, std::sync::Weak<Entry>>,
 }
 
 pub(crate) struct Inner {

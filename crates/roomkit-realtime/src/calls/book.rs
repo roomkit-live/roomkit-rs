@@ -162,7 +162,7 @@ impl Reservation {
             id: call.id.clone(),
             session_id: entry.session.id.clone(),
             booked,
-            mutes: booked && mutes && !*entry.ending.borrow(),
+            mutes: booked && mutes && call.mute_input,
             origin: roomkit_ai::ToolCallOrigin::default(),
             reported: AtomicBool::new(false),
             spared: AtomicBool::new(false),

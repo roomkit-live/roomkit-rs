@@ -282,6 +282,7 @@ impl RealtimeVoiceChannel {
             drop(tasks.wait_for(|count| *count == 0).await);
             entry.flows.await_playback().await;
         }
+        self.0.drain_late_calls(session).await;
         self.0.drain_spared(&session.id).await;
     }
 }

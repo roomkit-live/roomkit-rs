@@ -22,6 +22,7 @@ pub(crate) struct Call {
     arguments: Metadata,
     depth: u32,
     refusal: Option<String>,
+    mute_input: bool,
 }
 
 impl Call {
@@ -51,8 +52,14 @@ impl Call {
             name,
             arguments,
             depth,
+            mute_input: true,
             refusal: refusal.map(|body| serde_json::Value::Object(body).to_string()),
         }
+    }
+
+    pub(crate) fn without_muting(mut self) -> Self {
+        self.mute_input = false;
+        self
     }
 
     fn refuse_id(&mut self) {
@@ -114,39 +121,11 @@ impl Inner {
                     } else if session.channel_id == inner.id
                         && session.state() == VoiceSessionState::Ended
                     {
-                        inner.report_late(session, call).await?;
+                        inner.start_call(&inner.late_calls(&session), call);
                     }
                     Ok(())
                 })
             }));
-    }
-
-    async fn report_late(
-        &self,
-        session: Arc<roomkit::voice::VoiceSession>,
-        call: Call,
-    ) -> Result<(), ChannelError> {
-        let mut event = roomkit::ToolCallEvent::new(
-            self.id.clone(),
-            ChannelType::REALTIME_VOICE,
-            call.id,
-            call.name,
-            call.arguments,
-        );
-        event.room_id = Some(session.room_id.clone());
-        event.session = Some(session);
-        let answer = cancelled(&mut event, ENDED);
-        event.is_error = true;
-        event.result = Some(answer.text.into());
-        let wiring = lock(&self.wiring).clone();
-        if let Some(w) = wiring {
-            TurnWiring::within_voice_transcript(
-                call.depth,
-                w.tools().observe_failed_tool_call(&event, &self.id, None),
-            )
-            .await?;
-        }
-        Ok(())
     }
 
     pub(crate) fn start_call(self: &Arc<Self>, entry: &Arc<Entry>, mut call: Call) {

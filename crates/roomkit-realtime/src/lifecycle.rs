@@ -1,5 +1,6 @@
 //! Connection and teardown ownership for a single participant session (RFC §12.4).
 mod handshake;
+mod late_calls;
 use crate::channel::Inner;
 use crate::mock::lock;
 use roomkit::ChannelError;
@@ -24,21 +25,28 @@ pub(crate) struct Entry {
     pub(crate) ending: watch::Sender<bool>,
     failure: std::sync::Mutex<Option<String>>,
     ended: watch::Sender<bool>,
+    late_owner: Option<std::sync::Weak<Inner>>,
 }
 
 impl Entry {
-    fn new(session: VoiceSession, deferred: bool) -> Arc<Self> {
+    fn new(
+        session: Arc<VoiceSession>,
+        deferred: bool,
+        late_owner: Option<std::sync::Weak<Inner>>,
+    ) -> Arc<Self> {
+        let ended = late_owner.is_some();
         Arc::new(Self {
-            session: Arc::new(session),
+            session,
+            late_owner,
             flows: crate::flows::SessionFlows::new(deferred),
             tools: std::sync::Mutex::default(),
             calls: std::sync::Mutex::default(),
             connection: Mutex::new(()),
             active: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
-            ending: watch::Sender::new(false),
+            ending: watch::Sender::new(ended),
             failure: std::sync::Mutex::default(),
-            ended: watch::Sender::new(false),
+            ended: watch::Sender::new(ended),
         })
     }
     fn owns_teardown(&self) -> bool {
@@ -77,7 +85,7 @@ impl Inner {
     ) -> Result<Arc<VoiceSession>, ChannelError> {
         let deferred = matches!(&connection, crate::SessionConnection::Deferred(_));
         let entry = Entry::new(
-            VoiceSession::new(
+            Arc::new(VoiceSession::new(
                 uuid::Uuid::new_v4().simple().to_string(),
                 room,
                 participant,
@@ -86,8 +94,9 @@ impl Inner {
                     metadata,
                     ..Default::default()
                 },
-            ),
+            )),
             deferred,
+            None,
         );
         {
             let mut sessions = lock(&self.sessions);
@@ -184,7 +193,7 @@ impl Inner {
         }
         self.cut_session_calls(entry);
         for call in entry.flows.stop() {
-            self.start_call(entry, call);
+            self.start_call(entry, call.without_muting());
         }
         drop(entry.session.set_state(VoiceSessionState::Ended));
         let (channel, entry) = (Arc::clone(self), Arc::clone(entry));
@@ -270,6 +279,7 @@ impl Inner {
         for entry in &entries {
             self.end(entry).await;
         }
+        self.settle_late_calls().await;
         self.settle_spared().await;
         if let Err(error) = self.provider.close().await {
             tracing::warn!(%error, "voice provider close failed");
