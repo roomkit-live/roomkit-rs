@@ -323,6 +323,13 @@ async fn closing_from_a_transcript_hook_drains_words_received_during_the_hook() 
                 if e.text == "one" {
                     entered.send(()).unwrap();
                     gate.notified().await;
+                    closing
+                        .reconfigure_session(
+                            &e.session,
+                            &roomkit_realtime::ReconfigureSessionOptions::default(),
+                        )
+                        .await
+                        .unwrap();
                     closing.end_session(&e.session).await;
                 }
                 Ok(roomkit::model::HookResult::allow(
@@ -347,6 +354,12 @@ async fn closing_from_a_transcript_hook_drains_words_received_during_the_hook() 
     let close = tokio::spawn(async move {
         external.end_session(&s).await;
     });
+    within(async {
+        while !provider.calls().iter().any(|c| c.method == "disconnect") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     release.notify_one();
     within(close).await.unwrap();
     let words: Vec<_> = transport

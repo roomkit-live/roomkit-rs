@@ -70,6 +70,9 @@ impl Inner {
         connection: crate::SessionConnection,
     ) -> Result<(), ChannelError> {
         let _guard = entry.connection.lock().await;
+        if *entry.ending.borrow() {
+            return Err("voice session ended during connection".into());
+        }
         let config = self.configuration(&entry.session)?;
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");

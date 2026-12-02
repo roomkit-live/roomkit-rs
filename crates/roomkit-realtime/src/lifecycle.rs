@@ -202,22 +202,22 @@ impl Inner {
 
     async fn disconnect(&self, entry: &Entry) {
         entry.flows.await_playback().await;
+        // Ending excludes new operations. Join an existing handshake or reconfiguration,
+        // then let the provider's closing callbacks reenter this channel.
+        drop(entry.connection.lock().await);
+        if entry.active.load(Ordering::Acquire)
+            && let Err(error) = self.notify_client(&entry.session, "session_ended").await
         {
-            let _guard = entry.connection.lock().await;
-            if entry.active.load(Ordering::Acquire)
-                && let Err(error) = self.notify_client(&entry.session, "session_ended").await
-            {
-                tracing::debug!(%error, "voice client end notification failed");
-            }
-            if let Err(error) = self.provider.disconnect(&entry.session).await {
-                tracing::warn!(%error, "voice provider disconnect failed");
-            }
-            entry.flows.finish_transcripts().await;
-            if let Err(error) = self.transport.disconnect(&entry.session).await {
-                tracing::warn!(%error, "voice transport disconnect failed");
-            }
-            drop(entry.session.set_state(VoiceSessionState::Ended));
+            tracing::debug!(%error, "voice client end notification failed");
         }
+        if let Err(error) = self.provider.disconnect(&entry.session).await {
+            tracing::warn!(%error, "voice provider disconnect failed");
+        }
+        entry.flows.finish_transcripts().await;
+        if let Err(error) = self.transport.disconnect(&entry.session).await {
+            tracing::warn!(%error, "voice transport disconnect failed");
+        }
+        drop(entry.session.set_state(VoiceSessionState::Ended));
         let wiring = lock(&self.wiring).clone();
         if entry.active.load(Ordering::Acquire)
             && let Some(wiring) = wiring
