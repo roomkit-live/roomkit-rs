@@ -21,6 +21,8 @@ use crate::kit::addresses::channel_recipient;
 /// writes the addresses a router compares (RFC §5.7), and how it takes a
 /// room's turns (RFC §6.4). Only the kit makes one.
 pub trait RegisteredChannel: sealed::Sealed + Debug + Send + Sync {
+    /// The same model host exposed by the registered channel instance.
+    fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost>;
     /// The channel's id.
     fn channel_id(&self) -> &ChannelId;
 
@@ -82,6 +84,9 @@ impl Debug for Registered {
 }
 
 impl RegisteredChannel for Registered {
+    fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
+        self.channel.realtime_model_host()
+    }
     fn channel_id(&self) -> &ChannelId {
         &self.declaration.channel_id
     }

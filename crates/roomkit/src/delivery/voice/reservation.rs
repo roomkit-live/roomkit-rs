@@ -1,0 +1,228 @@
+//! Reserve keyed submissions before I/O. Only a proven non-send may be retried.
+use super::{Pinned, active, aggregate, problem, validate};
+use crate::{
+    ConversationStore, RoomKitError, StoreError, VoiceDeliveryRecord,
+    delivery::{
+        outcome::{DeliveryOutcome, DeliveryOutcomeStatus as Status},
+        strategy::DeliveryContext,
+        voice_record::hash,
+    },
+    model::{ChannelId, RoomId},
+    voice::{InjectionStatus, SessionInjectTextOptions, VoiceInjectionResult, VoiceSession},
+};
+use std::sync::Arc;
+
+fn record<S>(
+    ctx: &DeliveryContext<S>,
+    id: &ChannelId,
+    session_id: &str,
+    key: &str,
+) -> VoiceDeliveryRecord {
+    VoiceDeliveryRecord::new(
+        ctx.room_id.clone(),
+        id.clone(),
+        session_id,
+        key,
+        hash(&ctx.content),
+    )
+}
+fn unknown(reason: &str) -> DeliveryOutcome {
+    problem(Status::Unknown, reason, reason, false)
+}
+fn store_error(err: &StoreError, reason: &str) -> DeliveryOutcome {
+    if matches!(err, StoreError::VoiceDeliveryUnsupported) {
+        return DeliveryOutcome::blocked("voice_idempotency_unsupported");
+    }
+    problem(Status::Failed, reason, &err.to_string(), true)
+}
+
+fn replay(stored: &VoiceDeliveryRecord, expected: &VoiceDeliveryRecord) -> Option<DeliveryOutcome> {
+    if stored.content_hash != expected.content_hash {
+        return Some(DeliveryOutcome::blocked("voice_idempotency_conflict"));
+    }
+    if stored.retryable() {
+        return None;
+    }
+    let mut out = stored
+        .outcome
+        .clone()
+        .unwrap_or_else(|| unknown("voice_delivery_unresolved"));
+    out.duplicate = true;
+    Some(out)
+}
+fn lock_key(request: &VoiceDeliveryRecord) -> Result<RoomId, RoomKitError> {
+    Ok(RoomId::new(format!(
+        "voice-delivery:{}",
+        hash(&format!("{}:{}", request.room_id, request.key_hash()))
+    ))?)
+}
+pub(in crate::delivery) async fn replay_explicit<S: ConversationStore>(
+    ctx: &DeliveryContext<S>,
+) -> Result<Option<DeliveryOutcome>, RoomKitError> {
+    let (Some(id), Some(session), Some(key)) =
+        (&ctx.channel_id, &ctx.session_id, &ctx.idempotency_key)
+    else {
+        return Ok(None);
+    };
+    let request = record(ctx, id, session, key);
+    let lease = ctx.kit.inner.locks.lock(&lock_key(&request)?).await?;
+    let outcome = match ctx
+        .kit
+        .store()
+        .get_voice_delivery(&ctx.room_id, &request.key_hash())
+        .await
+    {
+        Ok(Some(stored)) => {
+            replay(&stored, &request).map(|out| aggregate(vec![(session.clone(), out)]))
+        }
+        Ok(None) => None,
+        Err(err) => Some(store_error(&err, "voice_reservation_read_failed")),
+    };
+    lease.release().await?;
+    Ok(outcome)
+}
+
+pub(super) async fn deliver<S: ConversationStore>(
+    ctx: &DeliveryContext<S>,
+    id: &ChannelId,
+    pinned: &Pinned,
+    session: &Arc<VoiceSession>,
+) -> Result<DeliveryOutcome, RoomKitError> {
+    let Some(key) = ctx.idempotency_key.as_ref() else {
+        return Ok(submit(ctx, id, pinned, session).await);
+    };
+    let request = record(ctx, id, &session.id, key);
+    let slot = lock_key(&request)?;
+    let lease = ctx.kit.inner.locks.lock(&slot).await?;
+    let outcome = keyed(ctx, id, pinned, session, request).await;
+    lease.release().await?;
+    Ok(outcome)
+}
+
+async fn keyed<S: ConversationStore>(
+    ctx: &DeliveryContext<S>,
+    id: &ChannelId,
+    pinned: &Pinned,
+    session: &Arc<VoiceSession>,
+    mut request: VoiceDeliveryRecord,
+) -> DeliveryOutcome {
+    let store = ctx.kit.store();
+    match store
+        .get_voice_delivery(&ctx.room_id, &request.key_hash())
+        .await
+    {
+        Ok(Some(stored)) => {
+            if let Some(out) = replay(&stored, &request) {
+                return out;
+            }
+        }
+        Ok(None) => {}
+        Err(err) => return store_error(&err, "voice_reservation_failed"),
+    }
+    match validate(ctx, id, pinned, session).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(out)) => return out,
+        Err(err) => {
+            return problem(
+                Status::Failed,
+                "voice_reservation_failed",
+                &err.to_string(),
+                true,
+            );
+        }
+    }
+    match store.claim_voice_delivery(request.clone()).await {
+        Ok(owner) if owner.attempt_id != request.attempt_id => {
+            return replay(&owner, &request)
+                .unwrap_or_else(|| unknown("voice_reservation_contended"));
+        }
+        Ok(_) => {}
+        Err(err) => return store_error(&err, "voice_reservation_failed"),
+    }
+    let out = submit(ctx, id, pinned, session).await;
+    request.outcome = Some(out.clone());
+    match store.complete_voice_delivery(request).await {
+        Ok(true) => out,
+        Ok(false) => unknown("voice_reservation_owner_changed"),
+        Err(err) => problem(
+            Status::Unknown,
+            "voice_outcome_not_persisted",
+            &err.to_string(),
+            false,
+        ),
+    }
+}
+
+async fn submit<S: ConversationStore>(
+    ctx: &DeliveryContext<S>,
+    id: &ChannelId,
+    pinned: &Pinned,
+    session: &Arc<VoiceSession>,
+) -> DeliveryOutcome {
+    let silent = match validate(ctx, id, pinned, session).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(out)) => return out,
+        Err(err) => {
+            return problem(
+                Status::Failed,
+                "voice_preflight_failed",
+                &err.to_string(),
+                true,
+            );
+        }
+    };
+    let Some(host) = pinned.channel.realtime_model_host() else {
+        return DeliveryOutcome::unavailable("channel_unavailable", vec![id.to_string()]);
+    };
+    let options = SessionInjectTextOptions {
+        role: if ctx.instruction { "system" } else { "user" }.into(),
+        silent,
+        chain_depth: if silent { 0 } else { ctx.chain_depth },
+        ..Default::default()
+    };
+    let call = host.inject_text(session, &ctx.content, &options);
+    let out = match crate::voice::within_delivery(ctx.runtime_record.is_some(), call).await {
+        Ok(result) => reported(result, &session.id),
+        Err(err) => problem(
+            Status::Unknown,
+            "voice_submission_unknown",
+            &err.to_string(),
+            false,
+        ),
+    };
+    if out.status == Status::Sent
+        && !active(&*pinned.channel, &ctx.room_id)
+            .iter()
+            .any(|s| Arc::ptr_eq(s, session))
+    {
+        return unknown("voice_session_changed_during_submission");
+    }
+    out
+}
+fn reported(result: Option<VoiceInjectionResult>, sid: &str) -> DeliveryOutcome {
+    let Some(result) = result else {
+        return unknown("voice_acceptance_unreported");
+    };
+    match result.status {
+        InjectionStatus::Sent => {
+            let mut out = DeliveryOutcome::new(Status::Sent);
+            out.session_ids.push(sid.into());
+            out
+        }
+        InjectionStatus::NotSent => {
+            let why = result
+                .reason
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("voice_injection_not_sent");
+            problem(Status::Failed, why, why, result.retryable)
+        }
+        InjectionStatus::Unknown => unknown(
+            result
+                .reason
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("voice_injection_unknown"),
+        ),
+    }
+}

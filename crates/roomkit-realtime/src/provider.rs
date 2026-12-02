@@ -74,38 +74,7 @@ impl From<&ReconfigureOptions> for ConnectOptions {
     }
 }
 
-/// Provider-reported outcome of text submission (RFC §12.4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoiceInjectionResult {
-    /// Submission status: `sent`, `not_sent` or `unknown`.
-    pub status: InjectionStatus,
-    /// Provider-reported explanation.
-    pub reason: Option<String>,
-    /// Whether the application can retry.
-    #[serde(default)]
-    pub retryable: bool,
-}
-impl VoiceInjectionResult {
-    /// A submission result with no reason or retry hint.
-    pub fn new(status: InjectionStatus) -> Self {
-        Self {
-            status,
-            reason: None,
-            retryable: false,
-        }
-    }
-}
-/// The three wire values of a realtime submission result.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InjectionStatus {
-    /// The provider completed the send.
-    Sent,
-    /// The provider guarantees it submitted nothing.
-    NotSent,
-    /// Submission could not be established.
-    Unknown,
-}
+pub use roomkit::voice::{InjectionStatus, VoiceInjectionResult};
 /// Keyword arguments to a provider text injection.
 #[derive(Clone, Debug)]
 pub struct InjectTextOptions {

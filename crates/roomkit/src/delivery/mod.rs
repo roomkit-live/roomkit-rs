@@ -16,6 +16,8 @@ mod serialization;
 pub(crate) mod status;
 pub(crate) mod strategy;
 pub(crate) mod targets;
+mod voice;
+pub(crate) mod voice_record;
 mod worker;
 
 use roomkit_core::rules::publications::{self, PUBLICATION_KEY_PREFIX};

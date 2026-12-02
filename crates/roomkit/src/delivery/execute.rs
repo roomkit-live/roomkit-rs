@@ -119,6 +119,7 @@ async fn run_strategy<S: ConversationStore>(
         Err(error) => return strategy_failed(&error),
     };
     let delivery = DeliveryContext {
+        voice: std::sync::OnceLock::new(),
         content: content.to_owned(),
         channel_id: item.channel_id.clone(),
         metadata: item.metadata.clone(),

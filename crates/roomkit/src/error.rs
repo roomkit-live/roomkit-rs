@@ -869,6 +869,9 @@ impl From<StoreError> for RoomKitError {
                 key,
             },
             StoreError::Value(message) => Self::Value(message),
+            StoreError::VoiceDeliveryUnsupported => {
+                Self::Store(StoreError::VoiceDeliveryUnsupported.into())
+            }
             StoreError::Unavailable(failure) => Self::Store(failure),
             // No call of the kit writes a participant, nor an event at an
             // index of its own: these refusals reach a caller from the store

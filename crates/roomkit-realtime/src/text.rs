@@ -10,41 +10,20 @@ use roomkit::{
 };
 use roomkit_core::rules::{
     edits::opens_no_turn,
-    transcript::{voice_broadcast_text, without_mark_copies},
+    transcript::{handback_text, voice_broadcast_text, without_mark_copies},
 };
 use std::sync::atomic::Ordering;
 
-/// Keyword arguments of a channel's direct text injection (RFC §12.4).
-/// Providers receive the resulting role and silence flag in [`InjectTextOptions`].
-#[derive(Clone, Debug)]
-pub struct SessionInjectTextOptions {
-    /// Content is a user message by default. Instructions use the system role.
-    pub role: String,
-    /// Add context without asking the model to answer.
-    pub silent: bool,
-    /// Prime providers that need the audio path opened before an outbound greeting.
-    pub start_audio_stream: bool,
-    /// Depth of the work represented by the text.
-    pub chain_depth: u32,
-}
+pub use roomkit::voice::SessionInjectTextOptions;
 
-impl Default for SessionInjectTextOptions {
-    fn default() -> Self {
-        Self {
-            role: "user".into(),
-            silent: false,
-            start_audio_stream: false,
-            chain_depth: 0,
-        }
-    }
-}
-
-impl SessionInjectTextOptions {
-    fn upstream(&self, wiring: Option<&TurnWiring>, depth: u32) -> InjectTextOptions {
-        InjectTextOptions {
-            role: self.role.clone(),
-            silent: self.silent || wiring.is_some_and(|w| w.voice_answer_at_limit(depth)),
-        }
+fn upstream(
+    options: &SessionInjectTextOptions,
+    wiring: Option<&TurnWiring>,
+    depth: u32,
+) -> InjectTextOptions {
+    InjectTextOptions {
+        role: options.role.clone(),
+        silent: options.silent || wiring.is_some_and(|w| w.voice_answer_at_limit(depth)),
     }
 }
 
@@ -59,8 +38,18 @@ impl RealtimeVoiceChannel {
         text: &str,
         options: &SessionInjectTextOptions,
     ) -> Result<Option<VoiceInjectionResult>, ChannelError> {
-        self.inject(session, &without_mark_copies(text), options, None)
-            .await
+        let delivery = TurnWiring::take_voice_delivery();
+        let text = if delivery == Some(true) {
+            handback_text(text)
+        } else {
+            without_mark_copies(text)
+        };
+        let depth = if delivery.is_some() {
+            options.chain_depth
+        } else {
+            TurnWiring::voice_injection_depth(options.chain_depth)
+        };
+        self.inject(session, &text, options, depth, None).await
     }
 
     async fn inject(
@@ -68,6 +57,7 @@ impl RealtimeVoiceChannel {
         session: &VoiceSession,
         text: &str,
         options: &SessionInjectTextOptions,
+        depth: u32,
         from: Option<&RoomEvent>,
     ) -> Result<Option<VoiceInjectionResult>, ChannelError> {
         let Some(entry) = self
@@ -85,8 +75,7 @@ impl RealtimeVoiceChannel {
             self.0.provider.start_audio_stream(session).await?;
         }
         let wiring = lock(&self.0.wiring).clone();
-        let depth = TurnWiring::voice_injection_depth(options.chain_depth);
-        let upstream = options.upstream(wiring.as_ref(), depth);
+        let upstream = upstream(options, wiring.as_ref(), depth);
         let result = self
             .0
             .provider
@@ -132,8 +121,12 @@ impl RealtimeVoiceChannel {
             chain_depth: event.chain_depth,
             ..Default::default()
         };
+        let depth = TurnWiring::voice_injection_depth(options.chain_depth);
         for session in self.get_room_sessions(&event.room_id) {
-            if let Err(error) = self.inject(&session, &text, &options, Some(event)).await {
+            if let Err(error) = self
+                .inject(&session, &text, &options, depth, Some(event))
+                .await
+            {
                 tracing::warn!(%error, session_id = %session.id, "voice text injection failed");
             }
         }

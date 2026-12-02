@@ -148,6 +148,9 @@ impl<S: ConversationStore> RoomKit<S> {
         request: &DeliveryContext<S>,
         channel_id: Option<ChannelId>,
     ) -> Result<Prepared, RoomKitError> {
+        if let Some(replayed) = super::voice::replay_explicit(request).await? {
+            return Ok(done(replayed));
+        }
         if channel_id.is_none()
             && let Some(published) = self.replay_publication(request).await?
         {
@@ -163,19 +166,18 @@ impl<S: ConversationStore> RoomKit<S> {
                 Vec::new(),
             )));
         };
-        let bound = self
+        let binding = self
             .store()
             .get_binding(&request.room_id, &channel_id)
-            .await?
-            .is_some();
-        let Some(channel) = self.get_channel(&channel_id).filter(|_| bound) else {
+            .await?;
+        let (Some(channel), Some(binding)) = (self.inner.channel(&channel_id), binding) else {
             let targets = vec![channel_id.to_string()];
             return Ok(done(DeliveryOutcome::unavailable(
                 "channel_unavailable",
                 targets,
             )));
         };
-        if channel.category() == ChannelCategory::Intelligence {
+        if self.is_intelligence(&channel_id) {
             // The room's transport carries it; never an intelligence channel,
             // so the instruction cannot re-enter the channel it is for.
             let Some(transport) = self.find_transport_channel_id(&request.room_id).await? else {
@@ -186,10 +188,10 @@ impl<S: ConversationStore> RoomKit<S> {
             };
             return Box::pin(self.prepare_delivery(request, Some(transport))).await;
         }
-        // No channel of this implementation hosts a realtime model: a
-        // session names nothing a text publication reaches.
-        if request.session_id.is_some() {
-            return Ok(done(DeliveryOutcome::blocked("session_requires_realtime")));
+        if let Some(outcome) =
+            super::voice::prepare(request, &channel_id, &binding, channel).await?
+        {
+            return Ok(done(outcome));
         }
         Ok(Prepared::Channel(channel_id))
     }
@@ -221,6 +223,12 @@ impl<S: ConversationStore> RoomKit<S> {
             Prepared::Channel(channel_id) => channel_id,
             Prepared::Done(outcome) => return Ok(*outcome),
         };
+        if let Some(pinned) = request.voice.get() {
+            if let Some(guard) = section {
+                guard.release().await?;
+            }
+            return super::voice::deliver(request, &channel_id, pinned).await;
+        }
         let (message, key) = publication(request, channel_id);
         let publishing = Publishing {
             key,

@@ -2,10 +2,7 @@
 //! `Immediate`, `WaitForIdle` and `Queued`, and the request they are given,
 //! `DeliveryContext`.
 //!
-//! No channel of this implementation plays voice or hosts a realtime model:
-//! `WaitForIdle` and `Queued` wait for idle on such a channel only, so here
-//! each delivers at once, with no buffer, as RFC §22.2 reads them on any
-//! other channel.
+//! Realtime strategies pin their target sessions before waiting for the model.
 
 use std::fmt;
 use std::future::Future;
@@ -56,6 +53,7 @@ pub struct DeliveryContext<S = InMemoryStore> {
     /// Whether its publication waits for the turn it asks for: a batch
     /// `Queued` delivers for others does not.
     pub(crate) wait_for_turn: bool,
+    pub(super) voice: std::sync::OnceLock<super::voice::Pinned>,
 }
 
 impl<S> Clone for DeliveryContext<S> {
@@ -73,6 +71,7 @@ impl<S> Clone for DeliveryContext<S> {
             instruction: self.instruction,
             runtime_record: self.runtime_record.clone(),
             wait_for_turn: self.wait_for_turn,
+            voice: self.voice.clone(),
         }
     }
 }
@@ -111,6 +110,7 @@ impl<S: ConversationStore> DeliveryContext<S> {
             instruction: false,
             runtime_record: None,
             wait_for_turn: true,
+            voice: std::sync::OnceLock::new(),
         }
     }
 
@@ -203,10 +203,7 @@ impl Default for WaitForIdleOptions {
 }
 
 /// Waits for the channel to go idle, then delivers (RFC §22.2): Python's
-/// `WaitForIdle`. Idle is a voice channel's playback done, or a realtime
-/// model's sessions idle; then it waits `buffer`. No channel of this
-/// implementation plays voice or hosts a realtime model: it delivers at
-/// once, with no buffer.
+/// `WaitForIdle`. A model host waits for the selected sessions and then the buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaitForIdle {
     options: WaitForIdleOptions,
@@ -231,7 +228,18 @@ impl WaitForIdle {
 
 impl<S: ConversationStore> DeliveryStrategy<S> for WaitForIdle {
     fn deliver(&self, ctx: DeliveryContext<S>) -> Delivering<'_> {
-        Box::pin(async move { deliver_now(&ctx).await.map(Some) })
+        Box::pin(async move {
+            let id = match ctx.kit.prepare_delivery(&ctx, None).await? {
+                Prepared::Done(out) => return Ok(Some(*out)),
+                Prepared::Channel(id) => id,
+            };
+            if let Err(error) =
+                super::voice::wait(&ctx, &id, self.playback_timeout(), self.buffer()).await
+            {
+                return Ok(Some(super::voice::wait_failed(&error)));
+            }
+            ctx.kit.deliver_to_channel(&ctx, id).await.map(Some)
+        })
     }
 
     fn serialized(&self) -> Option<serde_json::Value> {

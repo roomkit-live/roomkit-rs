@@ -7,13 +7,18 @@ pub use events::{
     SpeechBoundary,
 };
 mod capabilities;
+mod host;
+pub use host::{
+    InjectionStatus, RealtimeModelHost, SessionInjectTextOptions, VoiceInjectionResult,
+    WaitIdleOptions, hosts_realtime_model,
+};
 pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
 mod session;
 #[doc(hidden)]
 pub mod transcription;
 mod wiring;
-pub(crate) use wiring::{admit, observe, within_event};
+pub(crate) use wiring::{admit, observe, within_delivery, within_event};
 
 pub use audio::{AudioChunk, AudioFormat, AudioFrame, AudioFrameError, AudioFrameOptions};
 pub use session::{VoiceSession, VoiceSessionEndedError, VoiceSessionOptions, VoiceSessionState};

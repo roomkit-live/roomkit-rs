@@ -43,6 +43,7 @@ pub struct InMemoryStore {
 #[derive(Debug)]
 struct Record {
     room: Room,
+    voice_deliveries: HashMap<String, crate::VoiceDeliveryRecord>,
     bindings: Vec<ChannelBinding>,
     participants: Vec<Participant>,
     events: Vec<RoomEvent>,
@@ -63,6 +64,7 @@ impl Record {
     fn new(room: Room) -> Self {
         Self {
             room,
+            voice_deliveries: HashMap::new(),
             bindings: Vec::new(),
             participants: Vec::new(),
             events: Vec::new(),
@@ -430,6 +432,61 @@ impl ConversationStore for InMemoryStore {
         record.room.metadata.extend(patch);
         record.room.updated_at = super::written::now();
         Ok(Some(record.room.clone()))
+    }
+
+    async fn get_voice_delivery(
+        &self,
+        room_id: &RoomId,
+        key_hash: &str,
+    ) -> Result<Option<crate::VoiceDeliveryRecord>, StoreError> {
+        Ok(self
+            .rooms()
+            .get(room_id)
+            .and_then(|room| room.voice_deliveries.get(key_hash))
+            .cloned())
+    }
+
+    async fn claim_voice_delivery(
+        &self,
+        record: crate::VoiceDeliveryRecord,
+    ) -> Result<crate::VoiceDeliveryRecord, StoreError> {
+        if record.outcome.is_some() {
+            return Err(StoreError::Value("A new claim must have no outcome".into()));
+        }
+        let mut rooms = self.rooms();
+        let room = rooms
+            .get_mut(&record.room_id)
+            .ok_or_else(|| StoreError::Value("Room does not exist".into()))?;
+        let key = record.key_hash();
+        if let Some(current) = room.voice_deliveries.get(&key)
+            && !(current.retryable() && current.content_hash == record.content_hash)
+        {
+            return Ok(current.clone());
+        }
+        room.voice_deliveries.insert(key, record.clone());
+        Ok(record)
+    }
+
+    async fn complete_voice_delivery(
+        &self,
+        record: crate::VoiceDeliveryRecord,
+    ) -> Result<bool, StoreError> {
+        if record.outcome.is_none() {
+            return Err(StoreError::Value("Completion requires an outcome".into()));
+        }
+        let mut rooms = self.rooms();
+        let current = rooms
+            .get_mut(&record.room_id)
+            .and_then(|room| room.voice_deliveries.get_mut(&record.key_hash()))
+            .filter(|r| r.attempt_id == record.attempt_id);
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        if current.outcome.is_some() {
+            return Ok(current.outcome == record.outcome);
+        }
+        current.outcome = record.outcome;
+        Ok(true)
     }
 
     async fn delete_room(&self, room_id: &RoomId) -> Result<bool, StoreError> {

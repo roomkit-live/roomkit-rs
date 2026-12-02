@@ -53,8 +53,7 @@ impl Default for QueuedOptions {
 /// outcome (RFC §22.2): Python's `Queued`. Requests of other rooms,
 /// transports, addresses, sessions, intents or metadata stay apart; a keyed
 /// request publishes alone. Shared, one strategy queues for every room it
-/// delivers into. No channel of this implementation plays voice or hosts a
-/// realtime model: a batch waits for no idle and no buffer.
+/// delivers into. A realtime batch waits for its selected sessions before collecting followers.
 pub struct Queued<S = InMemoryStore> {
     options: QueuedOptions,
     state: Arc<Mutex<Drain<S>>>,
@@ -115,6 +114,11 @@ impl<S> Waiting<S> {
             && left.runtime_record == right.runtime_record
             && left.session_id == right.session_id
             && left.metadata == right.metadata
+            && match (left.voice.get(), right.voice.get()) {
+                (None, None) => true,
+                (Some(left), Some(right)) => left.same(right),
+                _ => false,
+            }
     }
 }
 
@@ -228,18 +232,28 @@ impl<S: ConversationStore> Queued<S> {
 
     /// Delivers the batch `mine` heads, then hands the drain on.
     async fn drain(&self, mine: u64) {
-        let batch = {
+        let head = {
             let mut state = self.lock();
             state
                 .queue
                 .retain(|waiting| !waiting.withdrawn() || waiting.id == mine);
-            match state.queue.first() {
-                Some(head) if head.id == mine => Some(Self::take_batch(&mut state)),
-                Some(_) | None => None,
-            }
+            state
+                .queue
+                .first()
+                .filter(|head| head.id == mine)
+                .map(|head| (head.context.clone(), head.channel_id.clone()))
         };
-        if let Some(batch) = batch {
-            self.deliver_batch(batch).await;
+        if let Some((head, id)) = head {
+            match super::voice::wait(&head, &id, self.playback_timeout(), self.buffer()).await {
+                Ok(()) => {
+                    let batch = Self::take_batch(&mut self.lock());
+                    self.deliver_batch(batch).await;
+                }
+                Err(error) => {
+                    let first = self.lock().queue.remove(0);
+                    drop(first.result.send(super::voice::wait_failed(&error)));
+                }
+            }
         }
         pass_on(&self.state);
     }

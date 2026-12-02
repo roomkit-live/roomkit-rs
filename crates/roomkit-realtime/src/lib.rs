@@ -4,6 +4,7 @@ mod calls;
 pub use callbacks::*;
 mod channel;
 mod flows;
+mod host;
 pub use flows::WaitIdleOptions;
 mod connection;
 pub use connection::SessionConnection;

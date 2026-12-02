@@ -245,6 +245,11 @@ impl RealtimeVoiceChannel {
         Ok(())
     }
 
+    /// A voice channel hosts its provider's model directly.
+    pub fn realtime_model_plugged(&self) -> bool {
+        true
+    }
+
     /// Live sessions of this channel in a room, in their publication order.
     pub fn get_room_sessions(&self, room_id: &RoomId) -> Vec<Arc<VoiceSession>> {
         lock(&self.0.sessions)
@@ -269,6 +274,9 @@ impl RealtimeVoiceChannel {
 }
 
 impl Channel for RealtimeVoiceChannel {
+    fn realtime_model_host(&self) -> Option<&dyn roomkit::RealtimeModelHost> {
+        Some(self)
+    }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()
     }

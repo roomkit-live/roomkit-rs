@@ -312,6 +312,31 @@ pub trait ConversationStore: Send + Sync + 'static {
     /// §14.3).
     fn create_room(&self, room: Room) -> impl Future<Output = Result<Room, StoreError>> + Send;
 
+    /// Read the voice reservation for this room and key hash.
+    fn get_voice_delivery(
+        &self,
+        _room_id: &RoomId,
+        _key_hash: &str,
+    ) -> impl Future<Output = Result<Option<crate::VoiceDeliveryRecord>, StoreError>> + Send {
+        async { Err(StoreError::VoiceDeliveryUnsupported) }
+    }
+
+    /// Claim a new key or a matching attempt whose previous outcome permits a retry.
+    fn claim_voice_delivery(
+        &self,
+        _record: crate::VoiceDeliveryRecord,
+    ) -> impl Future<Output = Result<crate::VoiceDeliveryRecord, StoreError>> + Send {
+        async { Err(StoreError::VoiceDeliveryUnsupported) }
+    }
+
+    /// Record the outcome if the attempt still owns its key.
+    fn complete_voice_delivery(
+        &self,
+        _record: crate::VoiceDeliveryRecord,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        async { Err(StoreError::VoiceDeliveryUnsupported) }
+    }
+
     /// The room `room_id`, if the store holds it.
     fn get_room(
         &self,

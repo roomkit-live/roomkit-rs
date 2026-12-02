@@ -207,6 +207,11 @@ pub(crate) fn ai_channel_capabilities() -> ChannelCapabilities {
 /// }
 /// ```
 pub trait Channel: Send + Sync + 'static {
+    /// The realtime model interface this channel implements, if any.
+    fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
+        None
+    }
+
     /// Python's `channel_id`, set by its constructor.
     fn channel_id(&self) -> ChannelId;
 
@@ -820,6 +825,7 @@ pub(crate) type BoxFuture<'call, T> = Pin<Box<dyn Future<Output = T> + Send + 'c
 /// A [`Channel`] behind a trait object, so the kit holds channels of any
 /// type: its calls, and the synchronous members a router reads.
 pub(crate) trait DynChannel: Send + Sync {
+    fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost>;
     fn set_turn_wiring(&self, wiring: crate::turns::TurnWiring);
     fn turn_wiring(&self) -> Option<crate::turns::TurnWiring>;
     fn is_declaration_only(&self) -> bool;
@@ -935,6 +941,9 @@ pub(crate) trait DynChannel: Send + Sync {
 }
 
 impl<C: Channel> DynChannel for C {
+    fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
+        Channel::realtime_model_host(self)
+    }
     fn set_turn_wiring(&self, wiring: crate::turns::TurnWiring) {
         Channel::set_turn_wiring(self, wiring);
     }

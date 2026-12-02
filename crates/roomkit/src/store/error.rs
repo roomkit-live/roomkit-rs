@@ -172,6 +172,9 @@ pub enum StoreError {
     /// [`ListEventsOptions::validate`]: super::ListEventsOptions::validate
     #[error("{0}")]
     Value(String),
+    /// This store does not implement durable reservations for voice injections.
+    #[error("voice delivery reservations are not supported by this store")]
+    VoiceDeliveryUnsupported,
     /// The store could not be reached or failed: the error it met is the
     /// cause ([`std::error::Error::source`]), which the message leaves to
     /// a reader of the chain, the kit's record of a failed call among
@@ -209,6 +212,7 @@ impl StoreError {
             Self::IdempotencyKeyTaken { .. } => "IdempotencyKeyTaken",
             Self::EventIndexTaken { .. } => "EventIndexTaken",
             Self::Value(_) => "Value",
+            Self::VoiceDeliveryUnsupported => "NotImplementedError",
             Self::Unavailable(_) => "StoreUnavailable",
         };
         ErrorRecord::new(error_type, error::with_causes(self))

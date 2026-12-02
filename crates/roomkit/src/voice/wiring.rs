@@ -10,6 +10,8 @@ use serde_json::json;
 use std::sync::Arc;
 
 tokio::task_local! {
+    // A single injection consumes the delivery's captured depth and text provenance.
+    static DELIVERY: std::cell::Cell<Option<bool>>;
     static END_HANDLER: Option<(ChannelId, String)>;
 }
 
@@ -35,11 +37,24 @@ pub(crate) fn within_event<F: Future>(future: F) -> impl Future<Output = F::Outp
     )
 }
 
+pub(crate) fn within_delivery<F: Future>(
+    runtime: bool,
+    work: F,
+) -> impl Future<Output = F::Output> {
+    DELIVERY.scope(std::cell::Cell::new(Some(runtime)), work)
+}
+
 impl TurnWiring {
     /// A transport hosting a model takes hook-injected delivery silently (§9.4).
     #[doc(hidden)]
     pub fn voice_delivery_is_hook_injected() -> bool {
         crate::context::ExecutionContext::current().hook_injected_delivery()
+    }
+
+    /// Take the proactive delivery's captured depth and whether the runtime wrote its text.
+    #[doc(hidden)]
+    pub fn take_voice_delivery() -> Option<bool> {
+        DELIVERY.try_with(std::cell::Cell::take).ok().flatten()
     }
 
     /// Apply the current hook or turn floor to a text entering a voice session.

@@ -105,6 +105,9 @@ mod turn_runners;
 pub mod turns;
 mod unwind;
 pub mod voice;
+pub use delivery::voice_record::VoiceDeliveryRecord;
+#[doc(inline)]
+pub use voice::{RealtimeModelHost, hosts_realtime_model};
 
 /// The data model of RFC §5, field for field: the core's, but for the
 /// requests the kit's calls build from their options (a binding's update,
@@ -137,6 +140,8 @@ pub mod model {
         VerificationRequestStatus, VerificationStatus, VideoContent, Visibility,
     };
 
+    #[doc(inline)]
+    pub use crate::VoiceDeliveryRecord;
     pub use crate::delivery::outcome::{DeliveryOutcome, DeliveryOutcomeStatus};
     pub use crate::steering::{Cancel, InjectMessage, SteeringDirective, UpdateSystemPrompt};
     pub use crate::stream::{LoopEndMarker, LoopEndReason, UsageMarker};

@@ -16,7 +16,6 @@ use roomkit::{ChannelError, model::RoomId, voice::VoiceSession};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use tokio::sync::watch;
 
@@ -203,22 +202,7 @@ impl Inner {
     }
 }
 
-/// Options for a room's realtime idle wait.
-#[derive(Clone, Debug)]
-pub struct WaitIdleOptions {
-    /// Maximum wait per selected session.
-    pub timeout: Duration,
-    /// Select sessions by id, or wait on every session in the room.
-    pub session_ids: Option<Vec<String>>,
-}
-impl Default for WaitIdleOptions {
-    fn default() -> Self {
-        Self {
-            timeout: Duration::from_secs(15),
-            session_ids: None,
-        }
-    }
-}
+pub use roomkit::voice::WaitIdleOptions;
 
 impl RealtimeVoiceChannel {
     /// Wait until the selected sessions have finished speaking and forwarding audio.
