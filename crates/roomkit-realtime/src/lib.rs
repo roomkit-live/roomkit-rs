@@ -8,10 +8,13 @@ mod connection;
 pub use connection::SessionConnection;
 mod events;
 mod lifecycle;
+mod text;
 pub use events::{
     DelegationTarget, RealtimeDelegationEvent, RealtimeErrorEvent, RealtimeSpeechEvent,
-    RealtimeToolCallEvent, RealtimeTranscriptionEvent, SpeechEventType, TranscriptionRole,
+    RealtimeToolCallEvent, SpeechEventType,
 };
+pub use roomkit::voice::transcription::{RealtimeTranscriptionEvent, TranscriptionRole};
+pub use text::SessionInjectTextOptions;
 mod mock;
 mod provider;
 mod tools;

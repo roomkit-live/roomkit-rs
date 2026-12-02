@@ -10,6 +10,8 @@ mod capabilities;
 pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
 mod session;
+#[doc(hidden)]
+pub mod transcription;
 mod wiring;
 pub(crate) use wiring::{admit, observe, within_event};
 

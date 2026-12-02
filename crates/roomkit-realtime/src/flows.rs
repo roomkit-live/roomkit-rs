@@ -4,6 +4,7 @@ mod rates;
 mod subscriptions;
 mod transcripts;
 use rates::Rates;
+use transcripts::Words;
 mod playback;
 mod signals;
 use crate::{
@@ -22,7 +23,7 @@ use tokio::sync::watch;
 #[derive(Debug)]
 enum Signal {
     Audio(Bytes),
-    Transcription(String, TranscriptionRole, bool),
+    Transcription(Words),
     Speech(bool),
     Response(bool),
 }
@@ -38,6 +39,7 @@ struct Handshake {
     provider: Option<Pending<Signal>>,
 }
 pub(crate) struct SessionFlows {
+    pub(crate) heard_depth: std::sync::atomic::AtomicU32,
     handshake: Mutex<Handshake>,
     rates: Mutex<Rates>,
     input: tokio::sync::Mutex<()>,
@@ -56,6 +58,7 @@ pub(crate) fn in_transcript(id: &str) -> bool {
 impl SessionFlows {
     pub(crate) fn new(deferred: bool) -> Self {
         Self {
+            heard_depth: std::sync::atomic::AtomicU32::new(0),
             handshake: Mutex::new(Handshake {
                 input: Some(Pending::default()),
                 provider: deferred.then(|| Pending {
@@ -108,9 +111,10 @@ impl Inner {
     ) -> Result<(), ChannelError> {
         if *entry.ending.borrow() {
             if entry.published()
-                && let Signal::Transcription(text, role, true) = signal
+                && let Signal::Transcription(words) = signal
+                && words.done
             {
-                self.retain_words(entry, text, role, true);
+                self.retain_words(entry, words);
             }
             return Ok(());
         }

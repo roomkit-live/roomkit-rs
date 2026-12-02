@@ -300,6 +300,30 @@ fn written_by_runtime(event: &RoomEvent) -> bool {
     )
 }
 
+/// Text another channel broadcasts into a realtime model's context (RFC §12.4).
+#[doc(hidden)]
+pub fn voice_broadcast_text(
+    event: &RoomEvent,
+    text: &str,
+    context: &RoomContext,
+    reader: &ChannelId,
+) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let visible = crate::rules::permissions::visible_events(context, reader);
+    let author = turn_labels(visible.iter().chain(std::iter::once(event)), context)
+        .pop()
+        .flatten()
+        .unwrap_or_else(|| channel_label(&event.source.channel_id));
+    let words = if written_by_runtime(event) {
+        text.to_owned()
+    } else {
+        without_mark_copies(text)
+    };
+    Some(format!("{author}: {}", quoted(&words, 4000)))
+}
+
 /// What a turn's memory adds to the conversation beside the history it
 /// retrieved (RFC §20.2): Python's `MemoryResult.notes` and `.speakers`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

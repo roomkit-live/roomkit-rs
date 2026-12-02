@@ -190,3 +190,55 @@ impl Notifications {
         tasks.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        MockRealtimeTransport, RealtimeVoiceChannel, RealtimeVoiceChannelOptions,
+        SessionInjectTextOptions, StartSessionOptions,
+    };
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn a_user_transcription_resets_depth_when_the_provider_calls_back()
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let provider = Arc::new(MockRealtimeProvider::default());
+        let channel = RealtimeVoiceChannel::new(
+            "voice".parse()?,
+            Arc::<MockRealtimeProvider>::clone(&provider),
+            Arc::new(MockRealtimeTransport::new()),
+            RealtimeVoiceChannelOptions::default(),
+        )?;
+        let session = channel
+            .start_session(
+                "room".parse()?,
+                "alice".parse()?,
+                Arc::new(()),
+                StartSessionOptions::default(),
+            )
+            .await?;
+        let entry = channel.0.entry(&session).ok_or("missing session")?;
+        let callback = lock(&provider.notifications.transcription)
+            .first()
+            .cloned()
+            .ok_or("missing subscription")?;
+        let at_depth = SessionInjectTextOptions {
+            chain_depth: 3,
+            ..SessionInjectTextOptions::default()
+        };
+        channel.inject_text(&session, "first", &at_depth).await?;
+        let pending = callback(
+            Arc::clone(&session),
+            "hi".into(),
+            TranscriptionRole::User,
+            false,
+        );
+        assert_eq!(entry.flows.heard_depth.load(Ordering::Acquire), 0);
+        channel.inject_text(&session, "second", &at_depth).await?;
+        pending.await?;
+        assert_eq!(entry.flows.heard_depth.load(Ordering::Acquire), 3);
+        channel.close().await;
+        Ok(())
+    }
+}

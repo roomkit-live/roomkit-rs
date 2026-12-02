@@ -62,6 +62,8 @@ pub enum HookTrigger {
     OnChannelUnmuted,
     /// A first inbound message created a room (§10.1), or a realtime voice session became ready (§12.4).
     OnSessionStarted,
+    /// Text entered a realtime model session (RFC §12.5).
+    OnRealtimeTextInjected,
     /// A channel or turn reported an error.
     OnError,
     /// A task a hook or a channel filed was stored (RFC §10.1 steps 10, 11
@@ -246,6 +248,7 @@ impl HookTrigger {
             | Self::OnChannelMuted
             | Self::OnChannelUnmuted
             | Self::OnSessionStarted
+            | Self::OnRealtimeTextInjected
             | Self::OnError
             | Self::OnTaskCreated
             | Self::OnDeliveryStatus
@@ -299,6 +302,7 @@ impl HookTrigger {
             | Self::OnChannelMuted
             | Self::OnChannelUnmuted
             | Self::OnSessionStarted
+            | Self::OnRealtimeTextInjected
             | Self::OnError
             | Self::OnTaskCreated
             | Self::OnDeliveryStatus
@@ -383,6 +387,7 @@ impl HookTrigger {
             | Self::OnChannelMuted
             | Self::OnChannelUnmuted
             | Self::OnSessionStarted
+            | Self::OnRealtimeTextInjected
             | Self::OnError
             | Self::OnTaskCreated
             | Self::OnTranscription

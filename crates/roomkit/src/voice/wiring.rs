@@ -37,6 +37,72 @@ pub(crate) fn within_event<F: Future>(future: F) -> impl Future<Output = F::Outp
 }
 
 impl TurnWiring {
+    /// A transport hosting a model takes hook-injected delivery silently (§9.4).
+    #[doc(hidden)]
+    pub fn voice_delivery_is_hook_injected() -> bool {
+        crate::context::ExecutionContext::current().hook_injected_delivery()
+    }
+
+    /// Apply the current hook or turn floor to a text entering a voice session.
+    #[doc(hidden)]
+    pub fn voice_injection_depth(depth: u32) -> u32 {
+        depth.max(
+            crate::context::ExecutionContext::current()
+                .turn_depth()
+                .unwrap_or(0),
+        )
+    }
+
+    /// Whether an answer at the next depth would reach the kit's chain limit.
+    #[doc(hidden)]
+    pub fn voice_answer_at_limit(&self, depth: u32) -> bool {
+        self.kit
+            .max_voice_chain_depth()
+            .is_some_and(|limit| depth.saturating_add(1) >= limit)
+    }
+
+    /// Run a transcript's hooks at the depth captured when its words arrived.
+    #[doc(hidden)]
+    pub fn within_voice_transcript<F: Future>(
+        depth: u32,
+        work: F,
+    ) -> impl Future<Output = F::Output> {
+        crate::context::ExecutionContext::current()
+            .at_least(depth)
+            .scope(work)
+    }
+
+    /// Report a successful text injection to the hosting room's observers.
+    #[doc(hidden)]
+    pub fn voice_text_injected(
+        &self,
+        session: &VoiceSession,
+        provider: &str,
+        text: &str,
+        role: &str,
+        from: Option<&RoomEvent>,
+    ) {
+        let mut event = RoomEvent::new(
+            session.room_id.clone(),
+            source(session, provider),
+            TextContent::new(text),
+        );
+        event
+            .metadata
+            .insert("session_id".into(), json!(session.id));
+        event.metadata.insert("injected_role".into(), json!(role));
+        if let Some(from) = from {
+            event.metadata.insert(
+                "injected_from".into(),
+                json!({"event_id": from.id, "channel_id": from.source.channel_id}),
+            );
+        }
+        self.kit.spawn_observer(
+            self.kit
+                .voice_observers(HookTrigger::OnRealtimeTextInjected, event),
+        );
+    }
+
     /// The monotonic clock used to throttle voice levels on this kit.
     #[doc(hidden)]
     pub fn voice_instant(&self) -> tokio::time::Instant {
@@ -54,13 +120,14 @@ impl TurnWiring {
         provider: &str,
         text: String,
         assistant: bool,
+        depth: u32,
     ) -> Result<(), RoomKitError> {
         let mut event = roomkit_core::model::DirectEvent::new(
             session.channel_id.clone(),
             TextContent::new(text),
         );
         event.provider = Some(provider.to_owned());
-        event.chain_depth = u32::from(assistant);
+        event.chain_depth = depth;
         if !assistant {
             event.participant_id = Some(session.participant_id.clone());
             event.created_at = crate::model::Timestamp::from_unix_millis(

@@ -1578,6 +1578,7 @@ pub(crate) trait TurnKit: Send + Sync {
     ) -> Vec<(HookSpec, TurnHook)>;
 
     fn voice_instant(&self) -> tokio::time::Instant;
+    fn max_voice_chain_depth(&self) -> Option<u32>;
 
     /// The kit's clock, now.
     fn now(&self) -> Timestamp;
@@ -1911,6 +1912,10 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
         self.upgrade()
             .map(|inner| inner.turn_hooks(trigger, agent, channel_type))
             .unwrap_or_default()
+    }
+
+    fn max_voice_chain_depth(&self) -> Option<u32> {
+        self.upgrade().map(|kit| kit.config().max_chain_depth)
     }
 
     fn voice_instant(&self) -> tokio::time::Instant {

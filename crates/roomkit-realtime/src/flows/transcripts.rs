@@ -9,11 +9,46 @@ use tokio::sync::watch;
 
 tokio::task_local! { static PROCESSING: String; }
 
+/// The response depth belongs to the words at callback time. Another input may
+/// arrive before the handshake or an earlier transcription releases the queue.
+#[derive(Debug)]
+pub(super) struct Words {
+    pub(super) text: String,
+    pub(super) role: TranscriptionRole,
+    pub(super) done: bool,
+    pub(super) depth: u32,
+}
+
+impl Words {
+    pub(super) fn received(
+        entry: &Entry,
+        text: String,
+        role: TranscriptionRole,
+        done: bool,
+    ) -> Self {
+        use std::sync::atomic::Ordering;
+        let heard = &entry.flows.heard_depth;
+        let depth = match role {
+            TranscriptionRole::User => {
+                heard.store(0, Ordering::Release);
+                0
+            }
+            TranscriptionRole::Assistant => heard.load(Ordering::Acquire).saturating_add(1),
+        };
+        Self {
+            text,
+            role,
+            done,
+            depth,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Queue {
     closed: bool,
     running: bool,
-    words: VecDeque<(String, TranscriptionRole, bool)>,
+    words: VecDeque<Words>,
 }
 
 pub(super) struct Transcripts {
@@ -46,7 +81,7 @@ impl Transcripts {
         lock(&self.queue).closed = true;
         self.wait().await;
     }
-    fn next(&self) -> Option<(String, TranscriptionRole, bool)> {
+    fn next(&self) -> Option<Words> {
         let mut queue = lock(&self.queue);
         let next = queue.words.pop_front();
         if next.is_none() {
@@ -58,19 +93,13 @@ impl Transcripts {
 }
 
 impl Inner {
-    pub(super) fn retain_words(
-        self: &Arc<Self>,
-        entry: &Arc<Entry>,
-        text: String,
-        role: TranscriptionRole,
-        done: bool,
-    ) {
+    pub(super) fn retain_words(self: &Arc<Self>, entry: &Arc<Entry>, words: Words) {
         let transcripts = &entry.flows.transcripts;
         let mut queue = lock(&transcripts.queue);
         if queue.closed {
             return;
         }
-        queue.words.push_back((text, role, done));
+        queue.words.push_back(words);
         if queue.running {
             return;
         }
@@ -79,8 +108,12 @@ impl Inner {
         let (inner, entry) = (Arc::clone(self), Arc::clone(entry));
         let runtime = entry.runtime.clone();
         runtime.spawn(PROCESSING.scope(entry.session.id.clone(), async move {
-            while let Some((text, role, done)) = entry.flows.transcripts.next() {
-                if let Err(error) = inner.transcribe(&entry, text, role, done).await {
+            while let Some(words) = entry.flows.transcripts.next() {
+                let depth = words.depth;
+                let work = inner.transcribe(&entry, words);
+                if let Err(error) =
+                    roomkit::turns::TurnWiring::within_voice_transcript(depth, work).await
+                {
                     tracing::debug!(%error, "realtime transcript delivery ended");
                 }
             }

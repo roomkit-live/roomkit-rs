@@ -15,6 +15,7 @@ use super::session_transcript::transcript;
 use super::tool_audit::{ToolAuditEntry, ToolAuditor, append_line, create_parent, locked};
 use crate::model::{Metadata, RoomContext};
 use crate::store::ConversationStore;
+use crate::voice::transcription::{RealtimeTranscriptionEvent, TranscriptionRole};
 use crate::{HookExecution, HookOptions, HookTrigger, RoomKit, RoomKitError, SessionStartedEvent};
 
 /// The metadata keys a tool call's session entry carries of its tool entry.
@@ -92,7 +93,7 @@ pub trait SessionAuditor: Send + Sync + 'static {
     /// Registers on `kit` the hooks recording its conversation's events:
     /// Python's `attach(kit)`. `ON_SESSION_STARTED` records each session
     /// the kit starts, its channel and participant in the metadata; the
-    /// speech, interruption and vision hooks come with the voice channels.
+    /// final transcriptions record the speaker and their words.
     /// A tool call is recorded through [`tool_auditor`](Self::tool_auditor).
     ///
     /// # Errors
@@ -106,6 +107,25 @@ pub trait SessionAuditor: Send + Sync + 'static {
         Self: Sized,
     {
         let name = format!("session_audit_session_{:x}", Arc::as_ptr(&self).addr());
+        let speech_name = format!(
+            "session_audit_transcription_{:x}",
+            Arc::as_ptr(&self).addr()
+        );
+        let speech = Arc::clone(&self);
+        kit.hook(
+            HookTrigger::OnTranscription,
+            move |event: RealtimeTranscriptionEvent, _context: RoomContext| {
+                if let Some(entry) = speech_entry(event) {
+                    speech.record(entry);
+                }
+                async {}
+            },
+            HookOptions {
+                execution: HookExecution::Async,
+                name: speech_name.clone(),
+                ..HookOptions::default()
+            },
+        )?;
         kit.hook(
             HookTrigger::OnSessionStarted,
             move |session: SessionStartedEvent, _context: RoomContext| {
@@ -118,6 +138,9 @@ pub trait SessionAuditor: Send + Sync + 'static {
                 ..HookOptions::default()
             },
         )
+        .inspect_err(|_| {
+            kit.hook_engine().remove_global_hook(&speech_name);
+        })
     }
 }
 
@@ -265,4 +288,22 @@ fn session_entry(session: &SessionStartedEvent) -> SessionAuditEntry {
             "Session started",
         )
     }
+}
+
+fn speech_entry(event: RealtimeTranscriptionEvent) -> Option<SessionAuditEntry> {
+    if !event.is_final || event.text.trim().is_empty() {
+        return None;
+    }
+    let role = match event.role {
+        TranscriptionRole::User => "user",
+        TranscriptionRole::Assistant => "assistant",
+    };
+    Some(SessionAuditEntry {
+        role: Some(role.to_owned()),
+        ..SessionAuditEntry::new(
+            SystemEnvironment.now().to_iso_offset(),
+            "speech",
+            event.text,
+        )
+    })
 }

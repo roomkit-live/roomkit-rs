@@ -306,6 +306,16 @@ impl Channel for RealtimeVoiceChannel {
         source.provider = self.provider_name();
         std::future::ready(Ok(RoomEvent::new(context.room.id, source, message.content)))
     }
+    async fn on_event(
+        &self,
+        event: RoomEvent,
+        binding: roomkit::model::ChannelBinding,
+        context: RoomContext,
+    ) -> Result<roomkit::model::ChannelOutput, ChannelError> {
+        self.inject_broadcast(&event, &binding, &context).await;
+        Ok(roomkit::model::ChannelOutput::empty())
+    }
+
     fn deliver(
         &self,
         _event: RoomEvent,

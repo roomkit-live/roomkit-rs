@@ -3,17 +3,13 @@ use super::{Entry, Inner, Signal, lock};
 use crate::{RealtimeTranscriptionEvent, TranscriptionRole};
 use bytes::Bytes;
 use roomkit::{
-    ChannelError, HookTrigger, TurnPayload,
+    ChannelError,
     model::{ChannelType, Metadata},
     voice::{AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, SpeechBoundary},
 };
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-
-impl TurnPayload for RealtimeTranscriptionEvent {
-    const TRIGGER: HookTrigger = HookTrigger::OnTranscription;
-}
 
 impl Inner {
     pub(super) async fn handle_signal(
@@ -35,8 +31,8 @@ impl Inner {
                 .await?;
             }
             Signal::Speech(start) => self.speech(entry, start).await?,
-            Signal::Transcription(text, role, done) => {
-                self.retain_words(entry, text, role, done);
+            Signal::Transcription(words) => {
+                self.retain_words(entry, words);
             }
         }
         Ok(())
@@ -102,10 +98,14 @@ impl Inner {
     pub(super) async fn transcribe(
         &self,
         entry: &Entry,
-        text: String,
-        role: TranscriptionRole,
-        done: bool,
+        words: super::Words,
     ) -> Result<(), ChannelError> {
+        let super::Words {
+            text,
+            role,
+            done,
+            depth,
+        } = words;
         let Some(wiring) = lock(&self.wiring).clone() else {
             return Ok(());
         };
@@ -139,7 +139,7 @@ impl Inner {
         let mut event = RealtimeTranscriptionEvent::new(Arc::clone(s), text, role, true);
         event.was_barge_in =
             role == TranscriptionRole::User && lock(&entry.flows.playback).take_barge_in();
-        let decision = hooks.decide(event).await;
+        let decision = hooks.run(event).await;
         if decision.blocked.is_some() {
             return Ok(());
         }
@@ -159,6 +159,7 @@ impl Inner {
                     self.provider.name(),
                     text,
                     role == TranscriptionRole::Assistant,
+                    depth,
                 )
                 .await?;
         }

@@ -162,6 +162,10 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     ) -> VoiceFuture<'a>;
     /// Send one block of input audio.
     fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a>;
+    /// Prime the upstream audio path before an outbound greeting, when needed.
+    fn start_audio_stream<'a>(&'a self, _session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
     /// Submit text to the upstream session with its role and response preference.
     fn inject_text<'a>(
         &'a self,

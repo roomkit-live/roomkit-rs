@@ -45,10 +45,22 @@ impl Inner {
         let audio = dispatch.clone();
         self.provider
             .on_audio(Arc::new(move |s, b| audio(s, Signal::Audio(b))));
-        let transcribe = dispatch.clone();
+        let weak = Arc::downgrade(self);
         self.provider
-            .on_transcription(Arc::new(move |s, text, role, done| {
-                transcribe(s, Signal::Transcription(text, role, done))
+            .on_transcription(Arc::new(move |session, text, role, done| {
+                let target = weak.upgrade().and_then(|inner| {
+                    let entry = inner.entry(&session)?;
+                    let words = super::Words::received(&entry, text, role, done);
+                    Some((inner, entry, words))
+                });
+                Box::pin(async move {
+                    if let Some((inner, entry, words)) = target {
+                        inner
+                            .receive_signal(&entry, Signal::Transcription(words))
+                            .await?;
+                    }
+                    Ok(())
+                })
             }));
         let start = dispatch.clone();
         self.provider

@@ -2,6 +2,19 @@
 use roomkit_realtime::*;
 
 #[test]
+fn session_inject_text_options_match_python() {
+    let defaults = SessionInjectTextOptions::default();
+    // roomkit.RealtimeVoiceChannel.inject_text(role) = 'user'
+    assert_eq!(defaults.role, "user");
+    // roomkit.RealtimeVoiceChannel.inject_text(silent) = False
+    assert!(!defaults.silent);
+    // roomkit.RealtimeVoiceChannel.inject_text(start_audio_stream) = False
+    assert!(!defaults.start_audio_stream);
+    // roomkit.RealtimeVoiceChannel.inject_text(chain_depth) = 0
+    assert_eq!(defaults.chain_depth, 0);
+}
+
+#[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
     // roomkit.RealtimeVoiceChannel.__init__(transport_sample_rate) = None
