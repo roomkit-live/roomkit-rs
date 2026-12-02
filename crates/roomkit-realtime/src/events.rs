@@ -85,6 +85,10 @@ impl RealtimeSpeechEvent {
     }
 }
 
+impl roomkit::TurnPayload for RealtimeDelegationEvent {
+    const TRIGGER: roomkit::HookTrigger = roomkit::HookTrigger::OnRealtimeDelegation;
+}
+
 impl RealtimeDelegationEvent {
     /// Create an event at the time of receipt.
     pub fn new(

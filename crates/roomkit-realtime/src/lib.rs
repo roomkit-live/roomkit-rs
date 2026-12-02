@@ -25,7 +25,7 @@ pub use tools::ConfigureOptions;
 pub use channel::{RealtimeVoiceChannel, RealtimeVoiceChannelOptions, StartSessionOptions};
 pub use mock::{
     MockCall, MockRealtimeProvider, MockRealtimeProviderOptions, MockRealtimeTransport,
-    SimulateTranscriptionOptions, SimulateUsageOptions,
+    SimulateDelegationOptions, SimulateTranscriptionOptions, SimulateUsageOptions,
 };
 pub use provider::{
     ConnectOptions, InjectTextOptions, InjectionStatus, RealtimeErrorCallback,

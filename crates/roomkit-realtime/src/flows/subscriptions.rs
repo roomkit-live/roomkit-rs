@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 impl Inner {
     pub(crate) fn subscribe_flows(self: &Arc<Self>) {
+        self.subscribe_delegations();
         let weak = Arc::downgrade(self);
         let remove = self
             .transport

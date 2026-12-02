@@ -5,6 +5,13 @@ use std::sync::Arc;
 
 pub use roomkit::voice::AudioReceivedCallback as RealtimeAudioCallback;
 
+/// Reports a reasoning delegation with its session, provider id and execution target.
+pub type RealtimeDelegationCallback = Arc<
+    dyn Fn(Arc<VoiceSession>, String, crate::DelegationTarget) -> VoiceFuture<'static>
+        + Send
+        + Sync,
+>;
+
 /// Called with the current words, the speaker and whether the utterance is final.
 pub type RealtimeTranscriptionCallback = Arc<
     dyn Fn(Arc<VoiceSession>, String, crate::TranscriptionRole, bool) -> VoiceFuture<'static>

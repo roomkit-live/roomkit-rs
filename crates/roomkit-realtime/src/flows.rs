@@ -5,6 +5,7 @@ mod subscriptions;
 mod transcripts;
 use rates::Rates;
 use transcripts::Words;
+mod delegation;
 mod playback;
 mod signals;
 use crate::{
@@ -24,6 +25,11 @@ enum Signal {
     Audio(Bytes),
     Transcription(Words),
     ToolCall(crate::calls::Call),
+    Delegation {
+        id: String,
+        target: crate::DelegationTarget,
+        depth: u32,
+    },
     Speech(bool),
     Response(bool),
 }
@@ -137,7 +143,8 @@ impl Inner {
             Signal::Response(_)
             | Signal::Speech(_)
             | Signal::Transcription(_)
-            | Signal::ToolCall(_) => 0,
+            | Signal::ToolCall(_)
+            | Signal::Delegation { .. } => 0,
         };
         {
             let mut handshake = lock(&entry.flows.handshake);

@@ -67,6 +67,16 @@ impl Playback {
         );
     }
 }
+impl super::SessionFlows {
+    pub(super) fn note_model_output(&self, entry: &Entry) {
+        let mut playback = lock(&self.playback);
+        if lock(&entry.calls).answer_started() {
+            playback.responding = true;
+            playback.publish_idle(entry);
+        }
+    }
+}
+
 impl Inner {
     pub(super) fn response(self: &Arc<Self>, entry: &Arc<Entry>, start: bool) {
         {

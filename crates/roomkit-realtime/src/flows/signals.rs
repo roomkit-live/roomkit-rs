@@ -20,6 +20,9 @@ impl Inner {
         if !entry.live() {
             return Ok(());
         }
+        if self.provider.full_duplex() && starts_answer(&signal) {
+            entry.flows.note_model_output(entry);
+        }
         match signal {
             Signal::Audio(data) => self.output(entry, data),
             Signal::Response(start) => {
@@ -32,6 +35,9 @@ impl Inner {
             }
             Signal::Speech(start) => self.speech(entry, start).await?,
             Signal::ToolCall(call) => self.start_call(entry, call),
+            Signal::Delegation { id, target, depth } => {
+                self.observe_delegation(entry, id, target, depth).await;
+            }
             Signal::Transcription(words) => {
                 self.retain_words(entry, words);
             }
@@ -214,11 +220,30 @@ impl Inner {
     }
 }
 
+/// The first audible PCM block or nonempty partial assistant transcript can
+/// start the answer to a tool result inside an already-open response.
+fn starts_answer(signal: &Signal) -> bool {
+    match signal {
+        Signal::Audio(data) => mean_square(data) > (32768.0_f64 * 0.001).powi(2),
+        Signal::Transcription(words) => {
+            !words.done && words.role == TranscriptionRole::Assistant && !words.text.is_empty()
+        }
+        Signal::Speech(_)
+        | Signal::Response(_)
+        | Signal::ToolCall(_)
+        | Signal::Delegation { .. } => false,
+    }
+}
+
 fn rms_db(data: &[u8]) -> f64 {
+    (20.0 * (mean_square(data).sqrt() / 32768.0).log10()).max(-60.0)
+}
+
+fn mean_square(data: &[u8]) -> f64 {
     let (samples, _) = data.as_chunks::<2>();
     let count = samples.len();
     if count == 0 {
-        return -60.0;
+        return 0.0;
     }
     let energy: f64 = samples
         .iter()
@@ -228,5 +253,24 @@ fn rms_db(data: &[u8]) -> f64 {
         clippy::cast_precision_loss,
         reason = "an allocated audio frame length is exact within the precision needed for a decibel reading"
     )]
-    (20.0 * ((energy / count as f64).sqrt() / 32768.0).log10()).max(-60.0)
+    {
+        energy / count as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pcm16_activity_uses_the_full_frame_energy_and_ignores_a_trailing_byte() {
+        let audible =
+            |bytes: &'static [u8]| starts_answer(&Signal::Audio(Bytes::from_static(bytes)));
+        assert!(!audible(&[]));
+        assert!(!audible(&[255]));
+        assert!(!audible(&[8, 0, 248, 255]));
+        assert!(!audible(&[32, 0]));
+        assert!(audible(&[33, 0, 0]));
+        assert!(!audible(&[33, 0, 0, 0]));
+    }
 }

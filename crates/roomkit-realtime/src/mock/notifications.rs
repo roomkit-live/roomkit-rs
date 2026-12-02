@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub(super) struct Notifications {
+    pub(super) delegations: Mutex<Vec<crate::RealtimeDelegationCallback>>,
     pub(super) tool_calls: Mutex<Vec<crate::RealtimeToolCallCallback>>,
     pub(super) audio: Mutex<Vec<RealtimeAudioCallback>>,
     pub(super) transcription: Mutex<Vec<RealtimeTranscriptionCallback>>,
@@ -46,7 +47,44 @@ pub struct SimulateUsageOptions {
     pub details: Option<Metadata>,
 }
 
+/// Options of a simulated delegation announcement.
+#[derive(Clone, Copy, Debug)]
+pub struct SimulateDelegationOptions {
+    /// The backend responsible for the request, integrator by default.
+    pub target: crate::DelegationTarget,
+}
+
+impl Default for SimulateDelegationOptions {
+    fn default() -> Self {
+        Self {
+            target: crate::DelegationTarget::Integrator,
+        }
+    }
+}
+
 impl MockRealtimeProvider {
+    /// Announce a delegation to the registered provider observers.
+    ///
+    /// # Errors
+    /// Returns an error raised by an observer.
+    pub async fn simulate_delegation(
+        &self,
+        session: &Arc<VoiceSession>,
+        delegation_id: &str,
+        options: SimulateDelegationOptions,
+    ) -> Result<(), ChannelError> {
+        let callbacks = lock(&self.notifications.delegations).clone();
+        for callback in callbacks {
+            callback(
+                Arc::clone(session),
+                delegation_id.to_owned(),
+                options.target,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Read and deliver an incoming call as a realtime provider would.
     ///
     /// # Errors

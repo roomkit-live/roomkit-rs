@@ -28,8 +28,8 @@ impl Book {
     pub(crate) fn settled(&self) -> bool {
         self.held.is_empty() && !self.awaiting
     }
-    pub(crate) fn answer_started(&mut self) {
-        self.awaiting = false;
+    pub(crate) fn answer_started(&mut self) -> bool {
+        std::mem::take(&mut self.awaiting)
     }
 }
 

@@ -64,6 +64,8 @@ pub enum HookTrigger {
     OnSessionStarted,
     /// Text entered a realtime model session (RFC §12.5).
     OnRealtimeTextInjected,
+    /// The session model delegated reasoning to a backend (RFC §12.4.1).
+    OnRealtimeDelegation,
     /// A channel or turn reported an error.
     OnError,
     /// A task a hook or a channel filed was stored (RFC §10.1 steps 10, 11
@@ -249,6 +251,7 @@ impl HookTrigger {
             | Self::OnChannelUnmuted
             | Self::OnSessionStarted
             | Self::OnRealtimeTextInjected
+            | Self::OnRealtimeDelegation
             | Self::OnError
             | Self::OnTaskCreated
             | Self::OnDeliveryStatus
@@ -303,6 +306,7 @@ impl HookTrigger {
             | Self::OnChannelUnmuted
             | Self::OnSessionStarted
             | Self::OnRealtimeTextInjected
+            | Self::OnRealtimeDelegation
             | Self::OnError
             | Self::OnTaskCreated
             | Self::OnDeliveryStatus
@@ -388,6 +392,7 @@ impl HookTrigger {
             | Self::OnChannelUnmuted
             | Self::OnSessionStarted
             | Self::OnRealtimeTextInjected
+            | Self::OnRealtimeDelegation
             | Self::OnError
             | Self::OnTaskCreated
             | Self::OnTranscription
@@ -423,6 +428,7 @@ impl HookTrigger {
             self,
             Self::OnSessionStarted
                 | Self::OnRealtimeTextInjected
+                | Self::OnRealtimeDelegation
                 | Self::OnDeliveryStatus
                 | Self::OnStatusPosted
                 | Self::OnFeedback
