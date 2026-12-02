@@ -53,7 +53,7 @@ fn voice_tool_and_skill_options_match_python() {
     // roomkit.RealtimeVoiceChannel.__init__(tool_search) = None
     assert!(defaults.tool_search.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(tool_search_pinned) = None
-    assert!(defaults.tool_search_pinned.is_empty());
+    assert_eq!(defaults.tool_search_pinned, Vec::<String>::new());
     // roomkit.RealtimeVoiceChannel.__init__(tool_search_threshold) = 20
     assert_eq!(defaults.tool_search_threshold, 20);
 }
