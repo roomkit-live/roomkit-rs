@@ -297,18 +297,6 @@ pub(crate) struct HeldLock {
 }
 
 impl HeldLock {
-    /// A host-side lock lends its ownership to a provider that reenters the kit.
-    /// Keep the guard so cancellation releases external managers as well.
-    pub(crate) async fn for_host(
-        manager: &dyn RoomLockManager,
-        key: &RoomId,
-    ) -> Result<Self, RoomKitError> {
-        Ok(Self {
-            lock: Some(manager.locked(key).await?),
-            key: key.clone(),
-        })
-    }
-
     /// Releases the lock; the future answers whether the release failed.
     pub(crate) fn release(
         mut self,

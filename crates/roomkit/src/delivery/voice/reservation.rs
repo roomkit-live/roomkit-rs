@@ -68,7 +68,7 @@ pub(in crate::delivery) async fn replay_explicit<S: ConversationStore>(
         return Ok(None);
     };
     let request = record(ctx, id, session, key);
-    let lease = HeldLock::for_host(&*ctx.kit.lock_manager(), &lock_key(&request)?).await?;
+    let lease = ctx.kit.inner.locks.lock(&lock_key(&request)?).await?;
     let outcome = match ctx
         .kit
         .store()
@@ -96,13 +96,15 @@ pub(super) async fn deliver<S: ConversationStore>(
     };
     let request = record(ctx, id, &session.id, key);
     let slot = lock_key(&request)?;
-    let lease = HeldLock::for_host(&*ctx.kit.lock_manager(), &slot).await?;
+    let lease = ctx.kit.inner.locks.lock(&slot).await?;
     if let Some(refusal) = reserve(ctx, id, pinned, session, &request).await {
         lease.release().await?;
         return Ok(refusal);
     }
     let mut attempt = Attempt::new(ctx.kit.clone(), lease, request);
-    let outcome = submit(ctx, id, pinned, session, &mut attempt.started).await;
+    let submission = submit(ctx, id, pinned, session, &mut attempt.started);
+    let outcome =
+        crate::host_locks::with_borrowed_lock(&ctx.kit.lock_manager(), &slot, submission).await;
     attempt.finish(outcome).await
 }
 

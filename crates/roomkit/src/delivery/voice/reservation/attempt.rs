@@ -109,9 +109,7 @@ mod tests {
                 "content",
             );
             let slot = super::super::lock_key(&record).unwrap();
-            let lease = HeldLock::for_host(&*kit.lock_manager(), &slot)
-                .await
-                .unwrap();
+            let lease = kit.inner.locks.lock(&slot).await.unwrap();
             kit.store()
                 .claim_voice_delivery(record.clone())
                 .await

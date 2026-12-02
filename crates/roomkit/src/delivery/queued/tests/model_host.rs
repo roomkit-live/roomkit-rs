@@ -10,6 +10,19 @@ use tokio::sync::Semaphore;
 
 const BOUND: Duration = Duration::from_secs(3);
 
+// A manager may hold an ordinary, non-reentrant lock. The kit lends it to nested submissions.
+#[derive(Default)]
+struct PlainManager(crate::InMemoryLockManager);
+
+impl crate::RoomLockManager for PlainManager {
+    fn locked<'a>(
+        &'a self,
+        id: &'a RoomId,
+    ) -> crate::channel::BoxFuture<'a, Result<Box<dyn crate::RoomLock>, RoomKitError>> {
+        self.0.locked(id)
+    }
+}
+
 struct Idle {
     waiting: Notify,
     release: Semaphore,
@@ -89,7 +102,10 @@ fn keyed(session: &VoiceSession) -> DeliverOptions {
 }
 
 async fn setup(reenter: bool) -> (RoomKit, Arc<VoiceSession>, Arc<Idle>) {
-    let kit = RoomKit::new(RoomKitOptions::default());
+    let kit = RoomKit::new(RoomKitOptions {
+        lock_manager: Some(Arc::new(PlainManager::default())),
+        ..RoomKitOptions::default()
+    });
     kit.create_room(CreateRoomOptions {
         room_id: Some(room()),
         ..Default::default()

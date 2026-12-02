@@ -50,21 +50,21 @@ pub(crate) fn register(manager: &Arc<dyn RoomLockManager>) {
 }
 
 struct Grant {
-    owner: Owner,
+    owner: Option<Owner>,
     manager: Manager,
     lease: Lease,
 }
 
 fn current() -> Vec<Weak<Grant>> {
-    if !HAS_GRANTS.load(Ordering::Acquire) {
-        return Vec::new();
-    }
     let mut grants = INHERITED.try_with(Clone::clone).unwrap_or_default();
+    if !HAS_GRANTS.load(Ordering::Acquire) {
+        return grants;
+    }
     if let Some(owner) = owner() {
         let held = GRANTS.lock().unwrap_or_else(PoisonError::into_inner);
         for grant in held
             .iter()
-            .filter(|g| g.upgrade().is_some_and(|g| g.owner == owner))
+            .filter(|g| g.upgrade().is_some_and(|g| g.owner == Some(owner)))
         {
             if !grants.iter().any(|inherited| inherited.ptr_eq(grant)) {
                 grants.push(Weak::clone(grant));
@@ -76,6 +76,24 @@ fn current() -> Vec<Weak<Grant>> {
 
 pub(crate) fn keep<F: Future>(future: F) -> impl Future<Output = F::Output> {
     INHERITED.scope(current(), future)
+}
+
+/// Lend the already-held lock only to work called by this future. If the
+/// future is cancelled, other work in its task waits for the physical lock.
+pub(crate) async fn with_borrowed_lock<F: Future>(
+    manager: &Arc<dyn RoomLockManager>,
+    key: &RoomId,
+    future: F,
+) -> F::Output {
+    let mut inherited = current();
+    let (lease, _live) = Lease::host(key.clone());
+    let grant = Arc::new(Grant {
+        owner: None,
+        manager: Arc::downgrade(manager),
+        lease,
+    });
+    inherited.push(Arc::downgrade(&grant));
+    INHERITED.scope(inherited, future).await
 }
 
 pub(crate) fn driver<F: Future>(future: F) -> impl Future<Output = F::Output> {
@@ -161,7 +179,7 @@ pub async fn track_host_room_lock(
     };
     let (lease, live) = Lease::host(room.clone());
     let grant = Arc::new(Grant {
-        owner,
+        owner: Some(owner),
         manager,
         lease,
     });
