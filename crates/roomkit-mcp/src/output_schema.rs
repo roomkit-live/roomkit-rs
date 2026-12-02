@@ -55,7 +55,7 @@ mod written;
 
 use std::sync::OnceLock;
 
-use depth::Depth;
+use depth::{Depth, Unread};
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::{Draft, Keyword, ReferencingError, ValidationError, Validator};
 use reach::Reach;
@@ -124,15 +124,9 @@ impl std::fmt::Debug for Reading {
 }
 
 impl Drop for OutputSchema {
-    /// A validator is dropped by recursion as deep as it was built: a deep
-    /// one on a thread with the stack it was built with.
     fn drop(&mut self) {
-        if let Some(Reading::Read { validator, depth }) = self.reading.take() {
-            // A drop that cannot run there leaks the validator: never a
-            // stack the drop would overflow.
-            if depth::within(depth.reading(), move || drop(validator)).is_err() {
-                tracing::warn!(target: "roomkit::mcp", "an output schema's validator is left undropped");
-            }
+        if let Some(reading) = self.reading.take() {
+            dropped(reading);
         }
     }
 }
@@ -160,18 +154,52 @@ impl OutputSchema {
                 "Tool {name} has an output schema but did not return structured content"
             ));
         };
-        match self.reading.get_or_init(|| read(name, &self.schema)) {
-            Reading::Invalid(why) => Err(format!("Invalid schema for tool {name}: {why}")),
+        let invalid = |why: &str| format!("Invalid schema for tool {name}: {why}");
+        match self.reading(name).map_err(|why| invalid(&why))? {
+            Reading::Invalid(why) => Err(invalid(why)),
             Reading::Read { validator, depth } => {
                 let levels = depth.check(structured);
                 if levels > depth::LIMIT {
-                    return Err(format!("Invalid schema for tool {name}: {TOO_DEEP}"));
+                    return Err(invalid(TOO_DEEP));
                 }
-                depth::within(levels, || checked(name, validator, structured)).unwrap_or_else(
-                    |why| Err(format!("Invalid schema for tool {name}: {UNREAD}: {why}")),
-                )
+                depth::within(levels, || checked(name, validator, structured))
+                    .unwrap_or_else(|why| Err(invalid(&format!("{UNREAD}: {}", why.words()))))
             }
         }
+    }
+
+    /// This schema as read, the first call reading it for the tool `name`
+    /// and keeping it.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read this time, which a later call reads again:
+    /// no thread could be started for a deep reading.
+    fn reading(&self, name: &str) -> Result<&Reading, String> {
+        if let Some(reading) = self.reading.get() {
+            return Ok(reading);
+        }
+        if let Err(read_meanwhile) = self.reading.set(read(name, &self.schema)?) {
+            dropped(read_meanwhile);
+        }
+        self.reading
+            .get()
+            .ok_or_else(|| format!("{UNREAD}: it was not kept"))
+    }
+}
+
+/// Drops `reading`: a validator is dropped by recursion as deep as it was
+/// built, so a deep one on a thread with the stack it was built with. One
+/// whose drop cannot run there is leaked, never dropped on a stack it
+/// would overflow.
+fn dropped(reading: Reading) {
+    if let Reading::Read { validator, depth } = reading
+        && depth::within(depth.reading(), move || drop(validator)).is_err()
+    {
+        tracing::warn!(
+            target: "roomkit::mcp",
+            "an output schema's validator is left undropped"
+        );
     }
 }
 
@@ -203,31 +231,62 @@ fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), 
 /// `schema`, the output schema the tool `name` was listed with, as read:
 /// the subschemas it writes and those its references reach checked, then
 /// built by the engine, on a thread of its own when it goes deep.
-fn read(name: &str, schema: &Value) -> Reading {
-    let reading = dialect(name, schema).and_then(|draft| {
-        let reach = Reach::of(draft, schema);
-        let keywords = Keywords::of(draft);
-        let subschemas = reach.subschemas(&keywords);
-        let written = subschemas
-            .iter()
-            .filter_map(|node| reach.value(*node).and_then(Value::as_object));
-        written::check(written, keywords.references)?;
-        let depth = Depth::of(&reach.graph());
-        if depth.reading() > depth::LIMIT {
-            return Err(TOO_DEEP.to_owned());
-        }
-        let pointers: Vec<String> = subschemas.iter().map(|node| reach.pointer(*node)).collect();
-        let built = depth::within(depth.reading(), || built(draft, schema, &pointers))
-            .map_err(|why| format!("{UNREAD}: {why}"))?;
-        let validator = built.map_err(|error| invalid(&error, &reach))?;
-        Ok((validator, depth))
-    });
+///
+/// # Errors
+///
+/// Why it could not be read this time: no thread could be started for it,
+/// a want that passes, so the reading is not kept.
+fn read(name: &str, schema: &Value) -> Result<Reading, String> {
+    let reading = dialect(name, schema)
+        .map_err(Unkept::Invalid)
+        .and_then(|draft| {
+            let reach = Reach::of(draft, schema);
+            let keywords = Keywords::of(draft);
+            let subschemas = reach.subschemas(&keywords);
+            let written = subschemas
+                .iter()
+                .filter_map(|node| reach.value(*node).and_then(Value::as_object));
+            written::check(written, keywords.references)?;
+            let depth = Depth::of(&reach.graph());
+            if depth.too_deep() {
+                return Err(Unkept::Invalid(TOO_DEEP.to_owned()));
+            }
+            let pointers: Vec<String> =
+                subschemas.iter().map(|node| reach.pointer(*node)).collect();
+            let built = depth::within(depth.reading(), || built(draft, schema, &pointers))?;
+            let validator = built.map_err(|error| invalid(&error, &reach))?;
+            Ok((validator, depth))
+        });
     match reading {
-        Ok((validator, depth)) => Reading::Read {
+        Ok((validator, depth)) => Ok(Reading::Read {
             validator: Box::new(validator),
             depth,
-        },
-        Err(why) => Reading::Invalid(why),
+        }),
+        Err(Unkept::Invalid(why)) => Ok(Reading::Invalid(why)),
+        Err(Unkept::Unread(Unread::Panicked)) => Ok(Reading::Invalid(format!(
+            "{UNREAD}: {}",
+            Unread::Panicked.words()
+        ))),
+        Err(Unkept::Unread(why @ Unread::NoThread)) => Err(format!("{UNREAD}: {}", why.words())),
+    }
+}
+
+/// Why a reading gave no validator: the schema is invalid, or the reading
+/// did not run to its end.
+enum Unkept {
+    Invalid(String),
+    Unread(Unread),
+}
+
+impl From<String> for Unkept {
+    fn from(why: String) -> Self {
+        Self::Invalid(why)
+    }
+}
+
+impl From<Unread> for Unkept {
+    fn from(why: Unread) -> Self {
+        Self::Unread(why)
     }
 }
 

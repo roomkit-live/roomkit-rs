@@ -229,55 +229,178 @@ impl<'s> Reach<'s> {
             .map(|(_, reference)| reference.as_str())
     }
 
-    /// The nodes, for the depth's graph: each node's children, and what
-    /// its references reach, a `$dynamicRef` also each node of a
-    /// `$dynamicAnchor` of the name it names, a `$recursiveRef` the root
-    /// and each node with `$recursiveAnchor`, which the reference may land
-    /// on in some dynamic scope.
+    /// The depth's graph: each node's children, and what its references
+    /// reach. A `$dynamicRef` may land on any node of a `$dynamicAnchor` of
+    /// the name it names, a `$recursiveRef` on the root or any node with
+    /// `$recursiveAnchor`, in some dynamic scope: each set of landings is a
+    /// node of its own, which the references lead to, so the edges grow
+    /// with the references and the anchors, not with their product.
     pub(super) fn graph(&self) -> Graph {
-        let mut dynamic: HashMap<&str, Vec<usize>> = HashMap::new();
-        let mut recursive = vec![0_usize];
-        for (id, node) in self.nodes.iter().enumerate() {
-            if let Some(anchor) = node.value.get("$dynamicAnchor").and_then(Value::as_str) {
-                dynamic.entry(anchor).or_default().push(id);
-            }
-            if node.value.get("$recursiveAnchor") == Some(&Value::Bool(true)) {
-                recursive.push(id);
-            }
-        }
-        let mut graph = Graph::default();
+        let mut graph = Graph::with_members(self.nodes.len());
+        let mut dynamic: HashMap<&str, usize> = HashMap::new();
+        let mut recursive = None;
         for node in &self.nodes {
-            let mut references = Vec::new();
+            let mut edges: Vec<Edge> = node
+                .children
+                .iter()
+                .map(|child| Edge::child(*child))
+                .collect();
             for (keyword, reached) in &node.references {
                 match reached {
-                    Reached::Node(target) => references.push(*target),
+                    Reached::Node(target) => edges.push(Edge::reference(*target)),
                     Reached::Elsewhere => graph.elsewhere = true,
                     Reached::Nothing => {}
                 }
-                let landing = match *keyword {
+                let landings = match *keyword {
                     "$dynamicRef" => node
                         .value
                         .get("$dynamicRef")
                         .and_then(Value::as_str)
                         .and_then(|reference| reference.rsplit_once('#'))
-                        .and_then(|(_, anchor)| dynamic.get(anchor)),
-                    "$recursiveRef" => Some(&recursive),
+                        .map(|(_, anchor)| {
+                            *dynamic.entry(anchor).or_insert_with(|| graph.landings())
+                        }),
+                    "$recursiveRef" => Some(*recursive.get_or_insert_with(|| graph.landings())),
                     _ => None,
                 };
-                references.extend(landing.into_iter().flatten());
+                edges.extend(landings.map(Edge::child));
             }
-            graph.children.push(node.children.clone());
-            graph.references.push(references);
+            graph.push(edges);
         }
+        for (id, node) in self.nodes.iter().enumerate() {
+            if let Some(set) = node
+                .value
+                .get("$dynamicAnchor")
+                .and_then(Value::as_str)
+                .and_then(|anchor| dynamic.get(anchor))
+            {
+                graph.land(*set, id);
+            }
+            if let Some(set) = recursive
+                && (id == 0 || node.value.get("$recursiveAnchor") == Some(&Value::Bool(true)))
+            {
+                graph.land(set, id);
+            }
+        }
+        graph.heights = self.heights();
         graph
+    }
+
+    /// How deep each node's members nest under it, in nodes: 0 for one
+    /// that holds no object or array.
+    fn heights(&self) -> Vec<usize> {
+        // A node's children come after it.
+        let mut heights = vec![0_usize; self.nodes.len()];
+        for (id, node) in self.nodes.iter().enumerate().rev() {
+            let height = node
+                .children
+                .iter()
+                .filter_map(|child| heights.get(*child))
+                .map(|height| height + 1)
+                .max()
+                .unwrap_or(0);
+            if let Some(slot) = heights.get_mut(id) {
+                *slot = height;
+            }
+        }
+        heights
     }
 }
 
-/// What the depth is counted on: each node's children and the nodes its
-/// references reach; whether a reference reaches another document.
-#[derive(Default)]
+/// An edge of the depth's graph: to a child, or to what a reference
+/// reaches, which costs a level of its own.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Edge {
+    pub(super) to: usize,
+    pub(super) reference: bool,
+}
+
+impl Edge {
+    fn child(to: usize) -> Self {
+        Self {
+            to,
+            reference: false,
+        }
+    }
+
+    fn reference(to: usize) -> Self {
+        Self {
+            to,
+            reference: true,
+        }
+    }
+}
+
+/// What the depth is counted on: the schema's members, each one's edges
+/// in one list, then the sets a dynamic reference lands in, with theirs;
+/// how deep each member's own members nest; whether a reference reaches
+/// another document.
+#[derive(Debug, Default)]
 pub(super) struct Graph {
-    pub(super) children: Vec<Vec<usize>>,
-    pub(super) references: Vec<Vec<usize>>,
+    /// Where each member's edges start in [`edges`](Self::edges), and,
+    /// last, their end.
+    pub(super) offsets: Vec<usize>,
+    pub(super) edges: Vec<Edge>,
+    /// The schema's members are the first nodes; a landing set is none.
+    pub(super) members: usize,
+    pub(super) heights: Vec<usize>,
     pub(super) elsewhere: bool,
+    /// The landing sets' edges, by set, added after the members'.
+    landing: Vec<Vec<Edge>>,
+}
+
+impl Graph {
+    fn with_members(members: usize) -> Self {
+        Self {
+            offsets: vec![0],
+            members,
+            ..Self::default()
+        }
+    }
+
+    /// A new set of landings: its node's id.
+    fn landings(&mut self) -> usize {
+        self.landing.push(Vec::new());
+        self.members + self.landing.len() - 1
+    }
+
+    /// Adds `node` to the landings `set`.
+    fn land(&mut self, set: usize, node: usize) {
+        if let Some(edges) = set
+            .checked_sub(self.members)
+            .and_then(|index| self.landing.get_mut(index))
+        {
+            edges.push(Edge::reference(node));
+        }
+    }
+
+    /// The next member's edges.
+    fn push(&mut self, edges: Vec<Edge>) {
+        self.edges.extend(edges);
+        self.offsets.push(self.edges.len());
+    }
+
+    /// How many nodes the graph has, landing sets included.
+    pub(super) fn nodes(&self) -> usize {
+        self.members + self.landing.len()
+    }
+
+    /// The edges of `node`.
+    pub(super) fn edges_of(&self, node: usize) -> &[Edge] {
+        if node < self.members {
+            let start = self.offsets.get(node).copied().unwrap_or(0);
+            let end = self.offsets.get(node + 1).copied().unwrap_or(start);
+            self.edges.get(start..end).unwrap_or_default()
+        } else {
+            self.landing
+                .get(node - self.members)
+                .map_or(&[], Vec::as_slice)
+        }
+    }
+
+    /// How deep the members of `node` nest under it; none under a landing
+    /// set.
+    pub(super) fn height(&self, node: usize) -> usize {
+        self.heights.get(node).copied().unwrap_or(0)
+    }
 }

@@ -541,7 +541,7 @@ fn a_long_reference_chain_is_read_on_a_stack_of_its_own() {
 /// never overflowing the stack; one within it is checked.
 #[test]
 fn a_result_nesting_past_the_bound_of_a_recursive_schema_fails() {
-    let schema = OutputSchema::new(looping(500));
+    let schema = OutputSchema::new(looping(1_000));
     assert_eq!(schema.check("count", Some(&nested(3))), Ok(()));
     assert_eq!(
         schema.check("count", Some(&nested(120))),
@@ -599,13 +599,147 @@ fn a_large_schema_of_many_references_checks_a_nested_result() {
     );
 }
 
-/// A schema of thirty models is read, and a nested result checked, on the
-/// caller's thread.
+/// A schema of thirty models is read, and its validator dropped, on the
+/// caller's thread: the engine follows at most eight references within
+/// one another as it builds.
 #[test]
 fn a_schema_of_thirty_models_is_read_on_the_caller_s_thread() {
     let schema = models(30);
     let reach = super::reach::Reach::of(jsonschema::Draft::Draft202012, &schema);
     let depth = super::depth::Depth::of(&reach.graph());
     assert!(super::depth::inline(depth.reading()), "{depth:?}");
-    assert!(super::depth::inline(depth.check(&fields(8))), "{depth:?}");
+}
+
+/// Targets nested in one another, each `a{j}` holding the next under
+/// `not`, the last applying them all (`allOf`), with `extra` among them:
+/// a cycle the engine walks again from each target it enters, on one level
+/// of the result. Under 5 KB, within the nesting a server's message holds.
+fn nested_targets(levels: usize, extra: Option<Value>) -> Value {
+    let mut all: Vec<Value> = (1..=levels)
+        .map(|j| json!({"$ref": format!("#a{j}")}))
+        .collect();
+    all.extend(extra);
+    let mut schema = json!({"$anchor": format!("a{levels}"), "allOf": all});
+    for j in (1..levels).rev() {
+        schema = json!({"$anchor": format!("a{j}"), "not": schema});
+    }
+    schema
+}
+
+/// A result whose `x` nests `depth` objects.
+fn xs(depth: usize) -> Value {
+    let mut nested = json!(1);
+    for _ in 0..depth {
+        nested = json!({ "x": nested });
+    }
+    nested
+}
+
+/// A cycle whose targets nest in one another costs, on one level of the
+/// result, every target's members again: the schema is read and checked on
+/// a stack that holds them, never the caller's, which they would overflow.
+#[test]
+fn a_cycle_of_targets_nested_in_one_another_is_read_on_a_stack_of_its_own() {
+    let checked = OutputSchema::new(nested_targets(115, None)).check("count", Some(&json!({})));
+    assert!(
+        checked
+            .as_ref()
+            .is_err_and(|error| error.starts_with(BROKEN)),
+        "{checked:?}"
+    );
+}
+
+/// The same cycle again at each of a hundred levels of the result is past
+/// the bound: the schema nests too deep for that result, never read.
+#[test]
+fn a_cycle_of_nested_targets_again_at_each_level_of_the_result_is_too_deep() {
+    let schema = nested_targets(115, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
+    assert_eq!(
+        OutputSchema::new(schema).check("count", Some(&xs(100))),
+        Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
+    );
+}
+
+/// A schema of `models` models in a ring, each with five optional fields
+/// referencing the five models after it, as Pydantic writes recursive
+/// models.
+fn ring(models: usize) -> Value {
+    let defs: Map<String, Value> = (0..models)
+        .map(|model| {
+            let fields: Map<String, Value> = (1..=5)
+                .map(|field| {
+                    let target = (model + field) % models;
+                    let any = json!([{"$ref": format!("#/$defs/M{target}")}, {"type": "null"}]);
+                    (
+                        format!("f{field}"),
+                        json!({ "anyOf": any, "default": null }),
+                    )
+                })
+                .collect();
+            (
+                format!("M{model}"),
+                json!({"type": "object", "properties": fields}),
+            )
+        })
+        .collect();
+    json!({"$defs": defs, "$ref": "#/$defs/M0"})
+}
+
+/// A ring of 400 recursive models checks a result twenty objects deep: a
+/// ring costs each model's own members on a level of the result, not all
+/// of them.
+#[test]
+fn a_ring_of_recursive_models_checks_a_deep_result() {
+    assert_eq!(
+        OutputSchema::new(ring(400)).check("count", Some(&fields(20))),
+        Ok(())
+    );
+}
+
+/// The resources a `$dynamicRef` may land on are one node of the depth's
+/// graph, whatever the references naming them: the graph grows with the
+/// schema, not with the square of its anchors.
+#[test]
+fn dynamic_landings_keep_the_depth_s_graph_linear() {
+    let resources: Vec<Value> = (0..2_000)
+        .map(|n| {
+            json!({
+                "$id": format!("https://r.invalid/{n}"),
+                "$dynamicAnchor": "a",
+                "$dynamicRef": "#a",
+            })
+        })
+        .collect();
+    let schema = json!({"$dynamicAnchor": "a", "allOf": resources, "$recursiveAnchor": true});
+    let reach = super::reach::Reach::of(jsonschema::Draft::Draft202012, &schema);
+    let graph = reach.graph();
+    let edges: usize = (0..graph.nodes())
+        .map(|node| graph.edges_of(node).len())
+        .sum();
+    assert!(
+        edges <= 4 * graph.nodes(),
+        "{edges} edges, {} nodes",
+        graph.nodes()
+    );
+}
+
+/// A reading whose thread could not start is not kept: the next call reads
+/// the schema again.
+#[test]
+fn a_reading_whose_thread_could_not_start_is_read_again() {
+    // 150 `not`s: read on a thread of its own, every result kept.
+    let nots = (0..150).fold(json!({}), |schema, _| json!({ "not": schema }));
+    let schema = OutputSchema::new(nots);
+    super::depth::refuse_threads(true);
+    let refused = schema.check("count", Some(&json!({})));
+    super::depth::refuse_threads(false);
+    assert_eq!(
+        refused,
+        Err(
+            "Invalid schema for tool count: it could not be read: no thread could be started \
+             to read it"
+                .to_owned()
+        )
+    );
+    assert_eq!(schema.check("count", Some(&json!({}))), Ok(()));
 }
