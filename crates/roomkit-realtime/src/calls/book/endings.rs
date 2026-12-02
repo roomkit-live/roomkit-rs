@@ -4,13 +4,19 @@ const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Inner {
     pub(crate) fn mark_closing_handler(&self) {
-        for entry in &lock(&self.sessions).entries {
+        let entries = {
+            let sessions = lock(&self.sessions);
+            sessions
+                .entries
+                .iter()
+                .cloned()
+                .chain(sessions.late_calls.values().filter_map(Weak::upgrade))
+                .collect::<Vec<_>>()
+        };
+        for entry in entries {
             for call in &lock(&entry.calls).running {
                 call.mark_closing_handler();
             }
-        }
-        for call in lock(&self.spared).iter().filter_map(Weak::upgrade) {
-            call.mark_closing_handler();
         }
     }
 

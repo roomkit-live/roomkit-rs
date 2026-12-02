@@ -25,19 +25,15 @@ pub(crate) struct Entry {
     pub(crate) ending: watch::Sender<bool>,
     failure: std::sync::Mutex<Option<String>>,
     ended: watch::Sender<bool>,
-    late_owner: Option<std::sync::Weak<Inner>>,
+    owner: std::sync::Weak<Inner>,
 }
 
 impl Entry {
-    fn new(
-        session: Arc<VoiceSession>,
-        deferred: bool,
-        late_owner: Option<std::sync::Weak<Inner>>,
-    ) -> Arc<Self> {
-        let ended = late_owner.is_some();
+    fn new(session: Arc<VoiceSession>, deferred: bool, owner: std::sync::Weak<Inner>) -> Arc<Self> {
+        let ended = session.state() == VoiceSessionState::Ended;
         Arc::new(Self {
             session,
-            late_owner,
+            owner,
             flows: crate::flows::SessionFlows::new(deferred),
             tools: std::sync::Mutex::default(),
             calls: std::sync::Mutex::default(),
@@ -96,7 +92,7 @@ impl Inner {
                 },
             )),
             deferred,
-            None,
+            Arc::downgrade(self),
         );
         {
             let mut sessions = lock(&self.sessions);
@@ -217,7 +213,7 @@ impl Inner {
         self.transport.send_message(session, message).await
     }
 
-    async fn disconnect(&self, entry: &Entry) {
+    async fn disconnect(&self, entry: &Arc<Entry>) {
         self.join_interrupted(entry).await;
         entry.flows.await_playback().await;
         // Ending excludes new operations. Join an existing handshake or reconfiguration,
@@ -242,9 +238,7 @@ impl Inner {
         {
             wiring.voice_session_ended(&entry.session).await;
         }
-        lock(&self.sessions)
-            .entries
-            .retain(|other| other.session.id != entry.session.id);
+        self.retire_session(entry);
         entry.ended.send_replace(true);
     }
 
