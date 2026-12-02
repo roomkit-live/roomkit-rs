@@ -116,3 +116,46 @@ async fn human_definitions_and_handoff_do_not_count_towards_the_search_threshold
     let differences = crate::harness::run(&case).await;
     assert!(differences.is_empty(), "{differences:?}");
 }
+
+// Python: tests/test_session_started.py::TestGreetingGate::test_voice_greeting_holds_the_gate_until_it_fails
+#[tokio::test]
+async fn an_agent_delivery_waits_for_an_automatic_voice_greeting_to_end() {
+    let case = json!({
+        "setup":{"channels":[
+            {"type":"realtime_voice","id":"rt","realtime":{"inject_script":[{"gate":"greeting","fails":"greeting interrupted"}]}},
+            {"type":"websocket","id":"src"},
+            {"type":"ai","id":"greeter","agent":{"greeting":"Welcome","auto_greet":true},"model":{"rounds":[]}},
+            {"type":"ai","id":"helper","category":"intelligence","on_event":[{"gate":"helper"}]}],
+            "rooms":[{"id":"r","bindings":[{"channel_id":"src"},{"channel_id":"rt"},{"channel_id":"greeter"},{"channel_id":"helper"}]}],
+            "hooks":[{"name":"dispatch","trigger":"before_broadcast","reactions":[{"when":{"text":"go"},"gate":"dispatch"}]}]},
+        "steps":[
+            {"call":"realtime.start","channel_id":"rt","room_id":"r","participant_id":"a","background":true,"as":"start"},
+            {"wait_for":"greeting"},
+            {"call":"send_event","channel_id":"src","room_id":"r","content":{"type":"text","body":"go"},"background":true,"as":"send"},
+            {"wait_for":"dispatch"},{"open":"dispatch"},{"wait_for":"helper"},{"open":"helper"},{"await":"send"},{"await":"start"}
+        ]
+    });
+    let slot = crate::identity::RunSlot::default();
+    let run = crate::harness::run_with(&case, slot.clone(), None, std::convert::identity);
+    let observe = async {
+        let state = loop {
+            if let Some(run) = slot.run() {
+                break run;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(state.gates.wait_for("dispatch").await);
+        let reached = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            state.gates.wait_for("helper"),
+        )
+        .await;
+        state.gates.open("greeting");
+        assert!(
+            reached.is_err(),
+            "the agent received the event before the greeting finished"
+        );
+    };
+    let (differences, ()) = tokio::join!(run, observe);
+    assert!(differences.is_empty(), "{differences:?}");
+}

@@ -896,7 +896,7 @@ reason = "not in 0.x: a pipeline's voice channel, its voice map and its handoff 
 python = "roomkit.ConversationPipeline.install"
 params = ["farewell_prompt"]
 scope = "media"
-reason = "A traditional voice pipeline's optional spoken farewell."
+reason = "The voice_channel_id, greet_on_handoff and greeting_prompt options configure realtime voice sessions. Traditional text-to-speech handoffs also support a spoken farewell."
 
 [[exception]]
 rust = "roomkit::HandoffHandler"

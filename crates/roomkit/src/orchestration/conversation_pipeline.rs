@@ -266,14 +266,27 @@ impl ConversationPipeline {
     /// else its stage's; the generic one when it reaches none or holds no
     /// stage. Python's `_wire_handoff`, for one agent.
     pub(super) fn handoff_definition(&self, agent: &ChannelId, agents: &[HeldAgent]) -> Value {
-        let Some(stage) = self.stages.iter().rev().find(|s| s.agent_id == *agent) else {
+        self.stage_handoff(self.stages.iter().rfind(|s| s.agent_id == *agent), agents)
+    }
+
+    /// Python's realtime pipeline uses the agent's first stage for the model's declaration.
+    pub(super) fn voice_handoff_definition(
+        &self,
+        agent: &ChannelId,
+        agents: &[HeldAgent],
+    ) -> Value {
+        self.stage_handoff(self.stages.iter().find(|s| s.agent_id == *agent), agents)
+    }
+
+    fn stage_handoff(&self, stage: Option<&PipelineStage>, agents: &[HeldAgent]) -> Value {
+        let Some(stage) = stage else {
             return handoff_tool_definition(&[]);
         };
         let reachable = stage.reachable();
         let targets: Vec<(String, Option<String>)> = self
             .stages
             .iter()
-            .filter(|s| reachable.contains(s.phase.as_str()) && s.agent_id != *agent)
+            .filter(|s| reachable.contains(s.phase.as_str()) && s.agent_id != stage.agent_id)
             .map(|s| {
                 let own = agents
                     .iter()
@@ -372,6 +385,28 @@ mod tests {
     fn pipeline(stages: Vec<PipelineStage>) -> ConversationPipeline {
         ConversationPipeline::new(stages, ConversationPipelineOptions::default())
             .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[test]
+    fn voice_and_text_select_their_own_stage_for_a_repeated_agent() {
+        let pipeline = pipeline(vec![
+            stage("intake", "shared", Some("left")),
+            stage("left", "one", None),
+            stage("return", "shared", Some("right")),
+            stage("right", "two", None),
+        ]);
+        let agent = id("shared");
+        let targets = "/parameters/properties/target/enum";
+        assert_eq!(
+            pipeline
+                .voice_handoff_definition(&agent, &[])
+                .pointer(targets),
+            Some(&serde_json::json!(["one"]))
+        );
+        assert_eq!(
+            pipeline.handoff_definition(&agent, &[]).pointer(targets),
+            Some(&serde_json::json!(["two"]))
+        );
     }
 
     fn refusal(stages: Vec<PipelineStage>) -> String {

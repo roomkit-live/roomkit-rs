@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A realtime voice session follows its room’s active pipeline agent. Handoffs
+  update its voice, prompt and tools, and can ask the new agent to introduce
+  itself. Use `set_language_on` to update a specific voice channel.
+
 - Realtime voice channels can recover an application tool call spoken at the end
   of an assistant transcript. The result returns to the model as silent context.
   Set `tool_recovery` to false to keep the entire transcript as speech (RMK-2361).

@@ -237,6 +237,7 @@ pub(crate) struct Inner<S> {
     /// it is not the lock manager.
     claim_manager: Option<Arc<dyn RoomLockManager>>,
     pub(crate) lanes: RoomLanes,
+    pub(crate) greeting_gates: greeting::GreetingGates,
     pub(crate) tickets: RoomTickets,
     /// The indexes whose turn in their room's lane is over, waiting for the
     /// room's delivery cursor (gap G-091).
@@ -453,6 +454,7 @@ impl<S: ConversationStore> RoomKit<S> {
             claim_manager: delivery_claim_lock_manager
                 .filter(|claims| !Arc::ptr_eq(claims, &lock_manager)),
             lanes: RoomLanes::default(),
+            greeting_gates: greeting::GreetingGates::default(),
             tickets: RoomTickets::default(),
             cursors: RoomCursors::default(),
             claims: crate::gaps::DeliveryClaims::new(KitLocks::new(key_space(

@@ -37,7 +37,7 @@ impl ConversationPipeline {
                 id.clone(),
                 VoiceStage {
                     agent: profile,
-                    handoff: self.handoff_definition(id, held),
+                    handoff: self.voice_handoff_definition(id, held),
                 },
             ));
         }

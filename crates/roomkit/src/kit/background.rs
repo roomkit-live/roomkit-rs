@@ -105,6 +105,7 @@ impl<S: ConversationStore> RoomKit<S> {
             // starts: the runs are told, and every turn is cut, the one a
             // close's own call runs in included (RFC §12.10.4).
             self.inner.tasks.close();
+            self.inner.greeting_gates.close();
             self.inner.turns.cut_all();
             self.inner.verification.cancel_timers();
             let Starting {

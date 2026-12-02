@@ -1,6 +1,8 @@
 //! The first words an agent says in a room or a live session (RFC §19.1).
 
+mod gates;
 mod session;
+pub(super) use gates::GreetingGates;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -225,16 +227,42 @@ impl<S: ConversationStore> RoomKit<S> {
             }
             return Ok(());
         }
-        self.send_greeting(
-            room_id,
-            SendGreetingOptions {
-                agent_id: Some(agent_id.clone()),
-                session: event.session,
-                channel_type: Some(event.channel_type),
-                ..Default::default()
-            },
-        )
-        .await
+        self.deliver_auto_greeting(event, agent_id).await
+    }
+
+    async fn deliver_auto_greeting(
+        &self,
+        event: SessionStartedEvent,
+        agent_id: &ChannelId,
+    ) -> Result<(), RoomKitError> {
+        let room_id = &event.room_id;
+        let gate = event
+            .session
+            .as_ref()
+            .filter(|session| {
+                event.channel_type == ChannelType::VOICE
+                    || self
+                        .get_channel(&session.channel_id)
+                        .is_some_and(|ch| ch.realtime_model_host().is_some())
+            })
+            .map(|_| self.inner.greeting_gates.enter(room_id));
+        let result = self
+            .send_greeting(
+                room_id,
+                SendGreetingOptions {
+                    agent_id: Some(agent_id.clone()),
+                    session: event.session,
+                    channel_type: Some(event.channel_type),
+                    ..Default::default()
+                },
+            )
+            .await;
+        if result.is_err()
+            && let Some(held) = &gate
+        {
+            held.failed();
+        }
+        result
     }
 }
 

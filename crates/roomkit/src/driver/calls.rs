@@ -698,6 +698,7 @@ async fn on_event<S: ConversationStore>(
     if binding.category != ChannelCategory::Intelligence {
         return channel_output(channel.on_event(event, binding, context).await);
     }
+    inner.greeting_gates.wait(&event.room_id).await;
     let window = inner.config().recent_events_limit(&context.bindings);
     if let Some(runner) = inner
         .turn_runners
