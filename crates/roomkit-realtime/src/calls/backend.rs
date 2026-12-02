@@ -11,6 +11,7 @@ pub(crate) struct BackendTools {
     entry: Weak<Entry>,
     delegation_id: String,
     open: watch::Sender<bool>,
+    starts: Arc<roomkit::StartOrder>,
     executions: Arc<Mutex<Vec<Weak<Execution>>>>,
 }
 
@@ -22,6 +23,7 @@ impl BackendTools {
             delegation_id: delegation_id.into(),
             open: watch::Sender::new(true),
             executions: Arc::default(),
+            starts: Arc::default(),
         }
     }
 
@@ -201,7 +203,7 @@ impl BackendTools {
             if !*open.borrow() || !entry.live() {
                 return Err(closed.into());
             }
-            let execution = channel.spawn_call(&entry, call);
+            let execution = channel.spawn_call(&entry, call, Some(&self.starts));
             calls.retain(|call| call.strong_count() != 0);
             calls.push(Arc::downgrade(&execution));
             execution

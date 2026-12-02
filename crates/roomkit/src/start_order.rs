@@ -14,7 +14,7 @@ use tokio::sync::oneshot;
 /// over before it was first polled. Only the starts are ordered: once
 /// started, each piece runs at its own pace, beside the others.
 #[derive(Debug, Default)]
-pub(crate) struct StartOrder {
+pub struct StartOrder {
     /// Told once the last piece handed over was first polled, or dropped
     /// unstarted.
     last: Mutex<Option<oneshot::Receiver<()>>>,
@@ -23,7 +23,7 @@ pub(crate) struct StartOrder {
 impl StartOrder {
     /// `work`, to start once the piece handed over before it started: its
     /// place is taken now, at the call.
-    pub(crate) fn in_turn<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
+    pub fn in_turn<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
         let (started, starting) = oneshot::channel();
         let previous = lock(&self.last).replace(starting);
         async move {

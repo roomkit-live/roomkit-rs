@@ -88,6 +88,8 @@ mod room_turns;
 mod router;
 mod sends;
 mod start_order;
+#[doc(hidden)]
+pub use start_order::StartOrder;
 mod steering;
 pub mod store;
 mod stream;

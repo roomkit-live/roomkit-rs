@@ -146,15 +146,20 @@ impl Inner {
             call.catalogue_generation = catalogue.generation;
             call.response = catalogue.current_response;
         }
-        self.spawn_call(entry, call);
+        self.spawn_call(entry, call, None);
     }
 
-    fn spawn_call(self: &Arc<Self>, entry: &Arc<Entry>, mut call: Call) -> Arc<Execution> {
+    fn spawn_call(
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
+        mut call: Call,
+        starts: Option<&roomkit::StartOrder>,
+    ) -> Arc<Execution> {
         let reservation = Reservation::take(self, entry, &mut call);
         let execution = Arc::clone(&reservation.call);
         let (inner, active) = (Arc::clone(self), Arc::clone(entry));
         let words = entry.flows.earlier_words();
-        entry.runtime.spawn(roomkit_ai::within_delegated_tool_policy(execution.backend, async move {
+        let work = roomkit_ai::within_delegated_tool_policy(execution.backend, async move {
             let depth = call.depth;
             let origin = reservation.call.origin.clone();
             if let Err(error) = TurnWiring::within_voice_transcript(
@@ -165,7 +170,14 @@ impl Inner {
             {
                 tracing::warn!(%error, session_id = %active.session.id, "realtime tool call failed");
             }
-        }));
+        });
+        // A delegation hands over a parallel round in model order. Give each
+        // call its first poll in that order, then let their handlers overlap.
+        if let Some(starts) = starts {
+            entry.runtime.spawn(starts.in_turn(work));
+        } else {
+            entry.runtime.spawn(work);
+        }
         execution
     }
     async fn serve(
