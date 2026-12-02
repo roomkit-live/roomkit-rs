@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Full-duplex realtime sessions recognize an answer from audible provider audio
+  or a partial assistant transcript. Providers can announce reasoning delegations
+  to room hooks with the session and execution target (RMK-2343).
+
 - Proactive deliveries can target a live model session, wait for it to become
   idle, and submit instructions with the system role. Keyed voice injections
   retain a separate outcome per session in the memory store (RMK-2342).

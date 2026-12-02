@@ -2,7 +2,7 @@
 use crate::ai_hooks::Scripted;
 use roomkit::voice::VoiceSession;
 use roomkit::voice::{AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, SpeechBoundary};
-use roomkit_realtime::RealtimeTranscriptionEvent;
+use roomkit_realtime::{RealtimeDelegationEvent, RealtimeTranscriptionEvent};
 use serde_json::{Value, json};
 
 fn voice(session: &VoiceSession) -> Value {
@@ -55,6 +55,18 @@ impl Scripted for PartialTranscriptionEvent {
         Ok(self)
     }
 }
+impl Scripted for RealtimeDelegationEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["delegation_id"] = json!(self.delegation_id);
+        v["target"] = json!(self.target);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
 impl Scripted for RealtimeTranscriptionEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -81,7 +93,7 @@ macro_rules! register {
         use roomkit::voice::{
             AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, SpeechBoundary,
         };
-        use roomkit_realtime::RealtimeTranscriptionEvent;
+        use roomkit_realtime::{RealtimeDelegationEvent, RealtimeTranscriptionEvent};
         match $trigger {
             HookTrigger::OnSpeechStart => Some($apply!(turn_hook_handler::<SpeechBoundary<true>>(
                 $hook, $run
@@ -94,6 +106,9 @@ macro_rules! register {
             >($hook, $run))),
             HookTrigger::OnOutputAudioLevel => Some($apply!(turn_hook_handler::<
                 AudioLevelEvent<false>,
+            >($hook, $run))),
+            HookTrigger::OnRealtimeDelegation => Some($apply!(turn_hook_handler::<
+                RealtimeDelegationEvent,
             >($hook, $run))),
             HookTrigger::OnBargeIn => Some($apply!(turn_hook_handler::<BargeInEvent>($hook, $run))),
             HookTrigger::OnPartialTranscription => Some($apply!(turn_hook_handler::<

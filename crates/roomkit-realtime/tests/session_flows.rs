@@ -3,6 +3,8 @@
     clippy::unwrap_used,
     reason = "fixture and operation failures fail the test"
 )]
+#[path = "session_flows/delegations.rs"]
+mod delegations;
 use bytes::Bytes;
 use roomkit::voice::VoiceFuture;
 use roomkit::{

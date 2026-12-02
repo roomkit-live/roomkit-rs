@@ -100,6 +100,10 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/a-direct-injection-from-a-hook-or-a-turn-is-at-least-as-deep-as-that-work",
     "realtime/a-failed-start-discards-the-audio-it-retained",
     "realtime/a-failing-on-usage-callback-breaks-nothing",
+    "realtime/a-full-duplex-answer-starts-with-a-partial-transcript",
+    "realtime/a-full-duplex-answer-starts-with-audible-audio",
+    "realtime/a-full-duplex-call-can-use-audio-alone",
+    "realtime/a-full-duplex-session-fires-no-barge-in",
     "realtime/a-held-on-usage-callback-holds-up-nothing",
     "realtime/a-hook-injection-enters-the-session-silently",
     "realtime/a-hook-on-the-model-s-words-posts-at-the-depth-of-what-it-hears",
@@ -147,6 +151,7 @@ const REALTIME_SESSION_CASES: &[&str] = &[
     "realtime/the-next-usage-report-replaces-the-snapshot",
     "realtime/the-provider-s-speech-edges-fire-their-hooks",
     "realtime/the-session-s-transcriptions-fire-their-hook-and-reach-the-room",
+    "realtime/the-user-speaking-over-a-full-duplex-model-interrupts-nothing",
     "verification/a-speech-to-speech-transcript-is-neither-labelled-nor-held",
 ];
 

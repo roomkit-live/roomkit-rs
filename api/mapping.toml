@@ -976,7 +976,6 @@ members = [
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
     "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
     "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF",
-    "ON_REALTIME_DELEGATION",
     "ON_RECORDING_STARTED", "ON_RECORDING_STOPPED", "ON_SCREEN_SHARE_STARTED",
     "ON_SCREEN_SHARE_STOPPED", "ON_SPEAKER_CHANGE",
     "ON_TTS_CANCELLED", "ON_TURN_COMPLETE",
@@ -2067,7 +2066,7 @@ reason = "Realtime session lifecycle is implemented. Transport-managed sessions,
 
 [[missing]]
 python = "roomkit.voice.realtime.MockRealtimeProvider"
-members = ["simulate_delegation", "simulate_tool_call_cancellation"]
+members = ["simulate_tool_call_cancellation"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Tool and reasoning callbacks remain outside this slice of the media port."
 
@@ -2097,7 +2096,7 @@ reason = "Realtime session lifecycle is implemented. Provider catalogs and exten
 
 [[missing]]
 python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["on_delegation", "on_tool_call_cancelled", "submit_delegation_output"]
+members = ["on_tool_call_cancelled", "submit_delegation_output"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Tool orchestration and reasoning delegation remain outside this slice of the media port."
 
@@ -2151,6 +2150,11 @@ reason = "language: the Python voice.events payload is shared by input and outpu
 rust = "roomkit_realtime::RealtimeToolArguments"
 approved = "2026-12-01"
 reason = "language: the provider hands the callback a mapping, argument text or the distinct CutArguments string."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeDelegationCallback"
+approved = "2026-12-02"
+reason = "language: the shared callable accepted by RealtimeVoiceProvider.on_delegation receives the session, delegation id and target."
 
 [[exception]]
 rust = "roomkit_realtime::RealtimeToolCallCallback"

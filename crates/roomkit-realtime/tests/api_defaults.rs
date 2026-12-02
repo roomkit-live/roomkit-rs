@@ -2,6 +2,13 @@
 use roomkit_realtime::*;
 
 #[test]
+fn simulated_delegation_defaults_to_integrator() {
+    let options = SimulateDelegationOptions::default();
+    // roomkit.voice.realtime.MockRealtimeProvider.simulate_delegation(target) = 'integrator'
+    assert_eq!(options.target, DelegationTarget::Integrator);
+}
+
+#[test]
 fn model_host_injection_and_idle_defaults_match_python() {
     let defaults = SessionInjectTextOptions::default();
     // roomkit.RealtimeModelHost.inject_text(role) = 'user'

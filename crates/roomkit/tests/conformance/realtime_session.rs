@@ -33,6 +33,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tools",
             "tool_handler",
             "supports_tools",
+            "full_duplex",
             "inject_result",
             "inject_script",
             "submit_gate",
@@ -43,6 +44,12 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     );
     tools::validate(config, path, found);
     provider::validate_injections(config, &format!("{path}.realtime"), found);
+    if config
+        .get("full_duplex")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        found.push(format!("{path}.realtime.full_duplex: expected a boolean"));
+    }
     if let Some(script) = config.get("on_usage") {
         crate::shape::members(
             script,
@@ -74,6 +81,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "realtime.read" => &["channel_id"],
         "realtime.end" => &["channel_id", "session_id"],
+        "realtime.delegate" => &["channel_id", "delegation_id", "target"],
         "realtime.set_state" => &["channel_id", "state"],
         "realtime.error" => &["channel_id", "code", "message"],
         "realtime.reconfigure" => &[
@@ -112,7 +120,13 @@ impl Fixture {
         run: &Arc<Run>,
     ) -> Result<Arc<Self>, Unreadable> {
         let provider = Arc::new(Provider {
-            mock: MockRealtimeProvider::default(),
+            mock: MockRealtimeProvider::new(roomkit_realtime::MockRealtimeProviderOptions {
+                full_duplex: config
+                    .get("full_duplex")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                ..roomkit_realtime::MockRealtimeProviderOptions::default()
+            }),
             config: config.clone(),
             declared: Mutex::default(),
             reconfigures: Mutex::default(),
@@ -163,7 +177,18 @@ impl Fixture {
                 .map(|call| json!({"call": call.method}))
                 .collect::<Vec<_>>()
         };
-        json!({
+        let calls = self.provider.mock.calls();
+        let delegation_outputs: Vec<_> = calls
+            .iter()
+            .filter(|call| call.method == "submit_delegation_output")
+            .map(|call| {
+                let mut output = call.args.clone();
+                output.shift_remove("session_id");
+                output
+            })
+            .collect();
+        let mut observation = json!({
+            "delegation_outputs": delegation_outputs,
             "handlers": *lock(&self.tools.log),
             "declared": *lock(&self.provider.declared),
             "reconfigures": *lock(&self.provider.reconfigures),
@@ -176,10 +201,27 @@ impl Fixture {
             "state": self.session().map(|session| session.state()),
             "connects": *lock(&self.provider.connects),
             "provider_audio": self.provider.mock.sent_audio().into_iter().map(|(_, audio)| BASE64_STANDARD.encode(&audio)).collect::<Vec<_>>(),
-            "provider_calls": disconnections(self.provider.mock.calls()),
+            "provider_calls": disconnections(calls),
             "transport_calls": disconnections(self.transport.calls()),
-        })
+        });
+        // Without an installed reasoning backend there is no recipient for requests.
+        if self.provider.config.get("reasoning").is_none() {
+            observation["backend_requests"] = json!([]);
+        }
+        observation
     }
+    async fn delegate(&self, session: &Arc<VoiceSession>, spec: &Value) -> Result<(), Unreadable> {
+        let id: String = field(spec, "delegation_id")?;
+        let options = roomkit_realtime::SimulateDelegationOptions {
+            target: field(spec, "target")?,
+        };
+        self.provider
+            .mock
+            .simulate_delegation(session, &id, options)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     fn named_session(
         &self,
         run: &Run,
@@ -275,6 +317,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
             let selected = fixture.named_session(run, spec, session)?;
             fixture.channel.end_session(&selected).await;
         }
+        "realtime.delegate" => fixture.delegate(&session, spec).await?,
         "realtime.set_state" => {
             if session.set_state(field(spec, "state")?).is_err() {
                 return Ok(Err(named("session_ended")));

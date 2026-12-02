@@ -58,6 +58,13 @@ pub(super) struct Provider {
 }
 
 impl RealtimeVoiceProvider for Provider {
+    fn on_delegation(&self, callback: roomkit_realtime::RealtimeDelegationCallback) {
+        self.mock.on_delegation(callback);
+    }
+    fn full_duplex(&self) -> bool {
+        self.mock.full_duplex()
+    }
+
     fn supports_tools(&self) -> bool {
         self.config["supports_tools"].as_bool().unwrap_or(true)
     }
