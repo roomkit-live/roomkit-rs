@@ -40,6 +40,25 @@ fn session_inject_text_options_match_python() {
 }
 
 #[test]
+fn voice_tool_and_skill_options_match_python() {
+    let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(script_executor) = None
+    assert!(defaults.script_executor.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(skill_delivery_mode) = None
+    assert!(defaults.skill_delivery_mode.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(skills) = None
+    assert!(defaults.skills.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_policy) = None
+    assert!(defaults.tool_policy.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_search) = None
+    assert!(defaults.tool_search.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_search_pinned) = None
+    assert!(defaults.tool_search_pinned.is_empty());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_search_threshold) = 20
+    assert_eq!(defaults.tool_search_threshold, 20);
+}
+
+#[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
     // roomkit.RealtimeVoiceChannel.__init__(mute_on_tool_call) = False
