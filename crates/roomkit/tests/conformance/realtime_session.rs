@@ -1,11 +1,14 @@
 //! One scripted provider and transport behind a registered realtime voice channel (§12.4).
 pub(crate) mod hooks;
 mod io;
+mod provider;
+mod tools;
 use crate::calls::{Called, Unreadable, field, optional};
 use crate::errors::{error_of, named};
 use crate::run::{Run, lock};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use bytes::Bytes;
+use provider::{ConnectFailure, Provider};
 use roomkit::RoomKitError;
 use roomkit::model::ChannelId;
 use roomkit::voice::{VoiceFuture, VoiceSession};
@@ -22,10 +25,21 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     };
     crate::shape::members(
         config,
-        &["reconnects_on_reconfigure", "on_usage", "system_prompt"],
+        &[
+            "reconnects_on_reconfigure",
+            "on_usage",
+            "system_prompt",
+            "voice",
+            "tools",
+            "tool_handler",
+            "supports_tools",
+            "submit_gate",
+            "submit_error",
+        ],
         &format!("{path}.realtime"),
         found,
     );
+    tools::validate(config, path, found);
     if let Some(script) = config.get("on_usage") {
         crate::shape::members(
             script,
@@ -57,100 +71,24 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "realtime.end" | "realtime.read" => &["channel_id"],
         "realtime.set_state" => &["channel_id", "state"],
         "realtime.error" => &["channel_id", "code", "message"],
-        "realtime.reconfigure" => &["channel_id", "system_prompt", "gate"],
+        "realtime.reconfigure" => &[
+            "channel_id",
+            "room_id",
+            "system_prompt",
+            "voice",
+            "tools",
+            "gate",
+        ],
+        "realtime.configure" => &["channel_id", "system_prompt", "voice", "tools"],
+        "realtime.tool_call" => &[
+            "channel_id",
+            "call_id",
+            "name",
+            "arguments",
+            "arguments_text",
+        ],
         _ => return io::arguments(call),
     })
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("scripted connection failure: {0}")]
-struct ConnectFailure(String);
-
-struct Provider {
-    mock: MockRealtimeProvider,
-    run: Weak<Run>,
-    // Observed on entry, before the gate or a scripted connection failure.
-    connecting: Mutex<Option<Arc<VoiceSession>>>,
-    connects: Mutex<Vec<Value>>,
-    injections: Mutex<Vec<Value>>,
-    gate: Mutex<Option<String>>,
-    failure: Mutex<Option<String>>,
-}
-
-impl RealtimeVoiceProvider for Provider {
-    fn name(&self) -> &str {
-        self.mock.name()
-    }
-    fn connect<'a>(
-        &'a self,
-        session: Arc<VoiceSession>,
-        options: &'a ConnectOptions,
-    ) -> VoiceFuture<'a> {
-        Box::pin(async move {
-            *lock(&self.connecting) = Some(Arc::clone(&session));
-            lock(&self.connects).push(json!({ "session_id": session.id, "room_id": session.room_id, "server_vad": options.server_vad, "system_prompt": options.system_prompt, "voice": options.voice }));
-            let gate = lock(&self.gate).take();
-            if let (Some(gate), Some(run)) = (gate, self.run.upgrade()) {
-                run.gates.hold(&gate).await;
-            }
-            if let Some(fail) = lock(&self.failure).take() {
-                return Err(ConnectFailure(fail).into());
-            }
-            self.mock.connect(session, options).await
-        })
-    }
-    fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
-        self.mock.send_audio(session, audio)
-    }
-    fn inject_text<'a>(
-        &'a self,
-        session: &'a VoiceSession,
-        text: &'a str,
-        options: &'a roomkit_realtime::InjectTextOptions,
-    ) -> VoiceFuture<'a, Option<roomkit_realtime::VoiceInjectionResult>> {
-        Box::pin(async move {
-            lock(&self.injections).push(json!({"session_id":session.id, "text":text, "role":options.role, "silent":options.silent}));
-            self.mock.inject_text(session, text, options).await
-        })
-    }
-    fn submit_tool_result<'a>(
-        &'a self,
-        session: &'a VoiceSession,
-        call_id: &'a str,
-        result: &'a str,
-    ) -> VoiceFuture<'a> {
-        self.mock.submit_tool_result(session, call_id, result)
-    }
-    fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
-        self.mock.interrupt(session)
-    }
-    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
-        self.mock.disconnect(session)
-    }
-    fn on_audio(&self, cb: roomkit_realtime::RealtimeAudioCallback) {
-        self.mock.on_audio(cb);
-    }
-    fn on_transcription(&self, cb: roomkit_realtime::RealtimeTranscriptionCallback) {
-        self.mock.on_transcription(cb);
-    }
-    fn on_speech_start(&self, cb: roomkit_realtime::RealtimeSpeechStartCallback) {
-        self.mock.on_speech_start(cb);
-    }
-    fn on_speech_end(&self, cb: roomkit_realtime::RealtimeSpeechEndCallback) {
-        self.mock.on_speech_end(cb);
-    }
-    fn on_response_start(&self, cb: roomkit_realtime::RealtimeResponseStartCallback) {
-        self.mock.on_response_start(cb);
-    }
-    fn on_response_end(&self, cb: roomkit_realtime::RealtimeResponseEndCallback) {
-        self.mock.on_response_end(cb);
-    }
-    fn on_usage(&self, cb: roomkit_realtime::RealtimeUsageCallback) {
-        self.mock.on_usage(cb);
-    }
-    fn on_error(&self, callback: RealtimeErrorCallback) {
-        self.mock.on_error(callback);
-    }
 }
 
 pub(crate) struct Fixture {
@@ -158,7 +96,7 @@ pub(crate) struct Fixture {
     provider: Arc<Provider>,
     transport: Arc<MockRealtimeTransport>,
     started: Mutex<Vec<Arc<VoiceSession>>>,
-    reconnects: bool,
+    tools: tools::Scripts,
     reports: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -170,6 +108,9 @@ impl Fixture {
     ) -> Result<Arc<Self>, Unreadable> {
         let provider = Arc::new(Provider {
             mock: MockRealtimeProvider::default(),
+            config: config.clone(),
+            declared: Mutex::default(),
+            reconfigures: Mutex::default(),
             run: Arc::downgrade(run),
             connects: Mutex::default(),
             injections: Mutex::default(),
@@ -177,6 +118,7 @@ impl Fixture {
             gate: Mutex::default(),
             failure: Mutex::default(),
         });
+        let tools = tools::Scripts::new(config, run)?;
         let reports = io::observe_usage(&provider.mock, run, config)?;
         let transport = Arc::new(MockRealtimeTransport::new());
         let channel = RealtimeVoiceChannel::new(
@@ -184,6 +126,9 @@ impl Fixture {
             Arc::<Provider>::clone(&provider),
             Arc::<MockRealtimeTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
+                voice: optional(config, "voice")?,
+                tools: tools.defaults(),
+                tool_handler: tools.handler(config),
                 system_prompt: optional(config, "system_prompt")?,
                 ..Default::default()
             },
@@ -195,7 +140,7 @@ impl Fixture {
             transport,
             started: Mutex::default(),
             reports,
-            reconnects: optional(config, "reconnects_on_reconfigure")?.unwrap_or(false),
+            tools,
         }))
     }
     fn session(&self) -> Option<Arc<VoiceSession>> {
@@ -213,6 +158,10 @@ impl Fixture {
                 .collect::<Vec<_>>()
         };
         json!({
+            "handlers": *lock(&self.tools.log),
+            "declared": *lock(&self.provider.declared),
+            "reconfigures": *lock(&self.provider.reconfigures),
+            "results": self.provider.mock.tool_results().into_iter().map(|(_, id, result)|json!({"call_id":id,"result":result})).collect::<Vec<_>>(),
             "injections": *lock(&self.provider.injections),
             "usage_reports": *lock(&self.reports),
             "last_usage": self.session().map(|s| s.last_usage()).filter(|map| !map.is_empty()),
@@ -264,6 +213,17 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
     match name {
         "realtime.start" => return fixture.start(spec).await,
         "realtime.read" => return Ok(Ok(fixture.read())),
+        "realtime.configure" => {
+            fixture
+                .channel
+                .configure(roomkit_realtime::ConfigureOptions {
+                    system_prompt: optional(spec, "system_prompt")?,
+                    voice: optional(spec, "voice")?,
+                    tools: fixture.tools.selected(spec)?,
+                })
+                .map_err(|e| e.to_string())?;
+            return Ok(Ok(Value::Null));
+        }
         _ => {}
     }
     if io::arguments(name).is_some() {
@@ -284,10 +244,40 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
             &field::<String>(spec, "code")?,
             &field::<String>(spec, "message")?,
         ),
-        "realtime.reconfigure" if fixture.reconnects => {
+        "realtime.tool_call" => {
+            let args = if let Some(text) = optional(spec, "arguments_text")? {
+                roomkit_realtime::RealtimeToolArguments::Text(text)
+            } else {
+                roomkit_realtime::RealtimeToolArguments::Object(
+                    optional(spec, "arguments")?.unwrap_or_default(),
+                )
+            };
+            fixture
+                .provider
+                .mock
+                .simulate_tool_call(
+                    &session,
+                    &field::<String>(spec, "call_id")?,
+                    &field::<String>(spec, "name")?,
+                    Some(args),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        "realtime.reconfigure" => {
+            let session = match spec.get("room_id").and_then(Value::as_str) {
+                Some(id) => lock(&fixture.started)
+                    .iter()
+                    .find(|s| s.room_id.as_str() == id)
+                    .cloned()
+                    .ok_or_else(|| format!("no session in {id}"))?,
+                None => session,
+            };
             *lock(&fixture.provider.gate) = optional(spec, "gate")?;
             let config = roomkit_realtime::ReconfigureSessionOptions {
                 system_prompt: optional(spec, "system_prompt")?,
+                voice: optional(spec, "voice")?,
+                tools: fixture.tools.selected(spec)?,
                 ..Default::default()
             };
             fixture
