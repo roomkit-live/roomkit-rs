@@ -57,6 +57,9 @@ async fn a_text_provider_keeps_its_tool_round_and_releases_ended_history() {
     .unwrap();
     let session = session().unwrap();
     let mut first = question(&session, true);
+    first
+        .tools
+        .extend([json!(null), json!({}), json!({"name":""})]);
     first.execute_tool = Some(Arc::new(|_, _| Box::pin(async { Ok("C14".into()) })));
     let outputs: Vec<_> = backend.run(first).try_collect().await.unwrap();
     assert_eq!(
@@ -80,6 +83,8 @@ async fn a_text_provider_keeps_its_tool_round_and_releases_ended_history() {
         .unwrap();
     assert_eq!(fresh[0].text, "New session.");
     let requests = model.requests();
+    assert!(requests[0].room.is_none());
+    assert!(requests[0].system_prompt.is_none());
     assert_eq!(requests[1].messages.len(), 3);
     assert_eq!(
         requests[1].messages[1].tool_calls()[0].metadata["thought_signature"],
@@ -175,4 +180,100 @@ async fn a_known_provider_result_finishes_reporting_when_the_delegation_is_cut()
         *observed.lock().unwrap(),
         [("already served".into(), Some("c1".into()), false)]
     );
+}
+
+#[tokio::test]
+async fn a_delegation_routes_its_transcript_without_requesting_room_overrides() {
+    use roomkit_ai::{AiChannel, AiChannelOptions, AiRouter, AiRouterFuture, RouteRequest};
+    use roomkit_realtime::{AgentReasoningBackend, AgentReasoningBackendOptions};
+    use std::sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Router(ScriptedProvider, Arc<Mutex<Vec<RouteRequest>>>);
+    impl AiRouter for Router {
+        fn route(&self, request: RouteRequest) -> AiRouterFuture<'_> {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(request);
+            let provider: Arc<dyn roomkit_ai::DynAiProvider> = Arc::new(self.0.clone());
+            Box::pin(std::future::ready(Some(provider)))
+        }
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let consulted = Arc::new(AtomicBool::new(false));
+    let room_override = Arc::clone(&consulted);
+    let router = Router(
+        ScriptedProvider::new([ScriptedRound::answering("Gate C14.")]),
+        Arc::clone(&requests),
+    );
+    let agent = AiChannel::routed(
+        ChannelId::new("router").unwrap(),
+        router,
+        AiChannelOptions {
+            config_provider: Some(Arc::new(move |_, _| {
+                room_override.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(None) })
+            })),
+            ..AiChannelOptions::default()
+        },
+    )
+    .unwrap();
+    let backend =
+        AgentReasoningBackend::new(agent.clone(), AgentReasoningBackendOptions::default()).unwrap();
+    assert!(AgentReasoningBackend::new(agent, AgentReasoningBackendOptions::default()).is_err());
+    let session = session().unwrap();
+    let answer: Vec<_> =
+        roomkit_ai::tool_turn_context(roomkit_ai::ToolTurnContextOptions::default(), async {
+            let before = roomkit_ai::current_tool_allowed_names();
+            let answer: Vec<_> = backend
+                .run(question(&session, true))
+                .try_collect()
+                .await
+                .unwrap();
+            assert_eq!(roomkit_ai::current_tool_allowed_names(), before);
+            answer
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer[0].text, "Gate C14.");
+    assert!(!consulted.load(Ordering::SeqCst));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].event.is_none());
+    assert_eq!(requests[0].room_id.as_ref().unwrap().as_str(), "room");
+    assert!(requests[0].text.contains("What is the gate?"));
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_start_leaves_conversation_history_intact() {
+    let model = ScriptedProvider::new([
+        ScriptedRound::answering("First."),
+        ScriptedRound::answering("Second."),
+    ]);
+    let backend = AIProviderReasoningBackend::new(
+        model.clone(),
+        AIProviderReasoningBackendOptions::default(),
+    )
+    .unwrap();
+    let session = session().unwrap();
+    backend
+        .run(question(&session, true))
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let mut invalid = question(&session, false);
+    invalid.transcript[0].text = "Never delivered".into();
+    invalid.tools = vec![json!({"name": "bad name", "parameters": {"type": "object"}})];
+    assert!(backend.run(invalid).try_collect::<Vec<_>>().await.is_err());
+    backend
+        .run(question(&session, false))
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let calls = model.requests();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].messages.len(), 3);
+    assert_eq!(calls[1].messages[1].text(), "First.");
 }

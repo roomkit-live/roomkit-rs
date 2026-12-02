@@ -50,7 +50,7 @@ use crate::steering::{Loops, SteerOptions};
 use crate::tool_eviction::{DEFAULT_EVICT_THRESHOLD_TOKENS, Reread, ToolEviction};
 use crate::tool_loop::TurnTelemetry;
 use crate::tool_loop::{
-    Bounds, Loop, RepeatGuard, Resilience, TextPublication, ThinkingPublication,
+    Adopted, Bounds, Loop, RepeatGuard, Resilience, TextPublication, ThinkingPublication,
 };
 use crate::tool_search::{
     DEFAULT_TOOL_SEARCH_THRESHOLD, DEFAULT_TOOL_SEARCH_THRESHOLD_PCT,
@@ -475,7 +475,7 @@ impl fmt::Debug for AiChannelOptions {
 /// skills, its system prompt, its running loops and the author images its
 /// provider refused.
 pub struct AiChannel<P> {
-    wiring: Arc<RwLock<Option<roomkit::turns::TurnWiring>>>,
+    owner: Arc<RwLock<ChannelOwner>>,
     channel_id: ChannelId,
     capabilities: ChannelCapabilities,
     /// Its provider; `None` for a channel a router serves, whose router
@@ -622,7 +622,7 @@ impl<P> Clone for AiChannel<P> {
             provider: self.provider.clone(),
             toolbox: Arc::clone(&self.toolbox),
             host_tools: Arc::clone(&self.host_tools),
-            wiring: Arc::clone(&self.wiring),
+            owner: Arc::clone(&self.owner),
             tool_handler: Arc::clone(&self.tool_handler),
             policy: self.policy.clone(),
             speech: Arc::clone(&self.speech),
@@ -716,6 +716,12 @@ impl AiChannel<ConfigOnly> {
 /// `provider` as an object.
 fn as_dyn<P: AiProvider>(provider: &P) -> &dyn DynAiProvider {
     provider
+}
+
+#[derive(Default)]
+struct ChannelOwner {
+    wiring: Option<roomkit::turns::TurnWiring>,
+    reasoning_backend: bool,
 }
 
 /// What a turn runs on (RFC §6.4): its provider, what the router was asked
@@ -832,7 +838,7 @@ impl<P: AiProvider> AiChannel<P> {
             provider,
             toolbox: Arc::new(surface.toolbox),
             host_tools: Arc::new(surface.host_tools),
-            wiring: Arc::default(),
+            owner: Arc::default(),
             tool_handler: surface.tool_handler,
             policy,
             speech: Arc::new(speech),
@@ -933,7 +939,7 @@ impl<P: AiProvider> AiChannel<P> {
     /// [`Self::budget_of`]'s.
     async fn start_turn(
         &self,
-        event: &RoomEvent,
+        request: impl FnOnce() -> RouteRequest,
         binding: &ChannelBinding,
         settings: &mut TurnSettings,
     ) -> Result<Started, ChannelError> {
@@ -947,7 +953,7 @@ impl<P: AiProvider> AiChannel<P> {
                 (own, None)
             }
             Some(router) => {
-                let request = RouteRequest::turn(event, Some(&binding.room_id));
+                let request = request();
                 let Some(provider) = router.route(request.clone()).await else {
                     let router = router.name().to_owned();
                     let error = AiError::RouterNamedNone { router };
@@ -1948,7 +1954,7 @@ impl<P: AiProvider> AiChannel<P> {
         context: RoomContext,
         record: TurnRecord,
         role: Option<&str>,
-        host: Option<TurnHostTools>,
+        host: Option<(TurnHostTools, &str)>,
     ) -> Result<(Loop, RoomContext, TurnSettings), ChannelError> {
         let turn = host.is_none().then(current_turn_host).flatten();
         // The tools the room's owner serves this turn join the agent's own
@@ -1956,12 +1962,15 @@ impl<P: AiProvider> AiChannel<P> {
         // under their names (RFC §21.1).
         let live = self.admission_toolbox()?;
         let owned = crate::tools::owner::with_owner_tools(&live, turn.as_ref())?;
-        let configured = self.turn_configs.resolve(binding, &context).await?;
+        let (supplied, transcript) = host.unzip();
+        let configured = if supplied.is_none() {
+            self.turn_configs.resolve(binding, &context).await?
+        } else {
+            None
+        };
         let context = self.wired_rows(event, context, turn.as_ref()).await;
-        // The host's tools, its tool sources read as the turn starts
-        // (RFC §21.2).
-        let host = match host {
-            Some(supplied) => supplied,
+        let host = match supplied {
+            Some(tools) => tools,
             None => self.host_tools.for_turn().await,
         };
         let owned = self.with_host(&owned, host);
@@ -1970,7 +1979,8 @@ impl<P: AiProvider> AiChannel<P> {
         let (toolbox, skills) = self.turn_toolbox(owned, configured, binding)?;
         self.warn_unoffered_human_tools(&toolbox);
         // The context is built for the provider the turn runs on (RFC §6.4).
-        let started = self.start_turn(event, binding, &mut settings).await?;
+        let request = || RouteRequest::for_input(event, &binding.room_id, transcript);
+        let started = self.start_turn(request, binding, &mut settings).await?;
         let bounds = crate::turn_config::turn_bounds(&self.bounds, configured)?;
         let toolbox = self.sandbox_definitions(toolbox)?;
         let stands_alone = stands_alone(event);
@@ -1979,13 +1989,21 @@ impl<P: AiProvider> AiChannel<P> {
         let (toolbox, search) =
             self.turn_search(toolbox, window, (stands_alone, turn.is_some()))?;
         let shown = (stands_alone, search.active(), &*toolbox);
-        let (policy, system_prompt) = self.turn_prompt_and_policy(
-            binding,
-            (configured, skills.as_deref()),
-            &context,
-            shown,
-            role,
-        )?;
+        let (policy, system_prompt, adopted) = if transcript.is_some() {
+            let prompt = self
+                .server_instructions
+                .after(self.system_prompt().as_deref());
+            (self.turn_policy(role)?, prompt, Adopted::default())
+        } else {
+            let (policy, prompt) = self.turn_prompt_and_policy(
+                binding,
+                (configured, skills.as_deref()),
+                &context,
+                shown,
+                role,
+            )?;
+            (policy, prompt, self.provider_room(&context))
+        };
         let mut tools = self.tool_context((event, &context), turn.clone(), stands_alone);
         tools.callbacks = self.channel_callbacks(&context.room.id, turn.as_ref());
         let looped = Loop {
@@ -2019,7 +2037,7 @@ impl<P: AiProvider> AiChannel<P> {
             remembered: Vec::new(),
             memory: Arc::clone(&self.memory),
             loops: Arc::clone(&self.loops),
-            adopted: self.provider_room(&context),
+            adopted,
             deferred: crate::tool_loop::DeferredTools::default(),
             sent_images: None,
             tool_usage: Arc::clone(&self.media.tool_usage),
@@ -2063,6 +2081,14 @@ fn loop_bounds(
 }
 
 impl<P> AiChannel<P> {
+    fn registered_wiring(&self) -> Option<roomkit::turns::TurnWiring> {
+        self.owner
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wiring
+            .clone()
+    }
+
     /// The notes the channel adds to the turn's input (RFC §6.4): its plan,
     /// background tasks (RFC §23.4), then the discussion's turn on `event`.
     /// Python's `_own_notes` and `discussion_notes`.
@@ -2076,11 +2102,7 @@ impl<P> AiChannel<P> {
         let mut notes = self.planner.as_ref().map_or_else(Vec::new, |planner| {
             planner.notes(&context.room.id, standalone)
         });
-        let wiring = self
-            .wiring
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let wiring = self.registered_wiring();
         notes.extend(tasks_note::tasks_notes(turn, wiring, context, standalone).await);
         notes.extend(roomkit::discussion_notes(event));
         notes
@@ -2100,13 +2122,13 @@ fn with_discussion_turn(event: &RoomEvent, memory: TurnMemory, notes: Vec<String
 
 impl<P: AiProvider> Channel for AiChannel<P> {
     fn set_turn_wiring(&self, wiring: roomkit::turns::TurnWiring) {
-        *self.wiring.write().unwrap_or_else(PoisonError::into_inner) = Some(wiring);
+        self.owner
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wiring = Some(wiring);
     }
     fn turn_wiring(&self) -> Option<roomkit::turns::TurnWiring> {
-        self.wiring
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.registered_wiring()
     }
 
     fn external_tool_bridge(&self) -> Option<roomkit::external_tools::ExternalToolBridge> {

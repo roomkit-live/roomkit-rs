@@ -50,7 +50,7 @@ impl<P: AiProvider> AgentReasoningBackend<P> {
         agent: AiChannel<P>,
         options: AgentReasoningBackendOptions,
     ) -> Result<Self, ChannelError> {
-        agent.validate_realtime_backend()?;
+        agent.claim_realtime_backend()?;
         Ok(Self {
             agent,
             spoken_progress: options.spoken_progress,
@@ -80,22 +80,22 @@ impl<P: AiProvider> ReasoningBackend for AgentReasoningBackend<P> {
                 request.first,
                 &RenderTranscriptRequestOptions::default(),
             );
-            let history = TurnHistory::begin(session, transcript.clone()).await;
+            let serial = session.reserve().await;
             let tools = Arc::new(tools::Relay { request });
             let input = DrivenTurn {
                 room_id: tools.request.session.room_id.clone(),
                 participant_role: tools.request.participant_role.clone(),
-                prior: history.prior(),
-                transcript,
+                prior: session.prior(),
+                transcript: transcript.clone(),
                 observer: Arc::<tools::Relay>::clone(&tools),
-                tools: tools.definitions()?,
+                tools: tools.definitions(),
                 unavailable: tools.request.unavailable.clone(),
                 handler: tools.handler(),
             };
             let events = self.agent.driven_turn(input).await?;
             let state = Turn {
                 events: Box::pin(events),
-                history,
+                history: TurnHistory::begin(session, transcript, serial),
                 tools,
                 spoken_progress: self.spoken_progress,
                 ended: false,

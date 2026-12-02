@@ -23,9 +23,20 @@ pub(super) struct TurnHistory {
     _serial: OwnedMutexGuard<()>,
 }
 
+impl Conversation {
+    pub(super) async fn reserve(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.serial).lock_owned().await
+    }
+    pub(super) fn prior(&self) -> Vec<AiMessage> {
+        lock(&self.messages).clone()
+    }
+}
 impl TurnHistory {
-    pub(super) async fn begin(session: Arc<Conversation>, transcript: String) -> Self {
-        let serial = Arc::clone(&session.serial).lock_owned().await;
+    pub(super) fn begin(
+        session: Arc<Conversation>,
+        transcript: String,
+        serial: OwnedMutexGuard<()>,
+    ) -> Self {
         let prior = std::mem::take(&mut *lock(&session.messages));
         let messages = vec![Message::new(Role::User, transcript)];
         Self {
@@ -38,9 +49,6 @@ impl TurnHistory {
             calls: Vec::new(),
             _serial: serial,
         }
-    }
-    pub(super) fn prior(&self) -> Vec<AiMessage> {
-        self.prior.clone()
     }
     pub(super) fn commit(&mut self, current: Vec<AiMessage>) {
         self.committed = current;

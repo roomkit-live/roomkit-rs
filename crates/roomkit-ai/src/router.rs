@@ -91,6 +91,17 @@ impl RouteRequest {
         }
     }
 
+    /// A delegation answers the last user transcript without a room event.
+    pub(crate) fn for_input(event: &RoomEvent, room: &RoomId, transcript: Option<&str>) -> Self {
+        match transcript {
+            Some(text) => Self {
+                room_id: Some(room.clone()),
+                ..Self::new(RouteReason::Turn, text)
+            },
+            None => Self::turn(event, Some(room)),
+        }
+    }
+
     /// The same request, asked again once `previous` spent its retries on
     /// `failed` (Python's `replace(asked, reason="retry", ...)`).
     pub(crate) fn retry(&self, previous: Arc<dyn DynAiProvider>, failed: ProviderError) -> Self {

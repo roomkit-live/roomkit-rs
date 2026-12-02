@@ -109,13 +109,32 @@ impl DrivenTurn {
 }
 
 impl<P: AiProvider> AiChannel<P> {
+    /// Claim the channel and its provider for one voice backend, across all channel clones.
+    ///
+    /// # Errors
+    /// Returns an error if another host owns the channel or its tools.
+    #[doc(hidden)]
+    pub fn claim_realtime_backend(&self) -> Result<(), ChannelError> {
+        self.validate_realtime_backend()?;
+        let mut owner = self.owner.write().unwrap_or_else(PoisonError::into_inner);
+        if owner.wiring.is_some() || owner.reasoning_backend {
+            return Err(format!(
+                "Agent '{}' already serves a reasoning backend",
+                self.channel_id
+            )
+            .into());
+        }
+        owner.reasoning_backend = true;
+        Ok(())
+    }
+
     /// Check that the host can own every tool supplied to this agent for a driven turn.
     ///
     /// # Errors
     /// An agent already registered with a kit or carrying host tools or unsupported
     /// features would execute calls outside the session's gate.
     #[doc(hidden)]
-    pub fn validate_realtime_backend(&self) -> Result<(), ChannelError> {
+    fn validate_realtime_backend(&self) -> Result<(), ChannelError> {
         if self.turn_wiring().is_some() {
             return Err(format!("A reasoning backend's agent serves the voice session only; agent '{}' is registered with a kit", self.channel_id).into());
         }
@@ -173,16 +192,18 @@ impl<P: AiProvider> AiChannel<P> {
         };
         let context = RoomContext::new(Room::new(input.room_id));
         let record = TurnRecord::default();
-        let (mut looped, _, settings) = self
-            .prepare_loop(
+        let (mut looped, _, settings) = crate::tools::within_ai_turn(
+            scope.clone(),
+            self.prepare_loop(
                 &event,
                 &binding,
                 context,
                 record,
                 input.participant_role.as_deref(),
-                Some(host),
-            )
-            .await?;
+                Some((host, &input.transcript)),
+            ),
+        )
+        .await?;
         settings.validated()?;
         let driven = DrivenHost {
             observer: input.observer,

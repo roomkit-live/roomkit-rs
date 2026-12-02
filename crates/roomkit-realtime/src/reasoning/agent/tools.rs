@@ -11,21 +11,22 @@ use roomkit_ai::{
 };
 
 #[derive(Debug)]
-
 pub(super) struct Relay {
     pub(super) request: ReasoningRequest,
 }
 
 impl Relay {
-    pub(super) fn definitions(&self) -> Result<Vec<Metadata>, ChannelError> {
+    pub(super) fn definitions(&self) -> Vec<Metadata> {
         self.request
             .tools
             .iter()
-            .map(|tool| {
-                tool.as_object()
-                    .cloned()
-                    .ok_or_else(|| "invalid reasoning tool definition".into())
+            .filter_map(serde_json::Value::as_object)
+            .filter(|tool| {
+                tool.get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| !name.is_empty())
             })
+            .cloned()
             .collect()
     }
     pub(super) fn handler(&self) -> ToolHandler {

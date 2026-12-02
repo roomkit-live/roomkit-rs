@@ -63,13 +63,9 @@ impl<P: AiProvider> AiChannel<P> {
         host: Option<&TurnHost>,
     ) -> Option<roomkit::turns::ChannelTurnHooks> {
         host.cloned().map(Into::into).or_else(|| {
-            self.wiring
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .map(|wiring| {
-                    wiring.channel_hooks(room, &self.channel_id, &roomkit::model::ChannelType::AI)
-                })
+            self.registered_wiring().map(|wiring| {
+                wiring.channel_hooks(room, &self.channel_id, &roomkit::model::ChannelType::AI)
+            })
         })
     }
 
@@ -80,11 +76,7 @@ impl<P: AiProvider> AiChannel<P> {
         context: RoomContext,
         host: Option<&TurnHost>,
     ) -> RoomContext {
-        let wiring = self
-            .wiring
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let wiring = self.registered_wiring();
         if let Some(wiring) = wiring {
             return wiring
                 .channel_context(event, &self.channel_id, context)
