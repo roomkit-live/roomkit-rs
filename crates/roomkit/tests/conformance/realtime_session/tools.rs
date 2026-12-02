@@ -12,6 +12,11 @@ pub(super) fn validate(config: &Value, path: &str, found: &mut Vec<String>) {
                     script,
                     &[
                         "gate",
+                        "after_gate",
+                        "delay_ms",
+                        "action",
+                        "in_task",
+                        "reconnect",
                         "result",
                         "returns_context",
                         "parameters",
@@ -93,8 +98,22 @@ impl Scripts {
                     kind: "KeyError".into(),
                     message: name.clone(),
                 })?;
-                if let (Some(gate), Some(run)) = (script["gate"].as_str(), run) {
-                    run.gates.hold(gate).await;
+                let mut completion = HandlerRun {
+                    name: name.clone(),
+                    log: Arc::clone(&log),
+                    returned: false,
+                };
+                if let Some(run) = run {
+                    if let Some(gate) = script["gate"].as_str() {
+                        run.gates.hold(gate).await;
+                    }
+                    actions(&run, &script).await?;
+                    if let Some(gate) = script["after_gate"].as_str() {
+                        run.gates.hold(gate).await;
+                    }
+                    if let Some(ms) = script["delay_ms"].as_u64() {
+                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    }
                 }
                 let mut record = json!({"name":name,"outcome":"returned"});
                 let result = if script["returns_context"] == true {
@@ -106,9 +125,76 @@ impl Scripts {
                 } else {
                     script["result"].as_str().unwrap_or_default().to_owned()
                 };
+                completion.returned = true;
                 lock(&log).push(record);
                 Ok(ToolResult::Text(result))
             }
         }))
+    }
+}
+
+struct HandlerRun {
+    name: String,
+    log: Arc<Mutex<Vec<Value>>>,
+    returned: bool,
+}
+
+impl Drop for HandlerRun {
+    fn drop(&mut self) {
+        if !self.returned {
+            lock(&self.log).push(json!({"name":self.name,"outcome":"interrupted"}));
+        }
+    }
+}
+
+async fn actions(run: &Arc<Run>, script: &Value) -> Result<(), ToolError> {
+    let action = match (script["reconnect"].as_str(), script["action"].as_str()) {
+        (None, None) => return Ok(()),
+        (Some(_), _) => "reconnect",
+        (_, Some(action)) => action,
+    };
+    let id = roomkit_ai::current_tool_call()
+        .and_then(|call| call.channel_id)
+        .ok_or_else(|| ToolError::Failed("tool has no channel".into()))?;
+    let fixture = lock(&run.voice_channels)
+        .get(id.as_str())
+        .cloned()
+        .ok_or_else(|| ToolError::Failed(format!("no fixture for {id}")))?;
+    let session = fixture
+        .session()
+        .ok_or_else(|| ToolError::Failed("tool has no session".into()))?;
+    let run = Arc::clone(run);
+    let in_task = script["in_task"] == "awaited" || script["reconnect"] == "child";
+    let action = action.to_owned();
+    let work = async move {
+        match action.as_str() {
+            "end_session" => fixture.channel.end_session(&session).await,
+            "close" => fixture.channel.close().await,
+            "close_kit" => run
+                .kit()
+                .close()
+                .await
+                .map_err(|e| ToolError::Failed(e.to_string()))?,
+            "reconnect" => fixture
+                .channel
+                .reconfigure_session(
+                    &session,
+                    &roomkit_realtime::ReconfigureSessionOptions {
+                        system_prompt: Some("Reconfigured".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|e| ToolError::Failed(e.to_string()))?,
+            _ => return Err(ToolError::Failed(format!("unknown action {action}"))),
+        }
+        Ok(())
+    };
+    if in_task {
+        tokio::spawn(roomkit::keep_context(work))
+            .await
+            .map_err(|e| ToolError::Failed(e.to_string()))?
+    } else {
+        work.await
     }
 }

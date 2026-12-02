@@ -48,3 +48,60 @@ async fn tool_hooks_receive_the_session_that_issued_or_was_refused_the_call() {
     channel.end_session(&session).await;
     kit.close().await.unwrap();
 }
+
+// A spared call may join the same kit close that is waiting for it (§12.10.4).
+#[tokio::test]
+async fn a_spared_handler_can_join_a_kit_close_already_waiting_for_it() {
+    let (kit, channel, provider, _) = setup().await;
+    let session = start(&channel).await.unwrap();
+    let waiting = Arc::new(Notify::new());
+    let join = Arc::new(Notify::new());
+    let returned = Arc::new(Notify::new());
+    let handler = {
+        let (kit, channel, session) = (kit.clone(), channel.clone(), Arc::clone(&session));
+        let (waiting, join, returned) = (
+            Arc::clone(&waiting),
+            Arc::clone(&join),
+            Arc::clone(&returned),
+        );
+        roomkit_ai::ToolHandler::new(move |_, _| {
+            let (kit, channel, session) = (kit.clone(), channel.clone(), Arc::clone(&session));
+            let (waiting, join, returned) = (
+                Arc::clone(&waiting),
+                Arc::clone(&join),
+                Arc::clone(&returned),
+            );
+            async move {
+                channel.end_session(&session).await;
+                waiting.notify_one();
+                join.notified().await;
+                kit.close().await.unwrap();
+                returned.notify_one();
+                Ok("done".into())
+            }
+        })
+    };
+    channel.set_tool_handler(Some(handler));
+    provider
+        .simulate_tool_call(&session, "end", "lookup", None)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), waiting.notified())
+        .await
+        .unwrap();
+    let mut closing = Box::pin(kit.close());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), &mut closing)
+            .await
+            .is_err()
+    );
+    join.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), closing)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), returned.notified())
+        .await
+        .unwrap();
+    channel.set_tool_handler(None);
+}

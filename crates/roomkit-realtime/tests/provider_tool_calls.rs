@@ -1,5 +1,7 @@
 //! Cross the provider callback with real argument repair, session context and delivery bounds.
 #![expect(clippy::unwrap_used, reason = "a failed fixture should fail the test")]
+#[path = "provider_tool_calls/abandoned.rs"]
+mod abandoned;
 #[path = "provider_tool_calls/reissue.rs"]
 mod reissue;
 use roomkit::model::{ChannelId, Metadata, ParticipantId, RoomId};

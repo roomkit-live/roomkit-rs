@@ -35,6 +35,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tools",
             "tool_handler",
             "supports_tools",
+            "mute_on_tool_call",
             "full_duplex",
             "inject_result",
             "inject_script",
@@ -83,6 +84,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "realtime.read" => &["channel_id"],
         "realtime.end" => &["channel_id", "session_id"],
+        "realtime.cancel" => &["channel_id", "call_ids"],
         "realtime.delegate" => &["channel_id", "delegation_id", "target"],
         "realtime.set_state" => &["channel_id", "state"],
         "realtime.error" => &["channel_id", "code", "message"],
@@ -134,6 +136,7 @@ impl Fixture {
             reconfigures: Mutex::default(),
             run: Arc::downgrade(run),
             connects: Mutex::default(),
+            outstanding: Mutex::default(),
             injections: Mutex::default(),
             inject_calls: Mutex::default(),
             connecting: Mutex::default(),
@@ -150,6 +153,7 @@ impl Fixture {
             RealtimeVoiceChannelOptions {
                 voice: optional(config, "voice")?,
                 tools: Some(tools.defaults()),
+                mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
                 tool_handler: tools.handler(config),
                 system_prompt: optional(config, "system_prompt")?,
                 ..Default::default()
@@ -192,6 +196,7 @@ impl Fixture {
             "inject_calls": *lock(&self.provider.inject_calls),
             "usage_reports": *lock(&self.reports),
             "last_usage": self.session().map(|s| s.last_usage()).filter(|map| !map.is_empty()),
+            "input_muted": self.transport.mock.calls().into_iter().filter(|c| c.method == "set_input_muted").filter_map(|c| c.args.get("muted").cloned()).collect::<Vec<_>>(),
             "transport_audio": self.transport.mock.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),
             "state": self.session().map(|session| session.state()),
             "connects": *lock(&self.provider.connects),
@@ -205,6 +210,16 @@ impl Fixture {
         }
         observation
     }
+    async fn cancel(&self, session: &Arc<VoiceSession>, spec: &Value) -> Result<(), Unreadable> {
+        let ids: Vec<String> = field(spec, "call_ids")?;
+        lock(&self.provider.outstanding).retain(|id| !ids.contains(id));
+        self.provider
+            .mock
+            .simulate_tool_call_cancellation(session, &ids)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     async fn delegate(&self, session: &Arc<VoiceSession>, spec: &Value) -> Result<(), Unreadable> {
         let id: String = field(spec, "delegation_id")?;
         let options = roomkit_realtime::SimulateDelegationOptions {
@@ -312,6 +327,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
             let selected = fixture.named_session(run, spec, session)?;
             fixture.channel.end_session(&selected).await;
         }
+        "realtime.cancel" => fixture.cancel(&session, spec).await?,
         "realtime.delegate" => fixture.delegate(&session, spec).await?,
         "realtime.set_state" => {
             if session.set_state(field(spec, "state")?).is_err() {
@@ -324,6 +340,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
             &field::<String>(spec, "message")?,
         ),
         "realtime.tool_call" => {
+            lock(&fixture.provider.outstanding).insert(field::<String>(spec, "call_id")?);
             let args = if let Some(text) = optional(spec, "arguments_text")? {
                 roomkit_realtime::RealtimeToolArguments::Text(text)
             } else {

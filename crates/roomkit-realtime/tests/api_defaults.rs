@@ -42,6 +42,8 @@ fn session_inject_text_options_match_python() {
 #[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(mute_on_tool_call) = False
+    assert!(!defaults.mute_on_tool_call);
     // roomkit.RealtimeVoiceChannel.__init__(tool_handler) = None
     assert!(defaults.tool_handler.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(tool_timeout_seconds) = 10.0

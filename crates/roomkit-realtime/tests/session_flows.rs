@@ -3,6 +3,8 @@
     clippy::unwrap_used,
     reason = "fixture and operation failures fail the test"
 )]
+#[path = "session_flows/deferred_calls.rs"]
+mod deferred_calls;
 #[path = "session_flows/delegations.rs"]
 mod delegations;
 use bytes::Bytes;
@@ -257,6 +259,7 @@ async fn deferred_provider_audio_is_discarded_on_startup_overflow() {
 
 enum HandshakeScript {
     Overflow,
+    ToolCall(Arc<tokio::sync::Notify>),
     CallerFrames {
         transport: Arc<MockRealtimeTransport>,
         active: std::sync::Mutex<Option<Arc<VoiceSession>>>,
@@ -274,6 +277,9 @@ impl RealtimeVoiceProvider for StartupProvider {
     fn on_error(&self, cb: RealtimeErrorCallback) {
         self.mock.on_error(cb);
     }
+    fn on_tool_call(&self, cb: roomkit_realtime::RealtimeToolCallCallback) {
+        self.mock.on_tool_call(cb);
+    }
     fn on_transcription(&self, cb: roomkit_realtime::RealtimeTranscriptionCallback) {
         self.mock.on_transcription(cb);
     }
@@ -283,6 +289,13 @@ impl RealtimeVoiceProvider for StartupProvider {
     fn connect<'a>(&'a self, s: Arc<VoiceSession>, options: &'a ConnectOptions) -> VoiceFuture<'a> {
         Box::pin(async move {
             self.mock.connect(Arc::clone(&s), options).await?;
+            if let HandshakeScript::ToolCall(issued) = &self.script {
+                self.mock
+                    .simulate_tool_call(&s, "early", "lookup", None)
+                    .await?;
+                issued.notify_one();
+                return Ok(());
+            }
             if let HandshakeScript::ClosingWords(flush) = &self.script {
                 *flush.lock().unwrap() = Some(s);
                 return Ok(());
@@ -344,7 +357,9 @@ impl RealtimeVoiceProvider for StartupProvider {
         Box::pin(async move {
             let active = match &self.script {
                 HandshakeScript::ClosingWords(state) => state.lock().unwrap().take(),
-                HandshakeScript::Overflow | HandshakeScript::CallerFrames { .. } => None,
+                HandshakeScript::Overflow
+                | HandshakeScript::ToolCall(_)
+                | HandshakeScript::CallerFrames { .. } => None,
             };
             if let Some(active) = active {
                 self.mock

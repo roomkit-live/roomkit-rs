@@ -78,6 +78,10 @@ impl VoiceBackend for RecordingTransport {
         self.mock.send_audio(session, audio)
     }
 
+    fn set_input_muted(&self, session: &VoiceSession, muted: bool) {
+        self.mock.set_input_muted(session, muted);
+    }
+
     fn interrupt(&self, session: &VoiceSession) {
         lock(&self.controls).push("interrupt");
         self.mock.interrupt(session);

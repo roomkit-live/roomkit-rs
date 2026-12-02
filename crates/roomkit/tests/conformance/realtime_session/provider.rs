@@ -43,6 +43,7 @@ fn validate_result(result: &Value, path: &str, found: &mut Vec<String>) {
 pub(super) struct ConnectFailure(String);
 
 pub(super) struct Provider {
+    pub(super) outstanding: Mutex<std::collections::BTreeSet<String>>,
     pub(super) mock: MockRealtimeProvider,
     pub(super) run: Weak<Run>,
     pub(super) config: Value,
@@ -68,6 +69,12 @@ impl RealtimeVoiceProvider for Provider {
     fn supports_tools(&self) -> bool {
         self.config["supports_tools"].as_bool().unwrap_or(true)
     }
+    fn on_tool_call_cancelled(
+        &self,
+        callback: roomkit_realtime::RealtimeToolCallCancelledCallback,
+    ) {
+        self.mock.on_tool_call_cancelled(callback);
+    }
     fn on_tool_call(&self, callback: roomkit_realtime::RealtimeToolCallCallback) {
         self.mock.on_tool_call(callback);
     }
@@ -81,11 +88,17 @@ impl RealtimeVoiceProvider for Provider {
             if self.config["reconnects_on_reconfigure"] == true {
                 self.disconnect(&session).await?;
                 session.renegotiate();
-                self.connect(session, &ConnectOptions::from(options))
+                self.connect(Arc::clone(&session), &ConnectOptions::from(options))
                     .await?;
             } else if options.tools.is_some() {
                 lock(&self.declared).push(tools::names(options.tools.as_deref()));
             }
+            let ids = std::mem::take(&mut *lock(&self.outstanding))
+                .into_iter()
+                .collect::<Vec<_>>();
+            self.mock
+                .simulate_tool_call_cancellation(&session, &ids)
+                .await?;
             Ok(())
         })
     }
@@ -174,6 +187,7 @@ impl RealtimeVoiceProvider for Provider {
             if let Some(error) = self.config["submit_error"].as_str() {
                 return Err(ConnectFailure(error.to_owned()).into());
             }
+            lock(&self.outstanding).remove(call_id);
             self.mock.submit_tool_result(session, call_id, result).await
         })
     }

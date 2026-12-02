@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime sessions now report interrupted tool calls once, release abandoned
+  call IDs for reuse, and let handlers finish a shutdown they initiated.
+  Input muting lasts until the last muting call ends (RMK-2346).
+
 - Full-duplex realtime sessions recognize an answer from audible provider audio
   or a partial assistant transcript. Providers can announce reasoning delegations
   to room hooks with the session and execution target (RMK-2343).
