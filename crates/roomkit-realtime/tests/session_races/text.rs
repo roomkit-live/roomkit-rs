@@ -99,6 +99,47 @@ async fn a_direct_injection_returns_while_its_observer_is_held() {
     assert!(late_events.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn an_injection_observers_child_releases_its_borrowed_depth() {
+    use roomkit::turns::TurnWiring;
+    let (kit, channel, _, _) = setup().await;
+    let session = start(&channel).await.unwrap();
+    let (started, mut child) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let gate = Arc::clone(&release);
+    kit.hook(
+        HookTrigger::OnRealtimeTextInjected,
+        move |_: roomkit::model::RoomEvent, _| {
+            let gate = Arc::clone(&gate);
+            let started = started.clone();
+            async move {
+                let child = tokio::spawn(roomkit::keep_context(async move {
+                    gate.notified().await;
+                    TurnWiring::voice_injection_depth(0)
+                }));
+                started
+                    .send((TurnWiring::voice_injection_depth(0), child))
+                    .unwrap();
+            }
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..HookOptions::default()
+        },
+    )
+    .unwrap();
+    TurnWiring::within_voice_transcript(
+        4,
+        channel.inject_text(&session, "hello", &SessionInjectTextOptions::default()),
+    )
+    .await
+    .unwrap();
+    let (inside, child) = within(child.recv()).await.unwrap();
+    kit.close().await.unwrap();
+    release.notify_one();
+    assert_eq!((inside, within(child).await.unwrap()), (4, 0));
+}
+
 // Python: tests/test_realtime_host_parity.py::test_a_broadcast_is_announced_as_the_injection_it_is
 #[tokio::test]
 async fn a_broadcast_announces_which_event_entered_the_session() {

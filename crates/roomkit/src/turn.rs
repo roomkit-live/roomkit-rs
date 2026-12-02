@@ -1723,7 +1723,7 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
         let kit = self.upgrade();
         Box::pin(async move {
             if let Some(kit) = kit {
-                kit.observe_voice_event(trigger, event).await;
+                crate::voice::observe(&kit, trigger, event).await;
             }
         })
     }

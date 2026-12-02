@@ -57,6 +57,7 @@ use tokio::time::Instant;
 use self::call_lifetime::CallLifetime;
 pub(crate) use self::calls::channel_failed;
 pub(crate) use self::calls::cut_by_close;
+pub(crate) use self::calls::observe as room_event_observer;
 pub(crate) use self::calls::perform;
 use self::calls::{WentOn, Written};
 pub(crate) use self::calls::{load_context, load_context_carrying, load_context_with_window};

@@ -1514,7 +1514,7 @@ async fn run_observers<S: ConversationStore>(
 /// One observer's run on `event`, within its timeout, reporting what it
 /// raised; `None` for a hook with no handler, or one that runs not in the
 /// room `context` holds ([`runs_in_its_room`]).
-fn observe<S: ConversationStore>(
+pub(crate) fn observe<S: ConversationStore>(
     inner: &Arc<Inner<S>>,
     trigger: HookTrigger,
     hook: HookId,

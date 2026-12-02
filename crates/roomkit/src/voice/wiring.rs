@@ -288,3 +288,41 @@ fn session_data(session: &VoiceSession) -> Metadata {
         ("channel_id".into(), json!(session.channel_id)),
     ])
 }
+
+/// Python's `RoomHooks.fire` selects the room's observers when the notification
+/// fires. Each body borrows the caller's depth until it returns.
+pub(crate) async fn observe<S: ConversationStore>(
+    kit: &Arc<crate::kit::Inner<S>>,
+    trigger: HookTrigger,
+    event: RoomEvent,
+) {
+    use crate::context::ExecutionContext;
+    use roomkit_core::rules::hook_registry::HookSubject;
+
+    let config = kit.config();
+    if !config.hooks.has_hooks(Some(trigger)) {
+        return;
+    }
+    let Ok(Some(context)) = crate::driver::load_context(
+        &*kit.store,
+        &event.room_id,
+        config.recent_events().read_by_the_caller(),
+    )
+    .await
+    else {
+        return;
+    };
+    let subject = HookSubject::from(&event).in_room(&event.room_id);
+    let floor = ExecutionContext::current().turn_depth().unwrap_or(0);
+    let bodies: Vec<_> = kit
+        .config()
+        .hooks
+        .observers(trigger, subject)
+        .into_iter()
+        .filter_map(|hook| crate::driver::room_event_observer(kit, trigger, hook, &event, &context))
+        .collect();
+    for body in bodies {
+        let observing = ExecutionContext::default().observing(floor, body);
+        kit.tasks.spawn_observer(observing);
+    }
+}

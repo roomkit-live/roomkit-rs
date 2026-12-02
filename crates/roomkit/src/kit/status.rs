@@ -589,27 +589,6 @@ impl<S: ConversationStore> Inner<S> {
         .await;
     }
 
-    /// Select a realtime session's room observers as the notification fires.
-    /// Their bodies run in the background at the current work's depth.
-    pub(crate) async fn observe_voice_event(
-        self: &Arc<Self>,
-        trigger: HookTrigger,
-        event: RoomEvent,
-    ) {
-        if !self.config().hooks.has_hooks(Some(trigger)) {
-            return;
-        }
-        let Some(context) = self.observed_context(&event.room_id).await else {
-            return;
-        };
-        RoomKit {
-            inner: Arc::clone(self),
-        }
-        .settle_room(&context.room);
-        let observers = self.event_observers(trigger, &event);
-        self.observe(observers, event, context, async {});
-    }
-
     /// Starts the `ON_SPEAK_QUEUE` hooks on one change of a room's queue, and
     /// returns once they started, never waiting for their end: each
     /// announcement starts after the previous, whatever a hook waits for.
