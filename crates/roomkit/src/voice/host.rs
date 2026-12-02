@@ -81,6 +81,24 @@ impl Default for WaitIdleOptions {
 
 /// A channel whose live model accepts text in its sessions.
 pub trait RealtimeModelHost: Send + Sync {
+    /// Install per-room session configuration and tool routing.
+    #[doc(hidden)]
+    fn prepare_pipeline(
+        &self,
+        _pipeline: super::orchestration::VoicePipeline,
+    ) -> Result<Box<dyn FnOnce() + '_>, crate::ChannelError> {
+        Err("This model host does not support conversation pipelines".into())
+    }
+    /// Apply the current stage to this room's live sessions after a handoff.
+    #[doc(hidden)]
+    fn refresh_room<'a>(&'a self, _room: &'a RoomId) -> VoiceFuture<'a> {
+        Box::pin(async { Err("This model host does not support conversation pipelines".into()) })
+    }
+    /// Set only the prompt on each live session of the named room.
+    #[doc(hidden)]
+    fn update_prompt<'a>(&'a self, _room: &'a RoomId, _prompt: &'a str) -> VoiceFuture<'a> {
+        Box::pin(async { Err("This model host does not support session prompts".into()) })
+    }
     /// Whether a model is attached now.
     fn realtime_model_plugged(&self) -> bool {
         true

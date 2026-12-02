@@ -80,7 +80,8 @@ impl Inner {
         if let Some(body) = refusal {
             return Ok(Answer::refused(event, body));
         }
-        let policy = self.session_policy(&entry.session).await?;
+        let stage = self.stage_call(entry, &event.name).await?;
+        let policy = &stage.policy;
         let carrying = match self
             .authorize(entry, event, wiring, policy.as_ref(), execution.kind)
             .await?
@@ -130,14 +131,7 @@ impl Inner {
             return Ok(answer);
         }
         let served = match self
-            .run_handler(
-                entry,
-                event,
-                wiring,
-                carrying.as_deref(),
-                depth,
-                policy.as_ref(),
-            )
+            .run_handler(entry, event, wiring, carrying.as_deref(), depth, stage)
             .await?
         {
             Handled::Error(answer) => return Ok(answer),

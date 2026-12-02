@@ -23,12 +23,18 @@ fn stamp(session: &VoiceSession, name: &str) {
 }
 
 impl Inner {
-    fn configuration(&self, session: &VoiceSession) -> Result<ConnectOptions, ChannelError> {
+    fn configuration(
+        &self,
+        session: &VoiceSession,
+        stage: crate::ReconfigureOptions,
+    ) -> Result<ConnectOptions, ChannelError> {
         let defaults = lock(&self.options);
         let mut config = ConnectOptions {
-            system_prompt: defaults.system_prompt.clone(),
-            voice: defaults.voice.clone(),
-            tools: defaults.tools.clone(),
+            system_prompt: stage
+                .system_prompt
+                .or_else(|| defaults.system_prompt.clone()),
+            voice: stage.voice.or_else(|| defaults.voice.clone()),
+            tools: stage.tools.or_else(|| defaults.tools.clone()),
             temperature: defaults.temperature,
             input_sample_rate: defaults.input_sample_rate,
             output_sample_rate: defaults.output_sample_rate,
@@ -70,13 +76,17 @@ impl Inner {
         if *entry.ending.borrow() {
             return Err("voice session ended during connection".into());
         }
-        let mut config = self.configuration(&entry.session)?;
+        let stage = self.pipeline_settings(entry).await?.unwrap_or_default();
+        let mut config = self.configuration(&entry.session, stage)?;
         let tools = config.tools.take();
         let configured = tools.is_some();
         let catalogue = self.candidate(entry, tools.unwrap_or_default());
         let policy = self.session_policy(&entry.session).await?;
         config.tools = self.declaration(policy.as_ref(), &catalogue, configured);
         if self.provider.supports_tools() {
+            config.system_prompt = self
+                .server_instructions
+                .after(config.system_prompt.as_deref());
             catalogue.prompt(&mut config.system_prompt, policy.as_ref())?;
         }
         lock(&entry.tools).install(catalogue);

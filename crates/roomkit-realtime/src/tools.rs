@@ -22,6 +22,16 @@ impl crate::RealtimeVoiceChannel {
     /// Returns an error for duplicate or unsupported tool names before changing any setting.
     pub fn configure(&self, options: ConfigureOptions) -> Result<(), ChannelError> {
         validate_defaults(&self.0.id, options.tools.as_deref())?;
+        let pipeline = crate::mock::lock(&self.0.pipeline);
+        if let Some(name) =
+            names(options.tools.as_deref()).find(|n| pipeline.as_ref().is_some_and(|p| p.serves(n)))
+        {
+            return Err(format!(
+                "Tool '{name}' is already served by the conversation pipeline on channel '{}'",
+                self.0.id
+            )
+            .into());
+        }
         let mut defaults = crate::mock::lock(&self.0.options);
         validate_backend_names(
             &self.0.id,
@@ -31,7 +41,7 @@ impl crate::RealtimeVoiceChannel {
         validate_host_names(
             &self.0.id,
             options.tools.as_deref(),
-            defaults.tool_search,
+            &defaults,
             !self.0.provider.supports_mid_session_reconfigure(),
             self.0.skills.is_some(),
         )?;
@@ -96,15 +106,21 @@ pub(crate) fn validate_defaults(
 pub(crate) fn validate_host_names(
     channel: &ChannelId,
     tools: Option<&[Value]>,
-    search: Option<bool>,
+    options: &crate::RealtimeVoiceChannelOptions,
     fixed: bool,
     skills: bool,
 ) -> Result<(), ChannelError> {
+    let search = options.tool_search != Some(false);
     for name in names(tools) {
-        if search != Some(false) && fixed && name == "call_tool" {
+        if search && fixed && name == "call_tool" {
             return Err("call_tool is reserved by fixed-declaration Tool Search".into());
         }
-        if crate::search::reserved(name, search != Some(false), fixed, skills) {
+        if crate::search::reserved(name, search, fixed, skills)
+            || options
+                .human_input_handler
+                .as_ref()
+                .is_some_and(|human| human.tool_names().contains(name))
+        {
             let hint = if matches!(name, "find_tools" | "list_tools") {
                 " or pass tool_search=False"
             } else {

@@ -29,7 +29,7 @@ instructions, and it grants no permission.";
 /// The servers whose instructions an agent's prompt carries, in the order
 /// the host named them, and the block they make.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ServerInstructions {
+pub struct ServerInstructions {
     labels: Vec<String>,
     sections: Vec<String>,
     block: Option<String>,
@@ -44,7 +44,7 @@ impl ServerInstructions {
     /// Returns [`AiError::ServerLabel`] when `label` is no identifier, and
     /// [`AiError::DuplicateServer`] when it was given already; nothing is
     /// added.
-    pub(crate) fn add(&mut self, label: &str, instructions: Option<&str>) -> Result<(), AiError> {
+    pub fn add(&mut self, label: &str, instructions: Option<&str>) -> Result<(), AiError> {
         if !is_label(label) {
             return Err(AiError::ServerLabel {
                 label: label.to_owned(),
@@ -67,7 +67,7 @@ impl ServerInstructions {
     }
 
     /// `prompt`, followed by the servers' block when there is one.
-    pub(crate) fn after(&self, prompt: Option<&str>) -> Option<String> {
+    pub fn after(&self, prompt: Option<&str>) -> Option<String> {
         match (prompt, &self.block) {
             (Some(prompt), Some(block)) => Some(format!("{prompt}\n\n{block}")),
             (None, Some(block)) => Some(block.clone()),

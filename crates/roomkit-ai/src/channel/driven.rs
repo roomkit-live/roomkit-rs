@@ -138,24 +138,10 @@ impl<P: AiProvider> AiChannel<P> {
         if self.turn_wiring().is_some() {
             return Err(format!("A reasoning backend's agent serves the voice session only; agent '{}' is registered with a kit", self.channel_id).into());
         }
-        let features: Vec<_> = [
-            (
-                !self.extra_tools().is_empty() || self.tool_handler().is_some(),
-                "tools",
-            ),
-            (self.skills.is_some(), "skills"),
-            (self.human_input.is_some(), "a human-input handler"),
-            (self.planner.is_some(), "planning"),
-            (self.sandbox.is_some(), "a sandbox"),
-            (
-                self.external_tool_handler.is_some(),
-                "an external tool handler",
-            ),
-            (self.host_tools.has_sources(), "tool sources"),
-        ]
-        .into_iter()
-        .filter_map(|(present, name)| present.then_some(name))
-        .collect();
+        let mut features = self.unserved_in_voice();
+        if !self.extra_tools().is_empty() || self.tool_handler().is_some() {
+            features.insert(0, "tools");
+        }
         if features.is_empty() {
             return Ok(());
         }

@@ -15,6 +15,7 @@ tokio::task_local! {
 }
 
 pub(crate) struct Entry {
+    pub(crate) agent: std::sync::Mutex<Option<Arc<roomkit_ai::VoiceAgent>>>,
     pub(crate) session: Arc<VoiceSession>,
     pub(crate) delegations: crate::flows::Ledger,
     pub(crate) flows: crate::flows::SessionFlows,
@@ -34,6 +35,7 @@ impl Entry {
     fn new(session: Arc<VoiceSession>, deferred: bool, owner: std::sync::Weak<Inner>) -> Arc<Self> {
         let ended = session.state() == VoiceSessionState::Ended;
         Arc::new(Self {
+            agent: std::sync::Mutex::default(),
             session,
             owner,
             delegations: crate::flows::Ledger::default(),
@@ -289,6 +291,9 @@ impl Inner {
         }
         for entry in &entries {
             self.end(entry).await;
+        }
+        if let Some(human) = &self.human {
+            human.close(&self.id).await;
         }
         self.settle_late_calls().await;
         self.settle_spared().await;

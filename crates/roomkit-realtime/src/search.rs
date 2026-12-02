@@ -177,11 +177,15 @@ impl Catalogue {
         all
     }
     fn visible(&self, policy: Option<&ToolPolicy>) -> Vec<Value> {
-        let mut result = if self.active {
-            definitions::definitions(self.fixed)
-        } else {
-            Vec::new()
-        };
+        let mut result: Vec<_> = self
+            .skills
+            .iter()
+            .flat_map(crate::skills::Session::definitions)
+            .filter(|tool| name(tool).is_none_or(|n| self.admitted(n, policy)))
+            .collect();
+        if self.active {
+            result.extend(definitions::definitions(self.fixed));
+        }
         let mut seen: HashSet<String> = result.iter().filter_map(name).map(str::to_owned).collect();
         result.extend(
             self.callable()
@@ -243,6 +247,9 @@ impl Catalogue {
 impl Inner {
     pub(crate) fn candidate(&self, entry: &Entry, tools: Vec<Value>) -> Catalogue {
         let mut tools = tools;
+        if let Some(human) = &self.human {
+            tools.extend(human.definitions.iter().cloned());
+        }
         if let Some(backend) = &self.backend {
             let reserved = backend.served_names();
             tools.retain(|tool| {
@@ -261,12 +268,21 @@ impl Inner {
             .skills
             .clone()
             .or_else(|| self.skills.as_ref().map(crate::skills::Support::session));
-        catalogue.replaced(
+        let mut replacement = catalogue.replaced(
             tools,
             &lock(&self.options),
             !self.provider.supports_mid_session_reconfigure(),
             skills,
-        )
+        );
+        if lock(&self.pipeline).is_some() {
+            replacement.pinned.insert(crate::pipeline::HANDOFF.into());
+        }
+        if let Some(human) = &self.human {
+            replacement
+                .pinned
+                .extend(human.handler.tool_names().iter().cloned());
+        }
+        replacement
     }
     pub(crate) fn session_prompt(
         &self,
@@ -282,6 +298,7 @@ impl Inner {
                 .map(str::to_owned)
         });
         if self.provider.supports_tools() {
+            prompt = self.server_instructions.after(prompt.as_deref());
             catalogue.prompt(&mut prompt, policy)?;
         }
         Ok(prompt)
@@ -293,7 +310,10 @@ impl Inner {
         configured: bool,
     ) -> Option<Vec<Value>> {
         if !self.provider.supports_tools()
-            || !configured && !catalogue.active && catalogue.skills.is_none()
+            || !configured
+                && !catalogue.active
+                && catalogue.skills.is_none()
+                && catalogue.tools.is_empty()
         {
             return None;
         }

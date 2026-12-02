@@ -221,3 +221,40 @@ async fn a_provider_that_cannot_call_tools_is_declared_none() {
     );
     channel.close().await;
 }
+
+#[test]
+fn human_input_owns_its_name_at_construction_and_reconfiguration() {
+    let human = roomkit_ai::HumanInputToolHandler::new(
+        ["ask"],
+        roomkit_ai::HumanInputToolHandlerOptions::default(),
+    )
+    .unwrap();
+    let tools = Some(vec![json!({"name":"ask"})]);
+    let channel = |tools| {
+        RealtimeVoiceChannel::new(
+            ChannelId::new("voice").unwrap(),
+            Arc::new(MockRealtimeProvider::default()),
+            Arc::new(MockRealtimeTransport::default()),
+            RealtimeVoiceChannelOptions {
+                human_input_handler: Some(human.clone()),
+                tools,
+                ..Default::default()
+            },
+        )
+    };
+    let initial = channel(tools.clone()).unwrap_err();
+    let later = channel(None)
+        .unwrap()
+        .configure(roomkit_realtime::ConfigureOptions {
+            tools,
+            ..Default::default()
+        })
+        .unwrap_err();
+    for error in [initial, later] {
+        assert!(
+            error
+                .to_string()
+                .contains("Tool 'ask' is a tool channel 'voice' serves itself")
+        );
+    }
+}

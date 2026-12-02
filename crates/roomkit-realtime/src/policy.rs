@@ -1,4 +1,4 @@
-//! Resolve the policy of a session against the participant currently stored in its room.
+//! Resolve both channel and stage policies for the participant on this connection.
 use crate::{channel::Inner, mock::lock};
 use roomkit::{ChannelError, voice::VoiceSession};
 use roomkit_ai::ToolPolicy;
@@ -8,20 +8,35 @@ impl Inner {
         &self,
         session: &VoiceSession,
     ) -> Result<Option<ToolPolicy>, ChannelError> {
-        let Some(policy) = lock(&self.options).tool_policy.clone() else {
-            return Ok(None);
-        };
-        if policy.role_overrides.is_empty() {
-            return Ok(Some(policy));
-        }
-        let wiring = lock(&self.wiring).clone();
+        let agent = self
+            .entry(session)
+            .and_then(|entry| lock(&entry.agent).clone());
+        self.policy_for(session, agent.as_deref()).await
+    }
+
+    pub(crate) async fn policy_for(
+        &self,
+        session: &VoiceSession,
+        agent: Option<&roomkit_ai::VoiceAgent>,
+    ) -> Result<Option<ToolPolicy>, ChannelError> {
+        let channel = lock(&self.options).tool_policy.clone();
+        let stage = agent.map(|a| &a.policy);
+        let needs_role = channel
+            .as_ref()
+            .into_iter()
+            .chain(stage)
+            .any(|p| !p.role_overrides.is_empty());
+        let wiring = lock(&self.wiring).clone().filter(|_| needs_role);
         let role = match wiring {
             Some(wiring) => wiring.voice_participant_role(session).await?,
             None => None,
         };
-        if role.is_none() {
-            return Ok(Some(policy));
-        }
-        Ok(Some(policy.resolve(role)?.into_owned()))
+        let base = channel.as_ref().map(|p| p.resolve(role)).transpose()?;
+        let stage = stage.map(|p| p.resolve(role)).transpose()?;
+        Ok(match (base, stage) {
+            (Some(base), Some(stage)) => Some(base.intersection(&stage)),
+            (Some(one), None) | (None, Some(one)) => Some(one.into_owned()),
+            (None, None) => None,
+        })
     }
 }

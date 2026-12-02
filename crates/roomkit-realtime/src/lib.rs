@@ -7,6 +7,7 @@ pub use callbacks::*;
 mod channel;
 mod flows;
 mod host;
+mod human;
 pub use flows::WaitIdleOptions;
 mod connection;
 pub use connection::SessionConnection;
@@ -20,6 +21,7 @@ pub use events::{
 pub use roomkit::voice::transcription::{RealtimeTranscriptionEvent, TranscriptionRole};
 pub use text::SessionInjectTextOptions;
 mod mock;
+mod pipeline;
 mod policy;
 mod provider;
 mod recovery;

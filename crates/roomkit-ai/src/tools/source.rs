@@ -95,6 +95,7 @@ enum HostEntry {
 /// (Python's `HostTools`).
 #[derive(Clone, Default)]
 pub(crate) struct HostTools {
+    pub(crate) composed: Option<ToolHandler>,
     entries: Vec<HostEntry>,
     channel: String,
 }
@@ -136,6 +137,7 @@ impl HostTools {
         channel: &str,
         given: Vec<Given>,
         definitions: &[AiToolHandle],
+        composed: Option<ToolHandler>,
     ) -> Result<Self, AiError> {
         let mut kept = definitions.iter();
         let mut entries = Vec::with_capacity(given.len());
@@ -162,6 +164,7 @@ impl HostTools {
             }
         }
         Ok(Self {
+            composed,
             entries,
             channel: channel.to_owned(),
         })

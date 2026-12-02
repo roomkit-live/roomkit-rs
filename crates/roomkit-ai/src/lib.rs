@@ -105,6 +105,11 @@ mod handoff;
 mod rows;
 pub mod sandbox;
 mod server_instructions;
+#[doc(hidden)]
+pub use server_instructions::ServerInstructions;
+mod voice_stage;
+#[doc(hidden)]
+pub use voice_stage::VoiceAgent;
 mod shared;
 mod shared_context;
 mod turn_wiring;

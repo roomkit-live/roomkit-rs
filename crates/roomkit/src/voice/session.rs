@@ -62,6 +62,8 @@ fn snapshot<T: Clone>(value: &Mutex<T>) -> T {
     value.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+impl Eq for VoiceSession {}
+
 impl PartialEq for VoiceSession {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)

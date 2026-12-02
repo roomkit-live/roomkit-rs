@@ -10,6 +10,32 @@ use roomkit::{
 use std::sync::Arc;
 
 impl RealtimeModelHost for RealtimeVoiceChannel {
+    fn prepare_pipeline(
+        &self,
+        wiring: roomkit::voice::orchestration::VoicePipeline,
+    ) -> Result<Box<dyn FnOnce() + '_>, roomkit::ChannelError> {
+        let mut slot = crate::mock::lock(&self.0.pipeline);
+        if slot.is_some() {
+            return Err("A conversation pipeline is already installed on this channel".into());
+        }
+        let pipeline = Arc::new(crate::pipeline::Pipeline::new(&self.0, wiring)?);
+        Ok(Box::new(move || *slot = Some(pipeline)))
+    }
+    fn refresh_room<'a>(&'a self, room: &'a RoomId) -> VoiceFuture<'a> {
+        Box::pin(self.refresh_stage(room))
+    }
+    fn update_prompt<'a>(&'a self, room: &'a RoomId, prompt: &'a str) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            let config = crate::ReconfigureOptions {
+                system_prompt: Some(prompt.into()),
+                ..Default::default()
+            };
+            for session in self.get_room_sessions(room) {
+                self.reconfigure_session(&session, &config).await?;
+            }
+            Ok(())
+        })
+    }
     fn get_room_sessions(&self, room_id: &RoomId) -> Vec<Arc<VoiceSession>> {
         self.get_room_sessions(room_id)
     }

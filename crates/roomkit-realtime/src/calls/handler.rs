@@ -12,7 +12,43 @@ pub(super) enum Handled {
     Error(Answer),
 }
 
+pub(super) struct StageCall {
+    pub(super) policy: Option<roomkit_ai::ToolPolicy>,
+    pub(super) handler: Option<roomkit_ai::ToolHandler>,
+}
 impl Inner {
+    /// Pin the handler and its policy together before any hook can change stages.
+    pub(super) async fn stage_call(
+        &self,
+        entry: &Entry,
+        name: &str,
+    ) -> Result<StageCall, ChannelError> {
+        let (agent, handler) = self.call_agent(entry, name).await?;
+        let policy = self.policy_for(&entry.session, agent.as_deref()).await?;
+        Ok(StageCall { policy, handler })
+    }
+
+    fn tool_handler(
+        &self,
+        name: &str,
+        agent_handler: Option<roomkit_ai::ToolHandler>,
+    ) -> (Option<roomkit_ai::ToolHandler>, Option<std::time::Duration>) {
+        if let Some(human) = self.human.as_ref().filter(|h| h.serves(name)) {
+            return (Some(human.tool_handler()), None);
+        }
+        let options = lock(&self.options);
+        let timeout = options
+            .tool_timeouts
+            .as_ref()
+            .and_then(|overrides| overrides.get(name))
+            .copied()
+            .unwrap_or(options.tool_timeout_seconds);
+        (
+            agent_handler.or_else(|| options.tool_handler.clone()),
+            timeout,
+        )
+    }
+
     pub(super) async fn run_handler(
         &self,
         entry: &Entry,
@@ -20,18 +56,10 @@ impl Inner {
         wiring: Option<&TurnWiring>,
         carrying: Option<&RoomContext>,
         depth: u32,
-        policy: Option<&roomkit_ai::ToolPolicy>,
+        stage: StageCall,
     ) -> Result<Handled, ChannelError> {
-        let (handler, timeout) = {
-            let options = lock(&self.options);
-            let timeout = options
-                .tool_timeouts
-                .as_ref()
-                .and_then(|overrides| overrides.get(&event.name))
-                .copied()
-                .unwrap_or(options.tool_timeout_seconds);
-            (options.tool_handler.clone(), timeout)
-        };
+        let policy = stage.policy.as_ref();
+        let (handler, timeout) = self.tool_handler(&event.name, stage.handler);
         let call = ToolCallContext {
             room_id: event.room_id.clone(),
             tool_call_id: event.tool_call_id.clone(),

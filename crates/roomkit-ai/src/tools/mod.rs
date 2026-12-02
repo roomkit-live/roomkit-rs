@@ -82,11 +82,11 @@ pub use self::external::{
 };
 pub use self::extract::extract_tools;
 pub use self::handle::AiToolHandle;
-pub(crate) use self::handler::served_by;
 pub use self::handler::{
     Tool, ToolCallContext, ToolEntry, ToolFuture, ToolHandler, compose_tool_handlers,
     current_response_metadata,
 };
+pub(crate) use self::handler::{served_by, serving};
 pub use self::policy::{
     RoleOverride, RoleOverrideMode, RoleOverrideOptions, ToolPolicy, ToolPolicyOptions,
 };
@@ -103,7 +103,7 @@ use crate::tool_search::TurnSearch;
 /// A tool as the model is told of it (RFC §6.7): Python's `AITool(*, name,
 /// description, parameters={}, tags=[], changes_state=False)`, its
 /// parameters a JSON Schema object.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AiTool {
     /// The tool's name, one per channel (RFC §21.1 "One tool per name").
     pub name: String,

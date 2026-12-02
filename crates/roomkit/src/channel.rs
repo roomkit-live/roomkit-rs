@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use roomkit_core::model::{
     ChannelBinding, ChannelCapabilities, ChannelCategory, ChannelDirection, ChannelId,
@@ -207,6 +208,12 @@ pub(crate) fn ai_channel_capabilities() -> ChannelCapabilities {
 /// }
 /// ```
 pub trait Channel: Send + Sync + 'static {
+    /// The live configuration of an agent that a realtime session can run.
+    #[doc(hidden)]
+    fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>> {
+        None
+    }
+
     /// The realtime model interface this channel implements, if any.
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         None
@@ -825,6 +832,7 @@ pub(crate) type BoxFuture<'call, T> = Pin<Box<dyn Future<Output = T> + Send + 'c
 /// A [`Channel`] behind a trait object, so the kit holds channels of any
 /// type: its calls, and the synchronous members a router reads.
 pub(crate) trait DynChannel: Send + Sync {
+    fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>>;
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost>;
     fn set_turn_wiring(&self, wiring: crate::turns::TurnWiring);
     fn turn_wiring(&self) -> Option<crate::turns::TurnWiring>;
@@ -941,6 +949,9 @@ pub(crate) trait DynChannel: Send + Sync {
 }
 
 impl<C: Channel> DynChannel for C {
+    fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>> {
+        Channel::session_agent(self)
+    }
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         Channel::realtime_model_host(self)
     }

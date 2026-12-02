@@ -71,6 +71,7 @@ use crate::turn_settings::{ReasoningLevels, TurnSettings, VALUE_ERROR};
 
 mod context;
 mod driven;
+mod voice;
 pub(crate) use driven::DrivenHost;
 pub use driven::{DrivenTurn, DrivenTurnEvent, DrivenTurnObserver};
 mod mind;
@@ -1776,21 +1777,23 @@ fn tool_surface(
     let tool_handler = Arc::new(RwLock::new(tool_handler));
     // Always a slot for the host's handler: it serves the tools a
     // generation hook adds, a handler set later included (RFC §6.4).
-    let serving = Some(host_handler(&tool_handler));
-    // A tool source is kept for each turn to read, each serving the names
-    // the turn declares from it, outside the host's handler (RFC §21.2).
+    let application = host_handler(&tool_handler);
     let (given, tools) = host_entries(tools);
-    let mut extra_tools = Vec::new();
-    if let Some(served) = served_by(serving, tools)? {
-        extra_tools = served
-            .1
-            .iter()
-            .cloned()
-            .map(crate::AiToolHandle::new)
-            .collect();
-        toolbox.add_handler(served.0, served.1)?;
+    let (definitions, extracted) = crate::extract_tools(tools)?;
+    for tool in &definitions {
+        AiTool::checked(&tool.name)?;
     }
-    let host_tools = HostTools::new(channel_id.as_str(), given, &extra_tools)?;
+    let composed = extracted
+        .map(|handler| crate::compose_tool_handlers(vec![application.clone(), handler]))
+        .transpose()?;
+    let serving = composed.clone().unwrap_or(application);
+    let handles = definitions
+        .iter()
+        .cloned()
+        .map(crate::AiToolHandle::new)
+        .collect::<Vec<_>>();
+    toolbox.add_handler(crate::tools::serving(serving), definitions)?;
+    let host_tools = HostTools::new(channel_id.as_str(), given, &handles, composed)?;
     // A registry given, an empty one too, reserves the skill tools' names
     // against the host's tools, then a person's, as Python's constructor does.
     if skills.is_some() {

@@ -382,7 +382,7 @@ pub(crate) struct IdentityPrompt {
 }
 
 impl IdentityPrompt {
-    fn of(identity: &AgentIdentity) -> Self {
+    pub(crate) fn of(identity: &AgentIdentity) -> Self {
         Self {
             role: identity.role.clone(),
             description: identity.description.clone(),
@@ -430,6 +430,18 @@ pub(crate) fn room_language(room: &Room) -> Option<&str> {
 }
 
 impl<P: AiProvider> Channel for Agent<P> {
+    fn session_agent(
+        &self,
+    ) -> Option<std::sync::Arc<dyn roomkit::voice::orchestration::SessionAgent>> {
+        let identity = self
+            .identity_in_prompt
+            .then(|| IdentityPrompt::of(&self.identity));
+        Some(std::sync::Arc::new(
+            self.channel
+                .voice_stage(identity, self.identity.voice.clone()),
+        ))
+    }
+
     fn set_turn_wiring(&self, wiring: roomkit::turns::TurnWiring) {
         self.channel.set_turn_wiring(wiring);
     }

@@ -8,6 +8,8 @@ pub use events::{
 };
 mod capabilities;
 mod host;
+#[doc(hidden)]
+pub mod orchestration;
 pub use host::{
     InjectionStatus, RealtimeModelHost, SessionInjectTextOptions, VoiceInjectionResult,
     WaitIdleOptions, hosts_realtime_model,

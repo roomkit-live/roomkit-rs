@@ -52,6 +52,8 @@ pub struct ToolPolicy {
     // Python's private attribute survives cloning but not model_dump.
     #[serde(skip)]
     restrict_allow: Vec<String>,
+    #[serde(skip)]
+    additional_allow: Vec<Vec<String>>,
 }
 
 impl ToolPolicy {
@@ -67,6 +69,7 @@ impl ToolPolicy {
             deny: options.deny,
             role_overrides: options.role_overrides,
             restrict_allow: Vec::new(),
+            additional_allow: Vec::new(),
         })
     }
 
@@ -121,12 +124,31 @@ impl ToolPolicy {
         Ok(resolved)
     }
 
+    /// Intersect two policies already resolved for the same participant.
+    /// Each nonempty allow list remains an independent constraint.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Self {
+        let mut merged = self.clone();
+        merged.deny.extend(other.deny.iter().cloned());
+        merged
+            .additional_allow
+            .extend(other.allow_lists().filter(|list| !list.is_empty()).cloned());
+        merged
+    }
+
+    fn allow_lists(&self) -> impl Iterator<Item = &Vec<String>> {
+        [&self.allow, &self.restrict_allow]
+            .into_iter()
+            .chain(&self.additional_allow)
+    }
+
     /// Whether `tool_name` passes every allow constraint and no deny rule.
     pub fn is_allowed(&self, tool_name: &str) -> bool {
         let matches = |pattern: &String| glob_matches(pattern, tool_name);
         !self.deny.iter().any(matches)
-            && [&self.allow, &self.restrict_allow]
-                .into_iter()
+            && self
+                .allow_lists()
                 .all(|allowed| allowed.is_empty() || allowed.iter().any(matches))
     }
 
@@ -183,12 +205,10 @@ pub fn call_admitted(policy: &ToolPolicy, name: &str) -> bool {
 pub(crate) fn alias_admitted(policy: &ToolPolicy, alias: &str) -> bool {
     let covers = |pattern: &String| glob_matches(pattern, alias);
     !policy.deny.iter().any(covers)
-        && [&policy.allow, &policy.restrict_allow]
-            .into_iter()
-            .all(|allowed| {
-                !allowed.iter().any(|pattern| pattern.starts_with("mcp__"))
-                    || allowed.iter().any(covers)
-            })
+        && policy.allow_lists().all(|allowed| {
+            !allowed.iter().any(|pattern| pattern.starts_with("mcp__"))
+                || allowed.iter().any(covers)
+        })
 }
 
 #[cfg(test)]

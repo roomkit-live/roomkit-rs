@@ -28,6 +28,10 @@ pub struct RealtimeVoiceChannelOptions {
     pub reasoning_timeout_s: std::time::Duration,
     /// Default system instructions.
     pub system_prompt: Option<String>,
+    /// MCP server instructions, keyed by their host-assigned labels in display order.
+    pub server_instructions: Vec<(String, Option<String>)>,
+    /// The handler for this channel's tools that require a person's answer.
+    pub human_input_handler: Option<roomkit_ai::HumanInputToolHandler>,
     /// Default voice identifier.
     pub voice: Option<String>,
     /// Default tool declarations.
@@ -109,6 +113,8 @@ impl Default for RealtimeVoiceChannelOptions {
             reasoning_backend: None,
             reasoning_timeout_s: std::time::Duration::from_secs(120),
             system_prompt: None,
+            server_instructions: Vec::new(),
+            human_input_handler: None,
             voice: None,
             tools: None,
             tool_handler: None,
@@ -150,6 +156,9 @@ pub(crate) struct Sessions {
 }
 
 pub(crate) struct Inner {
+    pub(crate) server_instructions: roomkit_ai::ServerInstructions,
+    pub(crate) human: Option<crate::human::HumanTools>,
+    pub(crate) pipeline: Mutex<Option<Arc<crate::pipeline::Pipeline>>>,
     pub(crate) id: ChannelId,
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
     pub(crate) backend: Option<Arc<dyn crate::ReasoningBackend>>,
@@ -201,11 +210,25 @@ impl RealtimeVoiceChannel {
         crate::tools::validate_host_names(
             &channel_id,
             options.tools.as_deref(),
-            options.tool_search,
+            &options,
             !provider.supports_mid_session_reconfigure(),
             skills.is_some(),
         )?;
+        let mut instructions = roomkit_ai::ServerInstructions::default();
+        for (label, text) in &options.server_instructions {
+            instructions.add(label, text.as_deref())?;
+        }
+        let human = crate::human::HumanTools::new(
+            &options,
+            &channel_id,
+            provider.as_ref(),
+            backend.as_deref(),
+            skills.is_some(),
+        )?;
         let inner = Arc::new(Inner {
+            server_instructions: instructions,
+            human,
+            pipeline: Mutex::default(),
             backend,
             skills,
             id: channel_id,
@@ -367,6 +390,15 @@ impl RealtimeVoiceChannel {
 }
 
 impl Channel for RealtimeVoiceChannel {
+    fn human_input_handler(&self) -> Option<roomkit::human_input::HumanInputHandler> {
+        Some(self.0.human.as_ref()?.handler.handler().clone())
+    }
+    fn human_input_registered(&self, registration: u64) {
+        if let Some(human) = &self.0.human {
+            human.registered(registration);
+        }
+    }
+
     fn realtime_model_host(&self) -> Option<&dyn roomkit::RealtimeModelHost> {
         Some(self)
     }
