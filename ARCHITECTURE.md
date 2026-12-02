@@ -44,6 +44,19 @@ cancelling a start releases both. The channel closes its transport when
 errors through the kit's existing event and hook mechanisms. Audio stays between
 the provider and the transport, outside the core's operation driver.
 
+Each session holds up to 1 MiB of microphone input during the handshake. It
+drains the frames in order before the session-start hook. Deferred connections
+also retain provider callbacks until the client is ready. Each direction owns
+its streaming sinc filter. Rate conversion runs on the blocking pool. Outbound
+PCM and response-end markers share a queue so a slow transport finishes the
+audio before acknowledging its end. A room's idle wait observes playback and
+speech independently for each selected session.
+
+Transcriptions use the kit's typed hooks and final words enter the ordinary
+room event pipeline. Input and output levels use the kit's monotonic clock with
+a separate 100 ms interval for each direction and session. Each usage report
+replaces the session snapshot before invoking the provider's subscribers.
+
 ## Speaking and thinking
 
 AI channels and agents can ask a `SpeakPolicy` before ingesting an ordinary

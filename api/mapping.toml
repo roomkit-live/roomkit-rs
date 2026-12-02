@@ -971,16 +971,15 @@ reason = "language: the same connection block under the store module path (appro
 python = "roomkit.HookTrigger"
 members = [
     "AFTER_TTS", "BEFORE_BRIDGE_AUDIO", "BEFORE_BRIDGE_VIDEO",
-    "ON_ACTIVE_SPEAKER_CHANGED", "ON_BACKCHANNEL", "ON_BARGE_IN",
+    "ON_ACTIVE_SPEAKER_CHANGED", "ON_BACKCHANNEL",
     "ON_CONFERENCE_PARTICIPANT_JOINED", "ON_CONFERENCE_PARTICIPANT_LEFT",
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
     "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
-    "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF", "ON_INPUT_AUDIO_LEVEL",
-    "ON_OUTPUT_AUDIO_LEVEL", "ON_PARTIAL_TRANSCRIPTION",
+    "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF",
     "ON_REALTIME_DELEGATION", "ON_REALTIME_TEXT_INJECTED",
     "ON_RECORDING_STARTED", "ON_RECORDING_STOPPED", "ON_SCREEN_SHARE_STARTED",
-    "ON_SCREEN_SHARE_STOPPED", "ON_SPEAKER_CHANGE", "ON_SPEECH_END",
-    "ON_SPEECH_START", "ON_TTS_CANCELLED", "ON_TURN_COMPLETE",
+    "ON_SCREEN_SHARE_STOPPED", "ON_SPEAKER_CHANGE",
+    "ON_TTS_CANCELLED", "ON_TURN_COMPLETE",
     "ON_TURN_INCOMPLETE", "ON_VAD_AUDIO_LEVEL", "ON_VAD_SILENCE",
     "ON_VIDEO_DETECTION", "ON_VIDEO_SESSION_ENDED", "ON_VIDEO_SESSION_STARTED",
     "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED", "ON_VISION_RESULT",
@@ -2022,9 +2021,9 @@ reason = "language: the error returned for the constructor validation that raise
 
 [[exception]]
 rust = "roomkit::voice::VoiceSession"
-members = ["set_state"]
+members = ["set_state", "set_last_usage"]
 approved = "2026-12-01"
-reason = "language: a guarded state assignment becomes a fallible method on the shared session."
+reason = "language: guarded setters update session state and the provider usage snapshot (RMK-2335, HITL 2f73c42c)."
 
 [[exception]]
 python = "roomkit.voice.VoiceSession.__init__"
@@ -2062,7 +2061,7 @@ reason = "language: synchronized accessors return observations held in Python mo
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "end_of_response", "feeds_aec_reference", "interrupt", "is_playing", "on_aec_tap", "on_audio_played", "on_audio_received", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "send_transcription", "set_input_gated", "set_input_muted", "supports_playback_callback", "wait_playback"]
+members = ["audio_received_callback", "cancel_audio", "feeds_aec_reference", "on_aec_tap", "on_audio_played", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "send_transcription", "set_input_gated", "set_input_muted", "supports_playback_callback", "wait_playback"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
 
@@ -2074,37 +2073,25 @@ reason = "Realtime session lifecycle is implemented. Transport-managed sessions,
 
 [[missing]]
 python = "roomkit.voice.realtime.MockRealtimeProvider"
-members = ["simulate_audio", "simulate_response_end", "simulate_response_start", "simulate_speech_end", "simulate_speech_start", "simulate_transcription", "simulate_usage"]
-scope = "media"
-reason = "Realtime session lifecycle is implemented. Scripted audio, transcripts and usage reports remain outside this slice of the media port."
-
-[[missing]]
-python = "roomkit.voice.realtime.MockRealtimeProvider"
 members = ["simulate_delegation", "simulate_tool_call", "simulate_tool_call_cancellation"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Tool and reasoning callbacks remain outside this slice of the media port."
 
 [[missing]]
-python = "roomkit.voice.realtime.MockRealtimeTransport"
-members = ["simulate_client_audio"]
-scope = "media"
-reason = "Realtime session lifecycle is implemented. Client audio frames remain outside this slice of the media port."
-
-[[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["transport_sample_rate", "emit_transcription_events", "tool_handler", "human_input_handler", "mute_on_tool_call", "tool_result_max_length", "tool_timeout_seconds", "tool_timeouts", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "tool_search", "tool_search_pinned", "tool_search_threshold", "reasoning_backend", "reasoning_timeout_s", "tool_policy"]
+params = ["tool_handler", "human_input_handler", "mute_on_tool_call", "tool_result_max_length", "tool_timeout_seconds", "tool_timeouts", "pipeline", "recording", "skills", "script_executor", "skill_delivery_mode", "server_instructions", "tool_recovery", "tool_search", "tool_search_pinned", "tool_search_threshold", "reasoning_backend", "reasoning_timeout_s", "tool_policy"]
 scope = "media"
 reason = "Configuration for audio processing, tools, reasoning, recording and recovery belongs to the subsequent media lots."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"
-members = ["configure", "inject_image", "inject_text", "realtime_model_plugged", "start_audio_stream", "tool_handler", "wait_idle"]
+members = ["configure", "inject_image", "inject_text", "realtime_model_plugged", "start_audio_stream", "tool_handler"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Channel delivery, tool configuration and streaming remain outside this slice of the media port."
 
 [[missing]]
 python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["on_audio", "on_response_end", "on_response_start", "on_speech_end", "on_speech_start", "on_transcription", "on_usage", "send_activity_end", "send_activity_start", "start_audio_stream", "truncate_audio", "is_responding"]
+members = ["send_activity_end", "send_activity_start", "start_audio_stream", "truncate_audio", "is_responding"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio flow, speech activity and usage remain outside this slice of the media port."
 
@@ -2119,3 +2106,48 @@ python = "roomkit.voice.realtime.RealtimeVoiceProvider"
 members = ["on_delegation", "on_tool_call", "on_tool_call_cancelled", "submit_delegation_output", "submit_tool_error"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Tool orchestration and reasoning delegation remain outside this slice of the media port."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeAudioCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeTranscriptionCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeSpeechStartCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeSpeechEndCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeResponseStartCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeResponseEndCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeUsageCallback"
+approved = "2026-12-02"
+reason = "language: the named callback from Python realtime/provider.py is shared through a Rust trait object (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit::voice::SpeechBoundary"
+approved = "2026-12-02"
+reason = "language: Python hands the session to both speech hooks; the Rust payload identifies the trigger in its type (HITL 2f73c42c)."
+
+[[exception]]
+rust = "roomkit::voice::AudioLevelEvent"
+approved = "2026-12-02"
+reason = "language: the Python voice.events payload is shared by input and output hooks; the Rust payload identifies the direction in its type (HITL 2f73c42c)."

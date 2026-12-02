@@ -27,10 +27,11 @@ conformance scenarios and the [API mapping](api/PYTHON_API.md) track behavior an
 language-specific differences; support for one feature does not imply every
 Python provider or media integration is available in Rust.
 
-Realtime voice sessions (RFC §12.4) can connect, reconfigure and disconnect
-through the public provider and transport mocks in `roomkit-realtime`. The
-shared runner exercises eight lifecycle scenarios. Duplex audio, reasoning
-delegation and live network providers are still available through the Python SDK.
+Realtime voice sessions (RFC §12.4) can exchange PCM audio, transcribe speech
+into a room and report token usage. The shared runner covers 19 lifecycle and
+streaming scenarios through the public provider and transport mocks in
+`roomkit-realtime`. Live network providers and reasoning delegation are
+available through the Python SDK.
 
 MCP result validation against a tool's `outputSchema` and the raw
 `MCPToolProvider.call_tool_result` API are deferred beyond the first public

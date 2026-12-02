@@ -13,6 +13,8 @@ the mapping and its tests. The check does not generate or update this document.
 
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
+| `roomkit::voice::SpeechBoundary`, `AudioLevelEvent` | Voice session and `voice.events.AudioLevelEvent` | The const parameter identifies the registered speech edge or audio direction (HITL 2f73c42c). |
+| `RealtimeAudioCallback`, `RealtimeSpeechStartCallback`, `RealtimeSpeechEndCallback`, `RealtimeResponseStartCallback`, `RealtimeResponseEndCallback`, `RealtimeTranscriptionCallback`, `RealtimeUsageCallback` | `voice.realtime.provider` callbacks | A shareable callback returns a future. `VoiceSession.set_last_usage` replaces the provider's synchronized snapshot (HITL 2f73c42c). |
 | `roomkit::voice::VoiceAudio` | `VoiceBackend.send_audio` | One method takes a block of `Bytes` or a stream of PCM chunks. |
 | `roomkit::voice::VoiceConnection`, `roomkit_realtime::SessionConnection` | `RealtimeVoiceChannel.start_session(connection)` | The application owns the connection type. A deferred handle is awaited concurrently with the provider connection. |
 | `roomkit::voice::VoiceFuture`, `TransportDisconnectCallback`, `roomkit_realtime::RealtimeErrorCallback` | `VoiceBackend`, `RealtimeVoiceProvider` | Boxed futures and shared callbacks preserve asynchronous dispatch through trait objects. |
