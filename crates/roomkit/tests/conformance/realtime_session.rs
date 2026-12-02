@@ -2,6 +2,8 @@
 pub(crate) mod hooks;
 mod io;
 mod provider;
+#[cfg(test)]
+mod report_tests;
 mod tools;
 mod transport;
 use crate::calls::{Called, Unreadable, field, optional};

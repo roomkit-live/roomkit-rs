@@ -25,7 +25,7 @@ pub(crate) struct Call {
 }
 
 impl Call {
-    fn received(entry: &Entry, id: String, name: String, arguments: RealtimeToolArguments) -> Self {
+    fn received(depth: u32, id: String, name: String, arguments: RealtimeToolArguments) -> Self {
         let (arguments, mut refusal) = match arguments {
             RealtimeToolArguments::Object(args) => (args, None),
             RealtimeToolArguments::Text(text) => (
@@ -50,11 +50,7 @@ impl Call {
             id,
             name,
             arguments,
-            depth: entry
-                .flows
-                .heard_depth
-                .load(Ordering::Acquire)
-                .saturating_add(1),
+            depth,
             refusal: refusal.map(|body| serde_json::Value::Object(body).to_string()),
         }
     }
@@ -100,17 +96,25 @@ impl Inner {
         let weak = Arc::downgrade(self);
         self.provider
             .on_tool_call(Arc::new(move |session, id, name, args| {
-                let inner = weak.upgrade();
+                let Some(inner) = weak.upgrade() else {
+                    return Box::pin(async { Ok(()) });
+                };
+                let entry = inner.entry(&session);
+                let depth = entry.as_ref().map_or(1, |entry| {
+                    entry
+                        .flows
+                        .heard_depth
+                        .load(Ordering::Acquire)
+                        .saturating_add(1)
+                });
+                let call = Call::received(depth, id, name, args);
                 Box::pin(async move {
-                    if let Some(inner) = inner {
-                        if let Some(entry) = inner.entry(&session) {
-                            let call = Call::received(&entry, id, name, args);
-                            inner.provider_call(&entry, call).await?;
-                        } else if session.channel_id == inner.id
-                            && session.state() == VoiceSessionState::Ended
-                        {
-                            inner.report_late(session, id, name, args).await?;
-                        }
+                    if let Some(entry) = entry {
+                        inner.provider_call(&entry, call).await?;
+                    } else if session.channel_id == inner.id
+                        && session.state() == VoiceSessionState::Ended
+                    {
+                        inner.report_late(session, call).await?;
                     }
                     Ok(())
                 })
@@ -120,22 +124,14 @@ impl Inner {
     async fn report_late(
         &self,
         session: Arc<roomkit::voice::VoiceSession>,
-        id: String,
-        name: String,
-        args: RealtimeToolArguments,
+        call: Call,
     ) -> Result<(), ChannelError> {
-        let arguments = match args {
-            RealtimeToolArguments::Object(map) => map,
-            RealtimeToolArguments::Text(text) | RealtimeToolArguments::Cut(text) => {
-                roomkit_ai::tool_arguments(&text)
-            }
-        };
         let mut event = roomkit::ToolCallEvent::new(
             self.id.clone(),
             ChannelType::REALTIME_VOICE,
-            id,
-            name,
-            arguments,
+            call.id,
+            call.name,
+            call.arguments,
         );
         event.room_id = Some(session.room_id.clone());
         event.session = Some(session);
@@ -145,7 +141,7 @@ impl Inner {
         let wiring = lock(&self.wiring).clone();
         if let Some(w) = wiring {
             TurnWiring::within_voice_transcript(
-                1,
+                call.depth,
                 w.tools().observe_failed_tool_call(&event, &self.id, None),
             )
             .await?;
@@ -205,16 +201,35 @@ impl Inner {
         {
             event.result = Some(answer.text.into());
             event.is_error = answer.error;
-            wiring
-                .tools()
-                .observe_failed_tool_call(
-                    &event,
-                    &self.id,
-                    Some(&|| !execution.reported.swap(true, Ordering::AcqRel)),
-                )
-                .await?;
+            self.report_answer(&wiring, &event, execution).await?;
         }
         Ok(())
+    }
+
+    async fn report_answer(
+        &self,
+        wiring: &TurnWiring,
+        event: &roomkit::ToolCallEvent,
+        execution: &Execution,
+    ) -> Result<(), ChannelError> {
+        let mut endings = execution.report_interrupts.subscribe();
+        let claim = || !execution.reported.swap(true, Ordering::AcqRel);
+        let tools = wiring.tools();
+        loop {
+            let notify = tools.observe_failed_tool_call(event, &self.id, Some(&claim));
+            tokio::pin!(notify);
+            tokio::select! {
+                biased;
+                result=&mut notify => return Ok(result?),
+                _ = endings.changed() => {}
+            }
+            // A cut before the claim interrupts a stalled context read. Start a
+            // new one for the same outcome. After the claim this notifier owns
+            // the observers and the framework event and must finish them.
+            if execution.reported.load(Ordering::Acquire) {
+                return Ok(notify.await?);
+            }
+        }
     }
 
     async fn send_answer(

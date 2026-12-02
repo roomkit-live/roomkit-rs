@@ -72,6 +72,7 @@ pub(crate) struct Execution {
     booked: bool,
     pub(super) origin: roomkit_ai::ToolCallOrigin,
     pub(super) reported: AtomicBool,
+    pub(super) report_interrupts: watch::Sender<()>,
     stop: watch::Sender<Option<&'static str>>,
     done: watch::Sender<bool>,
     spared: AtomicBool,
@@ -88,6 +89,7 @@ impl Execution {
         }
     }
     fn cut(&self, reason: &'static str) {
+        self.report_interrupts.send_replace(());
         self.stop.send_if_modified(|stop| {
             if stop.is_some() {
                 false
@@ -165,6 +167,7 @@ impl Reservation {
             reported: AtomicBool::new(false),
             spared: AtomicBool::new(false),
             joining_close: watch::Sender::new(false),
+            report_interrupts: watch::Sender::default(),
             stop: watch::Sender::new(None),
             done: watch::Sender::new(false),
         });
