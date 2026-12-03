@@ -2038,3 +2038,22 @@ fn wiring_framework_emitter_defaults() {
     // roomkit.turns._wiring.TurnWiring.emit(data) = None
     assert!(options.data.is_none());
 }
+
+#[test]
+fn capture_defaults() {
+    let options = roomkit::voice::CaptureSubscribeOptions::default();
+    // roomkit.voice.AudioCaptureSource.subscribe(since) = None
+    assert!(options.since.is_none());
+    // roomkit.voice.AudioCaptureSource.subscribe(name) = None
+    assert!(options.name.is_none());
+    // roomkit.voice.MockCaptureSource.feed_blocks(fill) = 0
+    assert_eq!(roomkit::voice::FeedBlocksOptions::default().fill, 0);
+    let capture = roomkit::voice::CaptureOptions::default();
+    assert_eq!(
+        (capture.sample_rate, capture.channels, capture.sample_width),
+        (16000, 1, 2)
+    );
+    assert_eq!(capture.block_duration_ms, 20);
+    assert_eq!(capture.backlog_seconds.to_bits(), 10.0_f64.to_bits());
+    assert!(capture.max_backlog_bytes.is_none());
+}

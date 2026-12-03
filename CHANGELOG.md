@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice applications can share a capture source across consumers and replay a
+  marked utterance before a realtime session starts receiving live audio.
+
 - The `realtime_mock` example checks a complete PCM exchange and hangup. The
   conformance runner advertises realtime and identifies cases that require an
   optional audio pipeline. The GPT-Live example in roomkit-providers supports

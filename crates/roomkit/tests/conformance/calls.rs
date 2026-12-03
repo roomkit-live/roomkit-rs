@@ -386,6 +386,9 @@ async fn other_call(
         return crate::host_verbs::call(run, name, spec).await;
     }
 
+    if crate::capture::arguments(name).is_some() {
+        return crate::capture::call(run, name, spec).await;
+    }
     if crate::realtime_session::arguments(name).is_some() {
         return crate::realtime_session::call(run, name, spec).await;
     }

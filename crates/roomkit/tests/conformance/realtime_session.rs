@@ -15,7 +15,7 @@ mod report_tests;
 #[cfg(test)]
 mod reservation_tests;
 mod tools;
-mod transport;
+pub(crate) mod transport;
 use crate::calls::{Called, Unreadable, field, optional};
 use crate::errors::{error_of, named};
 use crate::run::{Run, lock};
@@ -62,6 +62,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "supports_tools",
             "mute_on_tool_call",
             "full_duplex",
+            "capture_source",
             "inject_result",
             "inject_script",
             "reasoning",
@@ -115,6 +116,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "participant_id",
             "session_id",
             "organization_id",
+            "capture_since",
             "tools",
             "system_prompt",
             "voice",
@@ -153,7 +155,7 @@ pub(crate) type Channels = std::collections::HashMap<(Option<String>, String), A
 pub(crate) struct Fixture {
     pub(crate) channel: RealtimeVoiceChannel,
     provider: Arc<Provider>,
-    transport: Arc<RecordingTransport>,
+    pub(crate) transport: Arc<RecordingTransport>,
     started: Mutex<Vec<Arc<VoiceSession>>>,
     tools: tools::Scripts,
     reasoning: Arc<reasoning::Script>,
@@ -193,7 +195,10 @@ impl Fixture {
         let (declarations, handler) =
             tools.with_servers(config, process, &run.mcp.of(id.as_str()))?;
         let reports = io::observe_usage(&provider.mock, run, config)?;
-        let transport = Arc::new(RecordingTransport::default());
+        let source = optional::<String>(config, "capture_source")?
+            .map(|id| run.capture.source(&id))
+            .transpose()?;
+        let transport = Arc::new(RecordingTransport::new(source));
         let skills = if let Some(given) = skills {
             Some(given)
         } else if let Some(local) = config.get("skills") {
@@ -341,10 +346,13 @@ impl Fixture {
             .ok_or_else(|| format!("no session named {name}"))
     }
 
-    async fn start(&self, spec: &Value) -> Result<Called, Unreadable> {
+    async fn start(&self, run: &Run, spec: &Value) -> Result<Called, Unreadable> {
         *lock(&self.provider.gate) = optional(spec, "gate")?;
         *lock(&self.provider.failure) = optional(spec, "fail")?;
         let mut metadata = roomkit::model::Metadata::new();
+        if let Some(name) = optional::<String>(spec, "capture_since")? {
+            metadata.insert("capture_since".into(), json!(run.capture.mark(&name)?));
+        }
         for key in ["system_prompt", "voice"] {
             if let Some(value) = optional::<String>(spec, key)? {
                 metadata.insert(key.into(), value.into());
@@ -398,7 +406,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         .cloned()
         .ok_or_else(|| format!("no scripted realtime channel {id}"))?;
     match name {
-        "realtime.start" => return fixture.start(spec).await,
+        "realtime.start" => return fixture.start(run, spec).await,
         "realtime.read" => return Ok(Ok(fixture.read())),
         "realtime.configure" => {
             let result = fixture

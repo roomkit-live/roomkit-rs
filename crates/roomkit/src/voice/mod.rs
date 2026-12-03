@@ -1,6 +1,11 @@
 //! Voice sessions and the audio transport shared by voice channels (RFC §12.2).
 
 mod audio;
+mod capture;
+pub use capture::{
+    AudioCaptureSource, CaptureBuffer, CaptureFrameCallback, CaptureMark, CaptureOptions,
+    CaptureSubscribeOptions, CaptureSubscription, FeedBlocksOptions, MockCaptureSource,
+};
 mod events;
 pub use events::{
     AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,

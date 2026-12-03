@@ -31,6 +31,7 @@ const SETUP: &[&str] = &[
     "identities",
     "strategies",
     "session_auditor",
+    "capture_sources",
     "audit_files",
     "processes",
     "executors",
@@ -665,6 +666,9 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "set_room_timers" => &["room_id", "timers"],
         "set_agent_response_policy" => &["room_id", "policy"],
         "send_greeting" => &["room_id", "channel_id", "agent_id", "greeting"],
+        name if crate::capture::arguments(name).is_some() => {
+            crate::capture::arguments(name).unwrap_or_default()
+        }
         name if crate::realtime_session::arguments(name).is_some() => {
             crate::realtime_session::arguments(name).unwrap_or_default()
         }
@@ -735,6 +739,14 @@ fn binding_arguments(call: &str) -> Option<&'static [&'static str]> {
 }
 
 fn executor_setup(setup: &Value, found: &mut Vec<String>) {
+    for (i, source) in items(&setup["capture_sources"]) {
+        members(
+            source,
+            crate::capture::OPTIONS,
+            &format!("setup.capture_sources[{i}]"),
+            found,
+        );
+    }
     for (position, executor) in items(&setup["executors"]) {
         let path = format!("setup.executors[{position}]");
         members(

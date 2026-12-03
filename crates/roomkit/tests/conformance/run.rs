@@ -156,6 +156,7 @@ pub(crate) struct Run {
     pub(crate) workers: Option<Arc<dyn WorkerControl>>,
     /// Which actual executor handled a scripted turn, including after its channel was rebuilt.
     pub(crate) telemetry: Mutex<BTreeMap<String, Arc<roomkit::telemetry::MockTelemetryProvider>>>,
+    pub(crate) capture: crate::capture::Sources,
     pub(crate) voice_channels: Mutex<crate::realtime_session::Channels>,
     pub(crate) captured_errors: Mutex<HashMap<String, roomkit::RoomKitError>>,
     pub(crate) turn_workers: Mutex<HashMap<String, String>>,
@@ -353,6 +354,7 @@ impl Run {
             backend: Mutex::default(),
             workers: None,
             telemetry: Mutex::default(),
+            capture: crate::capture::Sources::default(),
             voice_channels: Mutex::default(),
             captured_errors: Mutex::default(),
             turn_workers: Mutex::default(),

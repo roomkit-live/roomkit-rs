@@ -423,6 +423,7 @@ async fn open_process(
 }
 
 async fn set_up(run: &Arc<Run>, setup: &Value) -> Result<(), String> {
+    run.capture.setup(&setup["capture_sources"])?;
     run.auditors
         .set_up(&setup["session_auditor"], &setup["audit_files"], run.kit())?;
     run.mcp.connect(&setup["channels"], &run.fixtures).await?;

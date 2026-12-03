@@ -2238,3 +2238,61 @@ reason = "language: keyword arguments of the report_refusal callback retain thei
 rust = "roomkit_realtime::ReportCallOptions"
 approved = "2026-12-02"
 reason = "language: keyword arguments of the report_call callback retain their defaults."
+
+[[exception]]
+rust = "roomkit::voice::CaptureBuffer"
+approved = "2026-12-02"
+reason = "language: Reusable backlog and fan-out state shared by implementations of the Python abstract source."
+
+[[exception]]
+rust = "roomkit::voice::CaptureOptions"
+approved = "2026-12-02"
+reason = "language: One configuration record supplies the capture format and backlog limits to mock and hardware sources."
+
+[[exception]]
+rust = "roomkit::voice::AudioCaptureSource"
+members = ["buffer"]
+approved = "2026-12-02"
+reason = "language: Implementors provide shared state for the abstract source's concrete methods."
+
+[[exception]]
+python = "roomkit.voice.AudioCaptureSource.__init__"
+params = ["backlog_seconds", "max_backlog_bytes"]
+approved = "2026-12-02"
+reason = "language: Retention limits are available through CaptureBuffer.options."
+
+[[exception]]
+python = "roomkit.voice.CaptureMark"
+members = ["__init__"]
+approved = "2026-12-02"
+reason = "language: Only the issuing source creates a replay mark."
+
+[[exception]]
+python = "roomkit.voice.CaptureSubscription.__init__"
+params = ["source", "subscriber", "name"]
+approved = "2026-12-02"
+reason = "language: The source creates a subscription through subscribe and its name accessor reads the diagnostic label."
+
+[[exception]]
+rust = "roomkit::voice::CaptureSubscription"
+members = ["replayed_bytes", "truncated"]
+approved = "2026-12-02"
+reason = "language: Public observations filled by subscribe correspond to Python instance attributes."
+
+[[exception]]
+rust = "roomkit::voice::MockCaptureSource"
+members = ["started", "start_count", "feed_frame"]
+approved = "2026-12-02"
+reason = "language: Synchronized accessors read the mock lifecycle. The frame overload preserves metadata when feeding a constructed frame."
+
+[[exception]]
+rust = "roomkit::voice::MockCaptureSource::new"
+params = ["options"]
+approved = "2026-12-02"
+reason = "language: One CaptureOptions record supplies the Python keyword arguments."
+
+[[exception]]
+python = "roomkit.voice.MockCaptureSource.__init__"
+params = ["sample_rate", "channels", "block_duration_ms", "backlog_seconds", "max_backlog_bytes"]
+approved = "2026-12-02"
+reason = "language: The common CaptureOptions record carries the format and limits of the mock and the device."

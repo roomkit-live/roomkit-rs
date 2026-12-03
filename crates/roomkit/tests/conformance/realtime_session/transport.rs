@@ -1,13 +1,18 @@
 //! Observe the provider and transport control calls exposed by realtime.read.
 use crate::run::lock;
 use roomkit::model::Metadata;
+use roomkit::voice::{AudioCaptureSource, CaptureSubscription, MockCaptureSource};
 use roomkit::voice::{
     AudioReceivedCallback, TransportDisconnectCallback, VoiceAudio, VoiceBackend, VoiceConnection,
     VoiceFuture, VoiceSession,
 };
 use roomkit_realtime::{MockCall, MockRealtimeTransport};
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+type Captured = (Arc<VoiceSession>, bytes::Bytes);
 
 pub(super) fn provider_calls(calls: &[MockCall]) -> Vec<Value> {
     calls
@@ -25,12 +30,35 @@ pub(super) fn provider_calls(calls: &[MockCall]) -> Vec<Value> {
 }
 
 #[derive(Default)]
-pub(super) struct RecordingTransport {
+pub(crate) struct RecordingTransport {
+    source: Option<Arc<MockCaptureSource>>,
+    captured: Arc<Mutex<VecDeque<Captured>>>,
+    subscriptions: Mutex<HashMap<String, CaptureSubscription>>,
     pub(super) mock: MockRealtimeTransport,
     controls: Mutex<Vec<&'static str>>,
 }
 
 impl RecordingTransport {
+    pub(super) fn new(source: Option<Arc<MockCaptureSource>>) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+    pub(crate) fn captures(&self, source: &Arc<MockCaptureSource>) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|mic| Arc::ptr_eq(source, mic))
+    }
+    pub(crate) async fn deliver(&self) -> Result<(), roomkit::ChannelError> {
+        loop {
+            let Some((session, data)) = lock(&self.captured).pop_front() else {
+                return Ok(());
+            };
+            self.mock.simulate_client_audio(&session, data).await?;
+        }
+    }
+
     pub(super) fn calls(&self) -> Vec<Value> {
         lock(&self.controls)
             .iter()
@@ -50,6 +78,37 @@ impl VoiceBackend for RecordingTransport {
         connection: VoiceConnection,
     ) -> VoiceFuture<'a> {
         self.mock.accept(session, connection)
+    }
+
+    fn accept_shared(
+        &self,
+        session: Arc<VoiceSession>,
+        connection: VoiceConnection,
+    ) -> VoiceFuture<'_> {
+        Box::pin(async move {
+            self.mock.accept(&session, connection).await?;
+            if let Some(source) = &self.source {
+                let mark = lock(&session.metadata)
+                    .get("capture_since")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?;
+                let target = Arc::clone(&session);
+                let queue = Arc::clone(&self.captured);
+                let sub = source.subscribe(
+                    Arc::new(move |f| {
+                        lock(&queue).push_back((Arc::clone(&target), f.data.clone()));
+                    }),
+                    roomkit::voice::CaptureSubscribeOptions {
+                        since: mark,
+                        name: Some(session.id.clone()),
+                    },
+                )?;
+                lock(&self.subscriptions).insert(session.id.clone(), sub);
+                self.deliver().await?;
+            }
+            Ok(())
+        })
     }
 
     fn on_audio_received(
@@ -89,6 +148,9 @@ impl VoiceBackend for RecordingTransport {
 
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {
+            if let Some(sub) = lock(&self.subscriptions).remove(&session.id) {
+                sub.unsubscribe();
+            }
             lock(&self.controls).push("disconnect");
             self.mock.disconnect(session).await
         })

@@ -24,6 +24,7 @@ mod ai_hooks;
 mod audits;
 mod below_kit;
 mod calls;
+mod capture;
 mod channel_declarations;
 mod channel_provider;
 mod channel_verbs;
