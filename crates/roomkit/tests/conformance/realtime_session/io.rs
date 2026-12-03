@@ -15,6 +15,7 @@ use std::{
 pub(super) fn arguments(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "realtime.audio" => &["channel_id", "room_id", "source", "frames"],
+        "realtime.image" => &["channel_id", "image", "mime_type", "prompt", "silent"],
         "realtime.inject" => &["channel_id", "text", "role"],
         "realtime.speech" | "realtime.response" => &["channel_id", "edge"],
         "realtime.transcribe" => &["channel_id", "text", "role", "is_final"],
@@ -68,6 +69,7 @@ pub(super) async fn call(f: &Fixture, name: &str, spec: &Value) -> Result<Called
     .ok_or_else(|| "no session for scripted realtime operation".to_owned())?;
     let provider = &f.provider.mock;
     match name {
+        "realtime.image" => return image(f, &session, spec).await,
         "realtime.inject" => {
             let options = roomkit_realtime::SessionInjectTextOptions {
                 role: field(spec, "role")?,
@@ -143,4 +145,30 @@ impl Fixture {
             self.channel.drain_media(&session).await;
         }
     }
+}
+
+async fn image(
+    f: &Fixture,
+    session: &roomkit::voice::VoiceSession,
+    spec: &Value,
+) -> Result<Called, Unreadable> {
+    let data = BASE64_STANDARD
+        .decode(field::<String>(spec, "image")?)
+        .map_err(|e| e.to_string())?;
+    let mut options = roomkit_realtime::InjectImageOptions::default();
+    if let Some(mime) = optional(spec, "mime_type")? {
+        options.mime_type = mime;
+    }
+    if let Some(prompt) = optional(spec, "prompt")? {
+        options.prompt = prompt;
+    }
+    if let Some(silent) = optional(spec, "silent")? {
+        options.silent = silent;
+    }
+    lock(&f.provider.image).take();
+    f.channel
+        .inject_image(session, Bytes::from(data), &options)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Ok(lock(&f.provider.image).take().unwrap_or(Value::Null)))
 }

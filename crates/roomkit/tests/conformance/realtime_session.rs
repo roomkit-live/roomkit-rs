@@ -40,6 +40,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     crate::shape::members(
         config,
         &[
+            "accepts_images",
             "reconnects_on_reconfigure",
             "on_usage",
             "system_prompt",
@@ -185,6 +186,7 @@ impl Fixture {
             run: Arc::downgrade(run),
             connects: Mutex::default(),
             outstanding: Mutex::default(),
+            image: Mutex::default(),
             injections: Mutex::default(),
             inject_calls: Mutex::default(),
             connecting: Mutex::default(),

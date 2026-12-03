@@ -53,6 +53,7 @@ pub(super) struct Provider {
     // Observed on entry, before the gate or a scripted connection failure.
     pub(super) connecting: Mutex<Option<Arc<VoiceSession>>>,
     pub(super) connects: Mutex<Vec<Value>>,
+    pub(super) image: Mutex<Option<Value>>,
     pub(super) injections: Mutex<Vec<Value>>,
     pub(super) inject_calls: Mutex<Vec<Value>>,
     pub(super) gate: Mutex<Option<String>>,
@@ -170,6 +171,22 @@ impl RealtimeVoiceProvider for Provider {
     }
     fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
         self.mock.send_audio(session, audio)
+    }
+    fn inject_image<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        data: Bytes,
+        o: &'a roomkit_realtime::InjectImageOptions,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            if self.config.get("accepts_images").and_then(Value::as_bool) != Some(true) {
+                return self.mock.inject_image(session, data, o).await;
+            }
+            *lock(&self.image) = Some(
+                json!({"image":BASE64_STANDARD.encode(data),"mime_type":o.mime_type,"prompt":o.prompt,"silent":o.silent}),
+            );
+            Ok(())
+        })
     }
     fn inject_text<'a>(
         &'a self,
