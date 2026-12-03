@@ -36,10 +36,9 @@ fn mock_checks_the_frame_format_when_pcm_is_emitted() {
     })
     .unwrap();
     assert_eq!(mic.block_bytes(), 1920);
-    assert!(
-        mic.feed_blocks(0, FeedBlocksOptions::default())
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        mic.feed_blocks(0, FeedBlocksOptions::default()).unwrap(),
+        Vec::<Bytes>::new()
     );
     assert!(mic.feed(Bytes::new()).is_err());
     assert!(mic.feed_blocks(1, FeedBlocksOptions::default()).is_err());
