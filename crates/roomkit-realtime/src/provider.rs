@@ -75,6 +75,25 @@ impl From<&ReconfigureOptions> for ConnectOptions {
 }
 
 pub use roomkit::voice::{InjectionStatus, VoiceInjectionResult};
+/// Optional arguments to an image injection (RFC §12.4).
+#[derive(Clone, Debug)]
+pub struct InjectImageOptions {
+    /// Media type of the image bytes.
+    pub mime_type: String,
+    /// Text sent alongside the image.
+    pub prompt: String,
+    /// Add context without requesting an answer.
+    pub silent: bool,
+}
+impl Default for InjectImageOptions {
+    fn default() -> Self {
+        Self {
+            mime_type: "image/png".into(),
+            prompt: String::new(),
+            silent: false,
+        }
+    }
+}
 /// Keyword arguments to a provider text injection.
 #[derive(Clone, Debug)]
 pub struct InjectTextOptions {
@@ -142,6 +161,15 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
         text: &'a str,
         options: &'a InjectTextOptions,
     ) -> VoiceFuture<'a, Option<VoiceInjectionResult>>;
+    /// Add an image to the session. Providers without vision report an unsupported operation.
+    fn inject_image<'a>(
+        &'a self,
+        _session: &'a VoiceSession,
+        _image_data: Bytes,
+        _options: &'a InjectImageOptions,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async { Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into()) })
+    }
     /// Return a tool result to the provider.
     fn submit_tool_result<'a>(
         &'a self,

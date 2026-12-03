@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice transports can supply a stream-specific acoustic echo reference. Realtime channels can inject images into providers that accept them.
+
 - Voice applications can share a capture source across consumers and replay a
   marked utterance before a realtime session starts receiving live audio.
 

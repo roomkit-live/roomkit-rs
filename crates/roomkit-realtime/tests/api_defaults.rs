@@ -283,3 +283,17 @@ fn setup_realtime_delegation_defaults_as_python() {
     // roomkit.tasks.setup_realtime_delegation(tool) = None
     assert!(defaults.tool.is_none());
 }
+
+#[test]
+fn image_injection_defaults_match_python() {
+    let defaults = InjectImageOptions::default();
+    // roomkit.RealtimeVoiceChannel.inject_image(mime_type) = 'image/png'
+    // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(mime_type) = 'image/png'
+    assert_eq!(defaults.mime_type, "image/png");
+    // roomkit.RealtimeVoiceChannel.inject_image(prompt) = ''
+    // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(prompt) = ''
+    assert!(defaults.prompt.is_empty());
+    // roomkit.RealtimeVoiceChannel.inject_image(silent) = False
+    // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(silent) = False
+    assert!(!defaults.silent);
+}

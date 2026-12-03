@@ -1,5 +1,7 @@
 //! Voice sessions and the audio transport shared by voice channels (RFC §12.2).
 
+mod aec;
+pub use aec::AecProvider;
 mod audio;
 mod capture;
 pub use capture::{
@@ -85,6 +87,10 @@ pub trait VoiceBackend: Send + Sync + 'static {
     /// Optional capabilities provided by this backend.
     fn capabilities(&self) -> VoiceCapability {
         VoiceCapability::NONE
+    }
+    /// Whether this backend supplies the acoustic echo canceller's rendered reference.
+    fn feeds_aec_reference(&self) -> bool {
+        false
     }
     /// Bind an existing connection to a session.
     fn accept<'a>(

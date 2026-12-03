@@ -29,7 +29,7 @@
 
 [rules]
 # Rust's casing of an acronym in a type's name (rust-lang RFC 430).
-acronyms = { Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS", Http = "HTTP" }
+acronyms = { Aec = "AEC", Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS", Http = "HTTP" }
 # What a `Duration` drops from a Python name (decision 3).
 duration_suffix = "_seconds"
 # The error variants a Python builtin exception stands for (convention 5),
@@ -2107,7 +2107,7 @@ reason = "language: synchronized accessors return observations held in Python mo
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "feeds_aec_reference", "on_aec_tap", "on_audio_played", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "send_transcription", "set_input_gated", "supports_playback_callback", "wait_playback"]
+members = ["audio_received_callback", "cancel_audio", "on_aec_tap", "on_audio_played", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "send_transcription", "set_input_gated", "supports_playback_callback", "wait_playback"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
 
@@ -2130,7 +2130,7 @@ reason = "Audio processing and recording belong to subsequent media lots."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"
-members = ["inject_image", "start_audio_stream"]
+members = ["start_audio_stream"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Channel delivery, tool configuration and streaming remain outside this slice of the media port."
 
@@ -2142,7 +2142,7 @@ reason = "Realtime session lifecycle is implemented. Audio flow, speech activity
 
 [[missing]]
 python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["available_models", "available_voices", "list_voices", "send_event", "inject_image"]
+members = ["available_models", "available_voices", "list_voices", "send_event"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Provider catalogs and extended media delivery remain outside this slice of the media port."
 

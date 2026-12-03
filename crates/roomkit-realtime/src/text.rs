@@ -28,6 +28,36 @@ fn upstream(
 }
 
 impl RealtimeVoiceChannel {
+    /// Add an image and its optional prompt to the provider's conversation.
+    ///
+    /// # Errors
+    /// Returns provider errors other than an unsupported image operation.
+    pub async fn inject_image(
+        &self,
+        session: &VoiceSession,
+        image_data: bytes::Bytes,
+        options: &crate::InjectImageOptions,
+    ) -> Result<(), ChannelError> {
+        let options = crate::InjectImageOptions {
+            prompt: without_mark_copies(&options.prompt),
+            ..options.clone()
+        };
+        let result = self
+            .0
+            .provider
+            .inject_image(session, image_data, &options)
+            .await;
+        if let Err(error) = &result
+            && error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::Unsupported)
+        {
+            tracing::warn!(session_id = %session.id, provider = self.0.provider.name(), "image injection is unsupported");
+            return Ok(());
+        }
+        result
+    }
+
     /// Inject text into an individual session and notify its room if it was sent.
     ///
     /// # Errors

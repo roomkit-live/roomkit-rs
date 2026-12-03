@@ -85,6 +85,7 @@ async fn start_notification_failure_rolls_back_live_session() {
 struct Toolless {
     mock: MockRealtimeProvider,
     declarations: Mutex<Vec<Option<Vec<Value>>>>,
+    images: Mutex<Vec<(String, Bytes, roomkit_realtime::InjectImageOptions)>>,
 }
 
 impl RealtimeVoiceProvider for Toolless {
@@ -115,6 +116,23 @@ impl RealtimeVoiceProvider for Toolless {
         options: &'a InjectTextOptions,
     ) -> VoiceFuture<'a, Option<VoiceInjectionResult>> {
         self.mock.inject_text(session, text, options)
+    }
+    fn inject_image<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        image_data: Bytes,
+        options: &'a roomkit_realtime::InjectImageOptions,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            if image_data.is_empty() {
+                return Err("empty image".into());
+            }
+            self.images
+                .lock()
+                .unwrap()
+                .push((session.id.clone(), image_data, options.clone()));
+            Ok(())
+        })
     }
     fn submit_tool_result<'a>(
         &'a self,
@@ -302,5 +320,76 @@ async fn a_human_answer_that_names_an_unknown_tool_is_returned_verbatim() {
     })
     .await
     .unwrap();
+    channel.close().await;
+}
+
+// Python: tests/test_realtime_voice.py::test_inject_image_unsupported_provider_no_exception
+#[tokio::test]
+async fn a_provider_without_vision_keeps_the_session_open() {
+    let provider = Arc::new(MockRealtimeProvider::default());
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("voice").unwrap(),
+        Arc::<MockRealtimeProvider>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeVoiceChannelOptions::default(),
+    )
+    .unwrap();
+    let session = start(&channel, Metadata::new()).await.unwrap();
+    let options = roomkit_realtime::InjectImageOptions::default();
+    let bytes = Bytes::from_static(b"png");
+    assert!(
+        provider
+            .inject_image(&session, bytes.clone(), &options)
+            .await
+            .is_err()
+    );
+    channel
+        .inject_image(&session, bytes, &options)
+        .await
+        .unwrap();
+    assert_eq!(channel.get_room_sessions(&room()).len(), 1);
+    channel.close().await;
+}
+
+#[tokio::test]
+async fn an_image_keeps_its_session_bytes_and_options_but_no_runtime_mark_copy() {
+    let provider = Arc::new(Toolless::default());
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("voice").unwrap(),
+        Arc::<Toolless>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeVoiceChannelOptions::default(),
+    )
+    .unwrap();
+    let session = start(&channel, Metadata::new()).await.unwrap();
+    let mark =
+        roomkit_core::rules::transcript::people_note(&["Alice".into(), "Bob".into()], &[]).unwrap();
+    let options = roomkit_realtime::InjectImageOptions {
+        mime_type: "image/jpeg".into(),
+        prompt: format!("Inspect {mark}"),
+        silent: true,
+    };
+    let data = Bytes::from_static(b"jpeg");
+    channel
+        .inject_image(&session, data.clone(), &options)
+        .await
+        .unwrap();
+    let (id, received, actual) = provider.images.lock().unwrap().pop().unwrap();
+    assert_eq!((id, received), (session.id.clone(), data));
+    assert_eq!(actual.mime_type, "image/jpeg");
+    assert!(actual.silent);
+    assert_eq!(
+        actual.prompt,
+        roomkit_core::rules::transcript::without_mark_copies(&options.prompt)
+    );
+    assert_ne!(actual.prompt, options.prompt);
+    assert_eq!(
+        channel
+            .inject_image(&session, Bytes::new(), &options)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "empty image"
+    );
     channel.close().await;
 }

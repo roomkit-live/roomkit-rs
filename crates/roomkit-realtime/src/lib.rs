@@ -38,6 +38,6 @@ pub use mock::{
     SimulateDelegationOptions, SimulateTranscriptionOptions, SimulateUsageOptions,
 };
 pub use provider::{
-    ConnectOptions, InjectTextOptions, InjectionStatus, RealtimeErrorCallback,
+    ConnectOptions, InjectImageOptions, InjectTextOptions, InjectionStatus, RealtimeErrorCallback,
     RealtimeVoiceProvider, ReconfigureOptions, ReconfigureSessionOptions, VoiceInjectionResult,
 };
