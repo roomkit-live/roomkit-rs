@@ -16,6 +16,14 @@ use std::sync::atomic::Ordering;
 
 pub use roomkit::voice::SessionInjectTextOptions;
 
+fn injected_text(text: &str, delivery: Option<bool>) -> String {
+    if delivery == Some(true) {
+        handback_text(text)
+    } else {
+        without_mark_copies(text)
+    }
+}
+
 fn upstream(
     options: &SessionInjectTextOptions,
     wiring: Option<&TurnWiring>,
@@ -39,7 +47,11 @@ impl RealtimeVoiceChannel {
         options: &crate::InjectImageOptions,
     ) -> Result<(), ChannelError> {
         let options = crate::InjectImageOptions {
-            prompt: without_mark_copies(&options.prompt),
+            prompt: if options.prompt.is_empty() {
+                String::new()
+            } else {
+                injected_text(&options.prompt, TurnWiring::take_voice_delivery())
+            },
             ..options.clone()
         };
         let result = self
@@ -69,11 +81,7 @@ impl RealtimeVoiceChannel {
         options: &SessionInjectTextOptions,
     ) -> Result<Option<VoiceInjectionResult>, ChannelError> {
         let delivery = TurnWiring::take_voice_delivery();
-        let text = if delivery == Some(true) {
-            handback_text(text)
-        } else {
-            without_mark_copies(text)
-        };
+        let text = injected_text(text, delivery);
         let depth = if delivery.is_some() {
             options.chain_depth
         } else {
