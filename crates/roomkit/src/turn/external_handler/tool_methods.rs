@@ -49,7 +49,7 @@ impl ToolHooks {
             };
             let mut n = self.select(observed, &room, channel_id, HookTrigger::OnToolCall);
             n.context = Some(context.clone());
-            n.observe(observed);
+            n.observe_tool_result(observed).await;
         }
         self.0
             .emit(

@@ -156,6 +156,49 @@ async fn applications_run_the_chain_and_claim_their_own_reports() {
     worker.close().await;
 }
 
+// RFC §12.4: a final cancelled call is observable before teardown cuts the
+// remaining tasks. A suspended observer must still let the cancellation return.
+#[tokio::test]
+async fn a_cancelled_realtime_report_starts_its_observer_without_joining_it() {
+    let (link, _, _) = link(false);
+    let request = &link.request;
+    let worker = worker();
+    worker.use_wiring(Arc::new(Env::new(request.context.clone())));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let held = Arc::clone(&release);
+    let (started, mut seen) = mpsc::unbounded_channel();
+    worker
+        .hook(
+            HookTrigger::OnToolCall,
+            move |call: ToolCallEvent, _: RoomContext| {
+                let (started, held) = (started.clone(), Arc::clone(&held));
+                async move {
+                    started.send(call.tool_call_id).unwrap();
+                    held.notified().await;
+                }
+            },
+            HookOptions {
+                execution: HookExecution::Async,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut call = event(&request.channel_id);
+    call.room_id = Some(request.room_id.clone());
+    call.channel_type = ChannelType::REALTIME_VOICE;
+    call.cancelled = true;
+    let wiring = worker.wiring();
+    let tools = wiring.tools();
+    let report = tools.tell_tool_call(&call, Some(&request.context), &request.channel_id);
+    tokio::time::timeout(std::time::Duration::from_secs(2), report)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen.try_recv().unwrap(), call.tool_call_id);
+    release.notify_one();
+    worker.close().await;
+}
+
 #[tokio::test]
 async fn the_raw_result_identifies_a_deliberate_block_and_a_closed_failure() {
     let (link, _, _) = link(false);

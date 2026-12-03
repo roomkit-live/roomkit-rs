@@ -482,6 +482,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- When a realtime tool closes the kit, asynchronous tool hooks receive the
+  cancellation of other active calls before shutdown cuts those hooks.
+
 - A skill an MCP server points to by its URI is reached with nothing listed
   (RFC §24.7, RMK-2312), as in Python: a registry that registered a server
   keeps `activate_skill` on its channels when the server lists no skill

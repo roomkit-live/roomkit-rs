@@ -242,6 +242,22 @@ impl Notification {
     }
 
     fn observe(&self, event: &ToolCallEvent) {
+        self.spawn_observers(event, None);
+    }
+
+    async fn observe_tool_result(&self, event: &ToolCallEvent) {
+        // A channel can report a cancelled call during its own teardown. Once
+        // it returns, the kit cuts its remaining tasks. Give admitted observers
+        // their first poll while leaving their completion to the kit.
+        let starts = (event.cancelled && event.channel_type == ChannelType::REALTIME_VOICE)
+            .then(crate::StartOrder::default);
+        self.spawn_observers(event, starts.as_ref());
+        if let Some(starts) = starts {
+            starts.in_turn(async {}).await;
+        }
+    }
+
+    fn spawn_observers(&self, event: &ToolCallEvent, starts: Option<&crate::StartOrder>) {
         let Some(context) = &self.context else {
             return;
         };
@@ -273,6 +289,10 @@ impl Notification {
             // Context layers move their input by value. Keep the observer's
             // tracing state on the heap before passing through those layers.
             let task = crate::external_tools::observer_context(Box::pin(bounded));
+            let task = match starts {
+                Some(starts) => Box::pin(starts.in_turn(task)),
+                None => task,
+            };
             let _closed = self.kit.spawn_observer(task);
         }
     }
