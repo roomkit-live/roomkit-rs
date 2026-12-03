@@ -181,28 +181,13 @@ pub(crate) fn run(
 
 /// The features `scenario` requires that this runner does not provide.
 fn missing_features(scenario: &Value) -> Vec<&str> {
-    let mut missing: Vec<_> = scenario["requires_features"]
+    scenario["requires_features"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .filter(|name| !PROVIDED_FEATURES.contains(name))
-        .collect();
-    // A configured speech-to-speech audio pipeline exercises the optional stages of RFC §12.3.
-    let uses_pipeline = scenario
-        .pointer("/setup/channels")
-        .and_then(Value::as_array)
-        .is_some_and(|channels| {
-            channels.iter().any(|channel| {
-                channel
-                    .pointer("/realtime/pipeline")
-                    .is_some_and(Value::is_object)
-            })
-        });
-    if uses_pipeline {
-        missing.push("realtime audio pipeline (§12.3)");
-    }
-    missing
+        .collect()
 }
 
 /// Every scenario with executors under `root` whose id contains `filter`,

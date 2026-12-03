@@ -71,7 +71,6 @@ async fn main() -> Result<ExitCode, ChannelError> {
         "the voice session ended",
         session.state() == VoiceSessionState::Ended,
     );
-    channel.close().await;
     kit.close().await?;
     Ok(checks.finish())
 }
