@@ -292,7 +292,7 @@ fn image_injection_defaults_match_python() {
     assert_eq!(defaults.mime_type, "image/png");
     // roomkit.RealtimeVoiceChannel.inject_image(prompt) = ''
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(prompt) = ''
-    assert!(defaults.prompt.is_empty());
+    assert_eq!(defaults.prompt, "");
     // roomkit.RealtimeVoiceChannel.inject_image(silent) = False
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(silent) = False
     assert!(!defaults.silent);
