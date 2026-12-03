@@ -490,6 +490,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A system notice's body is cut to the channel's `max_length` as a text is
+  (RFC §6.6, RMK-2375), as in Python: alone or as a part of a composite,
+  ending with `...` from four code points, its code and data kept.
+  Before, it reached every channel whole, past the limit a transport
+  sending its body declares.
+
 - When a realtime tool closes the kit, asynchronous tool hooks receive the
   cancellation of other active calls before shutdown cuts those hooks.
 

@@ -3,7 +3,7 @@
 
 use crate::model::{
     ChannelCapabilities, ChannelMediaType, CompositeContent, EditContent, EventContent,
-    LocationContent, MediaContent, TextContent,
+    LocationContent, MediaContent, SystemContent, TextContent,
 };
 
 /// The content a channel with `capabilities` receives for `content`
@@ -11,7 +11,7 @@ use crate::model::{
 ///
 /// - A content the channel carries is delivered unchanged; one it does not
 ///   is replaced by its text form ([`text_of`]), the fallback every channel
-///   takes (gap G-019). A file is carried only when the channel takes it
+///   takes. A file is carried only when the channel takes it
 ///   ([`takes_file`], RFC §5.8).
 /// - An edit or a delete is delivered unchanged to a channel that supports
 ///   the operation natively, as its text form otherwise; a native edit whose
@@ -20,11 +20,12 @@ use crate::model::{
 /// - A composite is transcoded part by part; when every part ends up as
 ///   text, it becomes one text, its text form: the parts joined by a
 ///   newline, an empty one skipped (gaps G-007, G-072).
-/// - System and tool-call contents have no row in the RFC's table and are
-///   delivered unchanged (gap G-019).
-/// - Text is then cut to the channel's `max_length`, counted in Unicode code
-///   points; a cut text ends with `...` within the limit, unless the limit
-///   is below 4 code points (gap G-008).
+/// - System and tool-call contents are delivered unchanged.
+/// - Text, and a system notice's body, are then cut to the channel's
+///   `max_length`, counted in Unicode code points; a cut text ends with
+///   `...` within the limit, unless the limit is below 4 code points (gap
+///   G-008). A system notice keeps its code and data, since a transport
+///   sends its body.
 pub(crate) fn transcode(
     content: &EventContent,
     capabilities: &ChannelCapabilities,
@@ -257,7 +258,14 @@ fn transcode_composite(
 
 fn truncate(content: EventContent, max_length: u64) -> EventContent {
     match content {
-        EventContent::Text(text) => EventContent::Text(truncate_text(text, max_length)),
+        EventContent::Text(text) => EventContent::Text(TextContent {
+            body: truncate_body(text.body, max_length),
+            ..text
+        }),
+        EventContent::System(system) => EventContent::System(SystemContent {
+            body: truncate_body(system.body, max_length),
+            ..system
+        }),
         EventContent::Composite(composite) => {
             let parts = composite
                 .into_parts()
@@ -272,7 +280,6 @@ fn truncate(content: EventContent, max_length: u64) -> EventContent {
         | EventContent::Location(_)
         | EventContent::Audio(_)
         | EventContent::Video(_)
-        | EventContent::System(_)
         | EventContent::Template(_)
         | EventContent::Edit(_)
         | EventContent::Delete(_)
@@ -284,19 +291,18 @@ fn truncate(content: EventContent, max_length: u64) -> EventContent {
 /// into UCS-2 and shrink its segments (gap G-008).
 const CUT_MARKER: &str = "...";
 
-fn truncate_text(text: TextContent, max_length: u64) -> TextContent {
+fn truncate_body(body: String, max_length: u64) -> String {
     let max_length = usize::try_from(max_length).unwrap_or(usize::MAX);
-    if text.body.chars().count() <= max_length {
-        return text;
+    if body.chars().count() <= max_length {
+        return body;
     }
     let marker_length = CUT_MARKER.chars().count();
-    let body = if max_length > marker_length {
-        let kept: String = text.body.chars().take(max_length - marker_length).collect();
+    if max_length > marker_length {
+        let kept: String = body.chars().take(max_length - marker_length).collect();
         kept + CUT_MARKER
     } else {
-        text.body.chars().take(max_length).collect()
-    };
-    TextContent { body, ..text }
+        body.chars().take(max_length).collect()
+    }
 }
 
 fn link_or_type<'content>(url: &'content str, mime_type: &'content str) -> &'content str {
@@ -685,12 +691,30 @@ mod tests {
         assert_eq!(transcode(&content, &text_only()), content);
     }
 
+    /// A system notice with a code and data, as the cut must keep them.
+    fn notice(body: &str) -> SystemContent {
+        let mut data = Metadata::new();
+        data.insert("at".to_owned(), Value::from("12:00"));
+        SystemContent {
+            body: body.to_owned(),
+            code: Some("maintenance".to_owned()),
+            data,
+        }
+    }
+
+    /// `body` cut to `max_length` as a text, checking that a system
+    /// notice's body is cut the same way, its code and data kept.
     fn cut_to(max_length: u64, body: &str) -> String {
         let capabilities = ChannelCapabilities {
             max_length: Some(max_length),
             ..text_only()
         };
-        body_of(&transcode(&TextContent::new(body).into(), &capabilities)).to_owned()
+        let cut = body_of(&transcode(&TextContent::new(body).into(), &capabilities)).to_owned();
+        assert_eq!(
+            transcode(&notice(body).into(), &capabilities),
+            EventContent::System(notice(&cut))
+        );
+        cut
     }
 
     #[test]
@@ -728,10 +752,11 @@ mod tests {
     }
 
     #[test]
-    fn the_text_parts_of_a_kept_composite_are_cut_to_the_max_length() {
+    fn the_text_and_system_parts_of_a_kept_composite_are_cut_to_the_max_length() {
         let photo = media("https://example.com/a.jpg", None, None);
         let content = composite(vec![
             TextContent::new("Receipt attached").into(),
+            notice("Maintenance at noon").into(),
             photo.clone(),
         ]);
         let capabilities = ChannelCapabilities {
@@ -740,7 +765,11 @@ mod tests {
         };
         assert_eq!(
             transcode(&content, &capabilities),
-            composite(vec![TextContent::new("Rece...").into(), photo])
+            composite(vec![
+                TextContent::new("Rece...").into(),
+                notice("Main...").into(),
+                photo
+            ])
         );
     }
 
