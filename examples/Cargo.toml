@@ -22,6 +22,7 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+roomkit-realtime.workspace = true
 roomkit-acp.workspace = true
 # The stream a scripted model answers in (close_with_work_in_flight.rs).
 futures-util.workspace = true
@@ -58,6 +59,10 @@ path = "task_end_reason.rs"
 [[example]]
 name = "ai_turn_context"
 path = "ai_turn_context.rs"
+
+[[example]]
+name = "realtime_mock"
+path = "realtime_mock.rs"
 
 [[example]]
 name = "echo_room"

@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The `realtime_mock` example checks a complete PCM exchange and hangup. The
+  conformance runner advertises realtime and identifies cases that require an
+  optional audio pipeline. The GPT-Live example in roomkit-providers supports
+  headset and browser conversations.
+
 - Realtime voice sessions can delegate a task or start a background review loop
   or supervisor team. The result returns to the calling session as a system
   instruction. A second caller in the same room can hear that work is already

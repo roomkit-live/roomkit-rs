@@ -27,11 +27,23 @@ conformance scenarios and the [API mapping](api/PYTHON_API.md) track behavior an
 language-specific differences; support for one feature does not imply every
 Python provider or media integration is available in Rust.
 
-Realtime voice sessions (RFC §12.4) can exchange PCM audio, transcribe speech
-into a room and report token usage. The shared runner covers 19 lifecycle and
-streaming scenarios through the public provider and transport mocks in
-`roomkit-realtime`. Live network providers and reasoning delegation are
-available through the Python SDK.
+Realtime voice sessions (RFC §12.4) exchange PCM, publish transcriptions and
+usage, call tools, and delegate reasoning to a hosted backend or an application.
+Run the offline example to open a session, send a microphone block and receive a
+speaker reply.
+
+```sh
+cargo run --locked --example realtime_mock
+```
+
+For a conversation with OpenAI, the
+[GPT-Live example in roomkit-providers](https://github.com/roomkit-live/roomkit-providers#try-a-gpt-live-voice-conversation)
+runs with a local headset or a browser. Both modes have an offline echo option.
+In shared conformance, 209 realtime scenarios run with the features this
+implementation provides. The runner skips eight cases that require the optional
+voice processing pipeline, including voice activity detection and acoustic echo
+cancellation. Another 70 require additional features such as conference, recording
+or shared capture.
 
 MCP result validation against a tool's `outputSchema` and the raw
 `MCPToolProvider.call_tool_result` API are deferred beyond the first public
@@ -184,6 +196,7 @@ and skip counts for each runtime (CONTRIBUTING.md, "Conformance results").
 
 | Example | What it demonstrates |
 | --- | --- |
+| [realtime_mock](examples/realtime_mock.rs) | A realtime voice session exchanging PCM offline |
 | [echo_room](examples/echo_room.rs) | A room and its channels |
 | [agent_chain](examples/agent_chain.rs) | Two agents answering each other, within the chain depth |
 | [ai_router_local_or_hosted](examples/ai_router_local_or_hosted.rs) | A router choosing the model of each turn |

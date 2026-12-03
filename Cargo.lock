@@ -1682,6 +1682,7 @@ dependencies = [
  "roomkit",
  "roomkit-acp",
  "roomkit-ai",
+ "roomkit-realtime",
  "serde",
  "serde_json",
  "tokio",
