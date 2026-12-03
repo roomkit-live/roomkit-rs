@@ -9,7 +9,8 @@ use super::{TransportChannel, TransportChannelOptions, TransportProvider};
 
 /// The longest text a Buzz channel declares: Python's
 /// `BUZZ_CAPABILITIES.max_length`.
-const BUZZ_MAX_LENGTH: u64 = 65_536;
+// The relay's 65,536-byte limit divided by UTF-8's 4 bytes per code point at most.
+const BUZZ_MAX_LENGTH: u64 = 16_384;
 
 /// The metadata key a Buzz channel reads its Buzz channel under, both a
 /// binding's recipient and an inbound message's chat: Python's
@@ -25,7 +26,7 @@ pub struct BuzzChannelOptions {
 }
 
 /// A Buzz (Nostr relay) transport channel: Python's `BuzzChannel(channel_id,
-/// *, provider=None)`. Its type is buzz, its media text, at most 65,536
+/// *, provider=None)`. Its type is buzz, its media text, at most 16,384
 /// characters, threading and reactions supported. It is addressed by chat
 /// (RFC §5.7): a message is the Buzz channel's it was posted in, read under
 /// `buzz_channel_id`, whoever wrote it; its recipient is a binding's

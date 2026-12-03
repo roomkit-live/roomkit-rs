@@ -66,7 +66,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `BuzzRelayProvider` (`name`, `send(event, to)`, `send_reaction` and
   `remove_reaction` refused by default as Python's `NotImplementedError`,
   `close`) and its public mock `MockBuzzProvider`; `buzz_channel` and
-  `BuzzChannelOptions` are Python's `BuzzChannel` factory: text, 65,536
+  `BuzzChannelOptions` are Python's `BuzzChannel` factory: text, 16,384
   characters, threading and reactions, addressed by chat, the Buzz channel
   a message was posted in and its recipient both read under
   `buzz_channel_id`. `TransportProvider::buzz` hands a transport channel's

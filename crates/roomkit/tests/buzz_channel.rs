@@ -57,7 +57,9 @@ fn buzz(mock: &MockBuzzProvider) -> TransportChannel {
 // Python: BuzzChannel over MockBuzzProvider in a kit (the scenario
 // transports/a-buzz-channel-hands-its-provider-the-event-and-the-channel,
 // green on roomkit). A room's message reaches the provider: the event, and
-// the Buzz channel its binding holds under buzz_channel_id.
+// the Buzz channel its binding holds under buzz_channel_id. A text past the
+// channel's max_length is cut to it (RFC §6.6), and the cut text fits the
+// relay's 65,536 bytes of UTF-8 even when each code point takes four.
 #[tokio::test]
 async fn a_room_s_message_reaches_the_buzz_provider() {
     let kit = RoomKit::new(RoomKitOptions::default());
@@ -85,21 +87,32 @@ async fn a_room_s_message_reaches_the_buzz_provider() {
     kit.attach_channel(&room_id, &channel("buzz"), attach)
         .await
         .unwrap();
-    let message = InboundMessage::new(channel("ws"), "u1", TextContent::new("Hello"));
-    let inbound = ProcessInboundOptions {
-        room_id: Some(room_id),
-        ..ProcessInboundOptions::default()
-    };
-    kit.process_inbound(message, inbound).await.unwrap();
+    let long = "😀".repeat(70_000);
+    for text in ["Hello", long.as_str()] {
+        let message = InboundMessage::new(channel("ws"), "u1", TextContent::new(text));
+        let inbound = ProcessInboundOptions {
+            room_id: Some(room_id.clone()),
+            ..ProcessInboundOptions::default()
+        };
+        kit.process_inbound(message, inbound).await.unwrap();
+    }
     kit.close().await.unwrap();
 
     let sent = mock.sent();
     let to: Vec<&str> = sent.iter().map(|sent| sent.to.as_str()).collect();
-    assert_eq!(to, [GENERAL]);
+    assert_eq!(to, [GENERAL, GENERAL]);
     assert_eq!(
         sent[0].event.content,
         EventContent::Text(TextContent::new("Hello"))
     );
+    let EventContent::Text(cut) = &sent[1].event.content else {
+        panic!(
+            "the long text reached the provider as {:?}",
+            sent[1].event.content
+        );
+    };
+    let bytes = cut.body.len();
+    assert!(bytes <= 65_536, "the relay refuses {bytes} bytes");
 }
 
 /// A message `sender` posted in the Buzz channel `posted_in`.
@@ -199,7 +212,7 @@ fn a_buzz_channel_declares_its_capabilities_and_addressing() {
     let channel = buzz(&MockBuzzProvider::new());
     let declared = serde_json::to_value(channel.capabilities()).unwrap();
     assert_eq!(declared["media_types"], json!(["text"]));
-    assert_eq!(declared["max_length"], json!(65_536));
+    assert_eq!(declared["max_length"], json!(16_384));
     let supported = ["supports_threading", "supports_reactions"];
     assert!(supported.iter().all(|flag| declared[flag] == json!(true)));
     let unsupported = [
