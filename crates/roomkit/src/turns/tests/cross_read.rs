@@ -5,7 +5,10 @@
 //!
 //! The file is `tests/fixtures/turns/python-case1.jsonl`, written by
 //! `tests/fixtures/turns/make_fixture.py` (`make turns-fixture`) at the
-//! roomkit commit `tests/fixtures/turns/ROOMKIT_COMMIT` names. The other
+//! roomkit commit `tests/fixtures/turns/ROOMKIT_COMMIT` names. Beside it,
+//! `python-case1-0.112.jsonl` is the same case as roomkit f8c5cc531
+//! (0.112.0) wrote it, kept as it was written: the messages of an older
+//! Python, read with the defaults of the members it predates. The other
 //! direction, Python parsing what this crate writes, is `read_rust.py`'s,
 //! on `rust-case1.jsonl` (crates/roomkit/tests/turns).
 
@@ -20,13 +23,21 @@ use sha2::{Digest, Sha256};
 
 use crate::turns::wire::{ControlEnvelope, FrameEnvelope, TurnRequest};
 
+/// The case as the roomkit commit `ROOMKIT_COMMIT` names writes it.
+const CURRENT: &str = "python-case1.jsonl";
+
+/// The case as roomkit f8c5cc531 (0.112.0) wrote it, before the history
+/// boundary, host-call records, the caption limit and the channel's rows.
+/// `make turns-fixture` never rewrites it.
+const PYTHON_0_112: &str = "python-case1-0.112.jsonl";
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/turns")
 }
 
-/// Each line of the fixture: its family and its message.
-fn lines() -> Vec<(String, Value)> {
-    std::fs::read_to_string(fixtures().join("python-case1.jsonl"))
+/// Each line of the fixture `file`: its family and its message.
+fn lines(file: &str) -> Vec<(String, Value)> {
+    std::fs::read_to_string(fixtures().join(file))
         .unwrap()
         .lines()
         .map(|line| {
@@ -106,7 +117,7 @@ fn differences(
 fn the_fixture_is_the_one_its_generator_wrote() {
     let commit = std::fs::read_to_string(fixtures().join("ROOMKIT_COMMIT")).unwrap();
     let recorded = std::fs::read_to_string(fixtures().join("FIXTURE_SHA256")).unwrap();
-    let file = std::fs::read(fixtures().join("python-case1.jsonl")).unwrap();
+    let file = std::fs::read(fixtures().join(CURRENT)).unwrap();
     let digest = Sha256::digest(file)
         .iter()
         .fold(String::new(), |mut text, byte| {
@@ -124,15 +135,44 @@ fn the_fixture_is_the_one_its_generator_wrote() {
 }
 
 /// RFC §1.4, §10.6.3: every message Python's in-memory backend carried for
-/// the turn is read, and writing it back loses none of its members. This
-/// historical fixture predates the optional history boundary, host-call
-/// records, the caption limit and the channel's rows: their absence reads
-/// as unknown, written as null, and as no rows, written empty. Only those
-/// members may be added; the original Python messages remain unchanged.
+/// the turn is read, and writing it back loses none of its members and
+/// adds none: the current case's every member is one this crate writes.
+#[test]
+fn every_current_message_python_carried_rewrites_with_nothing_lost_or_added() {
+    let (mut lost, mut added) = (Vec::new(), BTreeSet::new());
+    let lines = lines(CURRENT);
+    for (line, (family, message)) in lines.iter().enumerate() {
+        let after = rewritten(family, message);
+        if family == "request" {
+            assert_eq!(
+                after.pointer("/context/history_start_index"),
+                Some(&serde_json::json!(0))
+            );
+        }
+        differences(
+            &format!("{line}:{family}"),
+            message,
+            &after,
+            &mut lost,
+            &mut added,
+        );
+    }
+    assert_eq!(
+        (lines.len(), lost, added),
+        (29, Vec::<String>::new(), BTreeSet::new())
+    );
+}
+
+/// RFC §1.4 (RK-1.4-006), §10.6.3: every message an older Python carried
+/// for the turn is read, and writing it back loses none of its members.
+/// 0.112.0 predates the optional history boundary, host-call records, the
+/// caption limit and the channel's rows: their absence reads as unknown,
+/// written as null, and as no rows, written empty. Only those members may
+/// be added; the original Python messages remain unchanged.
 #[test]
 fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
     let (mut lost, mut added) = (Vec::new(), BTreeSet::new());
-    let lines = lines();
+    let lines = lines(PYTHON_0_112);
     for (line, (family, message)) in lines.iter().enumerate() {
         let after = rewritten(family, message);
         if family == "request" {
@@ -196,12 +236,12 @@ fn caption_limits(request: &Value) -> Vec<&Value> {
 
 // Python: tests/test_context_history_boundary.py::test_the_optional_boundary_survives_serialization_and_rejects_negative_indices
 /// An explicitly supplied boundary survives the same request codec; this
-/// extends the historical request, not its claim of Python provenance. The
+/// extends 0.112.0's request, not its claim of Python provenance. The
 /// request predates the caption limit, which the rewrite adds as null, and
 /// the channel's rows, which it adds empty.
 #[test]
 fn an_explicit_history_boundary_survives_the_request_codec() {
-    let (_, request) = lines()
+    let (_, request) = lines(PYTHON_0_112)
         .into_iter()
         .find(|(family, _)| family == "request")
         .unwrap();

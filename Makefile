@@ -129,7 +129,9 @@ export ROOMKIT_DIR
 # the test checks; tap.rs then checks rust-case1.jsonl is what the turn
 # carries, and tests/fixtures/turns/read_rust.py reads it with Python's own
 # models and fails on any message they refuse. That read runs here only,
-# not in `make all`.
+# not in `make all`. python-case1-0.112.jsonl, the same case as roomkit
+# f8c5cc531 (0.112.0) wrote it, is never rewritten: cross_read.rs reads it
+# as an older Python's messages.
 TURNS_FIXTURES := crates/roomkit/tests/fixtures/turns
 
 turns-fixture:
