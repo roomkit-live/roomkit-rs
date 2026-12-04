@@ -8,6 +8,8 @@
 
 #![expect(clippy::unwrap_used, reason = "a test fails on a broken fixture")]
 
+#[path = "delegate/closing.rs"]
+mod closing;
 #[path = "delegate/preflight.rs"]
 mod preflight;
 #[path = "delegate/preparation.rs"]

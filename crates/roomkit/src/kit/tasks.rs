@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::RoomKit;
 use super::inline::Unstarted;
-use super::preparation::Preparing;
+use super::preparation::{CloseHold, Preparing};
 use crate::context::ExecutionContext;
 use crate::error::{RoomKitError, repr};
 use crate::orchestration::StatusLevel;
@@ -299,6 +299,13 @@ impl<S: ConversationStore> RoomKit<S> {
     /// existing child, marked failed or cancelled with no result. Its records
     /// and bindings remain; no task completion is reported (RFC §23.3).
     ///
+    /// A close that begins during one of the calls that set the task up
+    /// holds the delegation, within the close's grace, until the task's
+    /// cancelled end is the kit's tracked work. A future of this method kept
+    /// but no longer polled after such a call holds the close for its whole
+    /// grace; the task then ends cancelled once the future is polled again
+    /// or dropped.
+    ///
     /// # Errors
     ///
     /// [`RoomKitError::RoomNotFound`] for a parent room that is missing or
@@ -365,9 +372,11 @@ impl<S: ConversationStore> RoomKit<S> {
             },
         );
         handle.hold_span(self.inner.delegation_span(&handle, options.wait));
+        // Dropped after the preparation, whose end it holds the close for.
+        let mut held = CloseHold::new(&self.inner.tasks);
         let mut preparing = Preparing::new(self, &handle);
         let opened_room = self
-            .open_child_room(&handle, &parent, &options, &mut preparing)
+            .open_child_room(&handle, &parent, &options, &mut preparing, &mut held)
             .await;
         let announced = match opened_room {
             Ok(()) => self.announce_task(&handle, options.post_status).await,
@@ -384,8 +393,11 @@ impl<S: ConversationStore> RoomKit<S> {
         opened(&handle);
         if self.inner.tasks.is_closing() {
             // The close began while the task was set up: it ends as the
-            // close ends a running one, on both doors.
-            unstarted.end_now().await;
+            // close ends a running one, on both doors. Its end, tracked
+            // from its start, holds the close from here (RK-23.3-087).
+            let ending = unstarted.end_now();
+            drop(held);
+            ending.await;
             return Ok(handle);
         }
         if options.wait {
@@ -476,13 +488,15 @@ impl<S: ConversationStore> RoomKit<S> {
     }
 
     /// Creates the task's child room, attaches its agent and shares the
-    /// channels the caller names (RFC §23.3 steps 1 to 3).
+    /// channels the caller names (RFC §23.3 steps 1 to 3), each call under
+    /// the close's hold of the delegation.
     async fn open_child_room(
         &self,
         task: &DelegatedTask,
         parent: &Room,
         options: &DelegateOptions,
         preparing: &mut Preparing<S>,
+        held: &mut CloseHold,
     ) -> Result<(), RoomKitError> {
         let inherited = parent
             .metadata
@@ -499,22 +513,21 @@ impl<S: ConversationStore> RoomKit<S> {
         let context = options.context.clone().unwrap_or_default();
         metadata.insert("task_context".to_owned(), Value::Object(context));
         metadata.insert("task_status".to_owned(), json!("pending"));
-        preparing
-            .create_room(CreateRoomOptions {
-                room_id: Some(task.child_room_id.clone()),
-                organization_id: parent.organization_id.clone(),
-                metadata,
-                ..CreateRoomOptions::default()
-            })
-            .await?;
+        let child = CreateRoomOptions {
+            room_id: Some(task.child_room_id.clone()),
+            organization_id: parent.organization_id.clone(),
+            metadata,
+            ..CreateRoomOptions::default()
+        };
+        held.call(preparing.create_room(child)).await?;
         let agent = AttachChannelOptions {
             category: Some(ChannelCategory::Intelligence),
             ..AttachChannelOptions::default()
         };
-        self.attach_channel(&task.child_room_id, &task.agent_id, agent)
+        held.call(self.attach_channel(&task.child_room_id, &task.agent_id, agent))
             .await?;
         for channel_id in options.share_channels.iter().flatten() {
-            self.share(task, channel_id).await?;
+            self.share(task, channel_id, held).await?;
         }
         Ok(())
     }
@@ -525,6 +538,7 @@ impl<S: ConversationStore> RoomKit<S> {
         &self,
         task: &DelegatedTask,
         channel_id: &ChannelId,
+        held: &mut CloseHold,
     ) -> Result<(), RoomKitError> {
         let Some(parent) = self
             .store()
@@ -544,7 +558,7 @@ impl<S: ConversationStore> RoomKit<S> {
             metadata: parent.metadata.clone(),
             ..AttachChannelOptions::default()
         };
-        self.attach_channel(&task.child_room_id, channel_id, options)
+        held.call(self.attach_channel(&task.child_room_id, channel_id, options))
             .await?;
         Ok(())
     }

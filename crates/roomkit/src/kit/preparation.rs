@@ -3,14 +3,74 @@
 //! Preparation can fail after it wrote a child, or be dropped while the
 //! creation's store call is still running. Wait for that write to settle,
 //! then mark the child without reporting the end of an unannounced task.
+//!
+//! A close that finds the preparation inside one of its calls holds the
+//! delegation, within its grace, until its task's end is the kit's own
+//! work ([`CloseHold`]).
+
+use std::future::Future;
+use std::sync::Arc;
 
 use roomkit_core::model::{Room, TaskStatus};
 
 use super::RoomKit;
 use crate::channel::BoxFuture;
 use crate::store::ConversationStore;
-use crate::tasks::{DelegatedTask, DelegatedTaskResult, Marks, Unit, spawn_apart};
+use crate::tasks::{
+    DelegatedTask, DelegatedTaskResult, Kind, Marks, Tasks, Tracked, Unit, spawn_apart,
+};
 use crate::{CreateRoomOptions, RoomKitError};
+
+/// What holds the kit's close for a delegation it found inside one of the
+/// calls that set its task up (RFC §23.3 RK-23.3-087, §12.10.4 step 4).
+///
+/// Each of those calls runs within the delegation's own unit, the close
+/// holding the delegation from the call's start. Once the close began
+/// during a call, the hold outlasts the call's end: the task is announced,
+/// then its end is handed to the kit's tracked work. The hold is no work of
+/// its own ([`Kind::Hold`]): it ends at the close's cut, so that the close
+/// waits for the delegation no longer than its grace. A delegation the
+/// close began outside those calls is not held, and a close from inside one
+/// of them spares the delegation.
+pub(super) struct CloseHold {
+    tasks: Arc<Tasks>,
+    unit: Unit,
+    held: Option<Tracked>,
+}
+
+impl CloseHold {
+    pub(super) fn new(tasks: &Arc<Tasks>) -> Self {
+        Self {
+            tasks: Arc::clone(tasks),
+            unit: Unit::new(),
+            held: None,
+        }
+    }
+
+    /// Runs `call`, one of the delegation's calls, within the delegation's
+    /// unit. The close holds the delegation from the call's start, unless
+    /// the close began already and refuses the call. The hold outlasts the
+    /// call's end if the close began meanwhile.
+    pub(super) fn call<F: Future>(&mut self, call: F) -> impl Future<Output = F::Output> {
+        // Boxed: the delegation's future would hold each call whole.
+        let call = Box::pin(call);
+        async move {
+            let marks = Marks::current().with(self.unit);
+            if self.held.is_none() && !self.tasks.is_closing() {
+                let tasks = &self.tasks;
+                let held = marks
+                    .clone()
+                    .sync_scope(|| tasks.track_unabortable(Kind::Hold));
+                self.held = Some(held);
+            }
+            let output = marks.scoped(call).await;
+            if !self.tasks.is_closing() {
+                self.held = None;
+            }
+            output
+        }
+    }
+}
 
 pub(super) struct Preparing<S: ConversationStore> {
     kit: RoomKit<S>,

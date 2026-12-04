@@ -146,17 +146,18 @@ impl<S: ConversationStore> Unstarted<S> {
     }
 
     /// Ends the task cancelled now, before its run, on a run of its own
-    /// the kit tracks, which the caller waits for: a caller cut meanwhile
-    /// leaves the end to run on (Python's shielded `_end_inline_cancelled`).
-    pub(super) async fn end_now(mut self) {
+    /// the kit tracks, started before this returns: what waits for that
+    /// end, which a caller cut meanwhile leaves to run on (Python's
+    /// shielded `_end_inline_cancelled`).
+    pub(super) fn end_now(mut self) -> BoxFuture<'static, ()> {
         let Some(ending) = self.ending.take() else {
-            return;
+            return Box::pin(async {});
         };
         match spawn_apart(&self.kit.inner.tasks, ending) {
             // Its outcome is its end, or its abort by the close's cut.
-            Ok(run) => drop(run.await),
+            Ok(run) => Box::pin(async move { drop(run.await) }),
             // The kit spawns no more work: it ends here.
-            Err(here) => here.await,
+            Err(here) => here,
         }
     }
 }

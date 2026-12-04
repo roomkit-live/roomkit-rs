@@ -119,6 +119,11 @@ pub(crate) enum Kind {
     /// the close tells it to, as an inbound run's; aborted only once its
     /// unwind ran out.
     Call,
+    /// A delegation the close found in one of the calls that set its task
+    /// up, held until its task's end is tracked: no task of its own, and
+    /// ended at the cut, so that the close waits for it no longer than its
+    /// grace (RFC §12.10.4).
+    Hold,
     /// A task of a turn's, its owner's or its executor's: aborted at the
     /// cut.
     Turn,
@@ -136,6 +141,7 @@ impl Kind {
         match self {
             Self::Run => "an inbound run",
             Self::Call => "a call",
+            Self::Hold => "a delegation's hold",
             Self::Turn => "a turn",
             Self::Observer => "an observer hook",
             Self::Write => "a store write",
@@ -471,16 +477,28 @@ impl Tasks {
     }
 
     /// The close's grace ran out: the runs and the calls are told to cut
-    /// what they still run, and the other tasks the close does not spare
-    /// are aborted, the store's writes among them. A task spawned from now
-    /// on, but one of a unit the close spares, is refused.
+    /// what they still run, the delegations' holds end, and the other tasks
+    /// the close does not spare are aborted, the store's writes among them.
+    /// A task spawned from now on, but one of a unit the close spares, is
+    /// refused.
     pub(crate) fn cut(&self) {
         self.cut_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(Instant::now);
         self.reach(Phase::Cut);
+        self.end_holds();
         self.abort_unspared(|kind| !matches!(kind, Kind::Run | Kind::Call));
+    }
+
+    /// Ends the holds of the delegations the close found in their calls:
+    /// the close's unwinds wait for none of them. A hold's guard dropped
+    /// later finds its entry gone.
+    fn end_holds(&self) {
+        self.state()
+            .running
+            .retain(|_, running| running.kind != Kind::Hold);
+        self.changed.notify_waiters();
     }
 
     /// The instant the close's grace ran out and it cut the work, once it

@@ -605,6 +605,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   releases the store; the set's own write is skipped. A close from outside
   is unchanged.
 
+- A delegation the kit's close finds inside one of the calls that set its
+  task up is held by the close, within its grace, until its task,
+  announced, has ended cancelled, its `ON_TASK_DELEGATED` and
+  `ON_TASK_COMPLETED` observers fired (RMK-2223, RFC §23.3 RK-23.3-087;
+  the conformance scenario
+  tasks/a-task-announced-as-the-kit-s-close-began-ends-cancelled-before-it-runs
+  reads it). Once that call returned, the close left its grace before the
+  task was announced and refused both observers; the scenario passed only
+  when the delegation won the race. The hold ends at the close's cut, so
+  the close's bound stays its grace. A `delegate` future kept but no
+  longer polled after such a call holds the close for its whole grace, a
+  case Python's tasks, always driven, do not have.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario
