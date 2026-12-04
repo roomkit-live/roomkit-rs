@@ -250,8 +250,10 @@ mod tests {
             ("data:text/plain,not*base64", b"not*base64"),
             ("data:text/plain,100%", b"100%"),
             ("data:text/plain;base64;charset=utf-8,QUJD", b"QUJD"),
+            ("data:image/png;name=a.png;base64,QUJD", b"ABC"),
             ("data:image/png;BASE64,QUJD", b"ABC"),
             ("data:image/png; base64 ,QUJD", b"ABC"),
+            ("data:image/png;\u{1c}base64\u{1f},QUJD", b"ABC"),
         ] {
             assert_eq!(
                 parse_data_uri(url, None).map(|(_, bytes)| bytes),
@@ -259,6 +261,31 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    // Python's `str.isspace()`, which its `strip()` and `split()` read:
+    // every character it counts, and no other.
+    #[test]
+    fn is_space_is_python_s_whitespace() {
+        let python: Vec<u32> = [
+            0x09..=0x0d,
+            0x1c..=0x20,
+            0x85..=0x85,
+            0xa0..=0xa0,
+            0x1680..=0x1680,
+            0x2000..=0x200a,
+            0x2028..=0x2029,
+            0x202f..=0x202f,
+            0x205f..=0x205f,
+            0x3000..=0x3000,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let rust: Vec<u32> = (0..=0x10_ffff)
+            .filter(|&code| char::from_u32(code).is_some_and(is_space))
+            .collect();
+        assert_eq!(rust, python);
     }
 
     // Python's `unquote_to_bytes`, past the cases above: an escape in
@@ -287,10 +314,12 @@ mod tests {
                 kind("data:image/jpeg;base64,QUJD", Some("image/png")),
                 kind("data:;base64,QUJD", Some("image/webp")),
                 kind("data:;base64,QUJD", None),
+                kind("data:image/png;name=a.png;base64,QUJD", None),
             ],
             [
                 Ok("image/jpeg".to_owned()),
                 Ok("image/webp".to_owned()),
+                Ok("image/png".to_owned()),
                 Ok("image/png".to_owned()),
             ]
         );
