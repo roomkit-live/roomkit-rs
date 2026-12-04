@@ -29,8 +29,10 @@ pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
 mod session;
 mod session_span;
+mod stt;
 #[doc(hidden)]
 pub use session_span::RecoveredToolSpan;
+pub use stt::{SpeakerSegment, SttAudio, SttProvider, TranscriptionResult};
 #[doc(hidden)]
 pub mod transcription;
 mod wiring;

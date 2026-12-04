@@ -1,0 +1,96 @@
+//! Speech-to-text providers and their results (RFC §12.2 and §12.2.3).
+
+use super::{AudioChunk, AudioFrame, VoiceFuture};
+use crate::{ChannelError, model::AudioContent};
+use bytes::BytesMut;
+use futures_util::{StreamExt, stream::BoxStream};
+
+mod result;
+#[cfg(test)]
+mod tests;
+pub use result::{SpeakerSegment, TranscriptionResult};
+
+/// Input to a complete transcription. A provider decides which audio forms it supports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SttAudio {
+    /// Audio identified by a URL.
+    Content(AudioContent),
+    /// Decoded audio with its format.
+    Chunk(AudioChunk),
+    /// A captured frame, including its timing and processing metadata.
+    Frame(AudioFrame),
+}
+
+/// A recognizer usable independently of a voice channel (RFC §12.2).
+pub trait SttProvider: Send + Sync {
+    /// Provider name. A custom recognizer defaults to its type name.
+    fn name(&self) -> &str {
+        let name = std::any::type_name::<Self>();
+        let class = name.split('<').next().unwrap_or(name);
+        class.rsplit("::").next().unwrap_or(class)
+    }
+
+    /// Whether results can arrive before the input ends.
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// Whether calls accept a per-call language.
+    fn supports_language_override(&self) -> bool {
+        false
+    }
+
+    /// Whether a final result attributes its segments to speakers.
+    fn supports_diarization(&self) -> bool {
+        false
+    }
+
+    /// Whether one stream carries turn after turn.
+    fn keeps_stream_across_turns(&self) -> bool {
+        false
+    }
+
+    /// Recognize complete audio. The optional language is scoped to this call.
+    fn transcribe<'a>(
+        &'a self,
+        audio: SttAudio,
+        language: Option<&'a str>,
+    ) -> VoiceFuture<'a, TranscriptionResult>;
+
+    /// Recognize an audio stream. A batch-only provider receives one combined chunk.
+    fn transcribe_stream<'a>(
+        &'a self,
+        mut audio_stream: BoxStream<'a, Result<AudioChunk, ChannelError>>,
+        language: Option<&'a str>,
+    ) -> BoxStream<'a, Result<TranscriptionResult, ChannelError>> {
+        Box::pin(futures_util::stream::once(async move {
+            let mut bytes = BytesMut::new();
+            let mut sample_rate = None;
+            while let Some(chunk) = audio_stream.next().await {
+                let chunk = chunk?;
+                sample_rate.get_or_insert(chunk.sample_rate);
+                bytes.extend_from_slice(&chunk.data);
+            }
+            let mut combined = AudioChunk::new(bytes.freeze());
+            if let Some(rate) = sample_rate {
+                combined.sample_rate = rate;
+            }
+            let result = self.transcribe(SttAudio::Chunk(combined), language).await?;
+            Ok(TranscriptionResult {
+                confidence: result.confidence,
+                language: result.language,
+                ..TranscriptionResult::new(result.text)
+            })
+        }))
+    }
+
+    /// Preload a local model before the first call.
+    fn warmup(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Release resources held by the provider.
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}

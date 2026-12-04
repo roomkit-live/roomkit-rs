@@ -29,7 +29,7 @@
 
 [rules]
 # Rust's casing of an acronym in a type's name (rust-lang RFC 430).
-acronyms = { Aec = "AEC", Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS", Http = "HTTP" }
+acronyms = { Aec = "AEC", Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS", Stt = "STT", Http = "HTTP" }
 # What a `Duration` drops from a Python name (decision 3).
 duration_suffix = "_seconds"
 # The error variants a Python builtin exception stands for (convention 5),
@@ -2296,3 +2296,20 @@ python = "roomkit.voice.MockCaptureSource.__init__"
 params = ["sample_rate", "channels", "block_duration_ms", "backlog_seconds", "max_backlog_bytes"]
 approved = "2026-12-02"
 reason = "language: The common CaptureOptions record carries the format and limits of the mock and the device."
+
+[[exception]]
+rust = "roomkit::voice::SttAudio"
+approved = "2026-12-03"
+reason = "language: the three audio forms accepted by STTProvider.transcribe are one enum."
+
+[[exception]]
+rust = "roomkit::voice::SttProvider::transcribe"
+params = ["language"]
+approved = "2026-12-03"
+reason = "language: None supplies Python's omitted per-call language on the single transcription method."
+
+[[exception]]
+rust = "roomkit::voice::SttProvider::transcribe_stream"
+params = ["language"]
+approved = "2026-12-03"
+reason = "language: None supplies Python's omitted language for the stream."

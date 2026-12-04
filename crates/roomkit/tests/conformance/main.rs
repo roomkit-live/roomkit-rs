@@ -67,6 +67,7 @@ mod routing_calls;
 mod run;
 mod sandbox;
 mod scenarios;
+mod stt_provider;
 
 mod distributed_executors;
 const EXECUTOR_PASS: Option<scenarios::ExecutorPass> = Some(distributed_executors::run);

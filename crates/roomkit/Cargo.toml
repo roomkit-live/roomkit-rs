@@ -16,6 +16,8 @@ roomkit-core = { workspace = true, features = ["system-environment"] }
 # The `Stream` a turn's response and a streaming delivery are read as (step
 # 4, decision 11).
 futures-core.workspace = true
+# Adapt a batch recognizer into a single-result stream (RFC §12.2).
+futures-util.workspace = true
 # The messages of the turn backend (RFC §10.6.3), in the serialized form
 # of RFC §1.4; already the core's.
 serde.workspace = true
@@ -39,7 +41,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 roomkit-realtime.workspace = true
 agent-client-protocol-schema.workspace = true
 pretty_assertions.workspace = true
