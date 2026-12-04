@@ -5,11 +5,10 @@
 //! server's message holds, with references in chains and cycles, by
 //! pointer, anchor, embedded resource and dynamic anchor.
 //!
-//! Left out: what the engine checks in time or memory exponential in the
-//! nesting of the schema or the result, not in the stack: paths of
-//! references that part and meet again (two branches of a `oneOf` reaching
-//! the same definition double the work at each level of the result), and
-//! `unevaluated*` nested in one another.
+//! Paths of references that part and meet again, which the engine checks
+//! in time exponential in their levels, are a family of their own
+//! ([`diamonds`]): the reading refuses those its count bounds, the check's
+//! budget stops the others.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -187,8 +186,8 @@ enum Family {
     /// the last at times stepping into the result and back to the first.
     Runs,
     /// Hundreds of small definitions, each referencing the next, the last
-    /// at times an earlier one. (Paths that part and meet again, which the
-    /// engine walks in time exponential in their number, are left out.)
+    /// at times an earlier one. (Paths that part and meet again are the
+    /// family of [`diamonds`].)
     Chain,
 }
 
@@ -527,6 +526,73 @@ fn result(rng: &mut Rng, depth: usize) -> Value {
     }
 }
 
+/// Paths that part and meet again: definitions `l0` to `l{levels}`, each
+/// applying the next twice or more through one applicator of `dialect`, to
+/// the same value or to its member `x`, the last a leaf a value may fail.
+/// In 2019-09 and 2020-12, at times a gatherer (`unevaluated*`) on each of
+/// the first levels: over a few levels, read and built; over many, each
+/// level applying the next in place, refused by the reading's count.
+fn diamonds(rng: &mut Rng, dialect: Dialect) -> Value {
+    let gathered = dialect >= Dialect::Draft201909 && rng.chance(40);
+    let many = rng.chance(50);
+    let levels = if many {
+        20 + rng.below(10)
+    } else {
+        2 + rng.below(7)
+    };
+    let defs = dialect.defs();
+    let mut definitions = Map::new();
+    for level in 0..levels {
+        let next = json!({"$ref": format!("#/{defs}/l{}", level + 1)});
+        let mut applied = if gathered && many {
+            let applicator = *rng.pick(&["allOf", "anyOf", "oneOf"]);
+            json!({ applicator: [next, next] })
+        } else {
+            split(rng, dialect, &next)
+        };
+        if gathered && level < 5 {
+            let keyword = *rng.pick(&["unevaluatedProperties", "unevaluatedItems"]);
+            applied[keyword] = json!(false);
+        }
+        definitions.insert(format!("l{level}"), applied);
+    }
+    let leaves = [
+        json!({}),
+        json!({"type": "object"}),
+        json!({"required": ["a"]}),
+        json!({"type": "string"}),
+        json!({"maxProperties": 1}),
+    ];
+    definitions.insert(format!("l{levels}"), rng.pick(&leaves).clone());
+    json!({
+        "$schema": dialect.uri(),
+        defs: definitions,
+        "allOf": [{"$ref": format!("#/{defs}/l0")}],
+    })
+}
+
+/// `next` applied twice or more by one applicator of `dialect`: to the same
+/// value, or to its member `x`.
+fn split(rng: &mut Rng, dialect: Dialect, next: &Value) -> Value {
+    let mut applicators = vec!["allOf", "anyOf", "oneOf", "x"];
+    if dialect >= Dialect::Draft7 {
+        applicators.push("if");
+    }
+    applicators.push(if dialect >= Dialect::Draft201909 {
+        "dependentSchemas"
+    } else {
+        "dependencies"
+    });
+    match *rng.pick(&applicators) {
+        "x" => json!({"properties": {"x": next}, "patternProperties": {"^x": next}}),
+        "if" => json!({"if": next, "then": next, "else": next}),
+        dependent @ ("dependentSchemas" | "dependencies") => {
+            json!({ dependent: {"x": next, "a": next} })
+        }
+        applicator => json!({ applicator: [next, next] }),
+    }
+}
+
 /// Reads and checks the cases of seeds `seeds`, counting their outcomes,
 /// and the schemas built on a stack past the reading's base by how much:
 /// an overflow aborts before any count.
@@ -644,6 +710,46 @@ fn random_schemas_are_read_and_checked_within_their_stack() {
         .map(|(_, count)| count)
         .sum();
     assert_eq!(checks, 135, "{outcomes:#?}");
+}
+
+/// Paths that part and meet again ([`diamonds`]), each dialect in turn,
+/// each schema checked against results nesting `x` as deep as its levels:
+/// each read, then checked or stopped, kept, broken or too costly.
+#[test]
+fn random_diamonds_are_read_and_checked_within_their_budget() {
+    if std::env::var_os(CHILD).is_none() {
+        in_a_child(
+            "output_schema::stress::random_diamonds_are_read_and_checked_within_their_budget",
+            false,
+        );
+        return;
+    }
+    let mut outcomes: BTreeMap<String, usize> = BTreeMap::new();
+    for seed in 0..60_u64 {
+        let mut rng = Rng(seed);
+        let dialect = DIALECTS[usize::try_from(seed).unwrap() % DIALECTS.len()];
+        let schema = Arc::new(OutputSchema::new(diamonds(&mut rng, dialect)));
+        for _ in 0..3 {
+            let depth = rng.below(30);
+            let content = if rng.chance(50) {
+                (0..depth).fold(json!({}), |x, _| json!({ "x": x, "a": 1 }))
+            } else {
+                result(&mut rng, depth)
+            };
+            let outcome = match schema.check_now("count", Some(&content)) {
+                Ok(()) => "kept",
+                Err(error) if error.starts_with("Invalid structured content") => "broken",
+                Err(error) if error.contains("checking this result is too costly") => {
+                    "too costly to check"
+                }
+                Err(error) if error.contains("it is too costly to check") => "too costly to read",
+                Err(error) => panic!("seed {seed}: {error}"),
+            };
+            *outcomes.entry(outcome.to_owned()).or_default() += 1;
+        }
+    }
+    assert_eq!(outcomes.values().sum::<usize>(), 180, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 4, "{outcomes:#?}");
 }
 
 /// The same over many seeds, `ROOMKIT_MCP_SCHEMA_STRESS` of them (500 by

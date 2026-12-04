@@ -716,6 +716,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error is `ModelError::InvalidChannelDataMember`, as when such an event
   is written, where it was serde's words, which named no member and
   repeated the value.
+- A tool's output schema or result too costly to check fails the call, as
+  in Python (RMK-2336; the conformance scenario
+  mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): a
+  schema whose `unevaluatedProperties` and `unevaluatedItems` reach more
+  subschemas in place, path by path, than 100,000 plus 300 per subschema
+  read, or reach a cycle, is refused as it is read (`Invalid schema for
+  tool X: it is too costly to check (more than N subschema
+  applications)`); the check of a result counts its own work and stops at
+  once past 50,000 steps plus 100 per value the result holds, never past
+  5,000,000 (`Invalid schema for tool X: checking this result is too
+  costly (more than N validation steps)`), where a server's schema could
+  keep the check running for seconds, doubling with each level it nests.
+  The engine no longer keeps the result of a subschema applied to a value:
+  one applied again is checked, and counted, again, as in Python.
 
 - A turn's request, frames and controls, a channel or room call and its
   answer, and an executor's declaration that give a key twice in an

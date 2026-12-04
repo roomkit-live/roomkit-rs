@@ -16,6 +16,7 @@ use jsonschema::{Keyword, Retrieve, Uri, ValidationError};
 use serde_json::{Value, json};
 
 use super::is_draft_3;
+use super::metered::{Instance, Metered};
 
 /// The placeholder's keyword. A schema that writes it itself reads as no
 /// keyword: the placeholder carries a secret of its reading besides the
@@ -68,7 +69,7 @@ impl Retrieve for Placeholder {
 /// What [`KEYWORD`] holding `value` compiles to in a reading whose secret
 /// is `secret`: the mark of the document not held its placeholder stands
 /// for, or no keyword when a schema wrote it.
-pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i>> {
+pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i, Metered>> {
     let placeholder = value
         .as_array()
         .filter(|pair| pair.len() == 2 && pair.first().and_then(Value::as_str) == Some(secret))
@@ -91,15 +92,15 @@ impl NotHeld {
     }
 }
 
-impl<'i> Keyword<'i> for NotHeld {
-    fn validate(&self, _instance: &'i Value) -> Result<(), ValidationError<'i>> {
+impl<'i> Keyword<'i, Metered> for NotHeld {
+    fn validate(&self, _instance: Instance<'i>) -> Result<(), ValidationError<'i>> {
         self.reached();
         Err(ValidationError::custom(
             "a reference names a document not held",
         ))
     }
 
-    fn is_valid(&self, _instance: &'i Value) -> bool {
+    fn is_valid(&self, _instance: Instance<'i>) -> bool {
         self.reached();
         false
     }

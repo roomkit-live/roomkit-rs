@@ -43,6 +43,10 @@ struct Node<'s> {
     /// Each reference it writes: its keyword, what it reaches, and the URI
     /// it names, resolved against the node's base URI.
     references: Vec<(&'static str, Reached, Option<String>)>,
+    /// What `#` reaches from it, where it writes a `$recursiveRef`: the
+    /// root of its resource, which Python's reading takes the reference to
+    /// name, whatever it names.
+    resource_root: Option<Reached>,
 }
 
 /// What a reference reaches.
@@ -74,6 +78,7 @@ impl<'s> Reach<'s> {
             parent: None,
             children: Vec::new(),
             references: Vec::new(),
+            resource_root: None,
         }];
         let mut pending = vec![0_usize];
         while let Some(node) = pending.pop() {
@@ -99,6 +104,7 @@ impl<'s> Reach<'s> {
                     parent: Some((node, segment)),
                     children: Vec::new(),
                     references: Vec::new(),
+                    resource_root: None,
                 });
                 if let Some(holder) = nodes.get_mut(node) {
                     holder.children.push(child);
@@ -148,6 +154,10 @@ impl<'s> Reach<'s> {
                 resolver
             };
             let mut references = Vec::new();
+            let resource_root = value
+                .get("$recursiveRef")
+                .is_some_and(Value::is_string)
+                .then(|| self.reached(resolver.lookup("#").ok().map(|target| target.contents())));
             for keyword in REFERENCES {
                 let Some(reference) = value.get(keyword).and_then(Value::as_str) else {
                     continue;
@@ -157,10 +167,7 @@ impl<'s> Reach<'s> {
                         .ok()
                         .map(|uri| uri.as_str().to_owned());
                 let reached = match resolver.lookup(reference) {
-                    Ok(target) => self
-                        .index
-                        .get(&std::ptr::from_ref(target.contents()))
-                        .map_or(Reached::Elsewhere, |target| Reached::Node(*target)),
+                    Ok(target) => self.reached(Some(target.contents())),
                     Err(error) => {
                         self.failures
                             .push((error.to_string(), reference.to_owned()));
@@ -171,9 +178,66 @@ impl<'s> Reach<'s> {
             }
             if let Some(node) = self.nodes.get_mut(node) {
                 node.references = references;
+                node.resource_root = resource_root;
                 pending.extend(node.children.iter().map(|child| (*child, resolver.clone())));
             }
         }
+    }
+
+    /// What a reference whose lookup found `contents` reaches: the node of
+    /// the schema holding them, or a document elsewhere; nothing when the
+    /// lookup failed.
+    fn reached(&self, contents: Option<&Value>) -> Reached {
+        match contents {
+            Some(contents) => self
+                .index
+                .get(&std::ptr::from_ref(contents))
+                .map_or(Reached::Elsewhere, |target| Reached::Node(*target)),
+            None => Reached::Nothing,
+        }
+    }
+
+    /// The node holding `value`, a member of the schema.
+    pub(super) fn node_of(&self, value: &Value) -> Option<usize> {
+        self.index.get(&std::ptr::from_ref(value)).copied()
+    }
+
+    /// What the reference `keyword` of the node `node` reaches, when it
+    /// writes one.
+    pub(super) fn reference(&self, node: usize, keyword: &str) -> Option<Reached> {
+        self.nodes.get(node).and_then(|node| {
+            node.references
+                .iter()
+                .find(|(written, _, _)| *written == keyword)
+                .map(|(_, reached, _)| *reached)
+        })
+    }
+
+    /// The URI the reference `keyword` of the node `node` names, resolved
+    /// against the node's base URI.
+    pub(super) fn named(&self, node: usize, keyword: &str) -> Option<&str> {
+        self.nodes.get(node).and_then(|node| {
+            node.references
+                .iter()
+                .find(|(written, _, _)| *written == keyword)
+                .and_then(|(_, _, named)| named.as_deref())
+        })
+    }
+
+    /// What `#` reaches from the node `node`, when it writes a
+    /// `$recursiveRef`.
+    pub(super) fn resource_root(&self, node: usize) -> Option<Reached> {
+        self.nodes.get(node).and_then(|node| node.resource_root)
+    }
+
+    /// Whether an object below the root has a member named `$schema`, data
+    /// included.
+    pub(super) fn names_a_dialect_below(&self) -> bool {
+        self.nodes.iter().skip(1).any(|node| {
+            node.value
+                .as_object()
+                .is_some_and(|members| members.contains_key("$schema"))
+        })
     }
 
     /// The subschemas the reading reads, as node ids, the root first: those

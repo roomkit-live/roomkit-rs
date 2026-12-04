@@ -110,6 +110,37 @@ impl Keywords {
         }
     }
 
+    /// Where any dialect writes subschemas, and every keyword that
+    /// references a schema: for a schema naming a dialect below its root,
+    /// where the engine switches dialect.
+    pub(super) fn every() -> Self {
+        Self {
+            in_value: &[
+                "additionalItems",
+                "additionalProperties",
+                "contains",
+                "contentSchema",
+                "else",
+                "if",
+                "not",
+                "propertyNames",
+                "then",
+                "unevaluatedItems",
+                "unevaluatedProperties",
+            ],
+            in_array: &["allOf", "anyOf", "oneOf", "prefixItems"],
+            in_values: &[
+                "$defs",
+                "definitions",
+                "dependentSchemas",
+                "patternProperties",
+                "properties",
+            ],
+            either_items: true,
+            references: &["$ref", "$dynamicRef", "$recursiveRef"],
+        }
+    }
+
     /// How `key` holds subschemas in this dialect, if it does: the values
     /// of `dependencies` in every dialect, whatever the kind of the first.
     fn holding(&self, key: &str) -> Option<Holding> {

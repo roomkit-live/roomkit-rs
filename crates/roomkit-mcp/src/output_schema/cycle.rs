@@ -40,6 +40,9 @@ use std::cell::RefCell;
 use jsonschema::{Keyword, ValidationError};
 use serde_json::{Value, json};
 
+use super::budget::charge;
+use super::metered::{Instance, Metered};
+
 /// The markers' keyword. A schema that writes it itself reads as no
 /// keyword: a marker carries the reading's secret.
 pub(super) const KEYWORD: &str = "x-roomkit-cycle";
@@ -75,7 +78,7 @@ pub(super) fn wrapper(keyword: &str, reference: &str, site: usize, secret: &str)
 
 /// What [`KEYWORD`] holding `value` compiles to in a reading whose secret
 /// is `secret`: its marker, or no keyword when a schema wrote it.
-pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i>> {
+pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i, Metered>> {
     let marker = value
         .as_array()
         .filter(|marker| marker.first().and_then(Value::as_str) == Some(secret))
@@ -106,6 +109,7 @@ enum Marker {
 
 impl Marker {
     fn holds(&self, instance: &Value) -> bool {
+        charge(1);
         let value = std::ptr::from_ref(instance) as usize;
         CHECK.with_borrow_mut(|(entered, round)| match *self {
             Self::Enter(site) => {
@@ -129,9 +133,9 @@ impl Marker {
     }
 }
 
-impl<'i> Keyword<'i> for Marker {
-    fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-        if self.holds(instance) {
+impl<'i> Keyword<'i, Metered> for Marker {
+    fn validate(&self, instance: Instance<'i>) -> Result<(), ValidationError<'i>> {
+        if self.holds(instance.0) {
             Ok(())
         } else {
             Err(ValidationError::custom(
@@ -140,7 +144,7 @@ impl<'i> Keyword<'i> for Marker {
         }
     }
 
-    fn is_valid(&self, instance: &'i Value) -> bool {
-        self.holds(instance)
+    fn is_valid(&self, instance: Instance<'i>) -> bool {
+        self.holds(instance.0)
     }
 }

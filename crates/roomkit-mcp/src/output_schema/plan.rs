@@ -1,9 +1,12 @@
 //! An output schema made ready for the engine, once per listing, on the
 //! caller's thread: what this code reads of it never recurses, so any
 //! thread does. Its dialect, the subschemas it writes and those its
-//! references reach checked, the copy the engine is given ([`super::adapted`]),
-//! and how deep the engine goes ([`super::depth`]); the validator is built
-//! later, on a thread of its own ([`Ready::built`]).
+//! references reach checked, what reading it costs ([`super::cost`]), the
+//! copy the engine is given ([`super::adapted`]), and how deep the engine
+//! goes ([`super::depth`]); the validator is built later, on a thread of
+//! its own ([`Ready::built`]).
+
+use std::collections::HashSet;
 
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::{Draft, Keyword, ReferencingError, ValidationError, Validator};
@@ -11,11 +14,12 @@ use roomkit_core::rules::python_repr;
 use serde_json::Value;
 
 use super::depth::{Depth, UNEVALUATED};
-use super::reach::Reach;
+use super::metered::Metered;
+use super::reach::{Reach, Reached};
 use super::subschemas::Keywords;
 use super::{
-    DIALECTS, DRAFT_3, NoKeyword, TOO_DEEP, adapted, bounded, cycle, is_draft_3, shown,
-    unresolvable, written,
+    DIALECTS, DRAFT_3, NoKeyword, TOO_DEEP, adapted, bounded, budget, cost, cycle, is_draft_3,
+    shown, unresolvable, written,
 };
 
 /// An output schema made ready for the engine, or why it is invalid.
@@ -52,6 +56,9 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
         .iter()
         .filter_map(|node| reach.value(*node).and_then(Value::as_object));
     if let Err(why) = written::check(written, keywords.references) {
+        return Plan::Invalid(why);
+    }
+    if let Some(why) = cost::too_costly(draft, schema, &reach) {
         return Plan::Invalid(why);
     }
     let secret = unresolvable::secret();
@@ -124,10 +131,14 @@ impl Ready {
     /// # Errors
     ///
     /// Why the schema is invalid, in words naming what made it so.
-    pub(super) fn built(&self, schema: &Value) -> Result<Validator, String> {
+    pub(super) fn built(&self, schema: &Value) -> Result<Validator<Metered>, String> {
         let schema = self.given.as_ref().unwrap_or(schema);
-        let (placeholders, markers) = (self.secret.clone(), self.secret.clone());
-        let mut options = jsonschema::options()
+        let (placeholders, markers, meters) = (
+            self.secret.clone(),
+            self.secret.clone(),
+            self.secret.clone(),
+        );
+        let mut options = jsonschema::options_for::<Metered>()
             .with_draft(self.draft)
             .should_validate_formats(false)
             .with_retriever(unresolvable::Placeholder::new(self.secret.clone()))
@@ -136,11 +147,14 @@ impl Ready {
             })
             .with_keyword(cycle::KEYWORD, move |_, value, _| {
                 Ok(cycle::keyword(&markers, value))
+            })
+            .with_keyword(budget::METER, move |_, value, _| {
+                Ok(budget::keyword(&meters, value))
             });
         for (member, drafts) in ANNOTATIONS {
             if drafts.contains(&self.draft) {
                 options = options.with_keyword(member, |_, _, _| {
-                    let keyword: Box<dyn for<'i> Keyword<'i>> = Box::new(NoKeyword);
+                    let keyword: Box<dyn for<'i> Keyword<'i, Metered>> = Box::new(NoKeyword);
                     Ok(keyword)
                 });
             }
@@ -163,8 +177,9 @@ fn adapt(
 ) -> Option<Value> {
     let keywords = Keywords::of(draft);
     let pointers: Vec<String> = subschemas.iter().map(|node| reach.pointer(*node)).collect();
-    let cycles: Vec<adapted::Site> = reach
-        .cycle_sites(subschemas, keywords.references)
+    let sites = reach.cycle_sites(subschemas, keywords.references);
+    let chains = chains(draft, reach, subschemas, &sites);
+    let cycles: Vec<adapted::Site> = sites
         .into_iter()
         .map(|(node, keyword, named)| adapted::Site {
             pointer: reach.pointer(node),
@@ -172,7 +187,64 @@ fn adapt(
             named,
         })
         .collect();
-    adapted::adapted(draft, schema, &pointers, &cycles, reach.base(), secret)
+    let metered: Vec<String> = if reach.names_a_dialect_below() {
+        reach
+            .subschemas(&Keywords::every())
+            .iter()
+            .map(|node| reach.pointer(*node))
+            .collect()
+    } else {
+        pointers.clone()
+    };
+    let changes = adapted::Changes {
+        subschemas: &pointers,
+        metered: &metered,
+        chains: &chains,
+        cycles: &cycles,
+    };
+    adapted::adapted(draft, schema, &changes, reach.base(), secret)
+}
+
+/// Each Draft 4 to 7 `$ref` among `subschemas` naming a subschema that is
+/// nothing but a `$ref`, by its JSON pointer, and the URI naming the end of
+/// that chain; none in a schema naming a dialect below its root, where a
+/// subschema may read the siblings of its `$ref`. A chain stops before a
+/// reference of a cycle (`sites`), which is wrapped in its markers.
+fn chains(
+    draft: Draft,
+    reach: &Reach<'_>,
+    subschemas: &[usize],
+    sites: &[(usize, &'static str, String)],
+) -> Vec<(String, String)> {
+    let legacy = matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
+    if !legacy || reach.names_a_dialect_below() {
+        return Vec::new();
+    }
+    let sites: HashSet<usize> = sites.iter().map(|(node, _, _)| *node).collect();
+    let mut chains = Vec::new();
+    for &node in subschemas {
+        let Some(Reached::Node(mut next)) = reach.reference(node, "$ref") else {
+            continue;
+        };
+        if sites.contains(&node) {
+            continue;
+        }
+        let mut seen = HashSet::from([node]);
+        let mut end = None;
+        while seen.insert(next) && !sites.contains(&next) {
+            let (Some(Reached::Node(after)), Some(named)) =
+                (reach.reference(next, "$ref"), reach.named(next, "$ref"))
+            else {
+                break;
+            };
+            end = Some(named.to_owned());
+            next = after;
+        }
+        if let Some(end) = end {
+            chains.push((reach.pointer(node), end));
+        }
+    }
+    chains
 }
 
 /// The members the engine checks a result against where the reference

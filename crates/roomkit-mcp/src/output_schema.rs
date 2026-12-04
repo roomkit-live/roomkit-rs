@@ -40,6 +40,11 @@
 //!   (`dependencies` since 2019-09, Draft 7's `contentMediaType` and
 //!   `contentEncoding`) are no keyword to it.
 //!
+//! What reading a schema, and checking a result, may cost is bounded: a
+//! schema whose gatherings of what was evaluated would cost past a bound is
+//! refused as it is read ([`cost`]), and a check counts its own work and
+//! stops at once past its budget ([`budget`]).
+//!
 //! A tool's schema is read once per listing, at its first result, and the
 //! validator kept with the listing: nothing is built again per call, the
 //! visit of a placeholder being recorded per validation, on its thread. The
@@ -51,8 +56,11 @@
 //! thread cannot be stopped: one a dropped call started runs to its end.
 
 mod adapted;
+mod budget;
+mod cost;
 mod cycle;
 mod depth;
+mod metered;
 mod plan;
 mod reach;
 mod subschemas;
@@ -63,7 +71,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use depth::Unread;
+use jsonschema::error::ValidationErrorKind;
 use jsonschema::{Draft, Keyword, ValidationError, Validator};
+use metered::{Instance, Metered};
 use plan::{Plan, Ready};
 use roomkit_core::rules::python_repr;
 use serde_json::Value;
@@ -109,7 +119,7 @@ const UNREAD: &str = "it could not be read";
 pub(crate) struct OutputSchema {
     schema: Value,
     plan: OnceLock<Plan>,
-    validator: OnceLock<Result<Box<Validator>, String>>,
+    validator: OnceLock<Result<Box<Validator<Metered>>, String>>,
     /// The build under way, once one started: it says `true` when the
     /// validator is kept.
     building: Mutex<Option<watch::Receiver<bool>>>,
@@ -328,17 +338,36 @@ impl OutputSchema {
 /// document not held that it reaches makes the schema invalid for it,
 /// whatever else it breaks, as the reference implementation's reading
 /// fails as it reaches one; so does a check that goes round a cycle of
-/// references ([`cycle`]).
-fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), String> {
+/// references ([`cycle`]), and one that runs past its budget ([`budget`]).
+fn checked(name: &str, validator: &Validator<Metered>, structured: &Value) -> Result<(), String> {
+    checked_within(name, validator, structured, budget::limit(structured))
+}
+
+/// [`checked`] within `limit` steps.
+fn checked_within(
+    name: &str,
+    validator: &Validator<Metered>,
+    structured: &Value,
+    limit: u64,
+) -> Result<(), String> {
     let mut first = None;
     let mut round = false;
-    let reached = unresolvable::watching(|| {
-        round = cycle::watching(|| {
-            for error in validator.iter_errors(structured) {
-                first.get_or_insert_with(|| error.to_string());
-            }
+    let mut reached = None;
+    let within = budget::within(limit, || {
+        reached = unresolvable::watching(|| {
+            round = cycle::watching(|| {
+                for error in validator.iter_errors(Instance(structured)) {
+                    first.get_or_insert_with(|| words(&error));
+                }
+            });
         });
     });
+    if within.is_none() {
+        return Err(format!(
+            "Invalid schema for tool {name}: checking this result is too costly (more than \
+             {limit} validation steps)"
+        ));
+    }
     if round {
         return Err(format!(
             "Invalid schema for tool {name}: a cycle of references comes back to the same place \
@@ -359,16 +388,30 @@ fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), 
     }
 }
 
+/// What an invalid result's error says: the engine's words, the subschema
+/// a `not` shows as the schema wrote it ([`adapted::unmetered`]).
+fn words(error: &ValidationError<'_>) -> String {
+    if let ValidationErrorKind::Not { schema } = error.kind() {
+        format!(
+            "{} is not allowed for {}",
+            adapted::unmetered(schema),
+            error.instance()
+        )
+    } else {
+        error.to_string()
+    }
+}
+
 /// A member a dialect reads as no keyword: an annotation, which every
 /// result keeps.
 struct NoKeyword;
 
-impl<'i> Keyword<'i> for NoKeyword {
-    fn validate(&self, _instance: &'i Value) -> Result<(), ValidationError<'i>> {
+impl<'i> Keyword<'i, Metered> for NoKeyword {
+    fn validate(&self, _instance: Instance<'i>) -> Result<(), ValidationError<'i>> {
         Ok(())
     }
 
-    fn is_valid(&self, _instance: &'i Value) -> bool {
+    fn is_valid(&self, _instance: Instance<'i>) -> bool {
         true
     }
 }
@@ -389,6 +432,10 @@ fn bounded(text: &str) -> String {
     text.chars().take(SHOWN).collect()
 }
 
+#[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
+mod cost_tests;
 #[cfg(test)]
 mod stress;
 #[cfg(test)]

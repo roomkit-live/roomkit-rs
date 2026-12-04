@@ -256,7 +256,14 @@ impl Components {
     /// the schema's references chain. Each frame holds a node and the index
     /// of the next of its edges to follow.
     pub(super) fn of(graph: &Graph) -> Self {
-        let nodes = graph.nodes();
+        Self::search(graph.nodes(), |node, index| {
+            graph.edges_of(node).get(index).map(|edge| edge.to)
+        })
+    }
+
+    /// The components of the graph of `nodes` nodes whose `successor` of a
+    /// node at an index is the one it gives, until it gives none.
+    pub(super) fn search(nodes: usize, successor: impl Fn(usize, usize) -> Option<usize>) -> Self {
         let mut tarjan = Tarjan {
             order: vec![usize::MAX; nodes],
             low: vec![0; nodes],
@@ -274,9 +281,8 @@ impl Components {
             tarjan.visit(start);
             while let Some((node, next)) = frames.last_mut() {
                 let node = *node;
-                if let Some(edge) = graph.edges_of(node).get(*next) {
+                if let Some(successor) = successor(node, *next) {
                     *next += 1;
-                    let successor = edge.to;
                     if tarjan.unseen(successor) {
                         tarjan.visit(successor);
                         frames.push((successor, 0));
@@ -302,6 +308,11 @@ impl Components {
 }
 
 impl Components {
+    /// The members of each component, each after those it reaches.
+    pub(super) fn members(&self) -> &[Vec<usize>] {
+        &self.members
+    }
+
     /// Whether the nodes `one` and `other` are in one component.
     pub(super) fn same(&self, one: usize, other: usize) -> bool {
         let of = |node: usize| self.of_node.get(node).copied();

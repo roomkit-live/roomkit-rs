@@ -35,21 +35,68 @@
 //!   schema, reached or not. What either names is also referenced as a
 //!   dependent schema of a member no result has (named by the reading's
 //!   secret), which the engine resolves when it builds and never applies.
+//!
+//! The copy also makes a check spend its steps where the engine would
+//! otherwise work without reading the result ([`budget`]), keywords that
+//! never fail, so that a result keeps them as it keeps the schema:
+//! - a subschema that applies others to the same value is given
+//!   `maxProperties` of the largest count, unless it writes one: the engine
+//!   reads the value, a step, before it applies them;
+//! - one whose `anyOf` or `oneOf` holds branches is given, last in its
+//!   `allOf`, a meter of a step for each, which the engine runs before
+//!   those branches, whatever they hold;
+//! - a Draft 4 to 7 `$ref` naming a subschema that is nothing but a `$ref`
+//!   names the end of that chain, which reads the same: the engine applies
+//!   no sibling of a `$ref` there, and would walk the chain without reading
+//!   the result.
+//!
+//! Nothing is inserted before an entry of an array: every JSON pointer of
+//! the schema names in the copy what it names in the schema.
 
 use jsonschema::Draft;
 use serde_json::{Map, Value, json};
 
-use super::cycle;
+use super::{budget, cycle};
+
+/// The keywords by which a subschema applies others to the same value.
+const IN_PLACE: [&str; 12] = [
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "$ref",
+    "$dynamicRef",
+    "$recursiveRef",
+    "dependentSchemas",
+    "dependencies",
+];
+
+/// What the copy changes, beside what the dialect reads otherwise than the
+/// rule, by the JSON pointers of the schema.
+pub(super) struct Changes<'a> {
+    /// The subschemas the reading reads.
+    pub(super) subschemas: &'a [String],
+    /// The subschemas a check spends its steps in: those the reading reads,
+    /// with every dialect's keywords where the schema names one below its
+    /// root.
+    pub(super) metered: &'a [String],
+    /// Each Draft 4 to 7 `$ref` that names a chain of them, and the URI of
+    /// its end.
+    pub(super) chains: &'a [(String, String)],
+    /// Each reference of a cycle at one place of a result.
+    pub(super) cycles: &'a [Site],
+}
 
 /// `schema`, read in `draft`, as the engine is given it, or `None` when the
-/// engine reads it as written; `subschemas` are the JSON pointers of the
-/// subschemas the reading reads, `root` the URI the engine holds the schema
-/// at, `secret` names the member no result has.
+/// engine reads it as written; `changes` says where, `root` the URI the
+/// engine holds the schema at, `secret` names the member no result has.
 pub(super) fn adapted(
     draft: Draft,
     schema: &Value,
-    subschemas: &[String],
-    cycles: &[Site],
+    changes: &Changes<'_>,
     root: Option<&str>,
     secret: &str,
 ) -> Option<Value> {
@@ -62,29 +109,98 @@ pub(super) fn adapted(
     // `if` is no keyword before Draft 7.
     let reads_if = !matches!(draft, Draft::Draft4 | Draft::Draft6);
     let mut adapted = schema.clone();
-    let mut changed = false;
+    let mut edited = false;
+    let subschemas = changes.subschemas;
     for pointer in subschemas {
         let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) else {
             continue;
         };
         if reads_if {
-            changed |= applied_if(subschema);
+            edited |= applied_if(subschema);
         }
-        changed |= named_by_fragment(subschema, named);
+        edited |= named_by_fragment(subschema, named);
         if let Some(keyword) = hidden {
-            changed |= hidden_reference(subschema, keyword, secret);
+            edited |= hidden_reference(subschema, keyword, secret);
         }
     }
     if unnamed(schema) {
-        changed |= match draft {
+        edited |= match draft {
             Draft::Draft201909 => unanchored(&mut adapted),
             Draft::Draft202012 => plain_anchors(&mut adapted, schema, subschemas),
             // A dialect without dynamic references.
             Draft::Draft4 | Draft::Draft6 | Draft::Draft7 | _ => false,
         };
     }
-    changed |= wrapped(&mut adapted, draft, cycles, root, secret);
-    changed.then_some(adapted)
+    for (pointer, end) in changes.chains {
+        if let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) {
+            subschema.insert("$ref".to_owned(), Value::String(end.clone()));
+            edited = true;
+        }
+    }
+    for pointer in changes.metered {
+        if let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) {
+            edited |= metered(subschema, secret);
+        }
+    }
+    edited |= wrapped(&mut adapted, draft, changes.cycles, root, secret);
+    edited.then_some(adapted)
+}
+
+/// Makes a check spend its steps in `subschema` before the engine applies
+/// the subschemas it holds to the same value; whether it changed it.
+fn metered(subschema: &mut Map<String, Value>, secret: &str) -> bool {
+    let mut changed = false;
+    let in_place = IN_PLACE
+        .iter()
+        .any(|keyword| subschema.contains_key(*keyword));
+    if in_place && !subschema.contains_key(budget::READ_FIRST.0) {
+        subschema.insert(budget::READ_FIRST.0.to_owned(), json!(budget::READ_FIRST.1));
+        changed = true;
+    }
+    let branches: usize = ["anyOf", "oneOf"]
+        .iter()
+        .filter_map(|keyword| subschema.get(*keyword).and_then(Value::as_array))
+        .map(Vec::len)
+        .sum();
+    if branches == 0 {
+        return changed;
+    }
+    let meter = json!({ budget::METER: [secret, branches] });
+    match subschema.get_mut("allOf") {
+        None => {
+            subschema.insert("allOf".to_owned(), Value::Array(vec![meter]));
+        }
+        Some(Value::Array(all)) if !all.is_empty() => all.push(meter),
+        // Any other value is no schema: the meta-schema refuses it.
+        Some(_) => return changed,
+    }
+    true
+}
+
+/// `schema`, a subschema the copy changed, as the schema wrote it: without
+/// what [`metered`] added, as an error that shows it shows it.
+pub(super) fn unmetered(schema: &Value) -> Value {
+    match schema {
+        Value::Object(members) => {
+            let mut members: Map<String, Value> = members
+                .iter()
+                .filter(|(key, value)| {
+                    !(key.as_str() == budget::READ_FIRST.0
+                        && value.as_u64() == Some(budget::READ_FIRST.1))
+                })
+                .map(|(key, value)| (key.clone(), unmetered(value)))
+                .collect();
+            if let Some(Value::Array(all)) = members.get_mut("allOf") {
+                all.retain(|entry| entry.get(budget::METER).is_none());
+                if all.is_empty() {
+                    members.shift_remove("allOf");
+                }
+            }
+            Value::Object(members)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(unmetered).collect()),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => schema.clone(),
+    }
 }
 
 /// Whether `schema` is an object at no URI: it names no resource of its
