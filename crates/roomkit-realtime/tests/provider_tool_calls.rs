@@ -6,6 +6,8 @@ mod abandoned;
 mod reissue;
 #[path = "provider_tool_calls/skills.rs"]
 mod skills;
+#[path = "provider_tool_calls/unmute.rs"]
+mod unmute;
 use roomkit::model::{ChannelId, Metadata, ParticipantId, RoomId};
 use roomkit_ai::{ToolHandler, ToolResult};
 use roomkit_realtime::{

@@ -234,16 +234,34 @@ impl Drop for Reservation {
         book.running.retain(|c| !Arc::ptr_eq(c, &self.call));
         let notify = self.call.mutes && !book.muting() && book.queue_mute(false);
         drop(book);
+        // The call counts as done once the input it held is released: a
+        // drain that sees no call left sees the input unmuted, as Python's
+        // call releases it before the channel is idle (RFC §12.4). A change
+        // handed to a thread already publishing goes out before that
+        // thread's own call counts done, so the drain waits for it too.
+        let _ended = Ended {
+            entry: &self.entry,
+            call: &self.call,
+        };
         if notify {
             publish_mute(&self.entry, self.transport.as_ref());
         }
-        // The call counts as done once the input it held is released: a
-        // drain that sees no call left sees the input unmuted, as Python's
-        // call releases it before the channel is idle (RFC §12.4).
+    }
+}
+
+/// Ends a call when dropped, after its unmute or the transport's panic in
+/// it: counts the call done, then updates idle and tells its waiters.
+struct Ended<'a> {
+    entry: &'a Entry,
+    call: &'a Execution,
+}
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
         lock(&self.entry.calls)
             .tasks
             .send_modify(|count| *count -= 1);
-        self.entry.flows.update_idle(&self.entry);
+        self.entry.flows.update_idle(self.entry);
         self.call.done.send_replace(true);
     }
 }
