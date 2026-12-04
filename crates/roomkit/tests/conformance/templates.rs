@@ -39,6 +39,23 @@ pub(crate) fn complete_event(template: &Value, room_id: &str, source: &Value) ->
     event
 }
 
+/// Sets a step's `unchecked` values for the record `name` on `event`, once
+/// built, past its model's check, as an integrator's insert sets them
+/// (README, "Calls on the store"): a channel data member as a key of its
+/// `extra_data`.
+pub(crate) fn set_unchecked(event: &mut RoomEvent, unchecked: Option<&Value>, name: &str) {
+    let members = unchecked
+        .and_then(|unchecked| unchecked.get(name))
+        .and_then(|record| record.get("channel_data"))
+        .and_then(Value::as_object);
+    for (member, value) in members.into_iter().flatten() {
+        event
+            .channel_data
+            .extra_data
+            .insert(member.clone(), value.clone());
+    }
+}
+
 pub(crate) fn complete_participant(template: &Value, room_id: &str) -> Value {
     let mut participant = json!({ "room_id": room_id, "joined_at": now() });
     merge(&mut participant, template);

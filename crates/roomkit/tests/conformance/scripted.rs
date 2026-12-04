@@ -23,6 +23,7 @@ use tokio::sync::watch;
 use crate::run::{Run, Scope};
 use crate::templates::{
     complete_event, complete_observation, complete_task, hook_result, invalid_hook_result,
+    set_unchecked,
 };
 
 /// How long a step waits for a call to reach a gate before the scenario fails.
@@ -1175,11 +1176,12 @@ pub(crate) fn hook_handler(
                 return Ok(invalid_hook_result(invalid, &room_id)?);
             }
             let result = run.resolve(reaction["result"].clone(), &scope).await;
-            Ok(Some(hook_result(
-                (!result.is_null()).then_some(&result),
-                &payload,
-                &room_id,
-            )?))
+            let mut result =
+                hook_result((!result.is_null()).then_some(&result), &payload, &room_id)?;
+            if let Some(event) = result.event.as_mut() {
+                set_unchecked(event, reaction.get("unchecked"), "event");
+            }
+            Ok(Some(result))
         })
     }
 }

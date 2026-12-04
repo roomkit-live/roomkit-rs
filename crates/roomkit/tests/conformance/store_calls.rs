@@ -28,7 +28,9 @@ use serde_json::Value;
 use crate::calls::{Called, Unreadable, dump, field, finish, optional};
 use crate::errors::named;
 use crate::run::Run;
-use crate::templates::{complete_event, complete_participant, complete_task, now, system_source};
+use crate::templates::{
+    complete_event, complete_participant, complete_task, now, set_unchecked, system_source,
+};
 
 /// Each store call's arguments, beside `call` and `organization_id`.
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
@@ -47,7 +49,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "store.link_address" | "store.unlink_address" => {
             &["identity_id", "channel_type", "address"]
         }
-        "store.commit_event" => &["room_id", "event", "target", "activity"],
+        "store.commit_event" => &["room_id", "event", "target", "activity", "unchecked"],
         "store.find_latest_room" => &["participant_id", "channel_type", "status"],
         "store.find_room_id_by_channel" => &["channel_id", "status"],
         "store.get_timeline" => &[
@@ -58,19 +60,19 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "newest_first",
         ],
         "store.get_thread_summaries" => &["room_id", "root_event_ids"],
-        "store.add_event" | "store.update_event" => &["event"],
+        "store.add_event" | "store.update_event" => &["event", "unchecked"],
         "store.get_event" => &["event_id"],
         "store.check_idempotency" | "store.get_event_by_idempotency_key" => {
             &["room_id", "key", "channel_id"]
         }
         "store.record_delivery_results" => &["room_id", "event_id", "results"],
-        "store.write_change_target" => &["room_id", "target"],
+        "store.write_change_target" => &["room_id", "target", "unchecked"],
         "store.update_room_if" => &["room", "status", "paused_at", "last_activity_at"],
         "store.patch_room_metadata" => &["room_id", "patch", "unset"],
         "store.add_task" | "store.update_task" => &["task"],
         "store.get_task" => &["task_id"],
         "store.list_tasks" => &["room_id", "status"],
-        "store.add_event_auto_index" => &["room_id", "event"],
+        "store.add_event_auto_index" => &["room_id", "event", "unchecked"],
         "store.delete_event" => &["room_id", "event_id", "cascade_replies"],
         "store.mark_read" | "mark_read" => &["room_id", "channel_id", "event_id"],
         "store.mark_all_read" | "store.get_unread_count" | "mark_all_read" => {
@@ -153,15 +155,19 @@ pub(crate) async fn kept_created_at(
 }
 
 /// An event from the template `spec[key]`, in the call's room, or the
-/// template's when the call names none.
+/// template's when the call names none, with the step's `unchecked` values
+/// for it.
 fn event(spec: &Value, key: &str) -> Result<RoomEvent, Unreadable> {
     let room_id = spec
         .get("room_id")
         .or_else(|| spec[key].get("room_id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    serde_json::from_value(complete_event(&spec[key], room_id, &system_source()))
-        .map_err(|error| format!("{key}: {error}"))
+    let mut event: RoomEvent =
+        serde_json::from_value(complete_event(&spec[key], room_id, &system_source()))
+            .map_err(|error| format!("{key}: {error}"))?;
+    set_unchecked(&mut event, spec.get("unchecked"), key);
+    Ok(event)
 }
 
 /// The `event_filter` argument, Python's `EventFilter`.
