@@ -554,6 +554,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A refusal its provider declares final (`retryable: false`) no longer
+  counts for its channel's circuit breaker, as in Python (RMK-2413; the
+  conformance scenario
+  delivery/a-refusal-its-provider-declares-final-neither-opens-nor-resets-its-channel-s-breaker
+  reads it): the breaker is shared by every room on the channel, and five
+  wrong numbers in five rooms opened it, every other room's send then
+  failing `circuit_breaker_open`. Such a refusal now neither opens the
+  breaker nor resets its count, and gives back a half-open breaker's
+  probe, as a missing recipient's already did: the breaker stays half-open
+  and the next send is its probe (the scenario
+  delivery/a-probe-refused-as-final-leaves-the-breaker-half-open-for-the-next-delivery).
+  A failure that may be retried, a timeout, a 5xx or a refusal that
+  declares nothing, still counts. A provider that marks a revoked
+  credential (401, 403) final no longer opens the breaker either: each
+  send is tried and refused.
+
 - An AI channel sizes an author's `data:` URI image without `;base64` by
   the octets it percent-encodes (RFC 2397), and `ImageResult::new` reads
   its base64 marker as `parse_data_uri` does, as Python's now do

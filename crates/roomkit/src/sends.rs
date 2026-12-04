@@ -6,9 +6,12 @@
 //! - The breaker is the channel's, every room's sends sharing it: five
 //!   failed sends in a row open it, and its sends are then skipped, failed
 //!   `DeliveryFailed`, `circuit_breaker_open`, until 60 seconds later one
-//!   probe is let through; a send that succeeds closes it. Its opening and
-//!   its closing are framework events (`circuit_breaker_opened`,
-//!   `circuit_breaker_closed`), emitted without waiting for their handlers.
+//!   probe is let through; a send that succeeds closes it. A send whose
+//!   failure declares itself final (`retryable: false`), a missing
+//!   recipient's among them, counts neither as a failure nor as a success.
+//!   Its opening and its closing are framework events
+//!   (`circuit_breaker_opened`, `circuit_breaker_closed`), emitted without
+//!   waiting for their handlers.
 //! - The rate limit is a bucket of tokens per channel, refilled at the
 //!   binding's rate and holding a second of it (one at least): a send
 //!   waits for its token.
@@ -142,12 +145,13 @@ impl Sends {
         let transition = match &answered {
             Ok(_) => self.breaker(&channel_id).entry().succeeded(),
             Err(error) => {
-                if let Some(RoomKitError::NoRecipient { recipient_key, .. }) =
-                    error.downcast_ref::<RoomKitError>()
-                {
-                    self.breaker(&channel_id).entry().release_probe(&admission);
+                let kit_error = error.downcast_ref::<RoomKitError>();
+                if let Some(RoomKitError::NoRecipient { recipient_key, .. }) = kit_error {
                     tracing::warn!(target: "roomkit::core::delivery", channel_id = %channel_id, recipient_key,
                         "Delivery to {channel_id} refused: the binding has no {recipient_key}");
+                }
+                if declared_final(kit_error) {
+                    self.breaker(&channel_id).entry().release_probe(&admission);
                     None
                 } else {
                     self.breaker(&channel_id).entry().failed(clock.now())
@@ -375,6 +379,16 @@ fn delay(policy: &RetryPolicy, attempt: u32) -> Duration {
             .powi(i32::try_from(attempt).unwrap_or(i32::MAX));
     let seconds = grown.min(policy.max_delay_seconds);
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO)
+}
+
+/// Whether a send's failure declares that no retry of it can succeed, as
+/// [`retryable`] reads the error's own word (RFC §13.2): a provider's
+/// refusal marked `retryable: false`, a missing recipient's among them
+/// (§10.2 step 3d). It says the request was wrong, not that the provider
+/// is down, so the channel's breaker, which every room on the channel
+/// shares, counts it neither as a failure nor as a success (§13.1).
+fn declared_final(kit_error: Option<&RoomKitError>) -> bool {
+    kit_error.and_then(RoomKitError::retryable) == Some(false)
 }
 
 /// Whether `error` may be tried again under `policy` (RFC §13.2): never

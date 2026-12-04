@@ -40,14 +40,18 @@ fn room_id() -> RoomId {
 enum Failure {
     /// A plain error, `flaky`: a boxed error, of no Python class.
     Plain,
-    /// A provider's refusal that says it may not be retried.
-    Refused,
+    /// A provider's refusal, `E42`, that declares whether it may be
+    /// retried, or says nothing of it.
+    Refused(Option<bool>),
     /// A refusal the channel issues before contacting its provider.
     NoRecipient,
     /// A provider answer carrying the same code as a pre-send refusal.
     ProviderNoRecipient,
     /// Five provider failures followed by a refusal before the recovery send.
     MissingOnProbe,
+    /// Five provider failures followed by a provider's final refusal before
+    /// the recovery send.
+    RefusedOnProbe,
     /// The send's own cancel, Python's `CancelledError`.
     Cancelled,
     /// An error raised as Python's built-in `TimeoutError`, which derives
@@ -128,7 +132,11 @@ impl Channel for Flaky {
             Ok(ChannelOutput::empty())
         } else {
             Err(match self.failure {
-                Failure::MissingOnProbe if sent_at.len() < self.failures => "provider busy".into(),
+                Failure::MissingOnProbe | Failure::RefusedOnProbe
+                    if sent_at.len() < self.failures =>
+                {
+                    "provider busy".into()
+                }
                 Failure::MissingOnProbe | Failure::NoRecipient => {
                     RoomKitError::no_recipient("ws", "customer").into()
                 }
@@ -142,17 +150,8 @@ impl Channel for Flaky {
                     ClassedError::new("TimeoutError", std::io::Error::other("timed out")).into()
                 }
                 Failure::KitTimeout => RoomKitError::Timeout.into(),
-                Failure::Refused => RoomKitError::ProviderDelivery {
-                    result: ProviderResult {
-                        error: Some("rejected".to_owned()),
-                        metadata: serde_json::from_value::<Metadata>(
-                            json!({ "code": "E42", "retryable": false }),
-                        )
-                        .unwrap(),
-                        ..ProviderResult::new(false)
-                    },
-                }
-                .into(),
+                Failure::Refused(declared) => refused(declared).into(),
+                Failure::RefusedOnProbe => refused(Some(false)).into(),
             })
         };
         ready(answer)
@@ -164,6 +163,22 @@ impl Channel for Flaky {
         context: RoomContext,
     ) -> impl Future<Output = Result<RoomEvent, ChannelError>> + Send {
         ready(Ok(roomkit::default_inbound_event(self, &message, &context)))
+    }
+}
+
+/// A provider's refusal, `E42`, `rejected`, declaring `retryable` when it
+/// is given.
+fn refused(retryable: Option<bool>) -> RoomKitError {
+    let mut metadata = serde_json::from_value::<Metadata>(json!({ "code": "E42" })).unwrap();
+    if let Some(retryable) = retryable {
+        metadata.insert("retryable".to_owned(), json!(retryable));
+    }
+    RoomKitError::ProviderDelivery {
+        result: ProviderResult {
+            error: Some("rejected".to_owned()),
+            metadata,
+            ..ProviderResult::new(false)
+        },
     }
 }
 
@@ -357,7 +372,7 @@ async fn a_failed_send_is_tried_again_as_its_binding_s_policy_says() {
             (3, failed("ChannelError", "flaky", true)),
         ),
         (
-            Flaky::new(3, Failure::Refused),
+            Flaky::new(3, Failure::Refused(Some(false))),
             policy(2, None),
             (1, failed("E42", "rejected", false)),
         ),
@@ -465,6 +480,30 @@ async fn five_failed_sends_open_the_channel_s_breaker() {
     );
 }
 
+/// RFC §13.1: a refusal its provider declares final (`retryable` false, a
+/// wrong number) says nothing of the provider, and the breaker is shared
+/// by every room on the channel: five of them leave it closed. Five that
+/// may be retried, a 5xx, or that declare nothing, open it (RMK-2413).
+#[tokio::test(start_paused = true)]
+async fn only_a_refusal_that_may_be_retried_counts() {
+    for declared in [Some(false), Some(true), None] {
+        let ws = Flaky::new(5, Failure::Refused(declared));
+        let (reads, events) = sent(&ws, 6, Duration::ZERO, AttachChannelOptions::default()).await;
+        let opens = declared != Some(false);
+        let mut expected = vec![failed("E42", "rejected", opens); 5];
+        expected.push(if opens {
+            failed("DeliveryFailed", "circuit_breaker_open", true)
+        } else {
+            sent_ok()
+        });
+        assert_eq!(
+            (ws.sends(), reads, events.len()),
+            (if opens { 5 } else { 6 }, expected, usize::from(opens)),
+            "declared {declared:?}"
+        );
+    }
+}
+
 /// RFC §13.1: the breaker's cooldown is read on the kit's clock, which a
 /// test sets: on a runtime whose own clock runs, one second short of the
 /// 60 seconds the breaker still skips the send, and once they passed it
@@ -560,8 +599,12 @@ fn missing_recipient_result() -> ProviderResult {
     }
 }
 
+/// A missing recipient, refused before the send or by the provider, is
+/// final: it is not retried and counts for no breaker (RFC §13.1,
+/// RMK-2413); only the refusal before the send says which key the binding
+/// lacks.
 #[tokio::test(start_paused = true)]
-async fn only_an_application_refusal_before_sending_spares_the_breaker() {
+async fn an_application_refusal_and_a_provider_answer_spare_the_breaker() {
     let refused = RoomKitError::no_recipient("ws", "customer");
     assert!(
         matches!(&refused, RoomKitError::NoRecipient {channel_id, recipient_key, ..}
@@ -572,15 +615,12 @@ async fn only_an_application_refusal_before_sending_spares_the_breaker() {
     assert_eq!(refused.retryable(), Some(false));
     assert_eq!(refused.provider_result(), Some(&missing_recipient_result()));
 
-    for (failure, failed_sends, attempts, breaker_events) in [
-        (Failure::NoRecipient, 6, 7, 0),
-        (Failure::ProviderNoRecipient, 5, 5, 1),
-    ] {
+    for failure in [Failure::NoRecipient, Failure::ProviderNoRecipient] {
         let (captured, _capture) = warnings::Warnings::capture();
         let app = Flaky::new(6, failure);
         let (deliveries, events) =
             send_results(&app, 7, |_| Duration::ZERO, retrying(policy(3, None))).await;
-        assert_eq!((app.sends(), events.len()), (attempts, breaker_events));
+        assert_eq!((app.sends(), events.len()), (7, 0));
         let refused = captured.containing("Delivery to ws refused: the binding has no customer");
         assert_eq!(
             refused.len(),
@@ -592,7 +632,7 @@ async fn only_an_application_refusal_before_sending_spares_the_breaker() {
         );
         assert!(refused.iter().all(|line| line.starts_with("WARN")));
 
-        for failed in &deliveries[..failed_sends] {
+        for failed in &deliveries[..6] {
             let error = failed.error.as_ref().unwrap();
             assert_eq!(
                 (&*error.code, &*error.message, error.retryable),
@@ -603,44 +643,42 @@ async fn only_an_application_refusal_before_sending_spares_the_breaker() {
                 Some(&missing_recipient_result())
             );
         }
-        if matches!(failure, Failure::NoRecipient) {
-            assert_eq!(deliveries[6].status, DeliveryResultStatus::Sent);
-        } else {
-            assert!(
-                deliveries[5..]
-                    .iter()
-                    .all(|delivery| delivery.error.as_ref().unwrap().message
-                        == "circuit_breaker_open")
-            );
-        }
+        assert_eq!(deliveries[6].status, DeliveryResultStatus::Sent);
     }
 }
 
+/// A refusal declared final, met by the half-open breaker's probe, gives
+/// the probe back: the next delivery is the probe (RFC §13.1, RMK-2413).
 #[tokio::test(start_paused = true)]
-async fn a_missing_recipient_releases_the_probe_for_the_next_send() {
-    let app = Flaky::new(6, Failure::MissingOnProbe);
-    let (results, events) = send_results(
-        &app,
-        7,
-        |n| {
-            if n == 5 {
-                Duration::from_secs(60)
-            } else {
-                Duration::ZERO
-            }
-        },
-        AttachChannelOptions::default(),
-    )
-    .await;
-    assert_eq!(
-        results[5].provider_result.as_ref(),
-        Some(&missing_recipient_result())
-    );
-    assert_eq!(results[6].status, DeliveryResultStatus::Sent);
-    assert_eq!(app.sends(), 7);
-    let transitions: Vec<_> = events.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(
-        transitions,
-        ["circuit_breaker_opened", "circuit_breaker_closed"]
-    );
+async fn a_final_refusal_releases_the_probe_for_the_next_send() {
+    for (failure, answer) in [
+        (Failure::MissingOnProbe, missing_recipient_result()),
+        (
+            Failure::RefusedOnProbe,
+            refused(Some(false)).provider_result().unwrap().clone(),
+        ),
+    ] {
+        let app = Flaky::new(6, failure);
+        let (results, events) = send_results(
+            &app,
+            7,
+            |n| {
+                if n == 5 {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::ZERO
+                }
+            },
+            AttachChannelOptions::default(),
+        )
+        .await;
+        assert_eq!(results[5].provider_result.as_ref(), Some(&answer));
+        assert_eq!(results[6].status, DeliveryResultStatus::Sent);
+        assert_eq!(app.sends(), 7);
+        let transitions: Vec<_> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            transitions,
+            ["circuit_breaker_opened", "circuit_breaker_closed"]
+        );
+    }
 }
