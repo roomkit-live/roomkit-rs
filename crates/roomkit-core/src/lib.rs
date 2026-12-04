@@ -17,6 +17,8 @@
 //!   the inbound pipeline and direct injection, the room lifecycle, the
 //!   host's direct changes of stored events and records committed outside
 //!   the pipeline.
+//! - [`json`]: a JSON text read as the Python implementation's models read
+//!   it, a key given twice read as its last value.
 //!
 //! # Not a service's API
 //!
@@ -28,6 +30,7 @@
 //! the driver and the stores call, serves them, and may change in any 0.x
 //! release.
 
+pub mod json;
 pub mod model;
 pub mod ops;
 pub mod rules;

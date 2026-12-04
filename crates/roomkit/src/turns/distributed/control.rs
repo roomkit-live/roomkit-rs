@@ -151,7 +151,7 @@ impl DistributedTurnBackend {
         if answer == "refused" {
             return Ok(None);
         }
-        serde_json::from_str(&answer)
+        roomkit_core::json::read(&answer)
             .map(Some)
             .map_err(|error| RoomKitError::TurnLink {
                 reason: "frame_invalid".into(),

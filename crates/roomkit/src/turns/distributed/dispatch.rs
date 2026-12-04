@@ -101,7 +101,7 @@ impl DistributedTurnBackend {
         msg: &Message,
         worker: super::process::Recipient,
     ) -> Result<(), RoomKitError> {
-        let control: ChannelControlEnvelope = match serde_json::from_str(&msg.body) {
+        let control: ChannelControlEnvelope = match roomkit_core::json::read(&msg.body) {
             Ok(control) => control,
             Err(error) => {
                 return self.channel_error(

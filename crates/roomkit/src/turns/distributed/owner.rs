@@ -263,7 +263,7 @@ fn invalid(reason: String) -> RoomKitError {
 impl DistributedTurnBackend {
     pub(super) fn owner_message(&self, incoming: &Message) -> Result<(), RoomKitError> {
         use crate::turns::wire::{OwnerMessage, OwnerMessageEnvelope, RoomCallResult};
-        let parsed: OwnerMessageEnvelope = match serde_json::from_str(&incoming.body) {
+        let parsed: OwnerMessageEnvelope = match roomkit_core::json::read(&incoming.body) {
             Ok(envelope) => envelope,
             Err(error) => {
                 return self.owner_error(incoming, &RoomKitError::Value(error.to_string()));

@@ -14,6 +14,7 @@ mod cuts;
 mod delegation;
 mod depth;
 mod distributed_transport;
+mod doubled_keys;
 mod executor_link;
 mod host;
 mod inventory_wire;

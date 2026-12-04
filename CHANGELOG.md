@@ -554,6 +554,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A turn's request, frames and controls, a channel or room call and its
+  answer, and an executor's declaration that give a key twice in an
+  object are read as Python reads them, the last value at the key's
+  first place: roomkit-rs refused them (`duplicate field`), and the
+  turn failed with `no_executor` (RMK-2470). A direct
+  `serde_json::from_str` of a model stays strict.
+
 - A send whose error is a `ClassedError` carrying `retryable` among its
   attributes, an integrator's or a provider's own error class, is believed
   as Python believes any exception's `retryable` (RMK-2461; the

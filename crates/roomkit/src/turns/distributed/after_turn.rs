@@ -79,7 +79,7 @@ impl PeerOwner {
                     });
                 }
             };
-            serde_json::from_str::<RoomCallResult>(&answer).map_err(|error| invalid(&error))?
+            roomkit_core::json::read::<RoomCallResult>(&answer).map_err(|error| invalid(&error))?
         } else {
             let owner = lock(&backend.0.owner).clone();
             in_memory::local_call(owner, call).await?

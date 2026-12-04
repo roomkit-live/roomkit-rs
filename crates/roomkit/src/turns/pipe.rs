@@ -245,8 +245,8 @@ impl<M: DeserializeOwned> PipeReceiver<M> {
                 raw.len()
             )));
         }
-        let envelope: Envelope<M> =
-            serde_json::from_str(raw).map_err(|error| LinkFailure::Invalid(error.to_string()))?;
+        let envelope: Envelope<M> = roomkit_core::json::read(raw)
+            .map_err(|error| LinkFailure::Invalid(error.to_string()))?;
         if *envelope.turn_id != *self.turn_id {
             return Err(LinkFailure::Invalid(format!(
                 "a message of turn {} on the link of turn {}",

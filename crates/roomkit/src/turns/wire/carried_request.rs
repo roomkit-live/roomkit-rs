@@ -37,7 +37,7 @@ impl CarriedRequest {
     /// Read the owner's full request and split its events for the native executor.
     pub(crate) fn from_wire(body: &str) -> Result<Self, String> {
         let wire: Complete<RoomEvent, Vec<RoomEvent>> =
-            serde_json::from_str(body).map_err(|error| error.to_string())?;
+            roomkit_core::json::read(body).map_err(|error| error.to_string())?;
         let rest = Rest {
             fields: wire.fields,
             context: wire.context.fields,

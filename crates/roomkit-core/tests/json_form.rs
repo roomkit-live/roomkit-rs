@@ -244,6 +244,29 @@ fn a_key_given_twice_is_read_as_its_last_value() {
     );
 }
 
+/// An event giving a key twice: a direct `serde_json::from_str` refuses it,
+/// as any model serde derives does, and `json::read` reads it as Python's
+/// `RoomEvent.model_validate_json` does, the last value at the key's first
+/// place, its channel data as `ChannelData` reads it alone (RMK-2470).
+#[test]
+fn an_event_giving_a_key_twice_is_read_as_python_by_the_shared_read_only() {
+    let plain = serde_json::to_string(&full_event_form()).unwrap();
+    let read = r#"{"thread_id":"a","segments":1,"thread_id":"b","segments":2}"#;
+    let committed = r#""channel_data":{"provider":null,"external_id":null,"thread_id":"1189","extra":{},"segments":1}"#;
+    let doubled = format!(r#"{{"id":"decoy",{}"#, plain.strip_prefix('{').unwrap())
+        .replace(committed, &format!(r#""channel_data":{read}"#));
+    let strict = serde_json::from_str::<RoomEvent>(&doubled).unwrap_err();
+    let mut expected: RoomEvent = serde_json::from_str(&plain).unwrap();
+    expected.channel_data = serde_json::from_str(read).unwrap();
+    assert_eq!(
+        (
+            strict.to_string().split(" at ").next(),
+            roomkit_core::json::read::<RoomEvent>(&doubled).ok()
+        ),
+        (Some("duplicate field `id`"), Some(expected))
+    );
+}
+
 /// A key of `extra_data` named as a member is that member's, as roomkit
 /// 47129c07's `ChannelData(**data)` takes it: written once, in the member's
 /// place, over the field's value (Python reads the key written twice as its

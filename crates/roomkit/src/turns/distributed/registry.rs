@@ -27,7 +27,7 @@ fn declared(view: View, timeout_ms: i64) -> Vec<ExecutorInfo> {
         .into_iter()
         .filter_map(|(member, (beat, declared))| {
             let raw = declared?;
-            let Ok(declaration) = serde_json::from_str::<Declaration>(&raw) else {
+            let Ok(declaration) = roomkit_core::json::read::<Declaration>(&raw) else {
                 tracing::warn!(%member, "The executor declaration is malformed");
                 return None;
             };

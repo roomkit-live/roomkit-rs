@@ -111,7 +111,7 @@ impl WorkerLink {
             )));
         }
         let envelope: ControlEnvelope =
-            serde_json::from_str(raw).map_err(|error| invalid(error.to_string()))?;
+            roomkit_core::json::read(raw).map_err(|error| invalid(error.to_string()))?;
         if envelope.turn_id != self.request.turn_id {
             return Err(invalid(format!(
                 "a message of turn {} on the link of turn {}",
