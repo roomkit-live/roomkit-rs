@@ -38,6 +38,8 @@ pub(in crate::channel) struct State {
     pub(in crate::channel) prompts: std::sync::Mutex<Vec<PromptRequest>>,
     pub(in crate::channel) closed: std::sync::Mutex<Vec<String>>,
     pub(in crate::channel) cancelled: std::sync::Mutex<Vec<String>>,
+    /// A session whose `session/close` is held: `reached`, then `resume`.
+    pub(in crate::channel) held_close: std::sync::Mutex<Option<String>>,
 }
 
 impl State {
@@ -74,6 +76,7 @@ pub(in crate::channel) fn with_options(
         prompts: std::sync::Mutex::new(Vec::new()),
         closed: std::sync::Mutex::new(Vec::new()),
         cancelled: std::sync::Mutex::new(Vec::new()),
+        held_close: std::sync::Mutex::new(None),
     });
     options.transport = Some(Direct(Arc::clone(&state)));
     options.session_config =
@@ -165,6 +168,17 @@ impl AcpConnection for Connection {
             .push(request.session_id.0.to_string());
         if request.session_id.0.as_ref() == "session-1" {
             self.state.hold(Stage::Close).await;
+        }
+        let held = self
+            .state
+            .held_close
+            .lock()
+            .unwrap()
+            .take_if(|held| held.as_str() == request.session_id.0.as_ref())
+            .is_some();
+        if held {
+            self.state.reached.notify_one();
+            self.state.resume.notified().await;
         }
         Ok(CloseSessionResponse::new())
     }

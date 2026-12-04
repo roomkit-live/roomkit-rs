@@ -25,6 +25,7 @@ impl<T: AcpTransport> Connector<T> {
             connection: Arc::clone(state.connection.as_ref()?),
             session: Some(session),
             closes: state.closes_sessions,
+            opening: None,
         })
     }
 
@@ -68,8 +69,11 @@ impl<T: AcpTransport> Connector<T> {
         if let Some(session) = self.session_of(room) {
             return Ok((session, None));
         }
-        let (session, options) = self.open_session(room, connection, cwd, overlay).await?;
-        drop(opening);
+        // The opening holds the lock until it returns, and a cut one until
+        // the session it leaves unset is released.
+        let (session, options) = self
+            .open_session(room, connection, cwd, overlay, opening)
+            .await?;
         if let Some(options) = &options {
             self.publish_options(room, &session, options).await;
         }
@@ -82,6 +86,7 @@ impl<T: AcpTransport> Connector<T> {
         connection: &Arc<T::Connection>,
         cwd: &Path,
         overlay: Metadata,
+        opening: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(String, Option<Vec<Value>>), AcpError> {
         let request = self.session_request(room, cwd, "room").await?;
         let answer = connection.new_session(request).await?;
@@ -90,6 +95,7 @@ impl<T: AcpTransport> Connector<T> {
             connection: Arc::clone(connection),
             session: Some(id.clone()),
             closes: self.lock().closes_sessions,
+            opening: Some(opening),
         };
         let options = config::descriptors(answer.config_options.unwrap_or_default())?;
         let configured = self
@@ -304,6 +310,7 @@ impl<T: AcpTransport> Connector<T> {
                 connection,
                 session: Some(session),
                 closes,
+                opening: None,
             }
             .release()
             .await;

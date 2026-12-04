@@ -4,12 +4,18 @@ use crate::connection::AcpConnection;
 use crate::error::AcpError;
 use agent_client_protocol_schema::v1::CloseSessionRequest;
 use std::sync::Arc;
+use tokio::sync::OwnedMutexGuard;
 
 /// A session not retained by the channel is released even if setup is cancelled.
 pub(in crate::channel) struct Unset<C: AcpConnection> {
     pub(in crate::channel) connection: Arc<C>,
     pub(in crate::channel) session: Option<String>,
     pub(in crate::channel) closes: bool,
+    /// The room's opening lock, held by the opening that set this session
+    /// up: kept until its release is over, so that the room's next session
+    /// opens once the agent answered this one's close (Python's
+    /// `_open_room_session`).
+    pub(in crate::channel) opening: Option<OwnedMutexGuard<()>>,
 }
 
 impl<C: AcpConnection> Unset<C> {
@@ -29,9 +35,11 @@ impl<C: AcpConnection> Drop for Unset<C> {
         };
         let connection = Arc::clone(&self.connection);
         let closes = self.closes;
+        let opening = self.opening.take();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 release(&*connection, &session, closes).await;
+                drop(opening);
             });
         }
     }

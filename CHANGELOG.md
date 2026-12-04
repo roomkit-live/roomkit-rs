@@ -527,6 +527,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A room's ACP session whose setup a cancel or a steering `Cancel` cut is
+  closed before the room's next session opens, as in Python (RMK-2417;
+  the conformance scenarios acp/steer-during-configuration,
+  acp/steer-during-rebuild-configuration and
+  acp/cancel-during-rebuild-configuration read that order): the opening
+  that set it up keeps the room's opening lock until the agent answered
+  the close. Before, the close was sent in the background and the next
+  turn could open a session first.
+
 - `parse_data_uri` reads a payload as base64 only where the header's last
   parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
   and as Python's now does (RMK-2407). Every payload was read as base64:

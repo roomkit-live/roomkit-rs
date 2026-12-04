@@ -127,6 +127,7 @@ impl<T: AcpTransport> Connector<T> {
             connection: Arc::clone(&session.connection),
             session: Some(session.id.clone()),
             closes: state.closes_sessions,
+            opening: None,
         })
     }
 }

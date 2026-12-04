@@ -64,3 +64,44 @@ async fn cancelled_preparation(boundary: Stage, prompted: usize) {
     assert!(state.opened.load(Ordering::SeqCst) > opened);
     channel.close().await;
 }
+
+// Python: channels/_acp_sessions.py::_open_room_session releases a session
+// whose setup was cut under the room's opening lock, so the room's next
+// session opens once the agent answered its close (conformance:
+// acp/steer-during-configuration, acp/cancel-during-rebuild-configuration).
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_setup_was_cut_is_closed_before_the_room_opens_another() {
+    for (stage, cut) in [
+        (Stage::InitialConfigured, "session-1"),
+        (Stage::Configured, "session-2"),
+    ] {
+        let (channel, state) = channel(stage);
+        *state.held_close.lock().unwrap() = Some(cut.to_owned());
+        let (mut stream, _) = turn(&channel, "r1");
+        let reading = tokio::spawn(async move { drained(&mut stream).await });
+        tokio::time::timeout(PATIENCE, state.reached.notified())
+            .await
+            .unwrap();
+        assert!(channel.cancel(&RoomId::new("r1").unwrap()).await.unwrap());
+        reading.await.unwrap();
+        tokio::time::timeout(PATIENCE, state.reached.notified())
+            .await
+            .unwrap();
+        let opened = state.opened.load(Ordering::SeqCst);
+        let (mut next, _) = turn(&channel, "r1");
+        let next = tokio::spawn(async move { drained(&mut next).await });
+        // The paused clock moves only once no task can: the next turn waits.
+        tokio::time::sleep(PATIENCE).await;
+        assert_eq!(state.opened.load(Ordering::SeqCst), opened, "{cut}");
+        state.resume.notify_one();
+        assert!(
+            !tokio::time::timeout(PATIENCE, next)
+                .await
+                .unwrap()
+                .unwrap()
+                .1
+        );
+        assert!(state.opened.load(Ordering::SeqCst) > opened, "{cut}");
+        channel.close().await;
+    }
+}
