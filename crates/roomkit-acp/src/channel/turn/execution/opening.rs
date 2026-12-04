@@ -13,6 +13,12 @@ pub(super) async fn open<T: AcpTransport>(
         return Ok(None);
     }
     let shared = Arc::clone(&hold.shared);
+    // A turn that reaches a channel already closed fails as Python's
+    // `_ensure_connection` refuses it; one the close cuts below ends
+    // cancelled, as Python's close cancels a preparing turn.
+    if shared.connector.is_closed() {
+        return Err(raised(AcpError::Runtime("ACPChannel is closed".to_owned())));
+    }
     let preparation = Arc::clone(&hold.preparation);
     let opened = tokio::select! {
         biased;

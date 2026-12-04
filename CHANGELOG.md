@@ -681,6 +681,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   waiting, and the turn waited for the agent's answer to that close,
   without bound if it never came.
 
+- A turn that reaches an ACP channel once it is closed fails with
+  `RuntimeError` "ACPChannel is closed", as in Python (RMK-2504). It
+  ended as cut, "The turn ended in the middle of its stream"
+  (`TurnLinkError`). A turn the close cuts while it waits for a held
+  release of its Room's session still ends that way, in both.
+
 - `parse_data_uri` reads a payload as base64 only where the header's last
   parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
   and as Python's now does (RMK-2407). Every payload was read as base64:

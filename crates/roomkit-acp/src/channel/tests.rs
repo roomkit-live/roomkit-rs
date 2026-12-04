@@ -549,6 +549,28 @@ async fn a_turn_stopped_by_the_close_ends_quietly_marked_interrupted() {
     );
 }
 
+// Python: ACPChannel._ensure_connection refuses a turn once the channel is
+// closed; shared scenario
+// acp/a-turn-reaching-a-closed-channel-fails-as-the-channel-is-closed.
+#[tokio::test]
+async fn a_turn_reaching_a_closed_channel_fails_as_the_channel_is_closed() {
+    let (channel, _agents, _closed) = channel();
+    channel.close().await;
+    let (mut stream, _) = turn(&channel, "room-1");
+    let failure = loop {
+        match poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
+            Some(Err(failure)) => break failure,
+            Some(Ok(_)) => {}
+            None => panic!("the turn did not fail"),
+        }
+    };
+    let classed = failure.downcast_ref::<roomkit::ClassedError>().unwrap();
+    assert_eq!(
+        (classed.class(), classed.error().to_string()),
+        ("RuntimeError", "ACPChannel is closed".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn a_program_that_is_missing_fails_the_turn_as_file_not_found() {
     let options = AcpChannelOptions {
