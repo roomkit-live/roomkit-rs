@@ -43,26 +43,28 @@
 //! A tool's schema is read once per listing, at its first result, and the
 //! validator kept with the listing: nothing is built again per call, the
 //! visit of a placeholder being recorded per validation, on its thread. The
-//! engine reads by recursion: a schema it would go too deep in is invalid,
-//! and a deep reading runs on a thread with a stack of its own ([`depth`]).
+//! engine reads by recursion: every build and check runs on a thread of its
+//! own, with a stack sized from what the schema and the result hold, which
+//! the caller awaits; a schema it would go too deep in is invalid
+//! ([`depth`]).
 
 mod adapted;
 mod cycle;
 mod depth;
+mod plan;
 mod reach;
 mod subschemas;
 mod unresolvable;
 mod written;
 
-use std::sync::OnceLock;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, OnceLock};
 
-use depth::{Depth, Unread};
-use jsonschema::error::ValidationErrorKind;
-use jsonschema::{Draft, Keyword, ReferencingError, ValidationError, Validator};
-use reach::Reach;
+use depth::Unread;
+use jsonschema::{Draft, Keyword, ValidationError, Validator};
+use plan::Plan;
 use roomkit_core::rules::python_repr;
 use serde_json::Value;
-use subschemas::Keywords;
 
 /// The Draft 3 meta-schema's URI, which `$schema` or a reference may end
 /// with an empty fragment.
@@ -89,7 +91,7 @@ const DIALECTS: [(&str, Draft); 5] = [
 const SHOWN: usize = 256;
 
 /// Why a schema the engine would go too deep in is invalid
-/// ([`depth::LIMIT`]): the reference implementation's words for a schema
+/// ([`depth::CAP`]): the reference implementation's words for a schema
 /// past its stack.
 const TOO_DEEP: &str = "it nests too deep to be read";
 
@@ -98,37 +100,51 @@ const UNREAD: &str = "it could not be read";
 
 /// A tool's output schema as its listing gave it, read at the tool's first
 /// result and kept with the listing (Python's `SchemaReading`, kept per
-/// tool by the provider).
+/// tool by the provider): made ready for the engine on the caller's
+/// thread, built and checked on a thread of its own.
 #[derive(Debug)]
 pub(crate) struct OutputSchema {
     schema: Value,
-    reading: OnceLock<Reading>,
-}
-
-/// An output schema as read: the validator a result is checked with and
-/// how deep the engine goes, or why the schema is invalid.
-enum Reading {
-    Read {
-        validator: Box<Validator>,
-        depth: Depth,
-    },
-    Invalid(String),
-}
-
-impl std::fmt::Debug for Reading {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Read { depth, .. } => f.debug_struct("Read").field("depth", depth).finish(),
-            Self::Invalid(why) => f.debug_tuple("Invalid").field(why).finish(),
-        }
-    }
+    plan: OnceLock<Plan>,
+    validator: OnceLock<Result<Box<Validator>, String>>,
 }
 
 impl Drop for OutputSchema {
+    /// A validator is dropped by recursion as deep as it was built: on a
+    /// thread with the stack it was built with. One whose drop cannot run
+    /// there is leaked, never dropped on a stack it would overflow.
     fn drop(&mut self) {
-        if let Some(reading) = self.reading.take() {
-            dropped(reading);
-        }
+        let Some(Ok(validator)) = self.validator.take() else {
+            return;
+        };
+        let stack = match self.plan.get() {
+            Some(Plan::Ready(ready)) => ready.depth.build_stack(),
+            Some(Plan::Invalid(_)) | None => None,
+        };
+        let Some(stack) = stack else {
+            std::mem::forget(validator);
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let dropping = depth::spawn(stack, move || {
+            let validator = receiver.recv();
+            drop(validator);
+        });
+        let Ok(dropping) = dropping else {
+            tracing::warn!(
+                target: "roomkit::mcp",
+                "an output schema's validator is left undropped"
+            );
+            std::mem::forget(validator);
+            return;
+        };
+        drop(sender.send(validator));
+        // A test waits for the drop, which overflows the stack if the
+        // bound is wrong; the host never waits.
+        #[cfg(test)]
+        drop(dropping.join());
+        #[cfg(not(test))]
+        drop(dropping);
     }
 }
 
@@ -137,77 +153,122 @@ impl OutputSchema {
     pub(crate) fn new(schema: Value) -> Self {
         Self {
             schema,
-            reading: OnceLock::new(),
+            plan: OnceLock::new(),
+            validator: OnceLock::new(),
         }
     }
 
     /// Checks `structured`, the structured content of a successful result
-    /// of the tool `name`, against this schema, read at the first check.
+    /// of the tool `name`, against this schema, read at the first check, on
+    /// a thread of its own: the caller awaits it, holding no thread of its
+    /// runtime.
     ///
     /// # Errors
     ///
     /// Returns the words of the MCP SDK's `RuntimeError`: a result without
     /// structured content (absent or `null`), a schema that is invalid, or
     /// a result that breaks it.
-    pub(crate) fn check(&self, name: &str, structured: Option<&Value>) -> Result<(), String> {
+    pub(crate) async fn check(
+        self: &Arc<Self>,
+        name: &str,
+        structured: Option<&Value>,
+    ) -> Result<(), String> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.begin(name, structured, move |checked| drop(sender.send(checked)))?;
+        receiver.await.unwrap_or_else(|_| {
+            Err(format!(
+                "Invalid schema for tool {name}: {UNREAD}: {}",
+                Unread::Panicked.words()
+            ))
+        })
+    }
+
+    /// Starts checking `structured` as [`check`](Self::check) does, the
+    /// thread giving its outcome to `answer`.
+    ///
+    /// # Errors
+    ///
+    /// The outcome when it is known before a thread starts, `answer` then
+    /// never called: no structured content, a schema that is invalid or too
+    /// deep for this result, no thread to check on (a want that passes:
+    /// nothing is kept, a later call tries again).
+    fn begin(
+        self: &Arc<Self>,
+        name: &str,
+        structured: Option<&Value>,
+        answer: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) -> Result<(), String> {
         let Some(structured) = structured.filter(|content| !content.is_null()) else {
             return Err(format!(
                 "Tool {name} has an output schema but did not return structured content"
             ));
         };
         let invalid = |why: &str| format!("Invalid schema for tool {name}: {why}");
-        match self.reading(name).map_err(|why| invalid(&why))? {
-            Reading::Invalid(why) => Err(invalid(why)),
-            Reading::Read { validator, depth } => {
-                let levels = depth.check(structured);
-                if levels > depth::LIMIT {
-                    return Err(invalid(TOO_DEEP));
-                }
-                depth::within(levels, || checked(name, validator, structured))
-                    .unwrap_or_else(|why| Err(invalid(&format!("{UNREAD}: {}", why.words()))))
-            }
+        let ready = match self.plan.get_or_init(|| plan::plan(name, &self.schema)) {
+            Plan::Invalid(why) => return Err(invalid(why)),
+            Plan::Ready(ready) => ready,
+        };
+        if let Some(Err(why)) = self.validator.get() {
+            return Err(invalid(why));
         }
+        let build = if self.validator.get().is_some() {
+            Some(0)
+        } else {
+            ready.depth.build_stack()
+        };
+        let stack = build
+            .zip(ready.depth.check_stack(structured))
+            .map(|(build, check)| build.max(check))
+            .ok_or_else(|| invalid(TOO_DEEP))?;
+        let (this, name, structured) = (Arc::clone(self), name.to_owned(), structured.clone());
+        depth::spawn(stack, move || answer(this.check_here(&name, &structured)))
+            .map(drop)
+            .map_err(|why| invalid(&format!("{UNREAD}: {}", why.words())))
     }
 
-    /// This schema as read, the first call reading it for the tool `name`
-    /// and keeping it.
-    ///
-    /// # Errors
-    ///
-    /// Why it could not be read this time, which a later call reads again:
-    /// no thread could be started for a deep reading.
-    fn reading(&self, name: &str) -> Result<&Reading, String> {
-        if let Some(reading) = self.reading.get() {
-            return Ok(reading);
+    /// Checks `structured` on this thread, building the validator first if
+    /// no call has.
+    fn check_here(&self, name: &str, structured: &Value) -> Result<(), String> {
+        let Some(Plan::Ready(ready)) = self.plan.get() else {
+            return Err(format!("Invalid schema for tool {name}: {UNREAD}"));
+        };
+        let built = || {
+            std::panic::catch_unwind(AssertUnwindSafe(|| ready.built(&self.schema)))
+                .unwrap_or_else(|_| Err(format!("{UNREAD}: {}", Unread::Panicked.words())))
+                .map(Box::new)
+        };
+        match self.validator.get_or_init(built) {
+            Ok(validator) => checked(name, validator, structured),
+            Err(why) => Err(format!("Invalid schema for tool {name}: {why}")),
         }
-        if let Err(read_meanwhile) = self.reading.set(read(name, &self.schema)?) {
-            dropped(read_meanwhile);
-        }
-        self.reading
-            .get()
-            .ok_or_else(|| format!("{UNREAD}: it was not kept"))
     }
 }
 
-/// Drops `reading`: a validator is dropped by recursion as deep as it was
-/// built, so a deep one on a thread with the stack it was built with. One
-/// whose drop cannot run there is leaked, never dropped on a stack it
-/// would overflow.
-fn dropped(reading: Reading) {
-    if let Reading::Read { validator, depth } = reading
-        && depth::within(depth.reading(), move || drop(validator)).is_err()
-    {
-        tracing::warn!(
-            target: "roomkit::mcp",
-            "an output schema's validator is left undropped"
-        );
+#[cfg(test)]
+impl OutputSchema {
+    /// [`check`](Self::check) for a test without a runtime: waits for the
+    /// thread.
+    pub(crate) fn check_now(
+        self: &Arc<Self>,
+        name: &str,
+        structured: Option<&Value>,
+    ) -> Result<(), String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.begin(name, structured, move |checked| drop(sender.send(checked)))?;
+        receiver.recv().unwrap_or_else(|_| {
+            Err(format!(
+                "Invalid schema for tool {name}: {UNREAD}: {}",
+                Unread::Panicked.words()
+            ))
+        })
     }
 }
 
 /// `structured` checked against `validator`, every error of it read: a
 /// document not held that it reaches makes the schema invalid for it,
 /// whatever else it breaks, as the reference implementation's reading
-/// fails as it reaches one.
+/// fails as it reaches one; so does a check that goes round a cycle of
+/// references ([`cycle`]).
 fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), String> {
     let mut first = None;
     let mut round = false;
@@ -238,174 +299,6 @@ fn checked(name: &str, validator: &Validator, structured: &Value) -> Result<(), 
     }
 }
 
-/// `schema`, the output schema the tool `name` was listed with, as read:
-/// the subschemas it writes and those its references reach checked, then
-/// built by the engine, on a thread of its own when it goes deep.
-///
-/// # Errors
-///
-/// Why it could not be read this time: no thread could be started for it,
-/// a want that passes, so the reading is not kept.
-fn read(name: &str, schema: &Value) -> Result<Reading, String> {
-    let reading = dialect(name, schema)
-        .map_err(Unkept::Invalid)
-        .and_then(|draft| {
-            let reach = Reach::of(draft, schema);
-            let keywords = Keywords::of(draft);
-            let subschemas = reach.subschemas(&keywords);
-            let written = subschemas
-                .iter()
-                .filter_map(|node| reach.value(*node).and_then(Value::as_object));
-            written::check(written, keywords.references)?;
-            let secret = unresolvable::secret();
-            let adapted = adapt(draft, schema, &reach, &subschemas, &secret);
-            let given = adapted.as_ref().unwrap_or(schema);
-            let depth = if adapted.is_some() {
-                Depth::of(&Reach::of(draft, given).graph())
-            } else {
-                Depth::of(&reach.graph())
-            };
-            if depth.too_deep() {
-                return Err(Unkept::Invalid(TOO_DEEP.to_owned()));
-            }
-            let built = depth::within(depth.reading(), || built(draft, given, &secret))?;
-            let validator = built.map_err(|error| invalid(&error, &reach))?;
-            Ok((validator, depth))
-        });
-    match reading {
-        Ok((validator, depth)) => Ok(Reading::Read {
-            validator: Box::new(validator),
-            depth,
-        }),
-        Err(Unkept::Invalid(why)) => Ok(Reading::Invalid(why)),
-        Err(Unkept::Unread(Unread::Panicked)) => Ok(Reading::Invalid(format!(
-            "{UNREAD}: {}",
-            Unread::Panicked.words()
-        ))),
-        Err(Unkept::Unread(why @ Unread::NoThread)) => Err(format!("{UNREAD}: {}", why.words())),
-    }
-}
-
-/// Why a reading gave no validator: the schema is invalid, or the reading
-/// did not run to its end.
-enum Unkept {
-    Invalid(String),
-    Unread(Unread),
-}
-
-impl From<String> for Unkept {
-    fn from(why: String) -> Self {
-        Self::Invalid(why)
-    }
-}
-
-impl From<Unread> for Unkept {
-    fn from(why: Unread) -> Self {
-        Self::Unread(why)
-    }
-}
-
-/// The dialect `schema` is read in, by the URI its `$schema` names exactly:
-/// none, or an unknown one, read as 2020-12, the unknown one with a
-/// warning naming the tool `name`.
-///
-/// # Errors
-///
-/// Why the schema is invalid: it names Draft 3.
-fn dialect(name: &str, schema: &Value) -> Result<Draft, String> {
-    let Some(named) = schema.get("$schema").and_then(Value::as_str) else {
-        return Ok(Draft::Draft202012);
-    };
-    let uri = named.strip_suffix('#').unwrap_or(named);
-    if uri == DRAFT_3 {
-        return Err(format!(
-            "JSON Schema Draft 3 is not read ({})",
-            shown(named)
-        ));
-    }
-    if let Some((_, draft)) = DIALECTS.iter().find(|(dialect, _)| *dialect == uri) {
-        return Ok(*draft);
-    }
-    tracing::warn!(
-        target: "roomkit::mcp",
-        tool = %python_repr(name),
-        "MCP tool {}: its output schema names an unknown dialect ({}); read as 2020-12",
-        python_repr(name),
-        shown(named)
-    );
-    Ok(Draft::Draft202012)
-}
-
-/// The validator `schema` reads as in `draft`: formats unchecked, each
-/// document not held a placeholder, the members the reference
-/// implementation reads as annotations no keyword ([`ANNOTATIONS`]),
-/// adapted where the engine reads it otherwise than the rule
-/// ([`adapted`]).
-///
-/// # Errors
-///
-/// Why the schema is invalid, in words naming what made it so.
-fn built(
-    draft: Draft,
-    schema: &Value,
-    secret: &str,
-) -> Result<Validator, ValidationError<'static>> {
-    let (placeholders, markers) = (secret.to_owned(), secret.to_owned());
-    let mut options = jsonschema::options()
-        .with_draft(draft)
-        .should_validate_formats(false)
-        .with_retriever(unresolvable::Placeholder::new(secret.to_owned()))
-        .with_keyword(unresolvable::KEYWORD, move |_, value, _| {
-            Ok(unresolvable::keyword(&placeholders, value))
-        })
-        .with_keyword(cycle::KEYWORD, move |_, value, _| {
-            Ok(cycle::keyword(&markers, value))
-        });
-    for (member, drafts) in ANNOTATIONS {
-        if drafts.contains(&draft) {
-            options = options.with_keyword(member, |_, _, _| {
-                let keyword: Box<dyn for<'i> Keyword<'i>> = Box::new(NoKeyword);
-                Ok(keyword)
-            });
-        }
-    }
-    options.build(schema)
-}
-
-/// `schema` as the engine is given it ([`adapted`]): each subschema the
-/// reading reads, `subschemas` in `reach`, and each reference of a cycle at
-/// one place of a result; `None` when the engine reads it as written.
-fn adapt(
-    draft: Draft,
-    schema: &Value,
-    reach: &Reach<'_>,
-    subschemas: &[usize],
-    secret: &str,
-) -> Option<Value> {
-    let keywords = Keywords::of(draft);
-    let pointers: Vec<String> = subschemas.iter().map(|node| reach.pointer(*node)).collect();
-    let cycles: Vec<adapted::Site> = reach
-        .cycle_sites(subschemas, keywords.references)
-        .into_iter()
-        .map(|(node, keyword, target)| adapted::Site {
-            pointer: reach.pointer(node),
-            keyword,
-            target,
-        })
-        .collect();
-    adapted::adapted(draft, schema, &pointers, &cycles, secret)
-}
-
-/// The members the engine checks a result against where the reference
-/// implementation reads them as annotations, and the dialects read in
-/// which it does: `dependencies`, no keyword since 2019-09; Draft 7's
-/// `contentMediaType` and `contentEncoding`, which the engine asserts.
-const ANNOTATIONS: [(&str, &[Draft]); 3] = [
-    ("dependencies", &[Draft::Draft201909, Draft::Draft202012]),
-    ("contentMediaType", &[Draft::Draft7]),
-    ("contentEncoding", &[Draft::Draft7]),
-];
-
 /// A member a dialect reads as no keyword: an annotation, which every
 /// result keeps.
 struct NoKeyword;
@@ -417,50 +310,6 @@ impl<'i> Keyword<'i> for NoKeyword {
 
     fn is_valid(&self, _instance: &'i Value) -> bool {
         true
-    }
-}
-
-/// Why the engine refused a schema, in the reference implementation's
-/// words where it names a reference, the reference as written when `reach`
-/// met its failure, bounded.
-fn invalid(error: &ValidationError<'_>, reach: &Reach<'_>) -> String {
-    let ValidationErrorKind::Referencing(error) = error.kind() else {
-        return bounded(&error.to_string());
-    };
-    let written = reach.failed_reference(&error.to_string());
-    let named = |fallback: String| shown(written.map_or(&fallback, |reference| reference));
-    match error {
-        ReferencingError::Unretrievable { uri, .. } if is_draft_3(uri) => {
-            format!("JSON Schema Draft 3 is not read ({})", shown(uri))
-        }
-        ReferencingError::PointerToNowhere { pointer }
-        | ReferencingError::InvalidPercentEncoding { pointer, .. }
-        | ReferencingError::InvalidArrayIndex { pointer, .. } => {
-            format!(
-                "a reference names nothing ({})",
-                named(format!("#{pointer}"))
-            )
-        }
-        ReferencingError::NoSuchAnchor { anchor } | ReferencingError::InvalidAnchor { anchor } => {
-            format!(
-                "a reference names nothing ({})",
-                named(format!("#{anchor}"))
-            )
-        }
-        ReferencingError::InvalidUri(_) => {
-            format!(
-                "a reference is no URI reference ({})",
-                bounded(&error.to_string())
-            )
-        }
-        ReferencingError::Unretrievable { .. }
-        | ReferencingError::UnknownSpecification { .. }
-        | ReferencingError::CircularMetaschema { .. } => {
-            format!(
-                "a reference cannot be read ({})",
-                bounded(&error.to_string())
-            )
-        }
     }
 }
 

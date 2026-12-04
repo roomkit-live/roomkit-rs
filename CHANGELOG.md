@@ -103,7 +103,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unknown one read as 2020-12, with a warning; Draft 3 refused), formats
   unchecked, nothing fetched, a reference naming nothing invalid where the
   dialect applies it, a whole document not held failing only the result
-  that reaches it; once per listing, at the tool's first result.
+  that reaches it; once per listing, at the tool's first result. The
+  schema is built, and each result checked, on a thread of their own that
+  the call awaits: a schema that would take more than 256 MiB of stack
+  there nests too deep and is invalid, and a check that goes round a cycle
+  of references at one place of the result fails, in every dialect.
 
 - The webhook channel over its provider (RFC §6.3, RMK-2326):
   `roomkit::providers::http`, Python's `roomkit.providers.http`, holds

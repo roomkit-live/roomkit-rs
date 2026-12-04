@@ -222,14 +222,6 @@ impl<'s> Reach<'s> {
             .fold(String::new(), |pointer, segment| pointer + "/" + segment)
     }
 
-    /// The reference as written whose failure the engine words `error`.
-    pub(super) fn failed_reference(&self, error: &str) -> Option<&str> {
-        self.failures
-            .iter()
-            .find(|(words, _)| words == error)
-            .map(|(_, reference)| reference.as_str())
-    }
-
     /// The depth's graph: each node's children, and what its references
     /// reach. A `$dynamicRef` may land on any node of a `$dynamicAnchor` of
     /// the name it names, a `$recursiveRef` on the root or any node with
@@ -253,8 +245,7 @@ impl<'s> Reach<'s> {
         subschemas: &[usize],
         references: &[&str],
     ) -> Vec<(usize, &'static str, usize)> {
-        let applied: HashSet<usize> = subschemas.iter().copied().collect();
-        let graph = self.graph_through(|child| !self.steps_in(child, &applied));
+        let graph = self.same_place_graph(subschemas);
         let components = Components::of(&graph);
         let mut sites = Vec::new();
         for &node in subschemas {
@@ -279,6 +270,48 @@ impl<'s> Reach<'s> {
             }
         }
         sites
+    }
+
+    /// The depth's graph without the members that step into the result:
+    /// what one place of the result goes through. `subschemas` tells a
+    /// subschema from a container of them.
+    pub(super) fn same_place_graph(&self, subschemas: &[usize]) -> Graph {
+        let applied: HashSet<usize> = subschemas.iter().copied().collect();
+        self.graph_through(|child| !self.steps_in(child, &applied))
+    }
+
+    /// How many ways the schema's dynamic references may bind: one, and one
+    /// more for each `$dynamicAnchor` it names, and for a `$recursiveAnchor`
+    /// it sets. Up a build, each anchor binds once, at the outermost
+    /// resource naming it the build has entered, and the engine compiles a
+    /// target again under each binding.
+    pub(super) fn bindings(&self) -> usize {
+        let mut anchors = HashSet::new();
+        let mut recursive = false;
+        for node in &self.nodes {
+            if let Some(anchor) = node.value.get("$dynamicAnchor").and_then(Value::as_str) {
+                anchors.insert(anchor);
+            }
+            recursive |= node.value.get("$recursiveAnchor") == Some(&Value::Bool(true));
+        }
+        1 + anchors.len() + usize::from(recursive)
+    }
+
+    /// Whether the schema writes one of `keywords` as a member somewhere.
+    pub(super) fn writes_any(&self, keywords: &[&str]) -> bool {
+        self.nodes.iter().any(|node| {
+            node.value.as_object().is_some_and(|members| {
+                keywords
+                    .iter()
+                    .any(|keyword| members.contains_key(*keyword))
+            })
+        })
+    }
+
+    /// Each reference that names nothing, by the words the engine says of
+    /// it, and the reference as written.
+    pub(super) fn failures(&self) -> Vec<(String, String)> {
+        self.failures.clone()
     }
 
     /// Whether the member `node` applies to an object's member or an
@@ -320,6 +353,9 @@ impl<'s> Reach<'s> {
         let mut graph = Graph::with_members(self.nodes.len());
         let mut dynamic: HashMap<&str, usize> = HashMap::new();
         let mut recursive = None;
+        // The name each reference gives its target, as the engine tells
+        // them apart: by the JSON pointer of its fragment, or by none.
+        let mut names: HashMap<&str, usize> = HashMap::from([("", LANDING + 1)]);
         for node in &self.nodes {
             let mut edges: Vec<Edge> = node
                 .children
@@ -329,7 +365,19 @@ impl<'s> Reach<'s> {
                 .collect();
             for (keyword, reached) in &node.references {
                 match reached {
-                    Reached::Node(target) => edges.push(Edge::reference(*target)),
+                    Reached::Node(target) => {
+                        let pointer = node
+                            .value
+                            .get(*keyword)
+                            .and_then(Value::as_str)
+                            .and_then(|reference| reference.split_once('#'))
+                            .map(|(_, fragment)| fragment)
+                            .filter(|fragment| fragment.starts_with('/'))
+                            .unwrap_or("");
+                        let next = names.len() + LANDING + 1;
+                        let name = *names.entry(pointer).or_insert(next);
+                        edges.push(Edge::reference(*target, name));
+                    }
                     Reached::Elsewhere => graph.elsewhere = true,
                     Reached::Nothing => {}
                 }
@@ -395,20 +443,28 @@ impl<'s> Reach<'s> {
 pub(super) struct Edge {
     pub(super) to: usize,
     pub(super) reference: bool,
+    /// How the reference names its target: the engine enters a target
+    /// once up a build for each name; none for a child.
+    pub(super) name: usize,
 }
+
+/// The name of a landing set's edges.
+const LANDING: usize = 1;
 
 impl Edge {
     fn child(to: usize) -> Self {
         Self {
             to,
             reference: false,
+            name: 0,
         }
     }
 
-    fn reference(to: usize) -> Self {
+    fn reference(to: usize, name: usize) -> Self {
         Self {
             to,
             reference: true,
+            name,
         }
     }
 }
@@ -452,7 +508,7 @@ impl Graph {
             .checked_sub(self.members)
             .and_then(|index| self.landing.get_mut(index))
         {
-            edges.push(Edge::reference(node));
+            edges.push(Edge::reference(node, LANDING));
         }
     }
 

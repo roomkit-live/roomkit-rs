@@ -34,20 +34,22 @@ pub(super) fn adapted(
     secret: &str,
 ) -> Option<Value> {
     let hidden = match draft {
-        // Neither `if` nor these references are keywords there.
-        Draft::Draft4 | Draft::Draft6 => return None,
         Draft::Draft201909 => Some("$recursiveRef"),
         Draft::Draft202012 => Some("$dynamicRef"),
-        // Draft 7, and a dialect the reading never names.
-        Draft::Draft7 | _ => None,
+        // Draft 4 to 7, and a dialect the reading never names.
+        Draft::Draft4 | Draft::Draft6 | Draft::Draft7 | _ => None,
     };
+    // `if` is no keyword before Draft 7.
+    let reads_if = !matches!(draft, Draft::Draft4 | Draft::Draft6);
     let mut adapted = schema.clone();
     let mut changed = false;
     for pointer in subschemas {
         let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) else {
             continue;
         };
-        changed |= applied_if(subschema);
+        if reads_if {
+            changed |= applied_if(subschema);
+        }
         if let Some(keyword) = hidden {
             changed |= hidden_reference(subschema, keyword, secret);
         }

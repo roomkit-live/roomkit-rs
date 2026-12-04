@@ -1,3 +1,7 @@
+use std::future::Future;
+use std::sync::Arc;
+use std::task::{Context, Waker};
+
 use serde_json::{Map, Value, json};
 
 use super::OutputSchema;
@@ -6,6 +10,11 @@ const D7: &str = "http://json-schema.org/draft-07/schema#";
 const INVALID: &str = "Invalid schema for tool count: ";
 const BROKEN: &str = "Invalid structured content returned by tool count: ";
 const ROUND: &str = "Invalid schema for tool count: a cycle of references comes back to the same place of the result";
+
+/// `schema` as a listing keeps it.
+fn read(schema: Value) -> Arc<OutputSchema> {
+    Arc::new(OutputSchema::new(schema))
+}
 
 /// The object schema whose `n` is a required integer.
 fn n() -> Map<String, Value> {
@@ -540,7 +549,7 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
 fn an_output_schema_is_read_as_the_reference_implementation_reads_it() {
     let mut wrong = Vec::new();
     for (case, schema, content, expected) in readings().into_iter().chain(review_cases()) {
-        let checked = OutputSchema::new(schema).check("count", Some(&content));
+        let checked = read(schema).check_now("count", Some(&content));
         let kept = match (&checked, expected) {
             (Ok(()), None) => true,
             (Err(error), Some(start)) => error.starts_with(start),
@@ -576,7 +585,7 @@ fn nested(depth: usize) -> Value {
 /// of the host's thread, which would end the process.
 #[test]
 fn a_reference_chain_past_the_bound_is_an_invalid_schema() {
-    let checked = OutputSchema::new(chain(60_000)).check("count", Some(&json!({})));
+    let checked = read(chain(60_000)).check_now("count", Some(&json!({})));
     assert_eq!(
         checked,
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
@@ -588,9 +597,9 @@ fn a_reference_chain_past_the_bound_is_an_invalid_schema() {
 /// the result keeps it.
 #[test]
 fn a_long_reference_chain_is_read_on_a_stack_of_its_own() {
-    let schema = OutputSchema::new(chain(8_000));
-    assert_eq!(schema.check("count", Some(&json!({}))), Ok(()));
-    assert_eq!(schema.check("count", Some(&json!({"n": 1}))), Ok(()));
+    let schema = read(chain(4_000));
+    assert_eq!(schema.check_now("count", Some(&json!({}))), Ok(()));
+    assert_eq!(schema.check_now("count", Some(&json!({"n": 1}))), Ok(()));
     drop(schema);
 }
 
@@ -599,10 +608,10 @@ fn a_long_reference_chain_is_read_on_a_stack_of_its_own() {
 /// never overflowing the stack; one within it is checked.
 #[test]
 fn a_result_nesting_past_the_bound_of_a_recursive_schema_fails() {
-    let schema = OutputSchema::new(looping(1_000));
-    assert_eq!(schema.check("count", Some(&nested(3))), Ok(()));
+    let schema = read(looping(1_000));
+    assert_eq!(schema.check_now("count", Some(&nested(3))), Ok(()));
     assert_eq!(
-        schema.check("count", Some(&nested(120))),
+        schema.check_now("count", Some(&nested(300))),
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
     );
 }
@@ -645,27 +654,16 @@ fn fields(depth: usize) -> Value {
 /// reference it writes.
 #[test]
 fn a_large_schema_of_many_references_checks_a_nested_result() {
-    let schema = OutputSchema::new(models(400));
-    assert_eq!(schema.check("count", Some(&fields(8))), Ok(()));
+    let schema = read(models(400));
+    assert_eq!(schema.check_now("count", Some(&fields(8))), Ok(()));
     let properties: Map<String, Value> = (0..34_000)
         .map(|n| (format!("p{n}"), json!({"$ref": "#/$defs/x"})))
         .collect();
     let wide = json!({"$defs": {"x": {"type": "integer"}}, "properties": properties});
     assert_eq!(
-        OutputSchema::new(wide).check("count", Some(&json!({"p1": 1}))),
+        read(wide).check_now("count", Some(&json!({"p1": 1}))),
         Ok(())
     );
-}
-
-/// A schema of thirty models is read, and its validator dropped, on the
-/// caller's thread: the engine follows at most eight references within
-/// one another as it builds.
-#[test]
-fn a_schema_of_thirty_models_is_read_on_the_caller_s_thread() {
-    let schema = models(30);
-    let reach = super::reach::Reach::of(jsonschema::Draft::Draft202012, &schema);
-    let depth = super::depth::Depth::of(&reach.graph());
-    assert!(super::depth::inline(depth.reading()), "{depth:?}");
 }
 
 /// Targets nested in one another, each `a{j}` holding the next under
@@ -698,7 +696,7 @@ fn xs(depth: usize) -> Value {
 /// a stack that holds them, never the caller's, which they would overflow.
 #[test]
 fn a_cycle_of_targets_nested_in_one_another_is_read_on_a_stack_of_its_own() {
-    let checked = OutputSchema::new(nested_targets(115, None)).check("count", Some(&json!({})));
+    let checked = read(nested_targets(115, None)).check_now("count", Some(&json!({})));
     assert_eq!(checked, Err(ROUND.to_owned()));
 }
 
@@ -709,7 +707,7 @@ fn a_cycle_of_targets_nested_in_one_another_is_read_on_a_stack_of_its_own() {
 #[test]
 fn a_check_going_round_a_branching_cycle_stops_at_its_first_turn() {
     let schema = nested_targets(10, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
-    let checked = OutputSchema::new(schema).check("count", Some(&json!({ "x": xs(20) })));
+    let checked = read(schema).check_now("count", Some(&json!({ "x": xs(20) })));
     assert_eq!(checked, Err(ROUND.to_owned()));
 }
 
@@ -719,7 +717,7 @@ fn a_check_going_round_a_branching_cycle_stops_at_its_first_turn() {
 fn a_cycle_of_nested_targets_again_at_each_level_of_the_result_is_too_deep() {
     let schema = nested_targets(115, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
     assert_eq!(
-        OutputSchema::new(schema).check("count", Some(&xs(100))),
+        read(schema).check_now("count", Some(&xs(100))),
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())
     );
 }
@@ -755,7 +753,7 @@ fn ring(models: usize) -> Value {
 #[test]
 fn a_ring_of_recursive_models_checks_a_deep_result() {
     assert_eq!(
-        OutputSchema::new(ring(400)).check("count", Some(&fields(20))),
+        read(ring(400)).check_now("count", Some(&fields(20))),
         Ok(())
     );
 }
@@ -791,11 +789,11 @@ fn dynamic_landings_keep_the_depth_s_graph_linear() {
 /// the schema again.
 #[test]
 fn a_reading_whose_thread_could_not_start_is_read_again() {
-    // 150 `not`s: read on a thread of its own, every result kept.
+    // 150 `not`s: every result kept.
     let nots = (0..150).fold(json!({}), |schema, _| json!({ "not": schema }));
-    let schema = OutputSchema::new(nots);
+    let schema = read(nots);
     super::depth::refuse_threads(true);
-    let refused = schema.check("count", Some(&json!({})));
+    let refused = schema.check_now("count", Some(&json!({})));
     super::depth::refuse_threads(false);
     assert_eq!(
         refused,
@@ -805,5 +803,162 @@ fn a_reading_whose_thread_could_not_start_is_read_again() {
                 .to_owned()
         )
     );
-    assert_eq!(schema.check("count", Some(&json!({}))), Ok(()));
+    assert_eq!(schema.check_now("count", Some(&json!({}))), Ok(()));
+}
+
+/// `unevaluatedProperties` (or `unevaluatedItems`) over a chain of
+/// `length` references: the engine builds the keyword's own tree by
+/// following every reference again, past the references it defers.
+fn unevaluated_over_a_chain(keyword: &str, length: usize) -> Value {
+    let mut schema = chain(length);
+    let defs = schema["$defs"].as_object_mut().unwrap();
+    defs.insert(format!("d{length}"), json!({}));
+    let object = schema.as_object_mut().unwrap();
+    object.shift_remove("properties");
+    object.insert(keyword.to_owned(), json!(false));
+    object.insert("$ref".to_owned(), json!("#/$defs/d0"));
+    schema
+}
+
+/// The tree `unevaluatedProperties` and `unevaluatedItems` build by
+/// following each reference again is counted: a chain of two thousand
+/// references under one of them is built on a stack that holds it (the
+/// build overflowed a 2 MiB stack past 400, without optimization).
+#[test]
+fn the_tree_an_unevaluated_keyword_builds_is_counted() {
+    for (keyword, content) in [
+        ("unevaluatedProperties", json!({})),
+        ("unevaluatedItems", json!([])),
+    ] {
+        let schema = read(unevaluated_over_a_chain(keyword, 2_000));
+        assert_eq!(
+            schema.check_now("count", Some(&content)),
+            Ok(()),
+            "{keyword}"
+        );
+    }
+}
+
+/// Nine definitions, each 120 `unevaluatedProperties` nested around a
+/// reference to the next: each level of them takes more stack than any
+/// other keyword's, which the stack is sized for (the build overflowed a
+/// stack sized at 6 KiB a level, without optimization).
+#[test]
+fn nested_unevaluated_keywords_are_built_on_a_stack_that_holds_them() {
+    let defs: Map<String, Value> = (1..=9)
+        .map(|i| {
+            let leaf = if i == 9 {
+                json!({"type": "integer"})
+            } else {
+                json!({"$ref": format!("#/$defs/a{}", i + 1)})
+            };
+            let nested = (0..120).fold(leaf, |inner, _| json!({ "unevaluatedProperties": inner }));
+            (format!("a{i}"), nested)
+        })
+        .collect();
+    let schema = read(json!({"$defs": defs, "$ref": "#/$defs/a1"}));
+    assert_eq!(schema.check_now("count", Some(&json!({}))), Ok(()));
+}
+
+/// An OpenAPI-like schema of `components` components of about twenty
+/// members each, each composing a base, with optional parents and lists of
+/// children referencing other components.
+fn openapi(components: usize) -> Value {
+    let mut defs: Map<String, Value> = (0..components)
+        .map(|c| {
+            let parent = format!("#/$defs/C{}", (c + 1) % components);
+            let child = format!("#/$defs/C{}", (c + 3) % components);
+            let component = json!({
+                "type": "object",
+                "allOf": [{"$ref": "#/$defs/Base"}],
+                "required": ["id"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string", "maxLength": 100},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "parent": {"anyOf": [{"$ref": parent}, {"type": "null"}]},
+                    "children": {"type": "array", "items": {"$ref": child}},
+                    "meta": {"type": "object", "additionalProperties": {"type": "string"}},
+                    "kind": {"enum": ["a", "b"]},
+                },
+            });
+            (format!("C{c}"), component)
+        })
+        .collect();
+    defs.insert(
+        "Base".to_owned(),
+        json!({"properties": {"created": {"type": "string", "format": "date-time"}}}),
+    );
+    json!({"$defs": defs, "$ref": "#/$defs/C0"})
+}
+
+/// A result of `depth` components, each the only child of the one above.
+fn children(depth: usize) -> Value {
+    (0..depth).fold(
+        json!({"id": "leaf"}),
+        |child, n| json!({"id": format!("c{n}"), "children": [child]}),
+    )
+}
+
+/// The stacks a reading of `schema` takes, its build's and its check's of
+/// `content`, in KiB, after a first check.
+fn stacks(schema: &OutputSchema, content: &Value) -> (usize, usize) {
+    let Some(super::Plan::Ready(ready)) = schema.plan.get() else {
+        panic!("not read: {:?}", schema.plan.get());
+    };
+    let build = ready.depth.build_stack().unwrap_or(usize::MAX);
+    let check = ready.depth.check_stack(content).unwrap_or(usize::MAX);
+    (build >> 10, check >> 10)
+}
+
+/// Ordinary schemas, nesting results as deep as ordinary results do, are
+/// read and checked on stacks of a few MiB (the stacks it prints, with
+/// `--nocapture`).
+#[test]
+fn ordinary_schemas_are_read_on_modest_stacks() {
+    let list = json!({
+        "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}},
+        "$ref": "#/$defs/n",
+    });
+    let cases = [
+        ("30 models, 8 deep", models(30), fields(8)),
+        ("400 models, 8 deep", models(400), fields(8)),
+        ("ring of 400 models, 20 deep", ring(400), fields(20)),
+        (
+            "OpenAPI-like, 100 components, 20 deep",
+            openapi(100),
+            children(20),
+        ),
+        (
+            "list, 60 deep",
+            list,
+            (0..60).fold(json!({}), |next, _| json!({ "next": next })),
+        ),
+    ];
+    for (case, schema, content) in cases {
+        let schema = read(schema);
+        assert_eq!(schema.check_now("count", Some(&content)), Ok(()), "{case}");
+        let (build, check) = stacks(&schema, &content);
+        println!("{case}: build {build} KiB, check {check} KiB");
+        assert!(
+            build.max(check) < 64 << 10,
+            "{case}: {build} KiB, {check} KiB"
+        );
+    }
+}
+
+/// A check runs on a thread of its own: the caller's first poll of it
+/// returns at once, the caller's thread left free, and the outcome comes
+/// when that thread is done.
+#[test]
+fn a_check_leaves_the_caller_s_thread_free_while_it_runs() {
+    let schema = read(models(400));
+    let content = fields(8);
+    let mut check = std::pin::pin!(schema.check("count", Some(&content)));
+    let mut waking = Context::from_waker(Waker::noop());
+    assert!(check.as_mut().poll(&mut waking).is_pending());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_eq!(runtime.block_on(check), Ok(()));
 }

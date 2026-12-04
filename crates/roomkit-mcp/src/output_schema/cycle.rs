@@ -9,27 +9,29 @@
 //! held, and, where targets nest in one another, walks every path round them,
 //! which can take time exponential in their number.
 //!
-//! Each reference of such a cycle is given as the engine is given it
-//! wrapped in markers, a keyword of their own: one entering its target for
-//! the value checked, one leaving it, whatever the target's outcome, and one
-//! failing when the entry finds that target entered already for that value,
-//! up the same check: the check has gone round. From then on every entry
-//! fails at once, so the engine's walk ends there, and the schema is invalid
-//! for that result.
+//! Each reference of such a cycle is given to the engine wrapped in
+//! markers, a keyword of their own: one entering its target for the value
+//! checked, one leaving it when the target kept the value, one leaving it
+//! when the target broke it; the entry fails when it finds that target
+//! entered already for that value up the same check: the check has gone
+//! round. From then on every entry fails at once, so the engine's walk ends
+//! there, and the schema is invalid for that result.
 //!
 //! ```text
-//! {"$ref": T}  ->  {"allOf": [{
-//!     "if":   {MARK: [secret, "enter", target]},
-//!     "then": {"if": {"$ref": T}, "then": {MARK: [secret, "pass"]},
-//!              "else": {MARK: [secret, "fail"]}},
-//!     "else": {MARK: [secret, "round"]}}]}
+//! {"$ref": T}  ->  {"anyOf": [
+//!     {"allOf": [{MARK: [secret, "enter", target]}, {"$ref": T},
+//!                {MARK: [secret, "pass", target]}]},
+//!     {MARK: [secret, "leave", target]}]}
 //! ```
 //!
-//! An `if` evaluates exactly one of its branches in every mode the engine
-//! has, so each entry is left once. Draft 7 ignores a `$ref`'s siblings, so
+//! Every dialect has `anyOf` and `allOf`. The engine evaluates `anyOf`'s
+//! branches in order, stopping at the first that holds, and `allOf`'s
+//! members in order; to report errors it may evaluate them again, all of
+//! them. A leaving marker therefore leaves only the entry on top of the
+//! check's entries when that entry is its own target's for the value:
+//! leaving twice leaves once. Draft 4 to 7 ignore a `$ref`'s siblings, so
 //! the reference's object becomes the wrapper; later dialects keep them,
-//! the wrapper joining their `allOf`. Draft 4 and 6 have no `if`: a cycle
-//! there is left to the engine.
+//! the wrapper joining their `allOf`.
 
 use std::cell::RefCell;
 
@@ -75,12 +77,11 @@ pub(super) fn wrap(
         return false;
     };
     let mark = |kind: &str| json!({ KEYWORD: [secret, kind, target] });
-    let wrapper = json!({
-        "if": mark("enter"),
-        "then": {"if": { keyword: reference }, "then": mark("pass"), "else": mark("fail")},
-        "else": mark("round"),
-    });
-    if draft == Draft::Draft7 {
+    let wrapper = json!({"anyOf": [
+        {"allOf": [mark("enter"), { keyword: reference }, mark("pass")]},
+        mark("leave"),
+    ]});
+    if matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
         // Its siblings are not read: only a container of definitions,
         // which a pointer may name, stays.
         subschema.retain(|member, _| member == "definitions" || member == "$defs");
@@ -106,12 +107,11 @@ pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i
         .as_array()
         .filter(|marker| marker.first().and_then(Value::as_str) == Some(secret))
         .and_then(|marker| {
-            let target = marker.get(2).and_then(Value::as_u64);
-            match (marker.get(1).and_then(Value::as_str), target) {
-                (Some("enter"), Some(target)) => Some(Marker::Enter(target)),
-                (Some("pass"), _) => Some(Marker::Pass),
-                (Some("fail"), _) => Some(Marker::Fail),
-                (Some("round"), _) => Some(Marker::Round),
+            let target = marker.get(2).and_then(Value::as_u64)?;
+            match marker.get(1).and_then(Value::as_str)? {
+                "enter" => Some(Marker::Enter(target)),
+                "pass" => Some(Marker::Leave(target, true)),
+                "leave" => Some(Marker::Leave(target, false)),
                 _ => None,
             }
         });
@@ -126,38 +126,32 @@ enum Marker {
     /// Enters the target for the value: fails when it is entered already
     /// up the check, or the check went round.
     Enter(u64),
-    /// Leaves the target, which kept the value.
-    Pass,
-    /// Leaves the target, which the value broke.
-    Fail,
-    /// The entry failed.
-    Round,
+    /// Leaves the target, holding as the bool says: whether the target
+    /// kept the value.
+    Leave(u64, bool),
 }
 
 impl Marker {
     fn holds(&self, instance: &Value) -> bool {
         let value = std::ptr::from_ref(instance) as usize;
-        CHECK.with_borrow_mut(|(entered, round)| match self {
+        CHECK.with_borrow_mut(|(entered, round)| match *self {
             Self::Enter(target) => {
                 if *round {
                     return false;
                 }
-                if entered.contains(&(*target, value)) {
+                if entered.contains(&(target, value)) {
                     *round = true;
                     return false;
                 }
-                entered.push((*target, value));
+                entered.push((target, value));
                 true
             }
-            Self::Pass => {
-                entered.pop();
-                true
+            Self::Leave(target, holds) => {
+                if !*round && entered.last() == Some(&(target, value)) {
+                    entered.pop();
+                }
+                holds
             }
-            Self::Fail => {
-                entered.pop();
-                false
-            }
-            Self::Round => false,
         })
     }
 }

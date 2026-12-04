@@ -652,7 +652,7 @@ impl McpToolProvider {
         }
         match tokio::time::timeout(timeout, server.call(name, arguments)).await {
             Ok(Ok(answered)) => {
-                checked(&server, name, &answered)?;
+                checked(&server, name, &answered).await?;
                 crate::structured::publish(&answered);
                 Ok(answered)
             }
@@ -708,8 +708,9 @@ impl McpToolProvider {
 /// Checks `result`, the server's answer to a call of `name`, against the
 /// output schema the listing `server` holds gave the tool, when it gave
 /// one and the result is a success (RFC §21.2, RK-21.2-030): Python's
-/// `check_structured_content`, the schema read once per listing.
-fn checked(server: &McpServer, name: &str, result: &CallToolResult) -> Result<(), McpError> {
+/// `check_structured_content`, the schema read once per listing, on a
+/// thread of its own.
+async fn checked(server: &McpServer, name: &str, result: &CallToolResult) -> Result<(), McpError> {
     if result.is_error == Some(true) {
         return Ok(());
     }
@@ -718,6 +719,7 @@ fn checked(server: &McpServer, name: &str, result: &CallToolResult) -> Result<()
     };
     schema
         .check(name, result.structured_content.as_ref())
+        .await
         .map_err(|message| McpError::OutputSchema {
             message: bounded_message(&message),
         })

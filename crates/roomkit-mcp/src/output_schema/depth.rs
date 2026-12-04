@@ -1,24 +1,33 @@
 //! How deep the engine goes reading a schema and checking a result against
-//! it, bounded before it goes there. The engine builds a validator, checks
-//! a result and drops the validator by recursion: a server's schema whose
-//! references chain far, sent within a message's bound, would overflow the
-//! stack of the thread reading it, which ends the process. The reference
+//! it, bounded before it goes there, on assumptions that hold whatever the
+//! engine inlines. The engine builds a validator, checks a result and drops
+//! the validator by recursion: a server's schema whose references chain
+//! far, sent within a message's bound, would overflow the stack of the
+//! thread reading it, which ends the process. The reference
 //! implementation's reading fails such a schema as Python's stack runs out
-//! (`RecursionError`); this one bounds the depth from what the schema
-//! writes and what its references reach ([`super::reach`]), and runs a deep
-//! reading on a thread with a stack of its own.
+//! (`RecursionError`); this one reads and checks on a thread of its own,
+//! always, with a stack sized from what the schema writes and what its
+//! references reach ([`super::reach`]), and refuses a schema whose stack
+//! would pass [`CAP`].
 //!
-//! The depth is the longest path through the schema's members and what its
-//! references reach, in levels: one for each member on the path, one more
-//! for each reference followed, a reference's target compiled once along a
-//! path. Members that reach one another through references (a schema that
-//! applies itself again) form a cycle, which the engine guards: on one
-//! level of the result it enters each target of the cycle's references
-//! once at most, and walks the members under that target, so a cycle
-//! costs, on one level of the result, the members under where the path
-//! enters it, plus, for each target of its references, the members under
-//! it and one. A check goes through a cycle again for each level the
-//! result nests.
+//! Levels are counted on the longest path through the schema's members and
+//! what its references reach: one for each member on the path, one more for
+//! each reference followed. Members that reach one another through
+//! references form a cycle. Up a build, the engine enters a target of the
+//! cycle once for each name its references give it (a JSON pointer, or
+//! none) and each way the dynamic anchors bind, then gives a placeholder;
+//! up a check on one place of the result, once: the markers of
+//! [`super::cycle`] fail a check that goes round. It walks the members
+//! under each entry, so a cycle counts, on a path, the members under where
+//! the path enters it plus, for each entry of a target, the members under
+//! that target and one.
+//!
+//! - A build goes the longest path of the whole schema, twice where a
+//!   schema writes `unevaluatedProperties` or `unevaluatedItems`, which
+//!   build a tree of their own by following every reference again.
+//! - A check goes, at each place of the result, the longest path that stays
+//!   at that place (no step into an object's member or an array's item),
+//!   once for each level of the result.
 
 use std::collections::HashSet;
 
@@ -26,28 +35,29 @@ use serde_json::Value;
 
 use super::reach::Graph;
 
-/// The levels a reading, or a check, may take: past it the schema is
-/// invalid, as it nests too deep to be read. A reference chain of 50,000
-/// links takes 100,000; a 4 MiB message, the most a server sends, holds
-/// about 120,000.
-pub(super) const LIMIT: usize = 100_000;
+/// The stack a build level may take: measured on the engine, built as the
+/// running profile is, its worst keyword with a margin. Without
+/// optimization: 14.7 KiB for a level of nested `unevaluatedProperties`,
+/// 10.5 for `unevaluatedItems`, 9.9 for `additionalProperties`, 4.6 for
+/// `not` or `items`. With it: 8.9, 4.5, 3.1, 2.2 and 2.3.
+#[cfg(debug_assertions)]
+const BUILD_LEVEL: usize = 16 << 10;
+#[cfg(not(debug_assertions))]
+const BUILD_LEVEL: usize = 10 << 10;
 
-/// The stack a level may take: a level of nesting the engine reads, built
-/// without optimization, takes about 4 KiB at most (a `not` in a `not`, an
-/// `if`'s `then`, `items`), a reference followed about 0.3 KiB.
-const LEVEL: usize = 6 << 10;
+/// The stack a check level may take: at most 1.9 KiB measured, without
+/// optimization.
+const CHECK_LEVEL: usize = 4 << 10;
 
-/// Up to this many levels a reading runs on the caller's thread, whose
-/// stack is the host's: 768 KiB at most, well within a runtime's default
-/// thread of 2 MiB.
-const INLINE: usize = 128;
-
-/// What the engine takes on a thread of its own besides its levels.
+/// What the engine takes on its thread besides its levels.
 const BASE: usize = 4 << 20;
 
-/// How many references within one another the engine builds the targets
-/// of before it defers one (jsonschema's `MAX_NESTED_REF_COMPILATIONS`).
-const NESTED_TARGETS: usize = 8;
+/// The most stack a reading or a check may reserve: past it the schema
+/// nests too deep to be read. Only the pages it touches are mapped, but a
+/// schema may touch them all: the cap bounds the memory one check takes.
+/// The ordinary schemas measured reserve a few to 42 MiB, built without
+/// optimization.
+pub(super) const CAP: usize = 256 << 20;
 
 /// What reading a meta-schema, or a placeholder, a schema references adds.
 const ELSEWHERE: usize = 64;
@@ -57,134 +67,122 @@ const ELSEWHERE: usize = 64;
 /// each level, through a few of its own.
 const META: usize = 32;
 
+/// The keywords that build a tree of their own.
+pub(super) const UNEVALUATED: [&str; 2] = ["unevaluatedProperties", "unevaluatedItems"];
+
 /// How deep a schema's reading goes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Depth {
-    /// The longest path through the schema, in levels.
-    levels: usize,
-    /// The most levels a cycle takes on one level of the result, none
-    /// without a cycle: what a check goes through again at each level of
-    /// the result.
-    cycle: usize,
+    /// The levels a build takes.
+    build: usize,
+    /// The levels one place of the result takes in a check.
+    place: usize,
     /// Whether a reference reaches a meta-schema or a document not held.
     elsewhere: bool,
-    /// How deep the schema's members nest under its root.
-    height: usize,
 }
 
 impl Depth {
-    /// The depth of the schema whose members and references `graph`
-    /// holds.
-    pub(super) fn of(graph: &Graph) -> Self {
-        let components = Components::of(graph);
-        let mut longest = vec![0_usize; components.members.len()];
-        let mut cycle = 0_usize;
-        // Tarjan's algorithm closes each component after those it reaches.
-        for (component, members) in components.members.iter().enumerate() {
-            let (weight, cyclic) = weight(graph, &components, component, members);
-            if cyclic {
-                cycle = cycle.max(weight);
-            }
-            let beyond = members
-                .iter()
-                .flat_map(|node| graph.edges_of(*node))
-                .filter_map(|edge| {
-                    let reached = components.of_node.get(edge.to).copied()?;
-                    let further = longest.get(reached).copied()?;
-                    (reached != component).then(|| further + usize::from(edge.reference))
-                })
-                .max()
-                .unwrap_or(0);
-            if let Some(slot) = longest.get_mut(component) {
-                *slot = weight.saturating_add(beyond);
-            }
-        }
+    /// The depth of the schema whose members and references `whole` holds,
+    /// those that stay at one place of the result `place`; `unevaluated`
+    /// whether it writes [`UNEVALUATED`].
+    pub(super) fn of(whole: &Graph, place: &Graph, unevaluated: bool, bindings: usize) -> Self {
+        let elsewhere = whole.elsewhere;
+        let again = 1 + usize::from(unevaluated);
+        let build = longest(whole, bindings).saturating_mul(again);
         Self {
-            levels: longest.iter().copied().max().unwrap_or(0),
-            cycle,
-            elsewhere: graph.elsewhere,
-            height: graph.height(0),
+            build: if elsewhere {
+                build.saturating_add(ELSEWHERE)
+            } else {
+                build
+            },
+            place: longest(place, 1).saturating_mul(again),
+            elsewhere,
         }
     }
 
-    /// Whether some check of a result, the least deep included, would go
-    /// past [`LIMIT`]: then the schema is not built, no check being
-    /// possible.
-    pub(super) fn too_deep(self) -> bool {
-        self.levels.max(self.reading()) > LIMIT
+    /// The stack building the validator takes, or `None` past [`CAP`].
+    pub(super) fn build_stack(self) -> Option<usize> {
+        stack(self.build, BUILD_LEVEL)
     }
 
-    /// The levels reading the schema takes at most: building the validator
-    /// follows at most [`NESTED_TARGETS`] references within one another
-    /// before it builds a target later, each the members under it deep, so
-    /// a reading goes no deeper than that many times the deepest member,
-    /// nor than the longest path.
-    pub(super) fn reading(self) -> usize {
-        let nested = self
-            .height
-            .saturating_add(1)
-            .saturating_mul(NESTED_TARGETS + 1);
-        let levels = self.levels.min(nested);
+    /// The stack checking `result` takes, or `None` past [`CAP`].
+    pub(super) fn check_stack(self, result: &Value) -> Option<usize> {
+        let levels = nesting(result).saturating_add(1);
+        let mut check = levels.saturating_mul(self.place.saturating_add(1));
         if self.elsewhere {
-            levels.saturating_add(ELSEWHERE)
-        } else {
-            levels
+            check = check.saturating_add(META.saturating_mul(levels));
         }
-    }
-
-    /// The levels checking `result` takes at most: the reading's, and,
-    /// where the schema applies itself again, its cycle again for each
-    /// level of the result; the engine stops a cycle that goes no deeper
-    /// in the result.
-    pub(super) fn check(self, result: &Value) -> usize {
-        let nesting = nesting(result);
-        let again = self.cycle.saturating_mul(nesting);
-        let meta = if self.elsewhere {
-            META.saturating_mul(nesting.saturating_add(1))
-                .saturating_add(ELSEWHERE)
-        } else {
-            0
-        };
-        self.levels.saturating_add(again).saturating_add(meta)
+        stack(check, CHECK_LEVEL)
     }
 }
 
-/// The levels the component `component`, of `members`, takes on a path and
-/// on one level of a result, and whether it is a cycle. A member that
-/// reaches nothing of its own component is one level, a landing set none;
-/// a cycle is the most members under one of its members, plus, for each
-/// target of a reference within it, the members under that target and
-/// one.
+/// The stack `levels` of `each` take, or `None` past [`CAP`].
+fn stack(levels: usize, each: usize) -> Option<usize> {
+    let stack = levels.saturating_mul(each).saturating_add(BASE);
+    (stack <= CAP).then_some(stack)
+}
+
+/// The longest path through `graph`, in levels, a cycle's targets
+/// entered again under each of `bindings`.
+fn longest(graph: &Graph, bindings: usize) -> usize {
+    let components = Components::of(graph);
+    let mut longest = vec![0_usize; components.members.len()];
+    // Tarjan's algorithm closes each component after those it reaches.
+    for (component, members) in components.members.iter().enumerate() {
+        let weight = weight(graph, &components, component, members, bindings);
+        let beyond = members
+            .iter()
+            .flat_map(|node| graph.edges_of(*node))
+            .filter_map(|edge| {
+                let reached = components.of_node.get(edge.to).copied()?;
+                let further = longest.get(reached).copied()?;
+                (reached != component).then(|| further + usize::from(edge.reference))
+            })
+            .max()
+            .unwrap_or(0);
+        if let Some(slot) = longest.get_mut(component) {
+            *slot = weight.saturating_add(beyond);
+        }
+    }
+    longest.iter().copied().max().unwrap_or(0)
+}
+
+/// The levels the component `component`, of `members`, takes on a path: a
+/// member that reaches nothing of its own component one, a landing set
+/// none; a cycle the most members under one of its members, plus, for each
+/// target of a reference within it, under each name the references give it
+/// and each of `bindings`, the members under that target and one.
 fn weight(
     graph: &Graph,
     components: &Components,
     component: usize,
     members: &[usize],
-) -> (usize, bool) {
+    bindings: usize,
+) -> usize {
     let mut targets = HashSet::new();
     let mut cyclic = members.len() > 1;
     for edge in members.iter().flat_map(|node| graph.edges_of(*node)) {
         if components.of_node.get(edge.to) == Some(&component) {
             cyclic = true;
             if edge.reference {
-                targets.insert(edge.to);
+                targets.insert((edge.to, edge.name));
             }
         }
     }
     if !cyclic {
-        let own = members.iter().filter(|node| **node < graph.members).count();
-        return (own, false);
+        return members.iter().filter(|node| **node < graph.members).count();
     }
     let entry = members
         .iter()
         .map(|node| graph.height(*node))
         .max()
         .unwrap_or(0);
-    let walked = targets
+    targets
         .iter()
-        .map(|target| graph.height(*target).saturating_add(1))
-        .fold(entry, usize::saturating_add);
-    (walked, true)
+        .map(|(target, _)| graph.height(*target).saturating_add(1))
+        .fold(0, usize::saturating_add)
+        .saturating_mul(bindings)
+        .saturating_add(entry)
 }
 
 /// The strongly connected components of a graph: the members of each, in
@@ -330,36 +328,25 @@ fn nesting(value: &Value) -> usize {
     deepest
 }
 
-/// Whether a reading of `levels` runs on the caller's thread.
-pub(super) fn inline(levels: usize) -> bool {
-    levels <= INLINE
-}
-
-/// Runs `work`, which goes `levels` deep: on this thread when it fits,
-/// else on a thread of its own with a stack for those levels ([`LEVEL`]
-/// each), of which only the pages the reading touches are mapped.
+/// Runs `work` on a thread of its own whose stack is `stack`, which the
+/// handle joins.
 ///
 /// # Errors
 ///
-/// Why `work` did not run to its end there: no thread could be started
-/// for it ([`Unread::NoThread`]), or it panicked.
-pub(super) fn within<R: Send>(levels: usize, work: impl FnOnce() -> R + Send) -> Result<R, Unread> {
-    if inline(levels) {
-        return Ok(work());
-    }
+/// [`Unread::NoThread`] when no thread could be started.
+pub(super) fn spawn(
+    stack: usize,
+    work: impl FnOnce() + Send + 'static,
+) -> Result<std::thread::JoinHandle<()>, Unread> {
     #[cfg(test)]
     if REFUSE_THREADS.get() {
         return Err(Unread::NoThread);
     }
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("roomkit-mcp-output-schema".to_owned())
-            .stack_size(levels.saturating_mul(LEVEL).saturating_add(BASE))
-            .spawn_scoped(scope, work)
-            .map_err(|_| Unread::NoThread)?
-            .join()
-            .map_err(|_| Unread::Panicked)
-    })
+    std::thread::Builder::new()
+        .name("roomkit-mcp-output-schema".to_owned())
+        .stack_size(stack)
+        .spawn(work)
+        .map_err(|_| Unread::NoThread)
 }
 
 #[cfg(test)]
@@ -399,11 +386,19 @@ impl Unread {
 mod tests {
     use super::*;
 
-    /// A reading that panics on its own thread says so, not that the
-    /// schema nests too deep.
+    /// A reading's thread is the one [`spawn`] starts, with the stack asked.
     #[test]
-    fn a_reading_that_panics_on_its_thread_says_so() {
-        let failed: Result<(), _> = within(INLINE + 1, || panic!("the engine failed"));
-        assert_eq!(failed, Err(Unread::Panicked));
+    fn a_reading_runs_on_a_thread_of_its_own() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        spawn(BASE, move || {
+            sender
+                .send(std::thread::current().name().map(str::to_owned))
+                .unwrap();
+        })
+        .unwrap();
+        assert_eq!(
+            receiver.recv().unwrap().as_deref(),
+            Some("roomkit-mcp-output-schema")
+        );
     }
 }
