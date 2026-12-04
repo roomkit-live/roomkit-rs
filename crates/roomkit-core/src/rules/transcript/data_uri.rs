@@ -100,7 +100,7 @@ pub fn parse_data_uri(
 /// last parameter is `base64`, as [`parse_data_uri`] reads it. Python's
 /// `is_base64_data_uri`.
 #[must_use]
-pub(super) fn is_base64_data_uri(url: &str) -> bool {
+pub fn is_base64_data_uri(url: &str) -> bool {
     let header = url.split_once(',').map_or(url, |(header, _)| header);
     header
         .split_once(';')

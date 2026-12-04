@@ -10,6 +10,7 @@
 use std::fmt;
 
 use roomkit::model::Metadata;
+use roomkit_core::rules::transcript::is_base64_data_uri;
 use serde::{Deserialize, Serialize};
 
 use super::{ImageRequestError, ParseDataUriOptions, parse_data_uri};
@@ -130,11 +131,12 @@ impl ImageResult {
         let rest = data
             .strip_prefix("data:")
             .ok_or(ImageResultError::NotADataUri)?;
-        let (header, payload) = rest.split_once(',').ok_or(ImageResultError::NoPayload)?;
+        let (_, payload) = rest.split_once(',').ok_or(ImageResultError::NoPayload)?;
         if payload.is_empty() {
             return Err(ImageResultError::NoPayload);
         }
-        if !header.contains(";base64") {
+        // The marker as `decoded` reads it: the last parameter, in any case.
+        if !is_base64_data_uri(&data) {
             return Err(ImageResultError::NotBase64);
         }
         Ok(Self {

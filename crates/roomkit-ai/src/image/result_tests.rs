@@ -33,12 +33,34 @@ fn image_result_refuses_anything_but_a_data_uri() {
         ("https://example.com/cat.png", ImageResultError::NotADataUri),
         ("data:image/png;base64,", ImageResultError::NoPayload),
         ("data:image/png,notbase64", ImageResultError::NotBase64),
+        // The marker is not the last parameter.
+        (
+            "data:image/png;base64;x=y,QUJD",
+            ImageResultError::NotBase64,
+        ),
+        ("data:image/png;base64x,QUJD", ImageResultError::NotBase64),
     ] {
         assert_eq!(ImageResult::new(data, "image/png"), Err(refused), "{data}");
         let written = json!({ "data": data, "mime_type": "image/png" });
         assert!(
             serde_json::from_value::<ImageResult>(written).is_err(),
             "{data}"
+        );
+    }
+}
+
+/// The marker is read as `parse_data_uri` reads it, the header's last
+/// parameter in any case (RFC 2397): `;BASE64` was refused, and
+/// `;base64;x=y`, which decodes as text, was taken.
+// Python: tests/test_providers/test_image.py::test_image_result_takes_the_base64_marker_as_its_decoder_reads_it
+#[test]
+fn image_result_takes_the_base64_marker_as_its_decoder_reads_it() {
+    for marker in ["base64", "BASE64", "Base64", " base64 "] {
+        let result = ImageResult::new(format!("data:image/png;{marker},QUJD"), "image/png");
+        assert_eq!(
+            result.map(|result| result.decoded()),
+            Ok(Ok(b"ABC".to_vec())),
+            "{marker}"
         );
     }
 }

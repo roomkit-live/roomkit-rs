@@ -64,7 +64,7 @@ mod open_calls;
 mod usage;
 pub use self::asker::asking_label;
 pub use self::content::{Part, TurnContent};
-pub use self::data_uri::{DataUriError, parse_data_uri, to_data_uri};
+pub use self::data_uri::{DataUriError, is_base64_data_uri, parse_data_uri, to_data_uri};
 pub use images::{Image, media_type};
 pub use usage::remembered_calls;
 mod marks;
