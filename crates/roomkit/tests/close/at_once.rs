@@ -141,8 +141,11 @@ async fn waiting_call(kit: &RoomKit, door: &str) -> String {
 /// room's lock is cut as the close starts, while the call holding the lock
 /// still has its grace: nothing of it is stored (Python's
 /// `test_a_call_waiting_for_its_room_lock_is_cut_at_once`). The locker,
-/// committed within the grace, is delivered to no one. On fefbfac the
-/// waiter waited for the lock.
+/// committed within the grace, is delivered to no one, and its index holds
+/// the room's delivery cursor below it, a hole another process's lane
+/// skips (RFC §13.5), as Python's sealed lanes leave it. On fefbfac the
+/// waiter waited for the lock; on cb327055 the cursor stood at the
+/// locker's index.
 #[tokio::test(start_paused = true)]
 async fn a_call_waiting_for_its_room_lock_is_cut_at_once() {
     let mut rows = Vec::new();
@@ -183,6 +186,12 @@ async fn a_call_waiting_for_its_room_lock_is_cut_at_once() {
             .list_bindings(&room("r"), ListBindingsOptions::default())
             .await
             .unwrap();
+        // How far below the locker's index the room's delivery cursor stands.
+        let cursor = kit.store().get_delivered_index(&room("r")).await.unwrap();
+        let below = held_lock
+            .event
+            .as_ref()
+            .map(|event| i64::try_from(event.index).unwrap() - cursor);
         rows.push((
             door,
             (waits, locker_runs),
@@ -195,6 +204,7 @@ async fn a_call_waiting_for_its_room_lock_is_cut_at_once() {
                     .any(|binding| binding.channel_id == channel("late")),
             ),
             stored(&kit, "r").await,
+            below,
             held.sent(),
         ));
     }
@@ -206,6 +216,7 @@ async fn a_call_waiting_for_its_room_lock_is_cut_at_once() {
             (true, Some("kit_closed".to_owned())),
             (RoomStatus::Active, false),
             vec!["locker".to_owned()],
+            Some(1),
             Vec::<String>::new(),
         )
     };

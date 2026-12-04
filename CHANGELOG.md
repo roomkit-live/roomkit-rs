@@ -601,6 +601,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   past a set that never ended, and nothing outside its caller told it
   was cut.
 
+- A call that commits once the kit's close started, its delivery dropped,
+  leaves the room's delivery cursor below its index too, as Python's does
+  (RMK-2506; the conformance scenario
+  kit-close/a-set-the-close-refused-its-lane-holds-the-cursor-until-the-next-process-skips-it
+  reads it). Before, letting the room's lock go moved the cursor past a
+  set that never ran, as if it had no delivery.
+
 - A close called from a delivery's own work, a transport's send or a turn
   the delivery runs, leaves the next process no hole, as Python's now does
   (RMK-2422): the delivery set it spares wrote the room's delivery cursor

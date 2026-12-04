@@ -1339,7 +1339,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                 HoldRequest::EnterLane { .. } | HoldRequest::AwaitLane { .. }
             )
         {
-            return Some((id, HoldOutcome::LaneClosed.into()));
+            return Some((id, self.lane_closed(&request)));
         }
         let wait = match request {
             HoldRequest::AcquireLock { .. } | HoldRequest::AwaitTicket { .. } => Wait::Admission,
@@ -1400,6 +1400,18 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                 Some((id, Outcome::Failed(error)))
             }
         }
+    }
+
+    /// The answer to `request` once the kit's close refused it a place or
+    /// a turn in its room's lane: an event refused its place keeps its
+    /// index undelivered, a hole the next process's lane skips, never
+    /// credited when the run lets the room's lock go (RFC §12.10.4,
+    /// §13.5).
+    fn lane_closed(&mut self, request: &HoldRequest) -> Outcome {
+        if let HoldRequest::EnterLane { room_id, event_id } = request {
+            self.indexes.refused(room_id, event_id);
+        }
+        HoldOutcome::LaneClosed.into()
     }
 
     /// Whether the kit's close, started, cuts the run at a wait for its

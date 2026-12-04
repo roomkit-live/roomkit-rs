@@ -114,6 +114,14 @@ impl Indexes {
         true
     }
 
+    /// The kit's close refused the event a place in its room's lane: its
+    /// set never runs, and its index is no index placed nowhere, whose
+    /// turn [`released`](Self::released) would end.
+    pub(super) fn refused(&mut self, room_id: &RoomId, event_id: &EventId) {
+        self.unplaced
+            .retain(|(room, event, _, _)| room != room_id || event != event_id);
+    }
+
     /// The place of `key`, which has no index, is anchored at `anchor`, the
     /// room's latest index when it was taken.
     pub(super) fn anchored(&mut self, key: (RoomId, EventId), anchor: i64) {
