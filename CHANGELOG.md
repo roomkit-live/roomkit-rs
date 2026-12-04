@@ -527,6 +527,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An AI channel sizes an author's `data:` URI image without `;base64` by
+  the octets it percent-encodes (RFC 2397), and `ImageResult::new` reads
+  its base64 marker as `parse_data_uri` does, as Python's now do
+  (RMK-2419). The 5 MiB bound read every payload's length as base64: a
+  5 MiB image with a sixth of it escaped read as unavailable, and a 6 MiB
+  one written plain was sent. `ImageResult::new` looked for `;base64`
+  anywhere in the header, in lower case: it refused `;BASE64` and took
+  `;base64;x=y`, which `decoded()` reads as text.
+
 - A room's ACP session whose setup a cancel or a steering `Cancel` cut is
   closed before the room's next session opens, as in Python (RMK-2417;
   the conformance scenarios acp/steer-during-configuration,
