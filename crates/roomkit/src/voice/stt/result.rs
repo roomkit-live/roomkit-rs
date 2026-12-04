@@ -42,6 +42,8 @@ pub struct TranscriptionResult {
     pub is_speech_start: bool,
     /// Parts attributed to speakers, in spoken order.
     pub segments: Vec<SpeakerSegment>,
+    /// The recognizer detected the end of an utterance, possibly without new words.
+    pub is_speech_end: bool,
 }
 
 impl TranscriptionResult {
@@ -55,6 +57,7 @@ impl TranscriptionResult {
             words: Vec::new(),
             is_speech_start: false,
             segments: Vec::new(),
+            is_speech_end: false,
         }
     }
 

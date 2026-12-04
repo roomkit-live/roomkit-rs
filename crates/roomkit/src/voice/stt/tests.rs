@@ -106,3 +106,10 @@ async fn batch_fallback_joins_the_audio_and_yields_one_final_text_result() {
         assert!(results.next().await.is_none());
     }
 }
+
+#[test]
+fn final_words_do_not_imply_an_end_of_speech() {
+    let result = TranscriptionResult::new("one segment");
+    assert!(result.is_final);
+    assert!(!result.is_speech_end);
+}
