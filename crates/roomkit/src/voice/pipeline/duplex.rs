@@ -138,6 +138,10 @@ impl<'a> DuplexTurns<'a> {
             .observer
             .as_ref()
             .and_then(|o| o.echo_reference(self.pending_echo && !result.is_speech_start));
+        if self.observer.is_some() && self.pending_echo && reference.is_none() {
+            self.pending_echo = false;
+            self.echo_segments.clear();
+        }
         let human = self.accept(
             &result,
             reference.as_deref().or_else(|| playing.filter(|_| guard())),

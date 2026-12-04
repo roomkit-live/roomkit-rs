@@ -238,3 +238,47 @@ async fn delayed_echo_finishes_its_utterance_and_the_next_caller_can_repeat_it()
     kit.close().await?;
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_echo_segment_is_not_prepended_to_the_next_turn() -> Result<(), ChannelError> {
+    let script = vec![
+        word("Start"),
+        TranscriptionResult::new("Good morning"),
+        word("Another question"),
+    ];
+    let Call {
+        kit,
+        id,
+        room,
+        speaker,
+        input,
+        ..
+    } = open(script).await?;
+    input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
+    input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    speaker.resume.notify_one();
+    tokio::time::sleep(Duration::from_millis(10100)).await;
+    input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
+    speaker.resume.notify_one();
+    input.finish_input();
+    tokio::time::timeout(Duration::from_secs(3), input.wait()).await??;
+    let words = kit
+        .get_timeline(&room, roomkit::GetTimelineOptions::default())
+        .await?
+        .into_iter()
+        .filter(|e| e.source.channel_id == id)
+        .filter_map(|e| {
+            if let EventContent::Text(t) = e.content {
+                Some(t.body)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(words, ["Start", "Another question"]);
+    kit.close().await?;
+    Ok(())
+}
