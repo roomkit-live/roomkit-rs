@@ -103,6 +103,20 @@ fn a_transport_round_trips_the_public_request_and_both_numbered_directions() {
     );
 }
 
+/// RFC §1.4, §10.6.3: a turn the owner's own executor runs reads no rows
+/// of its own, and Python writes its request's `channel_rows` empty; a
+/// transport that reads the request and writes it back keeps the member.
+#[test]
+fn a_transport_writes_back_a_request_s_empty_channel_rows() {
+    let fixture = include_str!("../fixtures/turns/python-rpc.jsonl");
+    let mut row: Value = serde_json::from_str(fixture.lines().next().unwrap()).unwrap();
+    assert_eq!(row["direction"], "request");
+    row["message"]["channel_rows"] = json!([]);
+    let request: TurnRequest = serde_json::from_value(row["message"].take()).unwrap();
+    let written = serde_json::to_value(&request).unwrap();
+    assert_eq!(written.get("channel_rows"), Some(&json!([])));
+}
+
 #[test]
 fn a_channel_message_retains_its_transport_handover_only_within_the_owner() {
     let body = json!({"type":"channel_call","call_id":"call","channel_id":"ai","room_id":"room","verb":"status"});

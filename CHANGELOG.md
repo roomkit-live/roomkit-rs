@@ -527,6 +527,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `TurnRequest` written with serde carries `channel_rows` when it is
+  empty, as Python writes it (RFC §1.4, §10.6.3, RMK-2400). Before, the
+  member was left out of the request of a turn that reads no rows of its
+  own; a reader took it as empty.
+
 - A rich text, a media's caption and a native edit's new content are cut to
   the channel's `max_length` as a text is (RFC §6.6, RMK-2379), as in
   Python: a rich text's body, with no regard for its markup, and its plain

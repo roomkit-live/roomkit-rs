@@ -126,9 +126,9 @@ fn the_fixture_is_the_one_its_generator_wrote() {
 /// RFC §1.4, §10.6.3: every message Python's in-memory backend carried for
 /// the turn is read, and writing it back loses none of its members. This
 /// historical fixture predates the optional history boundary, host-call
-/// records and the caption limit: their absence reads as unknown, written
-/// as null. Only those members may be added; the original Python messages
-/// remain unchanged.
+/// records, the caption limit and the channel's rows: their absence reads
+/// as unknown, written as null, and as no rows, written empty. Only those
+/// members may be added; the original Python messages remain unchanged.
 #[test]
 fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
     let (mut lost, mut added) = (Vec::new(), BTreeSet::new());
@@ -141,6 +141,7 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
                 Some(&Value::Null)
             );
             assert_eq!(caption_limits(&after), [&Value::Null; 3]);
+            assert_eq!(after["channel_rows"], serde_json::json!([]));
         }
         for pointer in [
             "/message/context/response_metadata",
@@ -173,6 +174,7 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
             BTreeSet::new(),
             BTreeSet::from([
                 "binding.capabilities.caption_max_length".to_owned(),
+                "channel_rows".to_owned(),
                 "context.bindings[].capabilities.caption_max_length".to_owned(),
                 "context.history_start_index".to_owned(),
                 "message.context.response_metadata".to_owned(),
@@ -195,7 +197,8 @@ fn caption_limits(request: &Value) -> Vec<&Value> {
 // Python: tests/test_context_history_boundary.py::test_the_optional_boundary_survives_serialization_and_rejects_negative_indices
 /// An explicitly supplied boundary survives the same request codec; this
 /// extends the historical request, not its claim of Python provenance. The
-/// request predates the caption limit, which the rewrite adds as null.
+/// request predates the caption limit, which the rewrite adds as null, and
+/// the channel's rows, which it adds empty.
 #[test]
 fn an_explicit_history_boundary_survives_the_request_codec() {
     let (_, request) = lines()
@@ -216,6 +219,7 @@ fn an_explicit_history_boundary_survives_the_request_codec() {
                 Vec::new(),
                 BTreeSet::from([
                     "request.binding.capabilities.caption_max_length".to_owned(),
+                    "request.channel_rows".to_owned(),
                     "request.context.bindings[].capabilities.caption_max_length".to_owned(),
                 ])
             )

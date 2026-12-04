@@ -91,8 +91,9 @@ pub struct TurnRequest {
     /// Trace context propagated across the transport.
     #[serde(default)]
     pub trace: Option<BTreeMap<String, String>>,
-    /// Private channel history the executor needs, oldest event first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Private channel history the executor needs, oldest event first;
+    /// empty for a turn the owner's own executor runs, and written so.
+    #[serde(default)]
     pub channel_rows: Vec<RoomEvent>,
     #[serde(skip)]
     pub(crate) handover: crate::turns::channel_calls::Handover,
