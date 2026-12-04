@@ -142,8 +142,12 @@ impl Turns {
             trace: trace.as_ref(),
         };
         let rest = request.write().map_err(|why| uncarried(&why))?;
-        // A configured backend's request is told the tap as the backend is
-        // handed it (`start_application`), once a client has read its rows.
+        // A request is told the tap as it is submitted, as Python's recorder
+        // records `submit`'s entry: here for the kit's own executor, once
+        // admitted; as the backend is handed it for a configured backend
+        // (`start_application`), once a client has read its rows. A request
+        // refused after it is told stays told: a kit shut down before its
+        // spawn below, as a backend that refuses the submit.
         if local {
             request.tell(observers, &channel_rows);
         }
