@@ -125,9 +125,10 @@ fn the_fixture_is_the_one_its_generator_wrote() {
 
 /// RFC §1.4, §10.6.3: every message Python's in-memory backend carried for
 /// the turn is read, and writing it back loses none of its members. This
-/// historical fixture predates the optional history boundary and host-call
-/// records: their absence reads as unknown, written as null. Only those
-/// members may be added; the original Python messages remain unchanged.
+/// historical fixture predates the optional history boundary, host-call
+/// records and the caption limit: their absence reads as unknown, written
+/// as null. Only those members may be added; the original Python messages
+/// remain unchanged.
 #[test]
 fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
     let (mut lost, mut added) = (Vec::new(), BTreeSet::new());
@@ -139,6 +140,7 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
                 after.pointer("/context/history_start_index"),
                 Some(&Value::Null)
             );
+            assert_eq!(caption_limits(&after), [&Value::Null; 3]);
         }
         for pointer in [
             "/message/context/response_metadata",
@@ -170,6 +172,8 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
             29,
             BTreeSet::new(),
             BTreeSet::from([
+                "binding.capabilities.caption_max_length".to_owned(),
+                "context.bindings[].capabilities.caption_max_length".to_owned(),
                 "context.history_start_index".to_owned(),
                 "message.context.response_metadata".to_owned(),
                 "message.record_changes".to_owned(),
@@ -178,9 +182,20 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
     );
 }
 
+/// The caption limit a rewritten request writes for its binding, then for
+/// each binding of its context.
+fn caption_limits(request: &Value) -> Vec<&Value> {
+    let bindings = request["context"]["bindings"].as_array().unwrap();
+    std::iter::once(&request["binding"])
+        .chain(bindings)
+        .map(|binding| &binding["capabilities"]["caption_max_length"])
+        .collect()
+}
+
 // Python: tests/test_context_history_boundary.py::test_the_optional_boundary_survives_serialization_and_rejects_negative_indices
 /// An explicitly supplied boundary survives the same request codec; this
-/// extends the historical request, not its claim of Python provenance.
+/// extends the historical request, not its claim of Python provenance. The
+/// request predates the caption limit, which the rewrite adds as null.
 #[test]
 fn an_explicit_history_boundary_survives_the_request_codec() {
     let (_, request) = lines()
@@ -195,6 +210,15 @@ fn an_explicit_history_boundary_survives_the_request_codec() {
         let after = serde_json::to_value(parsed).unwrap();
         let (mut lost, mut added) = (Vec::new(), BTreeSet::new());
         differences("request", &message, &after, &mut lost, &mut added);
-        assert_eq!((lost, added), (Vec::new(), BTreeSet::new()));
+        assert_eq!(
+            (lost, added),
+            (
+                Vec::new(),
+                BTreeSet::from([
+                    "request.binding.capabilities.caption_max_length".to_owned(),
+                    "request.context.bindings[].capabilities.caption_max_length".to_owned(),
+                ])
+            )
+        );
     }
 }
