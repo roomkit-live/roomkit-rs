@@ -3,13 +3,33 @@ use super::{AudioChunk, VoiceFuture, VoiceInfo};
 use crate::{ChannelError, model::AudioContent};
 use futures_util::stream::{self, BoxStream};
 
+mod catalog {
+    use super::{TtsProvider, VoiceInfo};
+    // Dispatch the concrete type's static catalog through a trait object for list_voices.
+    pub trait Catalog {
+        fn curated_catalog(&self) -> Vec<VoiceInfo>;
+    }
+    impl<T: TtsProvider> Catalog for T {
+        fn curated_catalog(&self) -> Vec<VoiceInfo> {
+            T::available_voices()
+        }
+    }
+}
+
+fn refusal(class: &'static str, message: impl Into<String>) -> ChannelError {
+    #[derive(Debug, thiserror::Error)]
+    #[error("{0}")]
+    struct Refused(String);
+    Box::new(crate::ClassedError::new(class, Refused(message.into())))
+}
+
 mod context;
 mod dialogue;
 pub use context::{ConversationTurn, TtsContext, TtsContextLevel};
 pub use dialogue::DialogueTurn;
 
 /// A synthesizer usable independently of a voice channel.
-pub trait TtsProvider: Send + Sync {
+pub trait TtsProvider: Send + Sync + catalog::Catalog {
     /// Provider name, defaulting to the implementing type.
     fn name(&self) -> &str {
         let name = std::any::type_name::<Self>();
@@ -28,11 +48,13 @@ pub trait TtsProvider: Send + Sync {
     ) -> VoiceFuture<'a, AudioContent> {
         Box::pin(async move {
             dialogue::check(turns, voices, self.max_dialogue_speakers(), self.name())?;
-            Err(format!(
-                "{} announces dialogue but does not implement synthesize_dialogue",
-                self.name()
-            )
-            .into())
+            Err(refusal(
+                "NotImplementedError",
+                format!(
+                    "{} announces dialogue but does not implement synthesize_dialogue",
+                    self.name()
+                ),
+            ))
         })
     }
     /// The voice used when the caller omits it.
@@ -40,7 +62,10 @@ pub trait TtsProvider: Send + Sync {
         None
     }
     /// The provider's offline catalog.
-    fn available_voices(&self) -> Vec<VoiceInfo> {
+    fn available_voices() -> Vec<VoiceInfo>
+    where
+        Self: Sized,
+    {
         Vec::new()
     }
     /// Query the voice catalog. Providers with a live endpoint can override this.
@@ -52,7 +77,7 @@ pub trait TtsProvider: Send + Sync {
     ) -> VoiceFuture<'a, Vec<VoiceInfo>> {
         Box::pin(async move {
             Ok(filter_voices(
-                self.available_voices(),
+                self.curated_catalog(),
                 language,
                 gender,
                 query,
@@ -73,7 +98,13 @@ pub trait TtsProvider: Send + Sync {
         _context: Option<&'a TtsContext>,
     ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
         Box::pin(stream::once(async {
-            Err(format!("{} does not support streaming synthesis", self.name()).into())
+            Err(refusal(
+                "NotImplementedError",
+                format!(
+                    "{} does not support streaming synthesis. Use synthesize() instead.",
+                    self.name()
+                ),
+            ))
         }))
     }
     /// Whether a single synthesis accepts text arriving incrementally.
@@ -88,7 +119,10 @@ pub trait TtsProvider: Send + Sync {
         _context: Option<&'a TtsContext>,
     ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
         Box::pin(stream::once(async {
-            Err(format!("{} does not support streaming text input", self.name()).into())
+            Err(refusal(
+                "NotImplementedError",
+                format!("{} does not support streaming text input.", self.name()),
+            ))
         }))
     }
     /// Which previous turns the caller should supply to a streaming call.

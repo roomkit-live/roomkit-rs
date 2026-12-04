@@ -29,20 +29,35 @@ pub(super) fn check(
     name: &str,
 ) -> Result<(), ChannelError> {
     if max == 0 {
-        return Err(format!("{name} does not synthesize dialogue").into());
+        return Err(super::refusal(
+            "NotImplementedError",
+            format!("{name} does not synthesize dialogue"),
+        ));
     }
     if turns.is_empty() {
-        return Err("a dialogue needs at least one turn".into());
+        return Err(super::refusal(
+            "ValueError",
+            "a dialogue needs at least one turn",
+        ));
     }
     let mut speakers = BTreeSet::new();
     for turn in turns {
         if !voices.contains_key(&turn.speaker) {
-            return Err(format!("no voice for speaker {:?}", turn.speaker).into());
+            return Err(super::refusal(
+                "ValueError",
+                format!("speaker {:?} has no voice in the voices map", turn.speaker),
+            ));
         }
         speakers.insert(&turn.speaker);
     }
     if speakers.len() > max {
-        return Err(format!("{name} supports at most {max} dialogue speakers").into());
+        return Err(super::refusal(
+            "ValueError",
+            format!(
+                "{name} voices at most {max} speakers per dialogue, these turns name {}",
+                speakers.len()
+            ),
+        ));
     }
     Ok(())
 }
