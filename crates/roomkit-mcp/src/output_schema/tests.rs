@@ -6,7 +6,11 @@ use serde_json::{Map, Value, json};
 
 use super::OutputSchema;
 
+const D4: &str = "http://json-schema.org/draft-04/schema#";
+const D6: &str = "http://json-schema.org/draft-06/schema#";
 const D7: &str = "http://json-schema.org/draft-07/schema#";
+const D2019: &str = "https://json-schema.org/draft/2019-09/schema";
+const D2020: &str = "https://json-schema.org/draft/2020-12/schema";
 const INVALID: &str = "Invalid schema for tool count: ";
 const BROKEN: &str = "Invalid structured content returned by tool count: ";
 const ROUND: &str = "Invalid schema for tool count: a cycle of references comes back to the same place of the result";
@@ -636,6 +640,189 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
             None,
         ),
         (
+            "dynamic-reference-under-a-root-whose-id-is-a-bare-fragment",
+            unnamed_root(json!({"$id": "#", "$dynamicAnchor": "n"})),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
+            "dynamic-anchor-of-a-definition-whose-id-is-a-bare-fragment",
+            unnamed_definition("#"),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
+            "dynamic-anchor-of-a-definition-whose-id-is-empty",
+            unnamed_definition(""),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
+            "empty-reference-names-the-root",
+            named_back(D2020, "$ref", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-the-root-kept",
+            named_back(D2020, "$ref", "", None),
+            json!({"k": {}}),
+            None,
+        ),
+        (
+            "empty-reference-names-the-root-in-2019-09",
+            named_back(D2019, "$ref", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-the-root-in-draft-7",
+            named_back(D7, "$ref", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-the-root-in-draft-6",
+            named_back(D6, "$ref", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-the-root-in-draft-4",
+            named_back(D4, "$ref", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-a-root-named-by-id",
+            with_id(
+                named_back(D2020, "$ref", "", None),
+                "https://h.invalid/root",
+            ),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-a-root-named-by-id-in-draft-7",
+            with_id(named_back(D7, "$ref", "", None), "https://h.invalid/root"),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-dynamic-reference-names-the-root",
+            named_back(D2020, "$dynamicRef", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-recursive-reference-names-the-root",
+            named_back(D2019, "$recursiveRef", "", None),
+            json!({"k": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-a-relative-resource",
+            named_back(D2020, "$ref", "", Some("e.json")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-a-relative-resource-kept",
+            named_back(D2020, "$ref", "", Some("e.json")),
+            json!({"e": {"k": {}}}),
+            None,
+        ),
+        (
+            "empty-reference-names-an-absolute-resource",
+            named_back(D2020, "$ref", "", Some("https://h.invalid/e")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-a-relative-resource-in-draft-7",
+            named_back(D7, "$ref", "", Some("e.json")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-names-an-absolute-resource-in-draft-7",
+            named_back(D7, "$ref", "", Some("https://h.invalid/e")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "bare-fragment-reference-names-an-absolute-resource",
+            named_back(D2020, "$ref", "#", Some("https://h.invalid/e")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "bare-fragment-reference-names-a-relative-resource-in-draft-7",
+            named_back(D7, "$ref", "#", Some("e.json")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "own-id-reference-names-an-absolute-resource",
+            named_back(
+                D2020,
+                "$ref",
+                "https://h.invalid/e",
+                Some("https://h.invalid/e"),
+            ),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "own-id-reference-names-a-relative-resource",
+            named_back(D2020, "$ref", "e.json", Some("e.json")),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "own-id-reference-names-an-absolute-resource-in-draft-7",
+            named_back(
+                D7,
+                "$ref",
+                "https://h.invalid/e",
+                Some("https://h.invalid/e"),
+            ),
+            json!({"e": {"k": 1}}),
+            Some(BROKEN),
+        ),
+        (
+            "empty-reference-beside-a-type-in-draft-7",
+            json!({
+                "$schema": D7,
+                "type": "object",
+                "properties": {"k": {"$ref": "", "type": "string"}},
+            }),
+            json!({"k": {}}),
+            None,
+        ),
+        (
+            "empty-reference-written-in-a-constant",
+            json!({
+                "$schema": D2020,
+                "type": "object",
+                "properties": {"k": {"const": {"$ref": ""}}},
+            }),
+            json!({"k": {"$ref": ""}}),
+            None,
+        ),
+        (
+            "empty-reference-goes-round",
+            json!({"$schema": D2020, "allOf": [{"$ref": ""}]}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "empty-reference-goes-round-in-draft-7",
+            json!({"$schema": D7, "allOf": [{"$ref": ""}]}),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
             "dynamic-anchor-beside-an-anchor-in-the-root-s-resource",
             json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -761,6 +948,51 @@ fn unnamed_root(named: Value) -> Value {
     root.insert("properties".to_owned(), properties);
     root.insert("$defs".to_owned(), json!({"t": landing_resource()}));
     Value::Object(root)
+}
+
+/// A 2020-12 object schema without `$id` whose `x` names
+/// [`landing_resource`] by its URI, and whose definition `r` writes `id`,
+/// which names no resource (`""`, `"#"`), and the dynamic anchor `t`'s
+/// reference names. Python holds `r` at no URI, in no dynamic scope: `t`'s
+/// reference lands on `t`, so `{"x": [1]}` holds.
+fn unnamed_definition(id: &str) -> Value {
+    json!({
+        "$schema": D2020,
+        "type": "object",
+        "properties": {"x": {"$ref": "https://h.invalid/t"}},
+        "$defs": {
+            "r": {"$id": id, "$dynamicAnchor": "n", "type": "object"},
+            "t": landing_resource(),
+        },
+    })
+}
+
+/// An object schema in `dialect` whose `k` names, by `reference` written
+/// with `keyword`, the resource holding it: the root when `id` is `None`,
+/// else the definition `e` that `id` names, which `e` names.
+fn named_back(dialect: &str, keyword: &str, reference: &str, id: Option<&str>) -> Value {
+    let mut named = json!({"type": "object", "properties": {"k": {keyword: reference}}});
+    let Some(id) = id else {
+        named["$schema"] = json!(dialect);
+        return named;
+    };
+    named["$id"] = json!(id);
+    let definitions = if dialect == D2019 || dialect == D2020 {
+        "$defs"
+    } else {
+        "definitions"
+    };
+    json!({
+        "$schema": dialect,
+        "properties": {"e": {"$ref": format!("#/{definitions}/e")}},
+        definitions: {"e": named},
+    })
+}
+
+/// `schema` naming itself `id`.
+fn with_id(mut schema: Value, id: &str) -> Value {
+    schema["$id"] = json!(id);
+    schema
 }
 
 /// A schema in `dialect` (Draft 4 to 7) whose `a` references itself beside

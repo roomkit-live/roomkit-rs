@@ -17,14 +17,17 @@
 //!   the `$ref` is pointed at its wrapper, held in a member of the root the
 //!   reading's secret names, the subschema otherwise kept as written, so
 //!   that a pointer to one of its siblings names it still.
-//! - Python's reading holds a root without `$id`, or with an empty one, at
-//!   no URI, so that its resource is never in a dynamic scope, where the
-//!   engine holds it at `json-schema:///`, in every dynamic scope: such a
-//!   root's 2019-09 `$recursiveAnchor: true` is dropped, and its resource's
-//!   2020-12 `$dynamicAnchor`s become `$anchor`s, which a reference names
-//!   as before and no dynamic reference lands on. A subschema writing both
-//!   keeps its `$anchor`, and a reference of the resource naming the other
-//!   by `#` names that one.
+//! - An empty reference names the resource holding it, as `#` does; the
+//!   engine compiles none, so that a result is never checked against it.
+//!   An empty `$ref`, or 2020-12 `$dynamicRef`, is given as `#`.
+//! - Python's reading holds a root without `$id`, or with one naming no URI
+//!   (`""`, `"#"`), at no URI, so that its resource is never in a dynamic
+//!   scope, where the engine holds it at `json-schema:///`, in every dynamic
+//!   scope: such a root's 2019-09 `$recursiveAnchor: true` is dropped, and
+//!   its resource's 2020-12 `$dynamicAnchor`s become `$anchor`s, which a
+//!   reference names as before and no dynamic reference lands on. A
+//!   subschema writing both keeps its `$anchor`, and a reference of the
+//!   resource naming the other by `#` names that one.
 //! - A 2019-09 `$recursiveRef` other than `#` names a schema, which the rule
 //!   resolves, where the engine reads it as `#`, the only value 2019-09
 //!   defines; and the engine's registry retrieves no document a 2020-12
@@ -50,11 +53,11 @@ pub(super) fn adapted(
     root: Option<&str>,
     secret: &str,
 ) -> Option<Value> {
-    let hidden = match draft {
-        Draft::Draft201909 => Some("$recursiveRef"),
-        Draft::Draft202012 => Some("$dynamicRef"),
+    let (hidden, named): (_, &[&str]) = match draft {
+        Draft::Draft201909 => (Some("$recursiveRef"), &["$ref"]),
+        Draft::Draft202012 => (Some("$dynamicRef"), &["$ref", "$dynamicRef"]),
         // Draft 4 to 7, and a dialect the reading never names.
-        Draft::Draft4 | Draft::Draft6 | Draft::Draft7 | _ => None,
+        Draft::Draft4 | Draft::Draft6 | Draft::Draft7 | _ => (None, &["$ref"]),
     };
     // `if` is no keyword before Draft 7.
     let reads_if = !matches!(draft, Draft::Draft4 | Draft::Draft6);
@@ -67,6 +70,7 @@ pub(super) fn adapted(
         if reads_if {
             changed |= applied_if(subschema);
         }
+        changed |= named_by_fragment(subschema, named);
         if let Some(keyword) = hidden {
             changed |= hidden_reference(subschema, keyword, secret);
         }
@@ -89,14 +93,30 @@ fn unnamed(schema: &Value) -> bool {
     schema.is_object() && !names_a_resource(schema)
 }
 
-/// Whether `subschema` names a resource of its own: a non-empty `$id`. An
-/// empty one resolves to the URI of the resource holding it, in Python
-/// (`id or ""` at the root) and in the engine alike.
+/// Whether `subschema` names a resource of its own: an `$id` left non-empty
+/// once its trailing `#`s are dropped, as Python and the engine drop them.
+/// What is left of `""` or `"#"` resolves to the URI of the resource
+/// holding it (Python's `id or ""` at the root).
 fn names_a_resource(subschema: &Value) -> bool {
     subschema
         .get("$id")
         .and_then(Value::as_str)
-        .is_some_and(|id| !id.is_empty())
+        .is_some_and(|id| !id.trim_end_matches('#').is_empty())
+}
+
+/// Makes each of the `keywords` of `subschema` that is an empty reference
+/// `#`, which names the same schema; whether it did.
+fn named_by_fragment(subschema: &mut Map<String, Value>, keywords: &[&str]) -> bool {
+    let mut changed = false;
+    for keyword in keywords {
+        if let Some(Value::String(reference)) = subschema.get_mut(*keyword)
+            && reference.is_empty()
+        {
+            reference.push('#');
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Drops the root's `$recursiveAnchor` from `adapted` when it is `true`:
