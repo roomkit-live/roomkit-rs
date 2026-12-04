@@ -664,6 +664,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the agent's answer, without bound if it never came, and the close
   outlived the channel's with a connection that never ended its requests.
 
+- A second cancel ends a standalone ACP turn that waits for the close of
+  the session its cancelled setup cut, as in Python (RMK-2481): the close
+  is sent, and the turn no longer waits for the agent's answer. Before,
+  the turn waited for that answer, without bound if it never came, and a
+  second cancel did not reach it.
+
 - `parse_data_uri` reads a payload as base64 only where the header's last
   parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
   and as Python's now does (RMK-2407). Every payload was read as base64:

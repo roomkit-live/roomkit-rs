@@ -114,6 +114,45 @@ async fn cancel_at_return(at: Boundary) {
     assert!(agent.lines.next_line().await.unwrap().is_none());
 }
 
+// Python: channels/_acp_turn.py::_prepared closes a cut standalone setup's
+// session in the runner a cancel stops, so a second cancel ends the turn
+// while the agent holds that close (conformance:
+// acp/standalone-second-cancel-during-the-cut-session-s-close).
+#[tokio::test]
+async fn test_a_second_cancel_ends_a_cut_standalone_turn_held_by_its_close() {
+    tokio::time::timeout(PATIENCE, second_cancel_during_the_close())
+        .await
+        .unwrap();
+}
+
+async fn second_cancel_during_the_close() {
+    let setup = Metadata::from_iter([("mode".to_owned(), json!("default"))]);
+    let (channel, mut incoming, _) = boundary::channel(Some(setup));
+    let room = RoomId::new("r1").unwrap();
+    let (mut stream, record) = stream(&channel);
+    let agent = async {
+        let mut agent = Agent::new(incoming.recv().await.unwrap());
+        initialized(&mut agent, true).await;
+        opened(&mut agent, "turn", "temporary").await;
+        let setting = agent.read().await;
+        assert_eq!(setting["method"], "session/set_config_option");
+        assert!(channel.cancel(&room).await.unwrap());
+        let close = agent.read().await;
+        assert_eq!(close["method"], "session/close");
+        assert_eq!(close["params"]["sessionId"], "temporary");
+        // The close is out and held: the second cancel reaches the turn
+        // waiting for it, and sends nothing.
+        assert!(channel.cancel(&room).await.unwrap());
+        (agent, close)
+    };
+    let ((texts, failed), (mut agent, close)) = tokio::join!(drained(&mut stream), agent);
+    assert!(texts.is_empty() && !failed);
+    assert_eq!(record.to_metadata()["acp"]["interrupted"], true);
+    agent.answer(&close, json!({})).await;
+    channel.close().await;
+    assert!(agent.lines.next_line().await.unwrap().is_none());
+}
+
 // Python: tests/test_channels/test_acp_instruction.py::test_a_tool_setting_config_inside_a_first_standalone_turn_does_not_deadlock
 #[tokio::test]
 async fn test_a_tool_setting_config_inside_a_first_standalone_turn_does_not_deadlock() {

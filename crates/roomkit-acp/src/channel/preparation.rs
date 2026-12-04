@@ -88,6 +88,15 @@ impl Preparation {
         true
     }
 
+    /// Let a further cancel stop the next `run`, the one before it having
+    /// been stopped by a cancel.
+    pub(super) fn rearm(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancelled = false;
+    }
+
     pub(super) async fn run<F: Future>(&self, work: F) -> Option<F::Output> {
         self.state
             .lock()

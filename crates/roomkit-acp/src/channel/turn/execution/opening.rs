@@ -20,6 +20,7 @@ pub(super) async fn open<T: AcpTransport>(
         result = preparation.run(open_session(hold)) => result,
     };
     let Some(opened) = opened else {
+        release_cut(hold).await;
         interrupted(&hold.record);
         return Ok(None);
     };
@@ -30,6 +31,24 @@ pub(super) async fn open<T: AcpTransport>(
         return Ok(None);
     }
     Ok(Some(opened))
+}
+
+/// Close the standalone session whose setup the cancel cut, as a part of
+/// the preparation a further cancel stops: the turn waits for that close,
+/// and a second cancel ends the wait, the close already sent (Python's
+/// `_prepared`, whose runner closes it in `_open_turn_session`).
+async fn release_cut<T: AcpTransport>(hold: &mut Hold<T>) {
+    let Some(mut session) = hold.temporary.take() else {
+        return;
+    };
+    let shared = Arc::clone(&hold.shared);
+    let preparation = Arc::clone(&hold.preparation);
+    preparation.rearm();
+    tokio::select! {
+        biased;
+        () = shared.connector.closed() => {}
+        _released = preparation.run(session.release()) => {}
+    }
 }
 
 /// Closing the transport cannot wake a host's local MCP supplier. The caller
