@@ -1,5 +1,6 @@
 //! Keep recognition running while the room decides and speaks.
 use super::{Bound, VoiceChannel, lock};
+use crate::voice::pipeline::Recognition;
 use crate::{
     CancelOptions, ChannelError, ConversationStore, DeliveryHandle, ProcessInboundOptions, RoomKit,
     WeakRoomKit,
@@ -109,7 +110,7 @@ async fn recognize<S: ConversationStore>(
     stt: &dyn SttProvider,
     bound: &Bound,
     mut audio: mpsc::Receiver<AudioChunk>,
-    tx: mpsc::Sender<Result<TranscriptionResult, ChannelError>>,
+    tx: mpsc::Sender<Recognition>,
 ) -> Result<(), ChannelError> {
     while let Some(first) = audio.recv().await {
         let input = stream::once(async { Ok(first) })
@@ -117,7 +118,6 @@ async fn recognize<S: ConversationStore>(
                 rx.recv().await.map(|v| (Ok(v), rx))
             }));
         let mut results = stt.transcribe_stream(input.boxed(), None);
-        let mut unfinished = false;
         while let Some(mut result) = results.try_next().await? {
             if result.is_speech_start {
                 boundary_hook::<S, true>(kit, bound).await;
@@ -131,16 +131,15 @@ async fn recognize<S: ConversationStore>(
                 result.is_speech_end = true;
             }
             let boundary = result.is_speech_end;
-            unfinished = !boundary && (unfinished || final_words);
-            if tx.send(Ok(result)).await.is_err() {
+            if tx.send(Recognition::Words(result)).await.is_err() {
                 return Ok(());
             }
             if boundary && !stt.keeps_stream_across_turns() && !stt.supports_diarization() {
                 break;
             }
         }
-        if unfinished {
-            return Err("recognition ended before the speech boundary".into());
+        if tx.send(Recognition::StreamEnded).await.is_err() {
+            return Ok(());
         }
     }
     Ok(())
@@ -229,12 +228,12 @@ async fn partial<S: ConversationStore>(
 async fn route<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Bound,
-    rx: mpsc::Receiver<Result<TranscriptionResult, ChannelError>>,
+    rx: mpsc::Receiver<Recognition>,
     barge_in: bool,
     backend: Option<&dyn VoiceBackend>,
 ) -> Result<(), ChannelError> {
     let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
-    let mut turns = DuplexTurns::new(events.boxed());
+    let mut turns = DuplexTurns::from_stream(events.map(Ok).boxed());
     turns.observe(Observer {
         kit,
         bound,

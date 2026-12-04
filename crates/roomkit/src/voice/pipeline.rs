@@ -6,4 +6,4 @@ pub use sinc::PcmRateConverter;
 mod duplex;
 #[doc(hidden)]
 pub use duplex::DuplexTurns;
-pub(crate) use duplex::TurnObserver;
+pub(crate) use duplex::{Recognition, TurnObserver};

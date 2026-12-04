@@ -1,19 +1,24 @@
 //! Coordinate one continuous STT stream with inference and interruptible playback.
 use crate::{ChannelError, voice::TranscriptionResult};
-use futures_util::{TryStreamExt, stream::BoxStream};
+use futures_util::{StreamExt, TryStreamExt, stream::BoxStream};
 use std::{collections::VecDeque, future::Future, time::Duration};
 use tokio::time::Instant;
 
 /// Turn assembly for a cascaded voice session. The same stream stays open during playback.
 pub struct DuplexTurns<'a> {
     observer: Option<Box<dyn TurnObserver + 'a>>,
-    stream: BoxStream<'a, Result<TranscriptionResult, ChannelError>>,
+    stream: BoxStream<'a, Result<Recognition, ChannelError>>,
     segments: Vec<TranscriptionResult>,
     ready: VecDeque<TranscriptionResult>,
     ended: bool,
     pending_echo: bool,
     echo_segments: Vec<TranscriptionResult>,
     tail: Option<(String, Instant)>,
+}
+
+pub(crate) enum Recognition {
+    Words(TranscriptionResult),
+    StreamEnded,
 }
 
 pub(crate) trait TurnObserver: Send + Sync {
@@ -36,6 +41,10 @@ impl std::fmt::Debug for DuplexTurns<'_> {
 impl<'a> DuplexTurns<'a> {
     /// Take ownership of an already configured recognizer stream.
     pub fn new(stream: BoxStream<'a, Result<TranscriptionResult, ChannelError>>) -> Self {
+        Self::from_stream(stream.map_ok(Recognition::Words).boxed())
+    }
+
+    pub(crate) fn from_stream(stream: BoxStream<'a, Result<Recognition, ChannelError>>) -> Self {
         Self {
             observer: None,
             stream,
@@ -132,6 +141,14 @@ impl<'a> DuplexTurns<'a> {
             if !self.segments.is_empty() {
                 return Err("recognition ended before the speech boundary".into());
             }
+            return Ok(false);
+        };
+        let Recognition::Words(result) = result else {
+            // Speaker labels, provisional words and echo verdicts belong to one STT stream.
+            self.pending_echo = false;
+            self.echo_segments.clear();
+            self.segments.clear();
+            self.tail = None;
             return Ok(false);
         };
         let reference = self
@@ -365,6 +382,32 @@ mod tests {
             turns.next_turn().await.unwrap().as_deref(),
             Some("oui mais attends")
         );
+    }
+
+    #[tokio::test]
+    async fn a_new_recognition_stream_does_not_inherit_the_previous_echo_verdict() {
+        struct Echo;
+        impl TurnObserver for Echo {
+            fn echo_reference(&self, pending: bool) -> Option<String> {
+                pending.then(|| "hello".to_owned())
+            }
+            fn partial<'a>(
+                &'a self,
+                _: &'a TranscriptionResult,
+            ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+                Box::pin(async {})
+            }
+        }
+        let events = stream::iter([
+            Ok(Recognition::StreamEnded),
+            Ok(Recognition::Words(result("hello", true, false, true))),
+        ]);
+        let mut turns = DuplexTurns::from_stream(events.boxed());
+        turns.observe(Echo);
+        turns
+            .accept(&result("hello", false, false, false), Some("hello"))
+            .unwrap();
+        assert_eq!(turns.next_turn().await.unwrap().as_deref(), Some("hello"));
     }
 
     #[test]
