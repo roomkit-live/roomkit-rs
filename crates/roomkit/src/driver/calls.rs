@@ -1583,13 +1583,34 @@ pub(crate) fn channel_failed(error: &ChannelError) -> Outcome {
             .map_or("ChannelError", ClassedError::record_class)
             .to_owned(),
     };
+    let mut attributes = classed
+        .map(ClassedError::attributes)
+        .cloned()
+        .unwrap_or_default();
+    // An error held by another says whether it may be retried through it,
+    // as the send's retry reads it (RMK-2489): a realtime failure's cause,
+    // a record from across the turn backend, the record of what a channel,
+    // the room's lock, the router or the identity resolver raised, the
+    // error a class names.
+    let holds = matches!(
+        kit_error,
+        None | Some(
+            RoomKitError::Realtime(_)
+                | RoomKitError::RemoteTurn { .. }
+                | RoomKitError::Lock(_)
+                | RoomKitError::Router(_)
+                | RoomKitError::Identity(_)
+                | RoomKitError::Channel { .. }
+        )
+    );
+    if holds
+        && !attributes.contains_key(crate::sends::RETRYABLE)
+        && let Some(said) = crate::sends::retryable_attribute(&**error)
+    {
+        attributes.insert(crate::sends::RETRYABLE.to_owned(), said);
+    }
     Outcome::Failed(ErrorRecord {
-        attributes: Box::new(
-            classed
-                .map(ClassedError::attributes)
-                .cloned()
-                .unwrap_or_default(),
-        ),
+        attributes: Box::new(attributes),
         ..ErrorRecord::new(code, error.to_string())
     })
 }

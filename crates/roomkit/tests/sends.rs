@@ -16,13 +16,15 @@ use std::time::Duration;
 use pretty_assertions::assert_eq;
 use roomkit::model::{
     ChannelBinding, ChannelCategory, ChannelId, ChannelOutput, ChannelType, DeliveryResult,
-    DeliveryResultStatus, InboundMessage, Metadata, ProviderResult, RateLimit, RetryPolicy,
-    RoomContext, RoomEvent, RoomId, TextContent,
+    DeliveryResultStatus, ErrorRecord, InboundMessage, Metadata, ProviderResult, RateLimit,
+    RetryPolicy, RoomContext, RoomEvent, RoomId, TextContent,
 };
 use roomkit::testing::{Clock, RecordingTransport, RecordingTransportOptions, Sleep, set_clock};
+use roomkit::turns::ErrorClasses;
+use roomkit::turns::wire::ErrorRecord as WireError;
 use roomkit::{
     AttachChannelOptions, Channel, ChannelError, ClassedError, CreateRoomOptions, FrameworkEvent,
-    ProcessInboundOptions, RoomKit, RoomKitError, RoomKitOptions,
+    ProcessInboundOptions, RealtimeFailure, RoomKit, RoomKitError, RoomKitOptions,
 };
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -67,6 +69,68 @@ enum Failure {
     /// JSON: it says nothing of whether it may be retried, as Python reads
     /// only a boolean `retryable` (RMK-2461).
     ClassedSaying(&'static str),
+    /// The `CarrierError` of [`Failure::Classed`], raised as the kit's
+    /// realtime failure: Python raises the `CarrierError` itself (RMK-2489).
+    RealtimeClassed(Option<bool>),
+    /// A `CarrierError` raised across the turn backend, of a class this side
+    /// does not rebuild: Python's `RemoteTurnError`, carrying the
+    /// `retryable` its record declares, or none (RMK-2489).
+    Remote(Option<bool>),
+    /// A missing recipient raised under the integrator's own class,
+    /// `CarrierError`, declaring nothing of its own: Python's subclass of
+    /// `NoRecipientError`, which inherits its `retryable` (RMK-2489).
+    ClassedNoRecipient,
+    /// A `CarrierError`, `rejected`, that a channel, the room's lock, the
+    /// router or the identity resolver raised, which the kit's error holds
+    /// as its record, declaring whether it may be retried or nothing of it:
+    /// Python propagates the `CarrierError` itself (RMK-2489).
+    Recorded(Holder, Option<bool>),
+}
+
+/// The kit's error that holds the record of what another raised.
+type Holder = fn(ErrorRecord) -> RoomKitError;
+
+/// The kit's error holding the record of what each of a channel, the
+/// room's lock, the router and the identity resolver raised.
+fn holders() -> [Holder; 4] {
+    [
+        channel_failure,
+        RoomKitError::Lock,
+        RoomKitError::Router,
+        RoomKitError::Identity,
+    ]
+}
+
+/// The kit's error holding the record of what the channel `ws` raised.
+fn channel_failure(error: ErrorRecord) -> RoomKitError {
+    RoomKitError::Channel {
+        channel_id: channel("ws"),
+        error,
+    }
+}
+
+/// A `CarrierError`, `rejected`, held by `hold`, its record carrying the
+/// `retryable` it declares when it is given.
+fn recorded(hold: Holder, retryable: Option<bool>) -> RoomKitError {
+    let mut record = ErrorRecord::new("CarrierError", "rejected");
+    if let Some(retryable) = retryable {
+        record
+            .attributes
+            .insert("retryable".to_owned(), json!(retryable));
+    }
+    hold(record)
+}
+
+/// The message a delivery failing as `failure` reads.
+fn message_of(failure: Failure) -> String {
+    if let Failure::Recorded(hold, _) = failure {
+        return recorded(hold, None).to_string();
+    }
+    if matches!(failure, Failure::ClassedNoRecipient) {
+        "no_recipient".to_owned()
+    } else {
+        "rejected".to_owned()
+    }
 }
 
 /// A transport whose first `failures` sends fail as `failure`, noting when
@@ -164,6 +228,16 @@ impl Channel for Flaky {
                     classed(Some(serde_json::from_str(said).unwrap())).into()
                 }
                 Failure::RefusedOnProbe => refused(Some(false)).into(),
+                Failure::RealtimeClassed(declared) => {
+                    RoomKitError::Realtime(RealtimeFailure::new(classed(declared.map(Value::from))))
+                        .into()
+                }
+                Failure::Remote(declared) => remote(declared).into(),
+                Failure::ClassedNoRecipient => {
+                    ClassedError::new("CarrierError", RoomKitError::no_recipient("ws", "customer"))
+                        .into()
+                }
+                Failure::Recorded(hold, declared) => recorded(hold, declared).into(),
             })
         };
         ready(answer)
@@ -192,6 +266,19 @@ fn refused(retryable: Option<bool>) -> RoomKitError {
             ..ProviderResult::new(false)
         },
     }
+}
+
+/// A `CarrierError`, `rejected`, raised across the turn backend by a host
+/// whose class this side does not rebuild, its record carrying the
+/// `retryable` it declares when it is given.
+fn remote(retryable: Option<bool>) -> RoomKitError {
+    let mut record = WireError::new("carrier:CarrierError", "rejected");
+    if let Some(retryable) = retryable {
+        record
+            .attributes
+            .insert("retryable".to_owned(), json!(retryable));
+    }
+    ErrorClasses::default().rebuild(&record)
 }
 
 /// An error of the integrator's own class, `CarrierError`, `rejected`,
@@ -484,6 +571,71 @@ async fn a_failed_send_is_tried_again_as_its_binding_s_policy_says() {
     assert_eq!((ws.gaps(), reads), (vec![20, 30, 30], vec![sent_ok()]));
 }
 
+/// RFC §13.2: the `retryable` a send's error declares is read through what
+/// holds the error, as its class is (RMK-2489): a realtime failure's
+/// cause, a record from across the turn backend, the record of what a
+/// channel, the room's lock, the router or the identity resolver raised,
+/// and a missing recipient under the integrator's class, which declares
+/// none of its own, as Python's subclass of `NoRecipientError` inherits
+/// its `false`. The delivery result says it too.
+#[tokio::test(start_paused = true)]
+async fn an_error_s_word_is_read_through_what_holds_it() {
+    let cases = [
+        (
+            Flaky::new(3, Failure::RealtimeClassed(Some(false))),
+            policy(2, None),
+            (1, failed("CarrierError", "rejected", false)),
+        ),
+        (
+            Flaky::new(1, Failure::RealtimeClassed(Some(true))),
+            policy(1, Some(&["ValueError"])),
+            (2, sent_ok()),
+        ),
+        (
+            Flaky::new(3, Failure::Remote(Some(false))),
+            policy(2, None),
+            (1, failed("CarrierError", "rejected", false)),
+        ),
+        (
+            Flaky::new(1, Failure::Remote(Some(true))),
+            policy(1, Some(&["ValueError"])),
+            (2, sent_ok()),
+        ),
+        (
+            Flaky::new(1, Failure::Remote(None)),
+            policy(1, Some(&["ValueError"])),
+            (1, failed("CarrierError", "rejected", true)),
+        ),
+        (
+            Flaky::new(3, Failure::ClassedNoRecipient),
+            policy(2, None),
+            (1, failed("CarrierError", "no_recipient", false)),
+        ),
+        (
+            Flaky::new(1, Failure::Recorded(channel_failure, Some(true))),
+            policy(1, Some(&["ValueError"])),
+            (2, sent_ok()),
+        ),
+        (
+            Flaky::new(1, Failure::Recorded(channel_failure, None)),
+            policy(1, Some(&["ValueError"])),
+            (
+                1,
+                failed("CarrierError", "channel ws failed: rejected", true),
+            ),
+        ),
+    ];
+    let held = holders().map(|hold| {
+        let failure = Failure::Recorded(hold, Some(false));
+        let read = failed("CarrierError", &message_of(failure), false);
+        (Flaky::new(3, failure), policy(2, None), (1, read))
+    });
+    for (ws, policy, (sends, read)) in cases.into_iter().chain(held) {
+        let (reads, _) = sent(&ws, 1, Duration::ZERO, retrying(policy)).await;
+        assert_eq!((ws.sends(), reads), (sends, vec![read]));
+    }
+}
+
 /// RFC §13.1: five failed sends in a row open the channel's breaker, which
 /// skips the sends after them, failed `DeliveryFailed`,
 /// `circuit_breaker_open`; past its recovery a probe that succeeds closes
@@ -537,7 +689,11 @@ async fn five_failed_sends_open_the_channel_s_breaker() {
 /// may be retried, a 5xx, or that declare nothing, open it (RMK-2413). An
 /// error of the integrator's own class declaring it is read the same, and
 /// one whose `retryable` is no boolean, `"false"`, declares nothing
-/// (RMK-2461).
+/// (RMK-2461). It is read through what holds the error: a realtime
+/// failure, a record from across the turn backend, the record of what a
+/// channel, the room's lock, the router or the identity resolver raised,
+/// and a missing recipient under the integrator's class, which declares
+/// its own (RMK-2489).
 #[tokio::test(start_paused = true)]
 async fn only_a_refusal_that_may_be_retried_counts() {
     let cases = [Some(false), Some(true), None]
@@ -546,14 +702,34 @@ async fn only_a_refusal_that_may_be_retried_counts() {
             [
                 (Failure::Refused(declared), "E42", declared),
                 (Failure::Classed(declared), "CarrierError", declared),
+                (Failure::RealtimeClassed(declared), "CarrierError", declared),
+                (Failure::Remote(declared), "CarrierError", declared),
             ]
         })
-        .chain([(Failure::ClassedSaying("\"false\""), "CarrierError", None)]);
+        .chain([
+            (Failure::ClassedSaying("\"false\""), "CarrierError", None),
+            (Failure::ClassedNoRecipient, "CarrierError", Some(false)),
+            (
+                Failure::Recorded(channel_failure, Some(true)),
+                "CarrierError",
+                Some(true),
+            ),
+            (
+                Failure::Recorded(channel_failure, None),
+                "CarrierError",
+                None,
+            ),
+        ])
+        .chain(holders().map(|hold| {
+            let failure = Failure::Recorded(hold, Some(false));
+            (failure, "CarrierError", Some(false))
+        }));
     for (failure, code, declared) in cases {
+        let message = message_of(failure);
         let ws = Flaky::new(5, failure);
         let (reads, events) = sent(&ws, 6, Duration::ZERO, AttachChannelOptions::default()).await;
         let opens = declared != Some(false);
-        let mut expected = vec![failed(code, "rejected", opens); 5];
+        let mut expected = vec![failed(code, &message, opens); 5];
         expected.push(if opens {
             failed("DeliveryFailed", "circuit_breaker_open", true)
         } else {
@@ -562,7 +738,7 @@ async fn only_a_refusal_that_may_be_retried_counts() {
         assert_eq!(
             (ws.sends(), reads, events.len()),
             (if opens { 5 } else { 6 }, expected, usize::from(opens)),
-            "{code} declared {declared:?}"
+            "{code}: {message}, declared {declared:?}"
         );
     }
 }

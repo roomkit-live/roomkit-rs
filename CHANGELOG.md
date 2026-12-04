@@ -571,6 +571,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a kit error's own word was read, so such an error was retried and
   counted, where Python neither retries nor counts it.
 
+- A send's `retryable` is read through what holds the error, as its class
+  is (RMK-2489): a `RoomKitError::Realtime` cause, a `RemoteTurn` error's
+  record, the record a `Channel`, `Lock`, `Router` or `Identity` error
+  holds, and the error a `ClassedError` classes when it carries no
+  `retryable` of its own (a missing recipient under the integrator's class
+  says `false`, as Python's subclass of `NoRecipientError` inherits). Such
+  an error that said `false` was retried, counted by the circuit breaker
+  and reported retryable.
+
 - A delivery set the kit's close cuts past its grace leaves the room's
   delivery cursor below its index, as Python's does (RMK-2466; the
   conformance scenario
