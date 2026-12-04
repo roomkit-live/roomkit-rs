@@ -596,6 +596,64 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
             Some(ROUND),
         ),
         (
+            "recursive-anchor-no-boolean-at-a-root-without-id",
+            json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$recursiveAnchor": "yes",
+                "type": "object",
+            }),
+            json!({}),
+            Some(INVALID),
+        ),
+        (
+            "dynamic-anchor-beside-an-anchor-at-a-root-without-id",
+            unnamed_root(json!({"$anchor": "a", "$dynamicAnchor": "n"})),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
+            "dynamic-anchor-beside-an-anchor-named-by-a-reference",
+            unnamed_root(json!({"$anchor": "a", "$dynamicAnchor": "n"})),
+            json!({"y": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "anchor-beside-a-dynamic-anchor-named-by-a-reference",
+            unnamed_root(json!({"$anchor": "a", "$dynamicAnchor": "n"})),
+            json!({"z": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "dynamic-anchor-and-anchor-of-one-name-at-a-root-without-id",
+            unnamed_root(json!({"$anchor": "n", "$dynamicAnchor": "n"})),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
+            "dynamic-reference-under-a-root-whose-id-is-empty",
+            unnamed_root(json!({"$id": "", "$dynamicAnchor": "n"})),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
+            "dynamic-anchor-beside-an-anchor-in-the-root-s-resource",
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$ref": "#/$defs/r",
+                "$defs": {
+                    "r": {
+                        "$anchor": "a",
+                        "$dynamicAnchor": "n",
+                        "type": "object",
+                        "properties": {"x": {"$ref": "https://h.invalid/t"}},
+                    },
+                    "t": landing_resource(),
+                },
+            }),
+            json!({"x": [1]}),
+            None,
+        ),
+        (
             "draft-4-pointer-to-a-sibling-of-a-reference-of-a-cycle",
             sibling_of_a_cycle("http://json-schema.org/draft-04/schema#", "extra"),
             json!({"y": 1}),
@@ -668,6 +726,40 @@ fn landing(dynamic: bool, root_id: bool, typed: bool) -> Value {
         "$defs".to_owned(),
         json!({"m": {"allOf": [{"$ref": "#/$defs/t"}]}, "t": t}),
     );
+    Value::Object(root)
+}
+
+/// The resource `t`, an integer or an array of what its `$dynamicRef` to
+/// its own anchor lands on.
+fn landing_resource() -> Value {
+    json!({
+        "$id": "https://h.invalid/t",
+        "$dynamicAnchor": "n",
+        "anyOf": [{"type": "integer"}, {"type": "array", "items": {"$dynamicRef": "#n"}}],
+    })
+}
+
+/// A 2020-12 object schema whose root writes `named` (an `$id`, anchors)
+/// and declares no resource of its own: `x` names [`landing_resource`] by
+/// its URI, `y` the root by `#n`, `z` by `#a` where the root writes that
+/// `$anchor`. Python's dynamic scope holds no resource at no URI: `t`'s
+/// reference lands on `t`, so `{"x": [1]}` holds.
+fn unnamed_root(named: Value) -> Value {
+    let mut root = Map::new();
+    root.insert(
+        "$schema".to_owned(),
+        json!("https://json-schema.org/draft/2020-12/schema"),
+    );
+    if let Value::Object(named) = named {
+        root.extend(named);
+    }
+    root.insert("type".to_owned(), json!("object"));
+    let mut properties = json!({"x": {"$ref": "https://h.invalid/t"}, "y": {"$ref": "#n"}});
+    if root.get("$anchor") == Some(&json!("a")) {
+        properties["z"] = json!({"$ref": "#a"});
+    }
+    root.insert("properties".to_owned(), properties);
+    root.insert("$defs".to_owned(), json!({"t": landing_resource()}));
     Value::Object(root)
 }
 

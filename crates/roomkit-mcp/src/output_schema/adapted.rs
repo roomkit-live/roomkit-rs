@@ -17,12 +17,14 @@
 //!   the `$ref` is pointed at its wrapper, held in a member of the root the
 //!   reading's secret names, the subschema otherwise kept as written, so
 //!   that a pointer to one of its siblings names it still.
-//! - Python's reading holds a root without `$id` at no URI, so that its
-//!   resource is never in a dynamic scope, where the engine holds it at
-//!   `json-schema:///`, in every dynamic scope: such a root's 2019-09
-//!   `$recursiveAnchor` is dropped, and its resource's 2020-12
-//!   `$dynamicAnchor`s become `$anchor`s, which a reference names as
-//!   before and no dynamic reference lands on.
+//! - Python's reading holds a root without `$id`, or with an empty one, at
+//!   no URI, so that its resource is never in a dynamic scope, where the
+//!   engine holds it at `json-schema:///`, in every dynamic scope: such a
+//!   root's 2019-09 `$recursiveAnchor: true` is dropped, and its resource's
+//!   2020-12 `$dynamicAnchor`s become `$anchor`s, which a reference names
+//!   as before and no dynamic reference lands on. A subschema writing both
+//!   keeps its `$anchor`, and a reference of the resource naming the other
+//!   by `#` names that one.
 //! - A 2019-09 `$recursiveRef` other than `#` names a schema, which the rule
 //!   resolves, where the engine reads it as `#`, the only value 2019-09
 //!   defines; and the engine's registry retrieves no document a 2020-12
@@ -71,10 +73,7 @@ pub(super) fn adapted(
     }
     if unnamed(schema) {
         changed |= match draft {
-            Draft::Draft201909 => adapted
-                .as_object_mut()
-                .and_then(|root| root.shift_remove("$recursiveAnchor"))
-                .is_some(),
+            Draft::Draft201909 => unanchored(&mut adapted),
             Draft::Draft202012 => plain_anchors(&mut adapted, schema, subschemas),
             // A dialect without dynamic references.
             Draft::Draft4 | Draft::Draft6 | Draft::Draft7 | _ => false,
@@ -84,39 +83,111 @@ pub(super) fn adapted(
     changed.then_some(adapted)
 }
 
-/// Whether `schema` is an object naming itself by no `$id`.
+/// Whether `schema` is an object at no URI: it names no resource of its
+/// own.
 fn unnamed(schema: &Value) -> bool {
-    schema.is_object() && !schema.get("$id").is_some_and(Value::is_string)
+    schema.is_object() && !names_a_resource(schema)
+}
+
+/// Whether `subschema` names a resource of its own: a non-empty `$id`. An
+/// empty one resolves to the URI of the resource holding it, in Python
+/// (`id or ""` at the root) and in the engine alike.
+fn names_a_resource(subschema: &Value) -> bool {
+    subschema
+        .get("$id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+}
+
+/// Drops the root's `$recursiveAnchor` from `adapted` when it is `true`:
+/// the meta-schema refuses any other value. Whether it did.
+fn unanchored(adapted: &mut Value) -> bool {
+    let Some(root) = adapted.as_object_mut() else {
+        return false;
+    };
+    if root.get("$recursiveAnchor") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    root.shift_remove("$recursiveAnchor").is_some()
 }
 
 /// Makes each `$dynamicAnchor` of the subschemas at `subschemas` in the
-/// resource of `schema`'s root an `$anchor`, in `adapted`, unless the
-/// subschema writes one already; whether it made one.
+/// resource of `schema`'s root an `$anchor`, in `adapted`; where the
+/// subschema writes an `$anchor` already, drops it, each reference of the
+/// resource naming it by `#` naming that `$anchor` from then on. Whether it
+/// changed one. A name that is no string is left to the meta-schema.
 fn plain_anchors(adapted: &mut Value, schema: &Value, subschemas: &[String]) -> bool {
     let mut changed = false;
+    let mut renamed = Vec::new();
     for pointer in subschemas {
-        let anchored = schema
-            .pointer(pointer)
-            .is_some_and(|subschema| subschema.get("$dynamicAnchor").is_some());
+        let anchored = schema.pointer(pointer).is_some_and(|subschema| {
+            subschema
+                .get("$dynamicAnchor")
+                .is_some_and(Value::is_string)
+        });
         if !anchored || !in_the_root_resource(schema, pointer) {
             continue;
         }
         let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) else {
             continue;
         };
-        if subschema.contains_key("$anchor") {
+        let plain = match subschema.get("$anchor") {
+            None => None,
+            Some(Value::String(plain)) => Some(plain.clone()),
+            // Left to the meta-schema, which refuses it.
+            Some(_) => continue,
+        };
+        let Some(Value::String(dynamic)) = subschema.shift_remove("$dynamicAnchor") else {
             continue;
+        };
+        match plain {
+            None => {
+                subschema.insert("$anchor".to_owned(), Value::String(dynamic));
+            }
+            Some(plain) if plain != dynamic => {
+                renamed.push((format!("#{dynamic}"), format!("#{plain}")));
+            }
+            Some(_) => {}
         }
-        if let Some(anchor) = subschema.shift_remove("$dynamicAnchor") {
-            subschema.insert("$anchor".to_owned(), anchor);
-            changed = true;
-        }
+        changed = true;
     }
+    renamed_references(adapted, schema, subschemas, &renamed);
     changed
 }
 
+/// Makes each reference of the subschemas at `subschemas` in the resource
+/// of `schema`'s root that names one of `renamed`'s first name name its
+/// second, in `adapted`.
+fn renamed_references(
+    adapted: &mut Value,
+    schema: &Value,
+    subschemas: &[String],
+    renamed: &[(String, String)],
+) {
+    if renamed.is_empty() {
+        return;
+    }
+    for pointer in subschemas {
+        let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for keyword in ["$ref", "$dynamicRef"] {
+            let Some(Value::String(reference)) = subschema.get_mut(keyword) else {
+                continue;
+            };
+            let Some((_, plain)) = renamed.iter().find(|(named, _)| named == reference) else {
+                continue;
+            };
+            if in_the_root_resource(schema, pointer) {
+                plain.clone_into(reference);
+            }
+        }
+    }
+}
+
 /// Whether the member of `schema` at `pointer` is in the root's resource:
-/// no object on the way to it, itself included, names one by `$id`.
+/// no object on the way to it, itself included, names one of its own
+/// ([`names_a_resource`]).
 fn in_the_root_resource(schema: &Value, pointer: &str) -> bool {
     let mut at = schema;
     for segment in pointer.split('/').skip(1) {
@@ -132,7 +203,7 @@ fn in_the_root_resource(schema: &Value, pointer: &str) -> bool {
         let Some(next) = next else {
             return false;
         };
-        if next.get("$id").is_some_and(Value::is_string) {
+        if names_a_resource(next) {
             return false;
         }
         at = next;
