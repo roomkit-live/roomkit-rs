@@ -606,6 +606,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deriving from `NoRecipientError` logs the missing-recipient warning, as
   the integrator's class does.
 
+- A send into another kit fails with what that kit's channel (its parse,
+  its attach or its binding's update), router, identity resolver or room
+  lock raised, as Python propagates the error itself (RMK-2500): the
+  record a `Channel`, `Router`, `Identity` or `Lock` error holds now keeps
+  the error's class, its `code`, `retryable`, provider, status, missing
+  recipient and provider's answer, where it read `ChannelError`,
+  `RouterError` or `IdentityError` and nothing else. A delivery's message
+  is the error's own, `rejected`, where it read `channel ws failed:
+  rejected`, `the router failed: rejected`, `the identity resolver
+  failed: rejected` or `the room lock failed: rejected`. A `RemoteTurn`
+  error is retried by the classes of Python's `RemoteTurnError`:
+  `RemoteTurnError`, `RoomKitError` and its nearest class Python rebuilds
+  with that class's bases, never its own unloaded class; every error
+  derives from `object`. A send that failed for good logs `Delivery to
+  <channel> failed` once, at the level a provider's status calls for.
+
 - A delivery set the kit's close cuts past its grace leaves the room's
   delivery cursor below its index, as Python's does (RMK-2466; the
   conformance scenario

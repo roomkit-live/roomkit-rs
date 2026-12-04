@@ -145,17 +145,14 @@ pub(super) type Release = Pin<Box<dyn Future<Output = Result<(), RoomKitError>> 
 pub(super) fn released(release: Result<(), RoomKitError>) -> Outcome {
     match release {
         Ok(()) => HoldOutcome::Released.into(),
-        Err(error) => Outcome::Failed(lock_failure(error)),
+        Err(error) => Outcome::Failed(lock_failure(&error)),
     }
 }
 
 /// The record of a lock manager's failure: the one it raised, as Python's
-/// exception propagates.
-fn lock_failure(error: RoomKitError) -> ErrorRecord {
-    if let RoomKitError::Lock(record) = error {
-        return record;
-    }
-    ErrorRecord::new(error.class_name(), error.to_string())
+/// exception propagates, carrying what a delivery reads off it (RMK-2500).
+fn lock_failure(error: &RoomKitError) -> ErrorRecord {
+    crate::raised::record(error, "RoomKitError")
 }
 
 /// What a hold carried out at once answers: its outcome, or the release
@@ -459,7 +456,7 @@ impl<'kit> Held<'kit> {
                 self.locks.insert(room_id, LockHold::Own(guard));
                 HoldOutcome::Locked.into()
             }
-            Waited::Lock(_, Some(Err(error))) => Outcome::Failed(lock_failure(error)),
+            Waited::Lock(_, Some(Err(error))) => Outcome::Failed(lock_failure(&error)),
             Waited::Lock(_, None) => Outcome::DeadlinePassed,
             Waited::Place(key, place, came) => {
                 self.places.insert(key, place);

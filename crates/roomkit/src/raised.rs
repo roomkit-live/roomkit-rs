@@ -9,11 +9,13 @@
 //! the error it classes, whose declarations it inherits as Python's
 //! subclass inherits its base's (RMK-2489, RMK-2496).
 //! A record carries what its error declared, and inherits what the class
-//! Python's codec rebuilds it as declares.
+//! Python's codec rebuilds it as declares. The kit writes the record of
+//! what its parts raised with [`record`], carrying what a delivery reads
+//! off the error (RMK-2500).
 
 use std::error::Error;
 
-use roomkit_core::model::ProviderResult;
+use roomkit_core::model::{ErrorRecord, Metadata, ProviderResult};
 use serde_json::Value;
 
 use crate::ClassedError;
@@ -28,6 +30,19 @@ pub(crate) const RETRYABLE: &str = "retryable";
 
 /// The attribute a missing recipient names the key its binding lacks by.
 const RECIPIENT_KEY: &str = "recipient_key";
+
+/// The attribute a provider's error names its provider by.
+pub(crate) const PROVIDER: &str = "provider";
+
+/// The attribute a provider's error carries the HTTP status it met in.
+pub(crate) const STATUS_CODE: &str = "status_code";
+
+/// The attribute a record the kit writes keeps the provider's answer an
+/// error carries under, Python's `ProviderDeliveryError.provider_result`.
+const PROVIDER_RESULT: &str = "provider_result";
+
+/// The attributes a delivery reads off the error a channel raised.
+const DECLARED: [&str; 4] = [CODE, RETRYABLE, PROVIDER, STATUS_CODE];
 
 /// Python's `KitClosedError`, the one class of RoomKit's that declares a
 /// `code` and a `retryable` of its own, which its subclasses inherit.
@@ -61,11 +76,7 @@ pub(crate) fn attribute(error: &(dyn Error + 'static), name: &str) -> Option<Val
         {
             return remote_attribute(kind, bases, detail.as_deref(), name);
         }
-        if let RoomKitError::Lock(record)
-        | RoomKitError::Router(record)
-        | RoomKitError::Identity(record)
-        | RoomKitError::Channel { error: record, .. } = kit_error
-        {
+        if let Some(record) = held(kit_error) {
             return record.attributes.get(name).cloned();
         }
         return kit_attribute(kit_error, name);
@@ -108,22 +119,98 @@ fn remote_attribute(
 
 /// The class Python's codec rebuilds an error raised across the turn
 /// backend as, besides `RemoteTurnError`: the nearest of its class `kind`
-/// and the classes it derives from, `bases`, that is RoomKit's or a
-/// builtin (Python's `_remote` over `_rebuilt`).
-fn nearest_rebuilt<'a>(kind: &'a str, bases: &'a [String]) -> Option<&'a str> {
+/// and the classes it derives from, `bases`, that Python loads among
+/// RoomKit's or its builtins, a class this side knows Python has, in the
+/// module Python defines it in (Python's `_remote` over `_rebuilt`). An
+/// `ExceptionGroup`, which Python refuses as an ancestor, is none of them.
+pub(crate) fn nearest_rebuilt<'a>(kind: &'a str, bases: &'a [String]) -> Option<&'a str> {
     std::iter::once(kind)
         .chain(bases.iter().map(String::as_str))
         .find(|class| {
-            let module = class.split_once(':').map_or("", |(module, _)| module);
-            matches!(module.split('.').next(), Some("roomkit" | "builtins"))
+            class.split_once(':').is_some_and(|(module, name)| {
+                crate::turns::wire::native_class(name, None)
+                    .is_some_and(|(native, _)| native == module)
+            })
         })
+}
+
+/// The record a kit error holds of what a channel, the room's lock, the
+/// router or the identity resolver raised, which Python propagates as
+/// itself.
+fn held(error: &RoomKitError) -> Option<&ErrorRecord> {
+    if let RoomKitError::Lock(record)
+    | RoomKitError::Router(record)
+    | RoomKitError::Identity(record)
+    | RoomKitError::Channel { error: record, .. } = error
+    {
+        return Some(record);
+    }
+    None
+}
+
+/// The record of `error`, which a channel's parse or room callback (its
+/// attach, its binding's update), the router, the identity resolver or the
+/// room's lock manager raised, as the kit's error holds it where Python
+/// propagates the error itself (RMK-2500): of the class it is raised as,
+/// the integrator's a [`ClassedError`] names or a kit error's Python class,
+/// else `unclassed`; of its [`message`]; carrying what a delivery reads off
+/// it, the `code`, `retryable`, `provider` and `status_code` it declares,
+/// the key a missing recipient lacks, and the provider's answer it carries,
+/// as JSON. The record an error holds is its own.
+pub(crate) fn record(error: &(dyn Error + 'static), unclassed: &str) -> ErrorRecord {
+    let kit_error = error.downcast_ref::<RoomKitError>();
+    if let Some(record) = kit_error.and_then(held) {
+        return record.clone();
+    }
+    let class = match (error.downcast_ref::<ClassedError>(), kit_error) {
+        (Some(classed), _) => classed.record_class().to_owned(),
+        (None, Some(kit_error)) => kit_error.class_name(),
+        (None, None) => unclassed.to_owned(),
+    };
+    let mut attributes = Metadata::new();
+    for name in DECLARED {
+        if let Some(said) = attribute(error, name) {
+            attributes.insert(name.to_owned(), said);
+        }
+    }
+    if let Some(key) = missing_recipient(error) {
+        attributes.insert(RECIPIENT_KEY.to_owned(), Value::from(key));
+    }
+    if let Some(answer) =
+        provider_result(error).and_then(|answer| serde_json::to_value(answer).ok())
+    {
+        attributes.insert(PROVIDER_RESULT.to_owned(), answer);
+    }
+    ErrorRecord {
+        attributes: Box::new(attributes),
+        ..ErrorRecord::new(class, message(error))
+    }
+}
+
+/// The message of the error a channel raised, as Python's `str()` reads
+/// the error itself (RMK-2500): a held record's, never the words of the
+/// kit error holding it; through a [`ClassedError`] and a realtime
+/// failure, the error each holds.
+pub(crate) fn message(error: &(dyn Error + 'static)) -> String {
+    if let Some(classed) = error.downcast_ref::<ClassedError>() {
+        return message(classed.error());
+    }
+    match error.downcast_ref::<RoomKitError>() {
+        Some(RoomKitError::Realtime(failure)) => message(&**failure),
+        Some(kit_error) => {
+            held(kit_error).map_or_else(|| error.to_string(), |record| record.message.clone())
+        }
+        None => error.to_string(),
+    }
 }
 
 /// The key the binding lacks when the error a channel raised is a missing
 /// recipient, through what holds it, as Python's failure log reads any
 /// instance of `NoRecipientError` (RMK-2496): the kit's own, under the
-/// integrator's class, a realtime failure's cause, or a record from across
-/// the turn backend that Python rebuilds as one, which names its key.
+/// integrator's class, a realtime failure's cause, a record from across
+/// the turn backend that Python rebuilds as one, which names its key, or
+/// the record [`record`] wrote of what a part of the kit raised, which
+/// names it for a missing recipient only (RMK-2500).
 pub(crate) fn missing_recipient(error: &(dyn Error + 'static)) -> Option<String> {
     if let Some(classed) = error.downcast_ref::<ClassedError>() {
         return missing_recipient(classed.error());
@@ -131,6 +218,10 @@ pub(crate) fn missing_recipient(error: &(dyn Error + 'static)) -> Option<String>
     let kit_error = error.downcast_ref::<RoomKitError>()?;
     if let RoomKitError::Realtime(failure) = kit_error {
         return missing_recipient(&**failure);
+    }
+    if let Some(record) = held(kit_error) {
+        let key = record.attributes.get(RECIPIENT_KEY)?;
+        return key.as_str().map(str::to_owned);
     }
     if let RoomKitError::NoRecipient { recipient_key, .. } = kit_error {
         return Some(recipient_key.clone());
@@ -154,9 +245,10 @@ pub(crate) fn missing_recipient(error: &(dyn Error + 'static)) -> Option<String>
 /// The provider's refusal the error a channel raised carries, as Python
 /// reads its `provider_result`: a kit error's own, a provider's refusal or
 /// a missing recipient's; a realtime failure's cause's; the error a
-/// [`ClassedError`] classes. A record from across the turn backend carries
-/// none, as JSON does not carry it.
-pub(crate) fn provider_result<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a ProviderResult> {
+/// [`ClassedError`] classes; the one the record [`record`] wrote of what a
+/// part of the kit raised keeps (RMK-2500). A record from across the turn
+/// backend carries none, as JSON does not carry it.
+pub(crate) fn provider_result(error: &(dyn Error + 'static)) -> Option<ProviderResult> {
     if let Some(classed) = error.downcast_ref::<ClassedError>() {
         return provider_result(classed.error());
     }
@@ -164,5 +256,9 @@ pub(crate) fn provider_result<'a>(error: &'a (dyn Error + 'static)) -> Option<&'
     if let RoomKitError::Realtime(failure) = kit_error {
         return provider_result(&**failure);
     }
-    kit_error.provider_result()
+    if let Some(record) = held(kit_error) {
+        let answer = record.attributes.get(PROVIDER_RESULT)?;
+        return serde_json::from_value(answer.clone()).ok();
+    }
+    kit_error.provider_result().cloned()
 }

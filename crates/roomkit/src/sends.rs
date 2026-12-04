@@ -33,6 +33,7 @@ use roomkit_core::model::{
     ChannelBinding, ChannelId, ChannelOutput, RateLimit, RetryPolicy, RoomContext, RoomEvent,
 };
 use roomkit_core::ops::FrameworkEvent as CoreEvent;
+use roomkit_core::ops::failure_log::{self, Log};
 use tokio::time::Instant;
 
 use crate::ClassedError;
@@ -146,10 +147,7 @@ impl Sends {
         let transition = match &answered {
             Ok(_) => self.breaker(&channel_id).entry().succeeded(),
             Err(error) => {
-                if let Some(recipient_key) = crate::raised::missing_recipient(&**error) {
-                    tracing::warn!(target: "roomkit::core::delivery", channel_id = %channel_id, recipient_key,
-                        "Delivery to {channel_id} refused: the binding has no {recipient_key}");
-                }
+                log_failed(&channel_id, &**error);
                 if declared_retryable(&**error) == Some(false) {
                     self.breaker(&channel_id).entry().release_probe(&admission);
                     None
@@ -381,6 +379,23 @@ fn delay(policy: &RetryPolicy, attempt: u32) -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO)
 }
 
+/// Logs that the send to `channel_id` failed for good with `error`, its
+/// retries spent, once, as Python's `log_failure` logs a delivery (RFC
+/// §15.2, RMK-2500): a missing recipient as a warning naming the key its
+/// binding lacks; any other as the failure log reads the error's record, a
+/// provider's error at the level its status calls for with its provider
+/// and its status, any other an error.
+fn log_failed(channel_id: &ChannelId, error: &(dyn Error + 'static)) {
+    if let Some(recipient_key) = crate::raised::missing_recipient(error) {
+        tracing::warn!(target: "roomkit::core::delivery", channel_id = %channel_id, recipient_key,
+            "Delivery to {channel_id} refused: the binding has no {recipient_key}");
+        return;
+    }
+    let record = crate::raised::record(error, crate::turns::CHANNEL_ERROR);
+    let what = format!("Delivery to {channel_id}");
+    failure_log::log_failure(Log::Delivery, &record, &what, false);
+}
+
 /// What a send's failure says of whether a retry of it may succeed, as
 /// Python reads any exception's `retryable` attribute (RFC §13.2): a
 /// boolean [`attribute`](crate::raised::attribute), `None` for any other
@@ -413,27 +428,70 @@ fn retryable(error: &ChannelError, policy: &RetryPolicy) -> bool {
 }
 
 /// The names of `error`'s Python class and of the classes it derives from,
-/// as Python's retry reads its type's MRO: a kit error's class, or the one
-/// a [`ClassedError`] names, then the bases Python gives a class it knows
-/// (`TimeoutError` derives from `OSError`, a kit error's class from
-/// `RoomKitError`), then `Exception` and `BaseException`. A kit error of
-/// a class Python does not know derives from `RoomKitError`, but for a
-/// built-in group; an error of no class reads as `ChannelError`.
+/// as Python's retry reads its type's MRO: those of the class it is raised
+/// as ([`remote_class_names`] for one raised across the turn backend,
+/// [`local_class_names`] for any other), then `Exception`,
+/// `BaseException` and `object`, which every error derives from
+/// (RMK-2500).
 fn class_names(error: &ChannelError, kit_error: Option<&RoomKitError>) -> Vec<String> {
+    let mut names = match kit_error {
+        Some(RoomKitError::RemoteTurn { kind, bases, .. }) => remote_class_names(kind, bases),
+        _ => local_class_names(error, kit_error),
+    };
+    names.extend(["Exception", "BaseException", "object"].map(str::to_owned));
+    names
+}
+
+/// The names of the class `error` is raised as and of the bases Python
+/// gives it, below `Exception`: a kit error's class, or the one a
+/// [`ClassedError`] names, then the bases Python gives a class it knows
+/// (`TimeoutError` derives from `OSError`, a kit error's class from
+/// `RoomKitError`). A kit error of a class Python does not know derives
+/// from `RoomKitError`, but for a built-in group and for the error a kit
+/// error holds, which Python raises itself: a realtime failure's cause,
+/// the record of what a part of the kit raised (RMK-2500). An error of no
+/// class reads as `ChannelError`.
+fn local_class_names(error: &ChannelError, kit_error: Option<&RoomKitError>) -> Vec<String> {
     let class = match (kit_error, error.downcast_ref::<ClassedError>()) {
         (Some(kit), _) => kit.class_name(),
         (None, Some(classed)) => classed.class().to_owned(),
         (None, None) => "ChannelError".to_owned(),
     };
     let bases = crate::turns::wire::python_bases(&class);
-    let builtin = matches!(kit_error, Some(RoomKitError::ExceptionGroup { .. }));
+    let derives_from_roomkit = kit_error.is_some_and(|kit| {
+        !matches!(
+            kit,
+            RoomKitError::ExceptionGroup { .. }
+                | RoomKitError::Realtime(_)
+                | RoomKitError::Lock(_)
+                | RoomKitError::Router(_)
+                | RoomKitError::Identity(_)
+                | RoomKitError::Channel { .. }
+        )
+    });
     let mut names = vec![class];
     match bases {
         Some(bases) => names.extend(bases.into_iter().map(str::to_owned)),
-        None if kit_error.is_some() && !builtin => names.push("RoomKitError".to_owned()),
+        None if derives_from_roomkit => names.push("RoomKitError".to_owned()),
         None => {}
     }
-    names.extend(["Exception".to_owned(), "BaseException".to_owned()]);
+    names
+}
+
+/// The names of the classes of the `RemoteTurnError` Python's codec
+/// rebuilds an error raised across the turn backend as, of the class
+/// `kind` deriving from `bases` (RMK-2500): `RemoteTurnError`, which
+/// derives from `RoomKitError`, then the nearest of its classes Python
+/// rebuilds and that class's bases. Not `kind`'s own name, a class Python
+/// does not load, unless it rebuilds it.
+fn remote_class_names(kind: &str, bases: &[String]) -> Vec<String> {
+    let mut names = vec!["RemoteTurnError".to_owned(), "RoomKitError".to_owned()];
+    if let Some(ancestor) = crate::raised::nearest_rebuilt(kind, bases) {
+        let name = ancestor.rsplit_once(':').map_or(ancestor, |(_, name)| name);
+        let bases = crate::turns::wire::python_bases(name).unwrap_or_default();
+        names.push(name.to_owned());
+        names.extend(bases.into_iter().map(str::to_owned));
+    }
     names
 }
 

@@ -23,6 +23,9 @@ pub enum Log {
     /// The tasks', which a delegated task logs under (Python's
     /// `roomkit.tasks`).
     Tasks,
+    /// The deliveries', which a send that failed for good logs under
+    /// (Python's `roomkit.event_router`).
+    Delivery,
 }
 
 /// The attribute a provider's error carries, as its record keeps it.
@@ -58,6 +61,7 @@ pub fn log_failure(log: Log, error: &ErrorRecord, what: &str, caller_logs: bool)
     match log {
         Log::Framework => emit!("roomkit::framework"),
         Log::Tasks => emit!("roomkit::tasks"),
+        Log::Delivery => emit!("roomkit::core::delivery"),
     }
 }
 

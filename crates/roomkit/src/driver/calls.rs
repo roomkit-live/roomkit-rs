@@ -264,7 +264,7 @@ async fn resolve_sender<S>(
         }
         Ok(Ok(Err(error))) => {
             span.fail_error(IDENTITY_ERROR, error.to_string(), Metadata::new());
-            Outcome::Failed(ErrorRecord::new(IDENTITY_ERROR, error.to_string()))
+            Outcome::Failed(crate::raised::record(&*error, IDENTITY_ERROR))
         }
         Ok(Err(panic)) => {
             let message = unwind::message(&*panic);
@@ -634,7 +634,7 @@ pub(super) async fn channel<S: ConversationStore>(
                 },
                 Err(error) => Outcome::Failed(
                     crate::text_errors::text_record(&*error)
-                        .unwrap_or_else(|| ErrorRecord::new("ChannelError", error.to_string())),
+                        .unwrap_or_else(|| crate::raised::record(&*error, "ChannelError")),
                 ),
             }
         }
@@ -1062,7 +1062,7 @@ pub(super) async fn route<S: ConversationStore>(
         .await;
     match routed {
         Ok(room_id) => Outcome::Routed(room_id),
-        Err(error) => Outcome::Failed(ErrorRecord::new("RouterError", error.to_string())),
+        Err(error) => Outcome::Failed(crate::raised::record(&*error, "RouterError")),
     }
 }
 
@@ -1179,11 +1179,16 @@ fn binding_updated<S>(inner: &Inner<S>, binding: &ChannelBinding) -> Outcome {
     told(channel.update_binding(&binding.room_id, binding))
 }
 
-/// A room callback's answer: told, or failed with what the channel raised.
+/// A room callback's answer: told, or failed with the record of what the
+/// channel raised, which carries what the error declares, as Python
+/// propagates the error itself (RMK-2500).
 fn told(answered: Result<(), ChannelError>) -> Outcome {
     match answered {
         Ok(()) => ChannelOutcome::Told.into(),
-        Err(error) => Outcome::Failed(ErrorRecord::new("ChannelError", error.to_string())),
+        Err(error) => Outcome::Failed(
+            crate::text_errors::text_record(&*error)
+                .unwrap_or_else(|| crate::raised::record(&*error, "ChannelError")),
+        ),
     }
 }
 
@@ -1579,7 +1584,7 @@ pub(crate) fn channel_failed(error: &ChannelError) -> Outcome {
         Some(result) => ChannelOutcome::Raised(Box::new(Raised {
             delivery: DeliveryError::raised(&record),
             error: record,
-            provider_result: Some(result.clone()),
+            provider_result: Some(result),
         }))
         .into(),
         None => Outcome::Failed(record),
@@ -1595,7 +1600,8 @@ pub(crate) fn channel_failed(error: &ChannelError) -> Outcome {
 /// it, as Python reads them off the error itself (RMK-2489, RMK-2496): a
 /// realtime failure's cause, a record from across the turn backend, the
 /// record of what a channel, the room's lock, the router or the identity
-/// resolver raised, the error a class names.
+/// resolver raised, the error a class names. Its message is the error's
+/// own, as Python's `str()` reads it, never a holder's words (RMK-2500).
 fn failure_record(error: &ChannelError, kit_error: Option<&RoomKitError>) -> ErrorRecord {
     let classed = error.downcast_ref::<ClassedError>();
     let code = match kit_error {
@@ -1629,7 +1635,7 @@ fn failure_record(error: &ChannelError, kit_error: Option<&RoomKitError>) -> Err
     }
     ErrorRecord {
         attributes: Box::new(attributes),
-        ..ErrorRecord::new(code, error.to_string())
+        ..ErrorRecord::new(code, crate::raised::message(&**error))
     }
 }
 

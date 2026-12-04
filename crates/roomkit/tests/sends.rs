@@ -86,6 +86,14 @@ enum Failure {
     /// as its record, declaring whether it may be retried or nothing of it:
     /// Python propagates the `CarrierError` itself (RMK-2489).
     Recorded(Holder, Option<bool>),
+    /// The `CarrierError` of [`Failure::Remote`], declaring nothing, its
+    /// record naming these classes it derives from, nearest first
+    /// (RMK-2500).
+    RemoteDeriving(&'static [&'static str]),
+    /// A provider's error, `mock: down`, of the provider `mock`, with this
+    /// HTTP status or none: Python's `ProviderError`, as roomkit-ai raises
+    /// it under its class (RMK-2500).
+    Provider(Option<u16>),
     /// The error this function builds.
     Raises(fn() -> ChannelError),
 }
@@ -124,11 +132,10 @@ fn recorded(hold: Holder, retryable: Option<bool>) -> RoomKitError {
     hold(record)
 }
 
-/// The message a delivery failing as `failure` reads.
+/// The message a delivery failing as `failure` reads: the error's own, a
+/// held record's as Python's `str()` of the error it propagates, never the
+/// words of what holds it (RMK-2500).
 fn message_of(failure: Failure) -> String {
-    if let Failure::Recorded(hold, _) = failure {
-        return recorded(hold, None).to_string();
-    }
     if matches!(failure, Failure::ClassedNoRecipient) {
         "no_recipient".to_owned()
     } else {
@@ -241,6 +248,8 @@ impl Channel for Flaky {
                         .into()
                 }
                 Failure::Recorded(hold, declared) => recorded(hold, declared).into(),
+                Failure::RemoteDeriving(bases) => remote_deriving(bases).into(),
+                Failure::Provider(status) => provider_error(status).into(),
                 Failure::Raises(raise) => raise(),
             })
         };
@@ -283,6 +292,23 @@ fn remote(retryable: Option<bool>) -> RoomKitError {
             .insert("retryable".to_owned(), json!(retryable));
     }
     ErrorClasses::default().rebuild(&record)
+}
+
+/// The `CarrierError` of [`remote`], declaring nothing, its record naming
+/// `bases`, the classes it derives from, nearest first.
+fn remote_deriving(bases: &[&str]) -> RoomKitError {
+    let mut record = WireError::new("carrier:CarrierError", "rejected");
+    record.bases = bases.iter().map(|base| (*base).to_owned()).collect();
+    ErrorClasses::default().rebuild(&record)
+}
+
+/// A provider's error, `mock: down`, of the provider `mock`, with the HTTP
+/// `status` when one is given, under Python's class `ProviderError` with
+/// the attributes its record keeps, as roomkit-ai raises one.
+fn provider_error(status: Option<u16>) -> ClassedError {
+    let attributes = json!({"provider": "mock", "status_code": status, "retryable": false});
+    ClassedError::new("ProviderError", std::io::Error::other("mock: down"))
+        .with_attributes(serde_json::from_value(attributes).unwrap())
 }
 
 /// An error of the integrator's own class, `CarrierError`, `rejected`,
@@ -575,6 +601,159 @@ async fn a_failed_send_is_tried_again_as_its_binding_s_policy_says() {
     assert_eq!((ws.gaps(), reads), (vec![20, 30, 30], vec![sent_ok()]));
 }
 
+/// RFC §13.2: an error raised across the turn backend, of a class this
+/// side does not rebuild, is retried when the policy names a class of the
+/// `RemoteTurnError` Python rebuilds it as: `RemoteTurnError`,
+/// `RoomKitError`, the nearest of its classes Python rebuilds (RoomKit's
+/// or a builtin, an `ExceptionGroup` skipped) and that one's bases, up to
+/// `object`; never its own class, which Python does not load. Every error
+/// derives from `object`; the error a realtime failure or the record of
+/// what a part of the kit raised holds derives from the classes of its own
+/// (RMK-2500, probed on Python's main 809f8281a).
+#[tokio::test(start_paused = true)]
+async fn a_remote_error_is_retried_by_the_classes_python_rebuilds_it_as() {
+    const NOT_FOUND: &[&str] = &[
+        "roomkit.core.exceptions:RoomNotFoundError",
+        "roomkit.core.exceptions:RoomKitError",
+    ];
+    const NONE_REBUILT: &[&str] = &["carrier:Base"];
+    const VALUE: &[&str] = &["builtins:ValueError"];
+    const TIMEOUT: &[&str] = &["builtins:TimeoutError", "builtins:OSError"];
+    const UNLOADED_FIRST: &[&str] = &[
+        "roomkit.nowhere:Foo",
+        "roomkit.core.exceptions:RoomNotFoundError",
+        "roomkit.core.exceptions:RoomKitError",
+    ];
+    const GROUP_FIRST: &[&str] = &["builtins:ExceptionGroup", "builtins:ValueError"];
+    const PROVIDER: &[&str] = &["roomkit.providers.ai.base:ProviderError"];
+    let cases = [
+        (Failure::RemoteDeriving(NOT_FOUND), "RoomNotFoundError", 2),
+        (Failure::RemoteDeriving(NOT_FOUND), "RemoteTurnError", 2),
+        (Failure::RemoteDeriving(NOT_FOUND), "RoomKitError", 2),
+        (Failure::RemoteDeriving(NOT_FOUND), "CarrierError", 1),
+        (Failure::RemoteDeriving(NOT_FOUND), "object", 2),
+        (Failure::RemoteDeriving(NONE_REBUILT), "Base", 1),
+        (Failure::RemoteDeriving(NONE_REBUILT), "RemoteTurnError", 2),
+        (Failure::RemoteDeriving(NONE_REBUILT), "RoomKitError", 2),
+        (Failure::RemoteDeriving(VALUE), "ValueError", 2),
+        (Failure::RemoteDeriving(TIMEOUT), "OSError", 2),
+        (
+            Failure::RemoteDeriving(UNLOADED_FIRST),
+            "RoomNotFoundError",
+            2,
+        ),
+        (Failure::RemoteDeriving(UNLOADED_FIRST), "Foo", 1),
+        (Failure::RemoteDeriving(GROUP_FIRST), "ValueError", 2),
+        (Failure::RemoteDeriving(PROVIDER), "ProviderError", 2),
+        (Failure::Classed(None), "object", 2),
+        (Failure::Plain, "object", 2),
+        // The error a kit error holds is raised as itself in Python: a
+        // `CarrierError`, which does not derive from `RoomKitError`.
+        (Failure::RealtimeClassed(None), "RoomKitError", 1),
+        (Failure::Recorded(channel_failure, None), "RoomKitError", 1),
+        (
+            Failure::Recorded(RoomKitError::Lock, None),
+            "CarrierError",
+            2,
+        ),
+    ];
+    for (index, (failure, listed, sends)) in cases.into_iter().enumerate() {
+        let ws = Flaky::new(1, failure);
+        sent(&ws, 1, Duration::ZERO, retrying(policy(1, Some(&[listed])))).await;
+        assert_eq!(
+            ws.sends(),
+            sends,
+            "case {index}, the policy listing {listed}"
+        );
+    }
+}
+
+/// RFC §15.2: a delivery that failed is logged once, after its retries, as
+/// Python's `log_failure` logs it under `Delivery to <channel>` (RMK-2500,
+/// probed on Python's main 809f8281a): a missing recipient as a warning
+/// naming the key its binding lacks; a provider's error at the level its
+/// status calls for, an error for a server fault, else a warning, its
+/// provider and status in the line, as a record from across the turn
+/// backend carries them; any other as an error. A delivery that succeeded
+/// writes no line.
+#[tokio::test(start_paused = true)]
+async fn a_failed_delivery_is_logged_once_at_the_level_its_error_calls_for() {
+    let provider_line = |status: &str, message: &str| {
+        format!("Delivery to ws failed (provider=mock, status={status}): {message}")
+    };
+    let failed = "Delivery to ws failed".to_owned();
+    let cases = [
+        (
+            Flaky::new(3, Failure::Plain),
+            Some(("ERROR", failed.clone())),
+        ),
+        (
+            Flaky::new(3, Failure::Classed(None)),
+            Some(("ERROR", failed.clone())),
+        ),
+        (
+            Flaky::new(3, Failure::ProviderNoRecipient),
+            Some(("ERROR", failed.clone())),
+        ),
+        (
+            Flaky::new(3, Failure::Remote(None)),
+            Some(("ERROR", failed)),
+        ),
+        (
+            Flaky::new(3, Failure::ClassedNoRecipient),
+            Some((
+                "WARN",
+                "Delivery to ws refused: the binding has no customer".to_owned(),
+            )),
+        ),
+        (
+            Flaky::new(3, Failure::Provider(Some(503))),
+            Some(("ERROR", provider_line("503", "mock: down"))),
+        ),
+        (
+            Flaky::new(3, Failure::Provider(Some(429))),
+            Some(("WARN", provider_line("429", "mock: down"))),
+        ),
+        (
+            Flaky::new(3, Failure::Provider(None)),
+            Some(("WARN", provider_line("None", "mock: down"))),
+        ),
+        (
+            Flaky::new(3, Failure::Raises(remote_provider_error)),
+            Some(("ERROR", provider_line("503", "rejected"))),
+        ),
+        (Flaky::new(0, Failure::Plain), None),
+    ];
+    for (index, (ws, line)) in cases.into_iter().enumerate() {
+        let (captured, _capture) = warnings::Warnings::capture();
+        sent(&ws, 1, Duration::ZERO, retrying(policy(2, None))).await;
+        let logged = captured.containing("Delivery to ws");
+        let expected: Vec<String> = line.iter().map(|(level, _)| (*level).to_owned()).collect();
+        let levels: Vec<String> = logged
+            .iter()
+            .map(|logged| logged.split(' ').next().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(levels, expected, "case {index}: {logged:?}");
+        if let Some((_, text)) = line {
+            assert!(
+                logged[0].contains(&format!("message={text} ")),
+                "case {index}: {logged:?}"
+            );
+        }
+    }
+}
+
+/// A `CarrierError`, `rejected`, raised across the turn backend by a class
+/// deriving from Python's `ProviderError`, its record carrying the
+/// provider `mock` and the status 503.
+fn remote_provider_error() -> ChannelError {
+    let mut record = WireError::new("carrier:CarrierError", "rejected");
+    record.bases = vec!["roomkit.providers.ai.base:ProviderError".to_owned()];
+    record.attributes =
+        serde_json::from_value(json!({"provider": "mock", "status_code": 503})).unwrap();
+    ErrorClasses::default().rebuild(&record).into()
+}
+
 /// RFC §13.2: the `retryable` a send's error declares is read through what
 /// holds the error, as its class is (RMK-2489): a realtime failure's
 /// cause, a record from across the turn backend, the record of what a
@@ -636,10 +815,7 @@ async fn an_error_s_word_is_read_through_what_holds_it() {
         (
             Flaky::new(1, Failure::Recorded(channel_failure, None)),
             policy(1, Some(&["ValueError"])),
-            (
-                1,
-                failed("CarrierError", "channel ws failed: rejected", true),
-            ),
+            (1, failed("CarrierError", "rejected", true)),
         ),
     ];
     let held = holders().map(|hold| {
@@ -735,10 +911,7 @@ async fn a_delivery_result_reads_what_the_held_error_declares() {
             (("E42", "rejected", false), None),
         ),
         (remote_e42, (("E42", "rejected", false), None)),
-        (
-            channel_record_e42,
-            (("E42", "channel ws failed: rejected", false), None),
-        ),
+        (channel_record_e42, (("E42", "rejected", false), None)),
         (
             || {
                 ErrorClasses::default()
@@ -779,32 +952,24 @@ async fn a_delivery_result_reads_what_the_held_error_declares() {
 /// The `CarrierError` declaring `E42`, final, whose record the kit's error
 /// holds as the room lock's, the router's or the identity resolver's
 /// failure, raised by the send: the delivery reads the code and the
-/// `retryable` the record declares, as Python reads them off the
-/// `CarrierError` it propagates, and the holder's message.
+/// `retryable` the record declares and its message, `rejected`, as Python
+/// reads them off the `CarrierError` it propagates, never the holder's
+/// words (RMK-2500).
 #[tokio::test(start_paused = true)]
 async fn a_lock_router_or_identity_record_reads_the_code_it_declares() {
-    let cases: [(fn() -> ChannelError, &str); 3] = [
-        (
-            || RoomKitError::Lock(record_e42()).into(),
-            "the room lock failed: rejected",
-        ),
-        (
-            || RoomKitError::Router(record_e42()).into(),
-            "the router failed: rejected",
-        ),
-        (
-            || RoomKitError::Identity(record_e42()).into(),
-            "the identity resolver failed: rejected",
-        ),
+    let cases: [fn() -> ChannelError; 3] = [
+        || RoomKitError::Lock(record_e42()).into(),
+        || RoomKitError::Router(record_e42()).into(),
+        || RoomKitError::Identity(record_e42()).into(),
     ];
-    for (index, (raise, message)) in cases.into_iter().enumerate() {
+    for (index, raise) in cases.into_iter().enumerate() {
         let ws = Flaky::new(1, Failure::Raises(raise));
         let (results, _) =
             send_results(&ws, 1, |_| Duration::ZERO, AttachChannelOptions::default()).await;
         let error = results[0].error.as_ref().unwrap();
         assert_eq!(
             (&*error.code, &*error.message, error.retryable),
-            ("E42", message, false),
+            ("E42", "rejected", false),
             "case {index}"
         );
     }
