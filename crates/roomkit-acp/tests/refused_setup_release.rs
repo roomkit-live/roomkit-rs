@@ -1,6 +1,7 @@
 //! A room session whose setup the agent refused, the first time or in a
 //! rebuild, is closed before the room opens another, a cancel landing while
-//! that close waits included (RFC §6.4, ACP agent channel, item 7).
+//! that close waits included (RFC §6.4, ACP agent channel, item 7). Closing
+//! the room's session meanwhile does not wait for that close.
 //! Python: `tests/test_channels/test_acp_session_setup.py::TestARefusedValueFailsClosed::test_a_cancel_during_the_refused_sessions_close_never_opens_the_next_first`
 #![expect(clippy::unwrap_used, reason = "test fixtures and assertions")]
 use agent_client_protocol_schema::v1::{
@@ -250,6 +251,10 @@ async fn refused_then_cancelled(
         .await
         .unwrap()
         .unwrap();
+    // The room has no session, and closing it does not wait for the held
+    // close, which no opening holds (Python's `_releases`).
+    let closing = channel.close_session(&room);
+    assert!(!tokio::time::timeout(PATIENCE, closing).await.unwrap());
 
     let second = said(&kit, "again").await;
     // The paused clock moves only once no task can: the next turn waits.

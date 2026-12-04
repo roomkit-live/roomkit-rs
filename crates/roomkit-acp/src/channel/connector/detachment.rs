@@ -43,7 +43,7 @@ impl<T: AcpTransport> Connector<T> {
             connection: state.connection.clone()?,
             session: Some(session),
             closes: state.closes_sessions,
-            opening: None,
+            room: None,
         })
     }
 }

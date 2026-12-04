@@ -50,6 +50,9 @@ pub(super) struct Connector<T: AcpTransport> {
     state: Arc<Mutex<State<T::Connection>>>,
     /// Each room's lock its session is opened under.
     openings: Mutex<HashMap<RoomId, Arc<tokio::sync::Mutex<()>>>>,
+    /// The release under way of each room's session whose setup failed or
+    /// was cut, which the room's next opening waits for.
+    releases: Arc<release::Releases>,
     closed: tokio::sync::Notify,
 }
 
@@ -102,6 +105,7 @@ impl<T: AcpTransport> Connector<T> {
                 closed: false,
             })),
             openings: Mutex::new(HashMap::new()),
+            releases: Arc::default(),
             closed: tokio::sync::Notify::new(),
         }
     }
@@ -311,6 +315,7 @@ impl<T: AcpTransport> Connector<T> {
             handler: Arc::clone(&self.handler),
             connecting: Arc::clone(&self.connecting),
             turns: Arc::clone(&self.turns),
+            releases: Arc::clone(&self.releases),
         };
         if let Some(connection) = connection {
             let prompting = self.turns.stop();
@@ -323,6 +328,7 @@ impl<T: AcpTransport> Connector<T> {
         // way, or the close of one that was cut, ends first.
         let _connecting = self.connecting.lock().await;
         self.transport.close().await;
+        self.releases.stop();
         self.handler.stop().await;
         self.turns.clear_rooms();
         teardown.transport = None;
@@ -364,6 +370,7 @@ struct Teardown<T: AcpTransport> {
     handler: Arc<super::permissions::HandlerService>,
     connecting: Arc<tokio::sync::Mutex<()>>,
     turns: Arc<Turns>,
+    releases: Arc<release::Releases>,
 }
 
 impl<T: AcpTransport> Drop for Teardown<T> {
@@ -371,6 +378,7 @@ impl<T: AcpTransport> Drop for Teardown<T> {
         let Some(transport) = self.transport.take() else {
             return;
         };
+        self.releases.stop();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let handler = Arc::clone(&self.handler);
             let connecting = Arc::clone(&self.connecting);

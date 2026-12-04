@@ -656,6 +656,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   go, and the next turn could open a session before the close was
   answered.
 
+- Closing a room's ACP session no longer waits for the close of a session
+  whose setup a cancel cut or the agent refused, and closing the channel
+  stops that close, as in Python (RMK-2472): the close runs in a task kept
+  as the room's release, which the room's next opening waits for, and no
+  longer holds the room's opening lock. Before, `close_session` waited for
+  the agent's answer, without bound if it never came, and the close
+  outlived the channel's with a connection that never ended its requests.
+
 - `parse_data_uri` reads a payload as base64 only where the header's last
   parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
   and as Python's now does (RMK-2407). Every payload was read as base64:

@@ -25,7 +25,7 @@ impl<T: AcpTransport> Connector<T> {
             connection: Arc::clone(state.connection.as_ref()?),
             session: Some(session),
             closes: state.closes_sessions,
-            opening: None,
+            room: None,
         })
     }
 
@@ -69,8 +69,8 @@ impl<T: AcpTransport> Connector<T> {
         if let Some(session) = self.session_of(room) {
             return Ok((session, None));
         }
-        // The opening holds the lock until it returns, and a cut one until
-        // the session it leaves unset is released.
+        // The opening holds the lock until it returns; the room's next one
+        // waits for the release of a session it leaves unset.
         let (session, options) = self
             .open_session(room, connection, cwd, overlay, opening)
             .await?;
@@ -86,8 +86,11 @@ impl<T: AcpTransport> Connector<T> {
         connection: &Arc<T::Connection>,
         cwd: &Path,
         overlay: Metadata,
-        opening: tokio::sync::OwnedMutexGuard<()>,
+        _opening: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(String, Option<Vec<Value>>), AcpError> {
+        // Not before the room's last session whose setup failed or was cut
+        // is closed (RFC §6.4, ACP agent channel, item 7).
+        self.releases.wait(room).await;
         let request = self.session_request(room, cwd, "room").await?;
         let answer = connection.new_session(request).await?;
         let id = answer.session_id.0.to_string();
@@ -95,7 +98,7 @@ impl<T: AcpTransport> Connector<T> {
             connection: Arc::clone(connection),
             session: Some(id.clone()),
             closes: self.lock().closes_sessions,
-            opening: Some(opening),
+            room: Some((Arc::clone(&self.releases), room.clone())),
         };
         let options = config::descriptors(answer.config_options.unwrap_or_default())?;
         let configured = self
@@ -310,7 +313,7 @@ impl<T: AcpTransport> Connector<T> {
                 connection,
                 session: Some(session),
                 closes,
-                opening: None,
+                room: None,
             }
             .release()
             .await;

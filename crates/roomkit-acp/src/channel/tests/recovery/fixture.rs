@@ -40,6 +40,8 @@ pub(in crate::channel) struct State {
     pub(in crate::channel) cancelled: std::sync::Mutex<Vec<String>>,
     /// A session whose `session/close` is held: `reached`, then `resume`.
     pub(in crate::channel) held_close: std::sync::Mutex<Option<String>>,
+    /// The held close's request ended, answered or dropped.
+    pub(in crate::channel) held_close_ended: AtomicBool,
 }
 
 impl State {
@@ -77,6 +79,7 @@ pub(in crate::channel) fn with_options(
         closed: std::sync::Mutex::new(Vec::new()),
         cancelled: std::sync::Mutex::new(Vec::new()),
         held_close: std::sync::Mutex::new(None),
+        held_close_ended: AtomicBool::new(false),
     });
     options.transport = Some(Direct(Arc::clone(&state)));
     options.session_config =
@@ -177,6 +180,7 @@ impl AcpConnection for Connection {
             .take_if(|held| held.as_str() == request.session_id.0.as_ref())
             .is_some();
         if held {
+            let _ended = Ended(&self.state.held_close_ended);
             self.state.reached.notify_one();
             self.state.resume.notified().await;
         }
@@ -237,5 +241,14 @@ impl AcpConnection for Connection {
             }
         }
         Ok(PromptResponse::new(StopReason::EndTurn))
+    }
+}
+
+/// Sets its flag when dropped: the request it is held by ended.
+struct Ended<'a>(&'a AtomicBool);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
