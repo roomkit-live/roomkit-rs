@@ -103,6 +103,23 @@ pub enum ModelError {
         reason: &'static str,
     },
 
+    /// A key of a channel data's `extra_data` named as one of its members
+    /// holds a value that member does not take, which Python's
+    /// `ChannelData` refuses when it is built: a store refuses the event
+    /// that holds it, and its write as JSON fails. It names the value's
+    /// JSON type, never the value: a provider's payload or a secret put
+    /// there reaches no error and no log.
+    #[error("channel data's key {name:?} is its member's, which takes {takes}, not {got}")]
+    InvalidChannelDataMember {
+        /// The member: `provider`, `external_id`, `thread_id` or `extra`.
+        name: &'static str,
+        /// What the member takes: a text or `null`, an object for `extra`.
+        takes: &'static str,
+        /// What it got: the refused value's JSON type, as `a number`,
+        /// `a text`, `null` or `an object`.
+        got: &'static str,
+    },
+
     /// A hook result says `block` without the reason Python requires (a
     /// blank one is a reason).
     #[error("a block hook result carries no reason")]

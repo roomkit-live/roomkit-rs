@@ -241,6 +241,75 @@ async fn a_content_its_model_refuses_is_never_written<T: Held>(open: Open<'_, T>
     );
 }
 
+/// `event` whose channel data holds `value` under the member `name`'s key,
+/// as `extra_data.insert` sets it.
+fn with_member_key(mut event: RoomEvent, name: &str, value: serde_json::Value) -> RoomEvent {
+    event.channel_data.extra_data.insert(name.to_owned(), value);
+    event
+}
+
+/// The refusal of a channel data member's key holding a value of the JSON
+/// type `got`, which the member does not take.
+fn member_refused(name: &str, takes: &str, got: &str) -> StoreError {
+    StoreError::Value(format!(
+        "channel data's key {name:?} is its member's, which takes {takes}, not {got}"
+    ))
+}
+
+/// A key of a channel data's `extra_data` named as a member, holding a
+/// value that member does not take, is refused by every write that would
+/// store it, nothing written and no index taken: an add, an add at the next
+/// index, a commit, a commit's update of its target, an update, and a
+/// change's target written alone (`write_change_target`). The refusal names
+/// the value's JSON type, never the value. Python's `ChannelData` refuses
+/// such a value when it is built; stored, the event would fail every later
+/// write of it as JSON (RMK-2471).
+async fn a_channel_data_member_its_model_refuses_is_never_written<T: Held>(open: Open<'_, T>) {
+    let store = with_events(open, vec![event(0)]).await;
+    let auto = with_member_key(event(1), "thread_id", json!({"id": 5}));
+    let target = with_member_key(event(0), "provider", json!([]));
+    let refused = [
+        store
+            .add_event(with_member_key(event(1), "thread_id", json!(5)))
+            .await
+            .map(drop),
+        store.add_event_auto_index(&room_id(), auto).await.map(drop),
+        commit(&store, with_member_key(event(1), "extra", json!("x")), None)
+            .await
+            .map(drop),
+        commit(&store, edit_of(1, 0), Some(target)).await.map(drop),
+        store
+            .update_event(with_member_key(event(0), "external_id", json!(true)))
+            .await
+            .map(drop),
+        store
+            .write_change_target(&room_id(), with_member_key(event(0), "extra", json!(null)))
+            .await,
+    ];
+    assert_eq!(
+        (
+            refused,
+            store
+                .list_events(&room_id(), ListEventsOptions::default())
+                .await
+        ),
+        (
+            [
+                Err(member_refused("thread_id", "a text or null", "a number")),
+                Err(member_refused("thread_id", "a text or null", "an object")),
+                Err(member_refused("extra", "an object", "a text")),
+                Err(member_refused("provider", "a text or null", "an array")),
+                Err(member_refused("external_id", "a text or null", "a boolean")),
+                Err(member_refused("extra", "an object", "null")),
+            ],
+            Ok(vec![event(0)])
+        )
+    );
+    // No refusal took an index: the room's next is still the one after 0.
+    let next = store.add_event_auto_index(&room_id(), event(1)).await;
+    assert_eq!(next.map(|added| added.index), Ok(1));
+}
+
 async fn a_commit_to_a_missing_room_is_refused<T: Held>(open: Open<'_, T>) {
     let store = open().await;
     assert_eq!(
@@ -850,6 +919,7 @@ pub(super) async fn check<T: Held>(open: Open<'_, T>) {
     commit_event_assigns_the_index(open).await;
     a_link_s_scheme_is_written_in_lower_case(open).await;
     a_content_its_model_refuses_is_never_written(open).await;
+    a_channel_data_member_its_model_refuses_is_never_written(open).await;
     a_commit_to_a_missing_room_is_refused(open).await;
     an_event_added_to_a_missing_room_is_refused(open).await;
     a_conversation_holds_the_latest_messages_only(open).await;

@@ -570,6 +570,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   credential (401, 403) final no longer opens the breaker either: each
   send is tried and refused.
 
+- Every store refuses an event whose `channel_data.extra_data` holds a
+  member's key with a value the member does not take (`thread_id: 5`, an
+  `extra` that is no object), nothing written and no index taken, at each
+  write: an add, a commit, a commit's target, an update, a change's target
+  written alone (RMK-2471). Before, the in-memory store kept it and only a
+  later write of the event as JSON failed. Python's `ChannelData` refuses
+  that value when built. The refusal is a new public variant,
+  `ModelError::InvalidChannelDataMember { name, takes, got }`, carried as
+  `StoreError::Value`; `ModelError` is `#[non_exhaustive]`. It names the
+  member, what it takes and the JSON type it got (`a number`), never the
+  value, which may be a provider's payload or a secret; the event's write
+  as JSON fails with the same message.
+
 - An AI channel sizes an author's `data:` URI image without `;base64` by
   the octets it percent-encodes (RFC 2397), and `ImageResult::new` reads
   its base64 marker as `parse_data_uri` does, as Python's now do

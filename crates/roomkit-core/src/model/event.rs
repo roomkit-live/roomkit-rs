@@ -3,11 +3,10 @@
 use serde::de::{self, DeserializeOwned};
 use serde::ser::{self, SerializeMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
 
 use super::{
-    ChannelId, ChannelType, EventContent, EventId, Metadata, ParticipantId, RoomId, Timestamp,
-    VerificationStatus, Visibility,
+    ChannelId, ChannelType, EventContent, EventId, Metadata, ModelError, ParticipantId, RoomId,
+    Timestamp, VerificationStatus, Visibility,
 };
 
 /// What kind of event it is (RFC §5.2).
@@ -150,8 +149,56 @@ pub struct ChannelData {
     /// takes it: written in the member's place, over the field's value,
     /// never twice. Set the members through their fields; a value its member
     /// does not take (a text or `null`, an object for `extra`) fails the
-    /// write, as Python's model refuses it.
+    /// write as JSON, and every store refuses the event that holds it
+    /// ([`ModelError::InvalidChannelDataMember`]), as Python's model refuses
+    /// it when built.
     pub extra_data: Metadata,
+}
+
+impl ChannelData {
+    /// Refuses a channel data whose [`extra_data`](Self::extra_data) holds,
+    /// under a member's name, a value that member does not take: what its
+    /// write as JSON would refuse, and Python's model refuses when built.
+    /// Outside the public API.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::InvalidChannelDataMember`] for the first such
+    /// member, in the order the members are written.
+    #[doc(hidden)]
+    pub fn check(&self) -> Result<(), ModelError> {
+        for name in CHANNEL_DATA_MEMBERS {
+            let Some(value) = self.extra_data.get(name) else {
+                continue;
+            };
+            let (fits, takes) = if name == "extra" {
+                (value.is_object(), "an object")
+            } else {
+                (value.is_null() || value.is_string(), "a text or null")
+            };
+            if !fits {
+                return Err(ModelError::InvalidChannelDataMember {
+                    name,
+                    takes,
+                    got: json_type(value),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The JSON type of `value`, as an error names what it got: never the
+/// value itself, which may be a provider's payload or a secret.
+fn json_type(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "a boolean",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a text",
+        serde_json::Value::Array(_) => "an array",
+        serde_json::Value::Object(_) => "an object",
+    }
 }
 
 /// The members of [`ChannelData`], in the order they are written.
@@ -159,6 +206,7 @@ const CHANNEL_DATA_MEMBERS: [&str; 4] = ["provider", "external_id", "thread_id",
 
 impl Serialize for ChannelData {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.check().map_err(ser::Error::custom)?;
         let others = || {
             self.extra_data
                 .iter()
@@ -171,31 +219,22 @@ impl Serialize for ChannelData {
             ("external_id", &self.external_id),
             ("thread_id", &self.thread_id),
         ];
+        // `check` has refused a key its member does not take.
         for (name, own) in texts {
             match self.extra_data.get(name) {
                 None => map.serialize_entry(name, own)?,
-                Some(key @ (Value::Null | Value::String(_))) => map.serialize_entry(name, key)?,
-                Some(other) => return Err(not_taken(name, "a text or null", other)),
+                Some(key) => map.serialize_entry(name, key)?,
             }
         }
         match self.extra_data.get("extra") {
             None => map.serialize_entry("extra", &self.extra)?,
-            Some(key @ Value::Object(_)) => map.serialize_entry("extra", key)?,
-            Some(other) => return Err(not_taken("extra", "an object", other)),
+            Some(key) => map.serialize_entry("extra", key)?,
         }
         for (key, value) in others() {
             map.serialize_entry(key, value)?;
         }
         map.end()
     }
-}
-
-/// The error of a write whose [`ChannelData::extra_data`] holds, under
-/// the member `name`, a value it does not take.
-fn not_taken<E: ser::Error>(name: &str, takes: &str, value: &Value) -> E {
-    E::custom(format!(
-        "channel data's key {name:?} is its member's, which takes {takes}, not {value}"
-    ))
 }
 
 impl<'de> Deserialize<'de> for ChannelData {
@@ -367,15 +406,19 @@ impl RoomEvent {
     }
 
     /// Refuses an event whose content its constructor would have refused,
-    /// and writes the content it keeps as its constructor writes it
-    /// ([`EventContent::check`]). Outside the public API.
+    /// or whose channel data holds a member's key its member does not take
+    /// ([`ChannelData::check`]), and writes the content it keeps as its
+    /// constructor writes it ([`EventContent::check`]). Outside the public
+    /// API.
     ///
     /// # Errors
     ///
-    /// Returns what the content's constructor would have returned.
+    /// Returns what the content's constructor would have returned, or
+    /// [`ModelError::InvalidChannelDataMember`].
     #[doc(hidden)]
-    pub fn check(&mut self) -> Result<(), crate::model::ModelError> {
-        self.content.check()
+    pub fn check(&mut self) -> Result<(), ModelError> {
+        self.content.check()?;
+        self.channel_data.check()
     }
 
     /// [`RoomEvent::new`] with its id, type and instant given: what the

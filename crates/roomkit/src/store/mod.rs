@@ -49,7 +49,8 @@ use self::rooms::rooms_read_by;
 /// which a struct literal can hold since it runs no check, is refused with
 /// [`StoreError::Value`], nothing written, so that a later read of the
 /// record never fails on it (RFC §6.4 media URLs, a rate limit not above
-/// 0). The Python implementation refuses such a value when its model is
+/// 0, a channel data member's key holding a value the member does not
+/// take). The Python implementation refuses such a value when its model is
 /// built; Rust refuses it at each door that writes it. Every store of this
 /// crate runs them, and a store written outside it calls them where it
 /// writes an event or a binding, and reads its clock from [`written::now`].
@@ -72,7 +73,8 @@ pub mod written {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Value`] for a content its model refuses.
+    /// Returns [`StoreError::Value`] for a content its model refuses, or a
+    /// channel data member's key holding a value the member does not take.
     pub fn event(event: &mut RoomEvent) -> Result<(), StoreError> {
         Ok(event.check()?)
     }

@@ -297,17 +297,36 @@ fn a_member_s_key_in_extra_data_is_written_as_that_member() {
             (python, member)
         );
     }
-    for refused in [
-        json!({ "thread_id": 5 }),
-        json!({ "provider": ["x"] }),
-        json!({ "extra": 5 }),
-        json!({ "extra": null }),
+    let refusal = |name: &str, takes: &str, got: &str| {
+        format!("channel data's key {name:?} is its member's, which takes {takes}, not {got}")
+    };
+    for (refused, message) in [
+        (
+            json!({ "thread_id": 5 }),
+            refusal("thread_id", "a text or null", "a number"),
+        ),
+        (
+            json!({ "provider": { "token": "s3cr3t" } }),
+            refusal("provider", "a text or null", "an object"),
+        ),
+        (
+            json!({ "extra": 5 }),
+            refusal("extra", "an object", "a number"),
+        ),
+        (
+            json!({ "extra": null }),
+            refusal("extra", "an object", "null"),
+        ),
     ] {
         let data = ChannelData {
             extra_data: metadata(refused.clone()),
             ..ChannelData::default()
         };
-        assert!(serde_json::to_string(&data).is_err(), "wrote {refused}");
+        assert_eq!(
+            serde_json::to_string(&data).map_err(|error| error.to_string()),
+            Err(message),
+            "{refused}"
+        );
     }
 }
 
