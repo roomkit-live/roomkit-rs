@@ -37,6 +37,19 @@ async fn a_provider_filters_its_curated_catalog() {
         .unwrap();
     assert_eq!(matching.len(), 1);
     assert_eq!(matching[0].id, "claire");
+    let english = provider.list_voices(Some("en"), None, None).await.unwrap();
+    assert_eq!(
+        english.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        ["ava"]
+    );
+    let calm = provider
+        .list_voices(None, None, Some("narrator"))
+        .await
+        .unwrap();
+    assert_eq!(
+        calm.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+        ["louis"]
+    );
     for step in &steps[1..] {
         let actual = provider
             .list_voices(

@@ -45,7 +45,10 @@ pub(super) fn check(
         if !voices.contains_key(&turn.speaker) {
             return Err(super::refusal(
                 "ValueError",
-                format!("speaker {:?} has no voice in the voices map", turn.speaker),
+                format!(
+                    "speaker {} has no voice in the voices map",
+                    roomkit_core::rules::python_repr(&turn.speaker)
+                ),
             ));
         }
         speakers.insert(&turn.speaker);
