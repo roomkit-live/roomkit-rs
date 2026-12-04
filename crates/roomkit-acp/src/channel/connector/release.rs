@@ -14,34 +14,47 @@ pub(in crate::channel) struct Unset<C: AcpConnection> {
     /// The room's opening lock, held by the opening that set this session
     /// up: kept until its release is over, so that the room's next session
     /// opens once the agent answered this one's close (Python's
-    /// `_open_room_session`).
+    /// `_open_room_session` and `_release_room_session`).
     pub(in crate::channel) opening: Option<OwnedMutexGuard<()>>,
 }
 
 impl<C: AcpConnection> Unset<C> {
     pub(in crate::channel) async fn release(&mut self) {
+        if self.opening.is_some() {
+            // An opening's release runs in a task of its own, which keeps the
+            // opening guard: a cancel dropping this wait never ends the close,
+            // and the room's next opening waits for it.
+            if let Some(releasing) = self.spawn_release() {
+                // The task ends with the close; its panic is reported there.
+                releasing.await.ok();
+            }
+            return;
+        }
         if let Some(session) = self.session.take() {
             // Once explicit release starts, dropping its future must not
             // issue a second close for the same remote session.
             release(&*self.connection, &session, self.closes).await;
         }
     }
+
+    /// Close the session in a spawned task, which lets the opening guard go
+    /// once the close is over. None without a session or a runtime.
+    fn spawn_release(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let session = self.session.take()?;
+        let connection = Arc::clone(&self.connection);
+        let closes = self.closes;
+        let opening = self.opening.take();
+        Some(runtime.spawn(async move {
+            release(&*connection, &session, closes).await;
+            drop(opening);
+        }))
+    }
 }
 
 impl<C: AcpConnection> Drop for Unset<C> {
     fn drop(&mut self) {
-        let Some(session) = self.session.take() else {
-            return;
-        };
-        let connection = Arc::clone(&self.connection);
-        let closes = self.closes;
-        let opening = self.opening.take();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                release(&*connection, &session, closes).await;
-                drop(opening);
-            });
-        }
+        drop(self.spawn_release());
     }
 }
 

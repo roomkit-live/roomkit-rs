@@ -601,6 +601,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the close. Before, the close was sent in the background and the next
   turn could open a session first.
 
+- A room's ACP session whose setup the agent refused is also closed before
+  the room's next session opens when a cancel lands while that close
+  waits, as in Python (RMK-2472): the close runs in a task of its own,
+  which keeps the room's opening lock until the agent answered it, and
+  the cancel ends only the turn's wait. Before, the cancel let the lock
+  go, and the next turn could open a session before the close was
+  answered.
+
 - `parse_data_uri` reads a payload as base64 only where the header's last
   parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
   and as Python's now does (RMK-2407). Every payload was read as base64:
