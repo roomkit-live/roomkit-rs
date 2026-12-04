@@ -15,9 +15,12 @@ use roomkit::model::hook::{AllowOptions, BlockOptions};
 use roomkit::model::{
     ChannelBinding, ChannelCapabilities, ChannelCategory, ChannelDirection, ChannelId,
     ChannelOutput, ChannelType, DeleteContent, EditContent, EditSource, EventContent, EventId,
-    EventSource, EventType, HookResult, InboundMessage, RoomContext, RoomEvent, RoomId,
-    TextContent, Timestamp,
+    EventSource, EventType, HookResult, InboundMessage, Metadata, ParticipantId, RoomContext,
+    RoomEvent, RoomId, TextContent, Timestamp,
 };
+use roomkit::providers::messenger::MockMessengerProvider;
+use roomkit::providers::teams::MockTeamsProvider;
+use roomkit::providers::telegram::MockTelegramProvider;
 use roomkit::testing::{
     Environment, RecordingTransport, RecordingTransportOptions, SequentialEnvironment,
     kit_with_environment,
@@ -25,8 +28,9 @@ use roomkit::testing::{
 use roomkit::{
     AttachChannelOptions, Channel, ChannelError, CommitEventOptions, ConversationStore,
     CreateRoomOptions, DeleteEventOptions, EventFilter, HookExecution, HookOptions, HookTrigger,
-    InboundResult, ProcessInboundOptions, RoomKit, RoomKitOptions, SendEventOptions,
-    UpdateEventOptions,
+    InboundResult, MessengerChannelOptions, ProcessInboundOptions, RoomKit, RoomKitOptions,
+    SendEventOptions, TeamsChannelOptions, TelegramChannelOptions, TransportChannel,
+    TransportProvider, UpdateEventOptions, messenger_channel, teams_channel, telegram_channel,
 };
 use roomkit_core::ops::ChannelConfig;
 use roomkit_core::rules::edits::is_deleted;
@@ -582,6 +586,134 @@ mod an_edit {
             ),
             (true, Some("not_original_author"), None, Ok(5))
         );
+    }
+}
+
+/// What a platform's provider was handed, each content in order.
+type Handed = Box<dyn Fn() -> Vec<EventContent>>;
+
+/// The Telegram, Teams and Messenger channels, each `out` over its mock
+/// provider, with what that provider was handed.
+fn platforms() -> [(TransportChannel, Handed); 3] {
+    let telegram = MockTelegramProvider::new();
+    let teams = MockTeamsProvider::new();
+    let messenger = MockMessengerProvider::new();
+    [
+        (
+            telegram_channel(
+                channel("out"),
+                TelegramChannelOptions {
+                    provider: Some(TransportProvider::telegram(telegram.clone())),
+                },
+            ),
+            Box::new(move || {
+                telegram
+                    .sent()
+                    .into_iter()
+                    .map(|s| s.event.content)
+                    .collect()
+            }),
+        ),
+        (
+            teams_channel(
+                channel("out"),
+                TeamsChannelOptions {
+                    provider: Some(TransportProvider::teams(teams.clone())),
+                },
+            ),
+            Box::new(move || teams.sent().into_iter().map(|s| s.event.content).collect()),
+        ),
+        (
+            messenger_channel(
+                channel("out"),
+                MessengerChannelOptions {
+                    provider: Some(TransportProvider::messenger(messenger.clone())),
+                },
+            ),
+            Box::new(move || {
+                messenger
+                    .sent()
+                    .into_iter()
+                    .map(|s| s.event.content)
+                    .collect()
+            }),
+        ),
+    ]
+}
+
+// Python: tests/test_transcoding_rules.py::TestTheDeclarationsChannelsShip::
+// test_an_edit_and_a_delete_reach_a_platform_as_their_text. RFC §6.6,
+// Appendix A.5, A.6 and A.13: their providers send neither an edit nor a
+// delete, so the channels declare neither, and each reaches the platform as
+// its text form, a new message (RMK-2382).
+#[tokio::test]
+async fn an_edit_and_a_delete_reach_a_platform_as_their_text() {
+    let by_its_author = |event_type| SendEventOptions {
+        event_type,
+        participant_id: Some(ParticipantId::new("u1").unwrap()),
+        ..SendEventOptions::default()
+    };
+    for (target, handed) in platforms() {
+        let key = target.recipient_key().unwrap();
+        let kit = RoomKit::new(RoomKitOptions::default());
+        let source = RecordingTransport::new(
+            channel("in"),
+            ChannelType::WEBSOCKET,
+            RecordingTransportOptions::default(),
+        );
+        kit.register_channel(source).unwrap();
+        kit.register_channel(target).unwrap();
+        let create = CreateRoomOptions {
+            room_id: Some(room_id()),
+            ..CreateRoomOptions::default()
+        };
+        kit.create_room(create).await.unwrap();
+        kit.attach_channel(&room_id(), &channel("in"), AttachChannelOptions::default())
+            .await
+            .unwrap();
+        let mut metadata = Metadata::new();
+        metadata.insert(key, "+15550000001".into());
+        let attach = AttachChannelOptions {
+            metadata,
+            ..AttachChannelOptions::default()
+        };
+        kit.attach_channel(&room_id(), &channel("out"), attach)
+            .await
+            .unwrap();
+
+        let hello = TextContent::new("Hello");
+        let first = kit
+            .send_event(
+                &room_id(),
+                &channel("in"),
+                hello,
+                by_its_author(EventType::Message),
+            )
+            .await
+            .unwrap();
+        let edit = EditContent::new(first.id.clone(), TextContent::new("Hi"));
+        kit.send_event(
+            &room_id(),
+            &channel("in"),
+            edit,
+            by_its_author(EventType::Edit),
+        )
+        .await
+        .unwrap();
+        let delete = DeleteContent::new(first.id);
+        kit.send_event(
+            &room_id(),
+            &channel("in"),
+            delete,
+            by_its_author(EventType::Delete),
+        )
+        .await
+        .unwrap();
+        kit.close().await.unwrap();
+
+        let texts = ["Hello", "Correction: Hi", "[Message deleted]"];
+        let expected: Vec<EventContent> = texts.map(|text| TextContent::new(text).into()).into();
+        assert_eq!(handed(), expected);
     }
 }
 

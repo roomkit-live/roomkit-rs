@@ -178,13 +178,12 @@ fn a_teams_channel_declares_its_type_s_capabilities_and_addressing() {
     let flags = [
         "supports_threading",
         "supports_reactions",
-        "supports_edit",
-        "supports_delete",
         "supports_read_receipts",
         "supports_rich_text",
     ];
     assert!(flags.iter().all(|flag| declared[flag] == json!(true)));
-    assert_eq!(declared["supports_media"], json!(false));
+    let absent = ["supports_media", "supports_edit", "supports_delete"];
+    assert!(absent.iter().all(|flag| declared[flag] == json!(false)));
     assert_eq!(channel.channel_type(), ChannelType::TEAMS);
     assert_eq!(
         channel.recipient_key().as_deref(),

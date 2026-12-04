@@ -74,7 +74,6 @@ fn messenger_capabilities() -> ChannelCapabilities {
         media_types: BTreeSet::from(media),
         max_length: Some(MESSENGER_MAX_LENGTH),
         supports_read_receipts: true,
-        supports_delete: true,
         supports_buttons: true,
         max_buttons: Some(MESSENGER_MAX_BUTTONS),
         supports_quick_replies: true,

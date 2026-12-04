@@ -147,13 +147,13 @@ fn a_messenger_channel_declares_its_type_s_capabilities_and_addressing() {
     assert_eq!(declared["max_buttons"], json!(3));
     let flags = [
         "supports_read_receipts",
-        "supports_delete",
         "supports_buttons",
         "supports_quick_replies",
         "supports_media",
     ];
     assert!(flags.iter().all(|flag| declared[flag] == json!(true)));
-    assert_eq!(declared["supports_edit"], json!(false));
+    let absent = ["supports_edit", "supports_delete"];
+    assert!(absent.iter().all(|flag| declared[flag] == json!(false)));
     assert_eq!(channel.channel_type(), ChannelType::MESSENGER);
     assert_eq!(channel.recipient_key().as_deref(), Some("facebook_user_id"));
     assert_eq!(channel.info(), Metadata::new());

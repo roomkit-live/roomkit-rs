@@ -81,8 +81,6 @@ fn telegram_capabilities() -> ChannelCapabilities {
         supports_buttons: true,
         supports_rich_text: true,
         supports_typing: true,
-        supports_edit: true,
-        supports_delete: true,
         supports_reactions: true,
         supports_media: true,
         ..ChannelCapabilities::default()

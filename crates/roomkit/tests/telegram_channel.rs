@@ -214,13 +214,12 @@ fn a_telegram_channel_declares_its_type_s_capabilities_and_addressing() {
         "supports_buttons",
         "supports_rich_text",
         "supports_typing",
-        "supports_edit",
-        "supports_delete",
         "supports_reactions",
         "supports_media",
     ];
     assert!(flags.iter().all(|flag| declared[flag] == json!(true)));
-    assert_eq!(declared["supports_quick_replies"], json!(false));
+    let absent = ["supports_quick_replies", "supports_edit", "supports_delete"];
+    assert!(absent.iter().all(|flag| declared[flag] == json!(false)));
     assert_eq!(channel.channel_type(), ChannelType::TELEGRAM);
     assert_eq!(channel.recipient_key().as_deref(), Some("telegram_chat_id"));
     assert_eq!(channel.info(), Metadata::new());

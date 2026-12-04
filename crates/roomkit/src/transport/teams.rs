@@ -64,8 +64,6 @@ fn teams_capabilities() -> ChannelCapabilities {
         max_length: Some(TEAMS_MAX_LENGTH),
         supports_threading: true,
         supports_reactions: true,
-        supports_edit: true,
-        supports_delete: true,
         supports_read_receipts: true,
         supports_rich_text: true,
         ..ChannelCapabilities::default()

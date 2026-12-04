@@ -348,6 +348,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The Telegram and Teams channels declare no edit or delete, and the
+  Messenger channel no delete (RMK-2382): their providers send neither, so
+  an edit reaches them as its text form, `Correction: …`, and a delete as
+  `[Message deleted]`, each a new message, as Python's channels do. A
+  binding stored before keeps its declaration until its channel is
+  attached again; the attach builds the binding anew from its options, so
+  pass the stored access, visibility, mute and metadata again.
+
 - **BREAKING — `ChannelCapabilities` has a new public field,
   `caption_max_length`**: a media's caption is cut to the smaller of it and
   `max_length`, as in Python (RFC §5.8, §6.6, RMK-2383). The Telegram
