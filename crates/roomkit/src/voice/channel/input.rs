@@ -210,6 +210,9 @@ async fn route<S: ConversationStore>(
 ) -> Result<(), ChannelError> {
     let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
     let mut turns = DuplexTurns::new(events.boxed());
+    if !barge_in {
+        return uninterrupted(kit, bound, turns).await;
+    }
     while let Some(words) = turns.next_transcript().await? {
         let Some(kit) = kit.upgrade() else {
             return Ok(());
@@ -222,12 +225,7 @@ async fn route<S: ConversationStore>(
             continue;
         };
         let _guard = super::interruption::Active(handle.clone());
-        let cut = if barge_in {
-            superseded || listen(&mut turns, bound, backend, &handle).await?
-        } else {
-            turns.during_reply(wait(&handle)).await?;
-            false
-        };
+        let cut = superseded || listen(&mut turns, bound, backend, &handle).await?;
         if cut {
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(b) = backend {
@@ -241,6 +239,33 @@ async fn route<S: ConversationStore>(
                 .map(|(a, b)| b.saturating_sub(a));
             super::interruption::record(&kit, bound, result, heard).await?;
         }
+    }
+    Ok(())
+}
+
+// Keep admitting completed utterances in order while earlier replies drain.
+async fn uninterrupted<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Bound,
+    mut turns: DuplexTurns<'_>,
+) -> Result<(), ChannelError> {
+    let mut pending = futures_util::stream::FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            result = pending.next(), if !pending.is_empty() => { if let Some(result) = result { result?; } },
+            result = turns.next_transcript() => {
+                let Some(words) = result? else { break; };
+                let Some(kit) = kit.upgrade() else { break; };
+                if pending.len() >= 16 { return Err("voice agent could not keep up with incoming turns".into()); }
+                if let Some(handle) = submit(&kit,bound,words).await? {
+                    let guard = super::interruption::Active(handle);
+                    pending.push(async move { wait(&guard.0).await });
+                }
+            }
+        }
+    }
+    while let Some(result) = pending.next().await {
+        result?;
     }
     Ok(())
 }

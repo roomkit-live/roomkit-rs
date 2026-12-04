@@ -109,13 +109,25 @@ impl<S: ConversationStore> fmt::Debug for VoiceChannel<S> {
 
 impl<S: ConversationStore> VoiceChannel<S> {
     /// Create a voice channel. Devices and providers are used when a session binds.
-    pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Self {
-        Self(Arc::new(Inner {
+    ///
+    /// # Errors
+    /// This continuous channel requires a streaming recognizer and cannot yet
+    /// carry diarized speakers into the room (RFC §12.2.3).
+    pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Result<Self, ChannelError> {
+        if let Some(stt) = &options.stt {
+            if stt.supports_diarization() {
+                return Err("voice channel does not support diarizing STT".into());
+            }
+            if !stt.supports_streaming() {
+                return Err("continuous voice input requires streaming STT".into());
+            }
+        }
+        Ok(Self(Arc::new(Inner {
             id: channel_id,
             options,
             kit: OnceLock::new(),
             state: Mutex::default(),
-        }))
+        })))
     }
 
     /// Transport shared by this channel's sessions.

@@ -71,7 +71,7 @@ async fn replay(
     frames: Vec<Vec<u8>>,
     explicit: bool,
 ) -> Result<(Vec<String>, String, usize), ChannelError> {
-    let kit = RoomKit::new(Default::default());
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
     let room = RoomId::new("r1")?;
     let backend = Arc::new(MockRealtimeTransport::new());
@@ -92,7 +92,7 @@ async fn replay(
             enable_barge_in: false,
             ..Default::default()
         },
-    );
+    )?;
     kit.register_channel(framework_aware(voice.clone()))?;
     let ai = ChannelId::new("assistant")?;
     kit.register_channel(AiChannel::new(
@@ -105,8 +105,11 @@ async fn replay(
         ..Default::default()
     })
     .await?;
-    let binding = kit.attach_channel(&room, &id, Default::default()).await?;
-    kit.attach_channel(&room, &ai, Default::default()).await?;
+    let binding = kit
+        .attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    kit.attach_channel(&room, &ai, roomkit::AttachChannelOptions::default())
+        .await?;
     let session = Arc::new(VoiceSession::new(
         "one".into(),
         room.clone(),
@@ -128,7 +131,7 @@ async fn replay(
     input.finish_input();
     tokio::time::timeout(Duration::from_secs(4), input.wait()).await??;
     let events = kit
-        .get_timeline(&room, Default::default())
+        .get_timeline(&room, roomkit::GetTimelineOptions::default())
         .await?
         .into_iter()
         .filter(|e| e.source.channel_id == id)
