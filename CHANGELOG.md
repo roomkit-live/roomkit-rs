@@ -554,6 +554,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A send whose error is a `ClassedError` carrying `retryable` among its
+  attributes, an integrator's or a provider's own error class, is believed
+  as Python believes any exception's `retryable` (RMK-2461; the
+  conformance scenario
+  delivery/an-error-that-says-whether-it-may-be-retried-is-believed-by-the-retries-and-the-breaker
+  reads it): `false` is sent once and counts for no circuit breaker,
+  `true` is retried whatever the binding's `retryable_errors` names. Only
+  a kit error's own word was read, so such an error was retried and
+  counted, where Python neither retries nor counts it.
+
 - A delivery set the kit's close cuts past its grace leaves the room's
   delivery cursor below its index, as Python's does (RMK-2466; the
   conformance scenario

@@ -24,7 +24,7 @@ use roomkit::{
     AttachChannelOptions, Channel, ChannelError, ClassedError, CreateRoomOptions, FrameworkEvent,
     ProcessInboundOptions, RoomKit, RoomKitError, RoomKitOptions,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 fn channel(id: &str) -> ChannelId {
@@ -59,6 +59,14 @@ enum Failure {
     ClassedTimeout,
     /// The kit's own timeout, Python's `TimeoutError` too.
     KitTimeout,
+    /// An error of the integrator's own class, `CarrierError`, `rejected`,
+    /// that declares among its attributes whether it may be retried, or
+    /// says nothing of it, as Python's exception carries `retryable`.
+    Classed(Option<bool>),
+    /// The same error carrying a `retryable` that is no boolean, this
+    /// JSON: it says nothing of whether it may be retried, as Python reads
+    /// only a boolean `retryable` (RMK-2461).
+    ClassedSaying(&'static str),
 }
 
 /// A transport whose first `failures` sends fail as `failure`, noting when
@@ -151,6 +159,10 @@ impl Channel for Flaky {
                 }
                 Failure::KitTimeout => RoomKitError::Timeout.into(),
                 Failure::Refused(declared) => refused(declared).into(),
+                Failure::Classed(declared) => classed(declared.map(Value::from)).into(),
+                Failure::ClassedSaying(said) => {
+                    classed(Some(serde_json::from_str(said).unwrap())).into()
+                }
                 Failure::RefusedOnProbe => refused(Some(false)).into(),
             })
         };
@@ -180,6 +192,16 @@ fn refused(retryable: Option<bool>) -> RoomKitError {
             ..ProviderResult::new(false)
         },
     }
+}
+
+/// An error of the integrator's own class, `CarrierError`, `rejected`,
+/// carrying the `retryable` it declares when it is given.
+fn classed(retryable: Option<Value>) -> ClassedError {
+    let mut attributes = Metadata::new();
+    if let Some(retryable) = retryable {
+        attributes.insert("retryable".to_owned(), retryable);
+    }
+    ClassedError::new("CarrierError", std::io::Error::other("rejected")).with_attributes(attributes)
 }
 
 /// What a delivery to `ws` read: its status, and its error's code, message
@@ -376,6 +398,35 @@ async fn a_failed_send_is_tried_again_as_its_binding_s_policy_says() {
             policy(2, None),
             (1, failed("E42", "rejected", false)),
         ),
+        // An error of the integrator's own class is believed as a
+        // provider's refusal is, whatever the policy's list (RMK-2461).
+        (
+            Flaky::new(3, Failure::Classed(Some(false))),
+            policy(2, None),
+            (1, failed("CarrierError", "rejected", false)),
+        ),
+        (
+            Flaky::new(1, Failure::Classed(Some(true))),
+            policy(1, Some(&["ValueError"])),
+            (2, sent_ok()),
+        ),
+        (
+            Flaky::new(1, Failure::Classed(None)),
+            policy(1, Some(&["ValueError"])),
+            (1, failed("CarrierError", "rejected", true)),
+        ),
+        // A `retryable` that is no boolean says nothing: the policy's
+        // list decides, as Python's `isinstance(declared, bool)` does.
+        (
+            Flaky::new(1, Failure::ClassedSaying("\"false\"")),
+            policy(1, Some(&["CarrierError"])),
+            (2, sent_ok()),
+        ),
+        (
+            Flaky::new(1, Failure::ClassedSaying("\"true\"")),
+            policy(1, Some(&["ValueError"])),
+            (1, failed("CarrierError", "rejected", true)),
+        ),
         (
             Flaky::new(3, Failure::Plain),
             policy(2, Some(&["TimeoutError"])),
@@ -483,14 +534,26 @@ async fn five_failed_sends_open_the_channel_s_breaker() {
 /// RFC §13.1: a refusal its provider declares final (`retryable` false, a
 /// wrong number) says nothing of the provider, and the breaker is shared
 /// by every room on the channel: five of them leave it closed. Five that
-/// may be retried, a 5xx, or that declare nothing, open it (RMK-2413).
+/// may be retried, a 5xx, or that declare nothing, open it (RMK-2413). An
+/// error of the integrator's own class declaring it is read the same, and
+/// one whose `retryable` is no boolean, `"false"`, declares nothing
+/// (RMK-2461).
 #[tokio::test(start_paused = true)]
 async fn only_a_refusal_that_may_be_retried_counts() {
-    for declared in [Some(false), Some(true), None] {
-        let ws = Flaky::new(5, Failure::Refused(declared));
+    let cases = [Some(false), Some(true), None]
+        .into_iter()
+        .flat_map(|declared| {
+            [
+                (Failure::Refused(declared), "E42", declared),
+                (Failure::Classed(declared), "CarrierError", declared),
+            ]
+        })
+        .chain([(Failure::ClassedSaying("\"false\""), "CarrierError", None)]);
+    for (failure, code, declared) in cases {
+        let ws = Flaky::new(5, failure);
         let (reads, events) = sent(&ws, 6, Duration::ZERO, AttachChannelOptions::default()).await;
         let opens = declared != Some(false);
-        let mut expected = vec![failed("E42", "rejected", opens); 5];
+        let mut expected = vec![failed(code, "rejected", opens); 5];
         expected.push(if opens {
             failed("DeliveryFailed", "circuit_breaker_open", true)
         } else {
@@ -499,7 +562,7 @@ async fn only_a_refusal_that_may_be_retried_counts() {
         assert_eq!(
             (ws.sends(), reads, events.len()),
             (if opens { 5 } else { 6 }, expected, usize::from(opens)),
-            "declared {declared:?}"
+            "{code} declared {declared:?}"
         );
     }
 }

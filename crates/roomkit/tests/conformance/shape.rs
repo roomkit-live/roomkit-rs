@@ -315,6 +315,9 @@ const TOOL: &[&str] = &[
     "returns_parts",
 ];
 const RAISES: &[&str] = &["kind", "message"];
+/// A deliver reaction's `raises`: also the `retryable` it declares (README,
+/// Reactions).
+const REACTION_RAISES: &[&str] = &["kind", "message", "retryable"];
 const POLICY: &[&str] = &["allow", "deny", "role_overrides"];
 const ROLE_OVERRIDE: &[&str] = &["allow", "deny", "mode"];
 const MCP_SERVER: &[&str] = &[
@@ -1512,7 +1515,7 @@ fn reaction_with_return(reaction: &Value, path: &str, found: &mut Vec<String>, k
     );
     optional(
         &reaction["raises"],
-        RAISES,
+        REACTION_RAISES,
         &format!("{path}.raises"),
         found,
     );
@@ -1522,6 +1525,13 @@ fn reaction_with_return(reaction: &Value, path: &str, found: &mut Vec<String>, k
             .is_some_and(|kind| RAISED_KINDS.contains(&kind))
     {
         found.push(format!("{path}.raises.kind: {kind}"));
+    }
+    if reaction
+        .get("raises")
+        .and_then(|raises| raises.get("retryable"))
+        .is_some_and(|retryable| !retryable.is_boolean())
+    {
+        found.push(format!("{path}.raises.retryable: not a boolean"));
     }
     optional(
         &reaction["output"],

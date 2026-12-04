@@ -145,12 +145,13 @@ impl Sends {
         let transition = match &answered {
             Ok(_) => self.breaker(&channel_id).entry().succeeded(),
             Err(error) => {
-                let kit_error = error.downcast_ref::<RoomKitError>();
-                if let Some(RoomKitError::NoRecipient { recipient_key, .. }) = kit_error {
+                if let Some(RoomKitError::NoRecipient { recipient_key, .. }) =
+                    error.downcast_ref::<RoomKitError>()
+                {
                     tracing::warn!(target: "roomkit::core::delivery", channel_id = %channel_id, recipient_key,
                         "Delivery to {channel_id} refused: the binding has no {recipient_key}");
                 }
-                if declared_final(kit_error) {
+                if declared_retryable(error) == Some(false) {
                     self.breaker(&channel_id).entry().release_probe(&admission);
                     None
                 } else {
@@ -381,27 +382,37 @@ fn delay(policy: &RetryPolicy, attempt: u32) -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO)
 }
 
-/// Whether a send's failure declares that no retry of it can succeed, as
-/// [`retryable`] reads the error's own word (RFC §13.2): a provider's
-/// refusal marked `retryable: false`, a missing recipient's among them
-/// (§10.2 step 3d). It says the request was wrong, not that the provider
-/// is down, so the channel's breaker, which every room on the channel
+/// What a send's failure says of whether a retry of it may succeed, as
+/// Python reads any exception's `retryable` attribute (RFC §13.2): a kit
+/// error's own word, a provider's refusal or a missing recipient's among
+/// them (§10.2 step 3d); or the `retryable` a [`ClassedError`] carries
+/// among its attributes, an integrator's or a provider's own error class's
+/// (RMK-2461). `None` when it says nothing. A failure that says `false`
+/// says the request was wrong, not that the provider is down: it is not
+/// tried again, and the channel's breaker, which every room on the channel
 /// shares, counts it neither as a failure nor as a success (§13.1).
-fn declared_final(kit_error: Option<&RoomKitError>) -> bool {
-    kit_error.and_then(RoomKitError::retryable) == Some(false)
+fn declared_retryable(error: &ChannelError) -> Option<bool> {
+    if let Some(kit_error) = error.downcast_ref::<RoomKitError>() {
+        return kit_error.retryable();
+    }
+    error
+        .downcast_ref::<ClassedError>()?
+        .attributes()
+        .get("retryable")?
+        .as_bool()
 }
 
 /// Whether `error` may be tried again under `policy` (RFC §13.2): never
 /// the send's own cancel, which Python's retry, catching `Exception`, lets
-/// through; the error's own word first, a kit error's `retryable`; then
-/// the policy's list, its class or a base of it, every error retried
-/// without one.
+/// through; the error's own word first, as [`declared_retryable`] reads
+/// it; then the policy's list, its class or a base of it, every error
+/// retried without one.
 fn retryable(error: &ChannelError, policy: &RetryPolicy) -> bool {
     let kit_error = error.downcast_ref::<RoomKitError>();
     if matches!(kit_error, Some(RoomKitError::Cancelled)) {
         return false;
     }
-    if let Some(declared) = kit_error.and_then(RoomKitError::retryable) {
+    if let Some(declared) = declared_retryable(error) {
         return declared;
     }
     let Some(classes) = &policy.retryable_errors else {

@@ -337,15 +337,19 @@ fn refusal(reaction: &Value) -> Option<roomkit::RoomKitError> {
 
 /// The built-in error a reaction's `raises` names (README, Reactions),
 /// raised under its Python class, as roomkit's runner raises the class
-/// itself, with its message.
+/// itself, with its message, and carrying the `retryable` it declares, as
+/// roomkit's runner sets it on the instance.
 fn raised(reaction: &Value) -> Option<ChannelError> {
     let raises = reaction.get("raises")?;
     let kind = raises["kind"].as_str().unwrap_or_default();
     let message = raises["message"].as_str().unwrap_or_default().to_owned();
-    Some(Box::new(roomkit::ClassedError::new(
-        kind,
-        ScriptedFailure(message),
-    )))
+    let mut attributes = Metadata::new();
+    if let Some(retryable) = raises.get("retryable") {
+        attributes.insert("retryable".to_owned(), retryable.clone());
+    }
+    Some(Box::new(
+        roomkit::ClassedError::new(kind, ScriptedFailure(message)).with_attributes(attributes),
+    ))
 }
 
 /// `event` with a parse reaction's `parsed` patch: its members replace the
