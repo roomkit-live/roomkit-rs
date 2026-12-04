@@ -4,12 +4,13 @@ mod boundary;
 mod readers;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use roomkit::Channel;
 use roomkit::model::{EventType, Metadata, ResponseMetadata, RoomId};
 use serde_json::json;
 
-use super::{Agent, Ask, PATIENCE, TurnStream, drained, test_input};
+use super::{Agent, Ask, PATIENCE, TurnStream, drained, poll_once, test_input, while_agent};
 use crate::{AcpChannel, AcpTransport};
 use boundary::Boundary;
 
@@ -168,6 +169,81 @@ async fn second_cancel_during_the_close(back_to_back: bool) {
     assert_eq!(record.to_metadata()["acp"]["interrupted"], true);
     agent.answer(&close, json!({})).await;
     channel.close().await;
+    assert!(agent.lines.next_line().await.unwrap().is_none());
+}
+
+// Python: tests/test_channels/test_acp_session_setup.py::
+// TestACancelReachesATurnWhileItsSessionOpens::
+// test_a_cancelled_turns_consumer_stopped_meanwhile_is_still_stopped[cancel]
+// (RFC §6.4 item 7, RK-6.4-551).
+#[tokio::test]
+async fn test_a_dropped_reader_ends_a_cut_standalone_turn_held_by_its_close() {
+    tokio::time::timeout(PATIENCE, drop_during_the_close())
+        .await
+        .unwrap();
+}
+
+async fn drop_during_the_close() {
+    let setup = Metadata::from_iter([("mode".to_owned(), json!("default"))]);
+    let (channel, mut incoming, _) = boundary::channel(Some(setup));
+    let room = RoomId::new("r1").unwrap();
+    let (mut stream, _) = stream(&channel);
+    poll_once(&mut stream).await;
+    let mut agent = Agent::new(incoming.recv().await.unwrap());
+    let close = while_agent(&mut stream, async {
+        initialized(&mut agent, true).await;
+        opened(&mut agent, "turn", "temporary").await;
+        let setting = agent.read().await;
+        assert_eq!(setting["method"], "session/set_config_option");
+        assert!(channel.cancel(&room).await.unwrap());
+        agent.read().await
+    })
+    .await;
+    assert_eq!(close["method"], "session/close");
+    assert_eq!(close["params"]["sessionId"], "temporary");
+    // The turn waits for the close the agent holds; its reader goes. The
+    // close stays sent, and no other follows.
+    drop(stream);
+    agent.answer(&close, json!({})).await;
+    channel.close().await;
+    assert!(agent.lines.next_line().await.unwrap().is_none());
+}
+
+// Python: tests/test_channels/test_acp_session_setup.py::
+// TestACancelReachesATurnWhileItsSessionOpens::
+// test_the_channels_close_ends_the_wait_for_the_cut_standalone_sessions_close[setup-held]
+// (conformance:
+// acp/a-channel-close-during-a-standalone-setup-ends-the-turn-at-once).
+#[tokio::test]
+async fn test_the_channels_close_ends_a_held_standalone_setup_at_once() {
+    tokio::time::timeout(PATIENCE, close_during_the_setup())
+        .await
+        .unwrap();
+}
+
+async fn close_during_the_setup() {
+    let setup = Metadata::from_iter([("mode".to_owned(), json!("default"))]);
+    let (channel, mut incoming, _) = boundary::channel(Some(setup));
+    let (mut stream, _) = stream(&channel);
+    poll_once(&mut stream).await;
+    let mut agent = Agent::new(incoming.recv().await.unwrap());
+    let setting = while_agent(&mut stream, async {
+        initialized(&mut agent, true).await;
+        opened(&mut agent, "turn", "temporary").await;
+        agent.read().await
+    })
+    .await;
+    assert_eq!(setting["method"], "session/set_config_option");
+    // The agent holds the setup, then the session's close: the channel's
+    // close sends that close and ends with its transport, not after its
+    // shutdown grace.
+    let closing = async { tokio::join!(channel.close(), agent.read(), drained(&mut stream)) };
+    let ((), close, (texts, _)) = tokio::time::timeout(Duration::from_secs(1), closing)
+        .await
+        .expect("the channel's close waited for the held session/close");
+    assert_eq!(close["method"], "session/close");
+    assert_eq!(close["params"]["sessionId"], "temporary");
+    assert_eq!(texts.len(), 0);
     assert!(agent.lines.next_line().await.unwrap().is_none());
 }
 

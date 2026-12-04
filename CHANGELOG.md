@@ -687,6 +687,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`TurnLinkError`). A turn the close cuts while it waits for a held
   release of its Room's session still ends that way, in both.
 
+- An ACP channel's close sends a standalone turn's own session/close
+  first and no longer waits for its answer, as in Python (RMK-2515): the
+  transport's close ends it. A close that cut a standalone turn's held
+  setup, the agent holding that session/close, waited the shutdown grace
+  (5 s) for it.
+
 - `parse_data_uri` reads a payload as base64 only where the header's last
   parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
   and as Python's now does (RMK-2407). Every payload was read as base64:

@@ -292,10 +292,12 @@ impl<T: AcpTransport> Connector<T> {
     /// cancelled and the sessions closed where the agent takes
     /// `session/close`, at once and within [`SHUTDOWN_GRACE`], then the
     /// transport, whatever the agent answered; nothing opens after. A
-    /// second close does nothing; a close cut short still closes the
-    /// transport, in the background. Never fails.
+    /// standalone turn's own session is closed first and its close not
+    /// waited for: the transport's close ends it. A second close does
+    /// nothing; a close cut short still closes the transport, in the
+    /// background. Never fails.
     pub(super) async fn close(&self) {
-        let (connection, sessions, closes) = {
+        let (connection, turns, rooms, closes) = {
             let mut state = self.lock();
             if state.closed {
                 return;
@@ -304,10 +306,13 @@ impl<T: AcpTransport> Connector<T> {
             state.options.clear();
             state.config.clear();
             state.seen.clear();
-            let mut sessions: Vec<String> =
-                state.sessions.drain().map(|(_, session)| session).collect();
-            sessions.extend(state.turn_sessions.drain().map(|(_, session)| session));
-            (state.connection.take(), sessions, state.closes_sessions)
+            let turns: Vec<String> = state
+                .turn_sessions
+                .drain()
+                .map(|(_, session)| session)
+                .collect();
+            let rooms: Vec<String> = state.sessions.drain().map(|(_, session)| session).collect();
+            (state.connection.take(), turns, rooms, state.closes_sessions)
         };
         self.closed.notify_waiters();
         let mut teardown = Teardown {
@@ -319,9 +324,13 @@ impl<T: AcpTransport> Connector<T> {
         };
         if let Some(connection) = connection {
             let prompting = self.turns.stop();
-            let closing = if closes { sessions } else { Vec::new() };
+            let (turns, rooms) = if closes {
+                (turns, rooms)
+            } else {
+                (Vec::new(), Vec::new())
+            };
             // An agent that stopped answering cannot hold the close.
-            let goodbye = goodbye(connection, &self.pending, prompting, closing);
+            let goodbye = goodbye(connection, &self.pending, prompting, turns, rooms);
             let _late = tokio::time::timeout(SHUTDOWN_GRACE, goodbye).await;
         }
         // Under the connecting lock, as Python's teardown: a handshake under
@@ -337,29 +346,44 @@ impl<T: AcpTransport> Connector<T> {
 
 /// The graceful half of a close: each prompt in flight cancelled, then
 /// each session closed, at once, as Python's `_say_goodbye` gathers them.
+/// The standalone turns' own sessions are closed first and not waited for,
+/// as Python's cut turns leave their closes to the transport's close; it
+/// ends once the agent answered the rooms' closes.
 async fn goodbye<C: AcpConnection>(
     connection: Arc<C>,
     pending: &PendingPermissions,
     prompting: Vec<String>,
-    sessions: Vec<String>,
+    turns: Vec<String>,
+    rooms: Vec<String>,
 ) {
     for session in prompting {
         // An agent already gone has nothing to cancel.
         let abandoned = pending.abandon(&session);
         let _gone = cancel_prompt(&*connection, abandoned, session).await;
     }
-    let mut closing = tokio::task::JoinSet::new();
-    for session in sessions {
-        let connection = Arc::clone(&connection);
-        closing.spawn(async move {
+    let connection = &connection;
+    let close = move |session: String| {
+        Box::pin(async move {
             // An agent that refuses keeps the session until the connection
             // closes, which it does now.
             let _refused = connection
                 .close_session(CloseSessionRequest::new(session))
                 .await;
-        });
-    }
-    while closing.join_next().await.is_some() {}
+        })
+    };
+    let mut turns: Vec<_> = turns.into_iter().map(close).collect();
+    let mut rooms: Vec<_> = rooms.into_iter().map(close).collect();
+    // Polled in this order, the requests go out in it: the turns' first.
+    std::future::poll_fn(|cx| {
+        turns.retain_mut(|closing| closing.as_mut().poll(cx).is_pending());
+        rooms.retain_mut(|closing| closing.as_mut().poll(cx).is_pending());
+        if rooms.is_empty() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
 }
 
 /// A close under way: dropped before its transport was closed, it closes
