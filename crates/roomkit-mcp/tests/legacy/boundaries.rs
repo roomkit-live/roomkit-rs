@@ -125,15 +125,22 @@ async fn endpoint_announcements_compare_the_configured_raw_authority() {
     for kind in ["relative", "absolute", "host-case", "userinfo"] {
         let peer = Peer::start(Mode::Endpoint(kind)).await;
         let refused = matches!(kind, "host-case" | "userinfo");
+        // A refused announcement leaves the handshake unsent: the bound ends
+        // it, and must leave the peer the time to see the GET first, which
+        // can take over 50 ms under load (RMK-1790).
         let provider = peer.provider(
             None,
             if refused {
-                Duration::from_millis(50)
+                Duration::from_millis(250)
             } else {
                 Duration::from_secs(3)
             },
         );
-        let result = provider.connect().await;
+        // Bounded here too: a bound that never fires fails in 5 s rather
+        // than hanging.
+        let result = tokio::time::timeout(Duration::from_secs(5), provider.connect())
+            .await
+            .expect("the connect bound ends the connection");
         if refused {
             assert!(
                 matches!(
