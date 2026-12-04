@@ -45,6 +45,12 @@ pub trait SttProvider: Send + Sync {
         false
     }
 
+    /// Whether the recognizer marks complete utterances with `is_speech_end`.
+    /// Otherwise a final nonempty result is a turn in continuous mode.
+    fn supports_speech_end(&self) -> bool {
+        false
+    }
+
     /// Whether one stream carries turn after turn.
     fn keeps_stream_across_turns(&self) -> bool {
         false

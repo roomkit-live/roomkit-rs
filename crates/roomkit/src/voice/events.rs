@@ -52,6 +52,66 @@ pub struct PartialTranscriptionEvent {
 impl TurnPayload for PartialTranscriptionEvent {
     const TRIGGER: HookTrigger = HookTrigger::OnPartialTranscription;
 }
+/// The final words of a cascaded voice session, before they enter the room.
+#[derive(Clone, Debug)]
+pub struct TranscriptionEvent {
+    /// Session that produced the words.
+    pub session: Arc<VoiceSession>,
+    /// Recognized words. A transcription hook can replace them.
+    pub text: String,
+    /// Language reported by the recognizer.
+    pub language: Option<String>,
+    /// Time the completed utterance was received.
+    pub timestamp: Timestamp,
+    /// Optional speaker label from the recognizer.
+    pub speaker: Option<String>,
+    /// Stream-local scope of a speaker label.
+    pub speaker_epoch: Option<u64>,
+    /// Room sender name for an attributed utterance.
+    pub sender_name: Option<String>,
+    /// Known participant for an attributed utterance.
+    pub participant_id: Option<String>,
+}
+
+/// Optional metadata of a final transcription.
+#[derive(Clone, Debug, Default)]
+pub struct TranscriptionEventOptions {
+    /// Language reported by the recognizer.
+    pub language: Option<String>,
+    /// Receipt time, defaulting to the current time.
+    pub timestamp: Option<Timestamp>,
+    /// Voice label from the recognizer.
+    pub speaker: Option<String>,
+    /// Stream number to which the label belongs.
+    pub speaker_epoch: Option<u64>,
+    /// Attributed sender name.
+    pub sender_name: Option<String>,
+    /// Matched room participant id.
+    pub participant_id: Option<String>,
+}
+impl TranscriptionEvent {
+    /// Create a final transcription at receipt.
+    pub fn new(
+        session: Arc<VoiceSession>,
+        text: String,
+        options: TranscriptionEventOptions,
+    ) -> Self {
+        Self {
+            session,
+            text,
+            language: options.language,
+            timestamp: options.timestamp.unwrap_or_else(|| SystemEnvironment.now()),
+            speaker: options.speaker,
+            speaker_epoch: options.speaker_epoch,
+            sender_name: options.sender_name,
+            participant_id: options.participant_id,
+        }
+    }
+}
+impl TurnPayload for TranscriptionEvent {
+    const TRIGGER: HookTrigger = HookTrigger::OnTranscription;
+}
+
 /// The caller interrupted playback.
 #[derive(Clone, Debug)]
 pub struct BargeInEvent {

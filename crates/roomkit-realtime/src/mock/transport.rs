@@ -140,7 +140,15 @@ impl VoiceBackend for MockRealtimeTransport {
                         Metadata::from_iter([("size".into(), json!(size))]),
                     );
                 }
-                VoiceAudio::Stream(_) => {}
+                VoiceAudio::Stream(mut chunks) => {
+                    use futures_util::TryStreamExt;
+                    while let Some(chunk) = chunks.try_next().await? {
+                        if !chunk.data.is_empty() {
+                            self.send_audio(session, VoiceAudio::Bytes(chunk.data))
+                                .await?;
+                        }
+                    }
+                }
             }
             Ok(())
         })

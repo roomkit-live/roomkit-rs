@@ -1,0 +1,332 @@
+//! Keep recognition running while the room decides and speaks.
+use super::{Bound, VoiceChannel, lock};
+use crate::{
+    CancelOptions, ChannelError, ConversationStore, DeliveryHandle, ProcessInboundOptions, RoomKit,
+    WeakRoomKit,
+    model::{ChannelType, InboundMessage, TextContent},
+    voice::{
+        AudioChunk, PartialTranscriptionEvent, PartialTranscriptionEventOptions, SttProvider,
+        TranscriptionResult, VoiceBackend, pipeline::DuplexTurns,
+    },
+};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use std::sync::Arc;
+use tokio::sync::{mpsc, watch};
+
+impl<S: ConversationStore> VoiceChannel<S> {
+    pub(super) fn subscribe(&self) {
+        let Some(backend) = &self.0.options.backend else {
+            return;
+        };
+        let weak = Arc::downgrade(&self.0);
+        let audio = backend.on_audio_received(Arc::new(move |session, bytes| {
+            let bound = weak
+                .upgrade()
+                .and_then(|inner| lock(&inner.state).sessions.get(&session.id).cloned());
+            Box::pin(async move {
+                let Some(bound) = bound.filter(|b| Arc::ptr_eq(&b.session, &session)) else {
+                    return Ok(());
+                };
+                if lock(&bound.audio)
+                    .as_ref()
+                    .is_none_or(mpsc::Sender::is_closed)
+                {
+                    return Ok(());
+                }
+                let mut chunk = AudioChunk::new(bytes);
+                if let Some(rate) = lock(&session.metadata)
+                    .get("transport_sample_rate")
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    chunk.sample_rate = u32::try_from(rate)?;
+                }
+                super::VoiceChannelSession(bound).feed_audio(chunk).await?;
+                Ok(())
+            })
+        }));
+        let weak = Arc::downgrade(&self.0);
+        let disconnected = backend.on_client_disconnected(Arc::new(move |session| {
+            if let Some(inner) = weak.upgrade() {
+                Self(inner).unbind_session(&session);
+            }
+        }));
+        let mut state = lock(&self.0.state);
+        let remove = audio.into_iter().chain(disconnected);
+        if state.closed {
+            drop(state);
+            for f in remove {
+                f();
+            }
+        } else {
+            state.unsubscribe.extend(remove);
+        }
+    }
+}
+
+pub(super) fn start<S: ConversationStore>(
+    kit: WeakRoomKit<S>,
+    stt: Arc<dyn SttProvider>,
+    bound: Arc<Bound>,
+    audio: mpsc::Receiver<AudioChunk>,
+    barge_in: bool,
+    backend: Option<Arc<dyn VoiceBackend>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut stopped = bound.stopped.subscribe();
+        let (tx, rx) = mpsc::channel(32);
+        let work = async {
+            tokio::try_join!(
+                recognize(&kit, stt.as_ref(), &bound, audio, tx),
+                route(&kit, &bound, rx, barge_in, backend.as_deref())
+            )?;
+            Ok::<_, ChannelError>(())
+        };
+        let outcome = tokio::select! {
+            biased;
+            _ = stopped.wait_for(|v| *v) => Ok(()),
+            result = work => result,
+        };
+        if let Err(error) = &outcome {
+            tracing::warn!(session = %bound.session.id, %error, "voice recognition or room delivery failed");
+            if let Some(kit) = kit.upgrade() {
+                kit.inner.wiring().voice_session_error(
+                    &bound.session,
+                    stt.name(),
+                    "voice",
+                    "continuous_session_failed".into(),
+                    error.to_string(),
+                );
+            }
+        }
+        bound
+            .finished
+            .send_replace(Some(outcome.map_err(|e| e.to_string())));
+    })
+}
+
+async fn recognize<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    stt: &dyn SttProvider,
+    bound: &Bound,
+    mut audio: mpsc::Receiver<AudioChunk>,
+    tx: mpsc::Sender<Result<TranscriptionResult, ChannelError>>,
+) -> Result<(), ChannelError> {
+    while let Some(first) = audio.recv().await {
+        let input = stream::once(async { Ok(first) })
+            .chain(stream::unfold(&mut audio, |rx| async move {
+                rx.recv().await.map(|v| (Ok(v), rx))
+            }));
+        let mut results = stt.transcribe_stream(input.boxed(), None);
+        let mut unfinished = false;
+        while let Some(mut result) = results.try_next().await? {
+            if result.is_speech_start {
+                boundary_hook::<S, true>(kit, bound).await;
+            }
+            if result.is_speech_end {
+                boundary_hook::<S, false>(kit, bound).await;
+            }
+            if !result.is_speech_end
+                && (!result.is_final || stt.supports_speech_end())
+                && !result.text.trim().is_empty()
+            {
+                partial(kit, bound, &result).await;
+            }
+            let final_words = result.is_final && !result.text.trim().is_empty();
+            // A continuous recognizer that defines turns by final transcripts ends one here.
+            if !stt.supports_speech_end() && final_words {
+                result.is_speech_end = true;
+            }
+            let boundary = result.is_speech_end;
+            unfinished = !boundary && (unfinished || final_words);
+            if tx.send(Ok(result)).await.is_err() {
+                return Ok(());
+            }
+            if boundary && !stt.keeps_stream_across_turns() && !stt.supports_diarization() {
+                break;
+            }
+        }
+        if unfinished {
+            return Err("recognition ended before the speech boundary".into());
+        }
+    }
+    Ok(())
+}
+
+async fn boundary_hook<S: ConversationStore, const START: bool>(
+    kit: &WeakRoomKit<S>,
+    bound: &Bound,
+) {
+    let Some(kit) = kit.upgrade() else {
+        return;
+    };
+    let session = &bound.session;
+    let hooks = kit.inner.wiring().channel_hooks(
+        &session.room_id,
+        &session.channel_id,
+        &ChannelType::VOICE,
+    );
+    if hooks.has_turn_hooks::<crate::voice::SpeechBoundary<START>>() {
+        hooks
+            .observe_after_context(&crate::voice::SpeechBoundary::<START>(Arc::clone(session)))
+            .await;
+    }
+}
+
+async fn partial<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Bound,
+    result: &TranscriptionResult,
+) {
+    let Some(kit) = kit.upgrade() else {
+        return;
+    };
+    let s = &bound.session;
+    let hooks = kit
+        .inner
+        .wiring()
+        .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+    if hooks.has_turn_hooks::<PartialTranscriptionEvent>() {
+        hooks
+            .observe_after_context(&PartialTranscriptionEvent::new(
+                Arc::clone(s),
+                result.text.clone(),
+                result.confidence.unwrap_or_default(),
+                result.is_final,
+                PartialTranscriptionEventOptions {
+                    language: result.language.clone(),
+                    ..Default::default()
+                },
+            ))
+            .await;
+    }
+}
+
+async fn route<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Bound,
+    rx: mpsc::Receiver<Result<TranscriptionResult, ChannelError>>,
+    barge_in: bool,
+    backend: Option<&dyn VoiceBackend>,
+) -> Result<(), ChannelError> {
+    let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
+    let mut turns = DuplexTurns::new(events.boxed());
+    while let Some(words) = turns.next_transcript().await? {
+        let Some(kit) = kit.upgrade() else {
+            return Ok(());
+        };
+        *lock(&bound.duration) = None;
+        bound.words.send_replace(String::new());
+        let started = backend.and_then(|b| b.rendered_audio(&bound.session));
+        let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
+        let Some(handle) = handle else {
+            continue;
+        };
+        let _guard = super::interruption::Active(handle.clone());
+        let cut = if barge_in {
+            superseded || listen(&mut turns, bound, backend, &handle).await?
+        } else {
+            turns.during_reply(wait(&handle)).await?;
+            false
+        };
+        if cut {
+            bound.cut.send_modify(|n| *n = n.wrapping_add(1));
+            if let Some(b) = backend {
+                b.interrupt(&bound.session);
+            }
+            let (result, _) = turns
+                .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
+                .await?;
+            let heard = started
+                .zip(backend.and_then(|b| b.rendered_audio(&bound.session)))
+                .map(|(a, b)| b.saturating_sub(a));
+            super::interruption::record(&kit, bound, result, heard).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn submit<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    bound: &Bound,
+    words: TranscriptionResult,
+) -> Result<Option<DeliveryHandle>, ChannelError> {
+    let session = &bound.session;
+    let hooks = kit.inner.wiring().channel_hooks(
+        &session.room_id,
+        &session.channel_id,
+        &ChannelType::VOICE,
+    );
+    let decision = hooks
+        .run(crate::voice::TranscriptionEvent::new(
+            Arc::clone(session),
+            words.text,
+            crate::voice::TranscriptionEventOptions {
+                language: words.language,
+                ..Default::default()
+            },
+        ))
+        .await;
+    if decision.blocked.is_some() || decision.payload.text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut message = InboundMessage::new(
+        session.channel_id.clone(),
+        session.participant_id.as_str(),
+        TextContent::new(decision.payload.text),
+    );
+    message
+        .metadata
+        .insert("voice_session_id".into(), session.id.clone().into());
+    let result = crate::voice::within_voice_session(
+        Some(Arc::clone(session)),
+        kit.process_inbound(
+            message,
+            ProcessInboundOptions {
+                room_id: Some(session.room_id.clone()),
+                defer_delivery: true,
+                ..Default::default()
+            },
+        ),
+    )
+    .await?;
+    if let Some(error) = result.error {
+        return Err(error.message.into());
+    }
+    Ok(result.delivery)
+}
+
+async fn wait(handle: &DeliveryHandle) -> Result<(), ChannelError> {
+    let result = handle.wait().await?;
+    if let Some(error) = result.error {
+        return Err(error.message.into());
+    }
+    if let Some(error) = result
+        .delivery_results
+        .into_values()
+        .find_map(|delivery| delivery.error)
+    {
+        return Err(error.message.into());
+    }
+    Ok(())
+}
+
+async fn listen(
+    turns: &mut DuplexTurns<'_>,
+    bound: &Bound,
+    backend: Option<&dyn VoiceBackend>,
+    handle: &DeliveryHandle,
+) -> Result<bool, ChannelError> {
+    let mut words: watch::Receiver<String> = bound.words.subscribe();
+    let wait = wait(handle);
+    tokio::pin!(wait);
+    loop {
+        let current = words.borrow_and_update().clone();
+        let echo =
+            || backend.is_some_and(|b| b.feeds_aec_reference() && b.is_playing(&bound.session));
+        tokio::select! {
+            biased;
+            _ = words.changed() => {},
+            result = turns.during_playback(&current, echo, &mut wait) => return result,
+        }
+    }
+}

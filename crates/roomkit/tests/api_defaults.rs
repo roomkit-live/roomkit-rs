@@ -2057,3 +2057,20 @@ fn capture_defaults() {
     assert_eq!(capture.backlog_seconds.to_bits(), 10.0_f64.to_bits());
     assert!(capture.max_backlog_bytes.is_none());
 }
+
+#[test]
+fn continuous_voice_channel_defaults() {
+    let options = roomkit::VoiceChannelOptions::default();
+    // roomkit.VoiceChannel.__init__(backend) = None
+    assert!(options.backend.is_none());
+    // roomkit.VoiceChannel.__init__(stt) = None
+    assert!(options.stt.is_none());
+    // roomkit.VoiceChannel.__init__(tts) = None
+    assert!(options.tts.is_none());
+    // roomkit.VoiceChannel.__init__(voice_map) = None
+    assert!(options.voice_map.is_empty());
+    // roomkit.VoiceChannel.__init__(enable_barge_in) = True
+    assert!(options.enable_barge_in);
+    // roomkit.VoiceChannel.__init__(close_providers) = True
+    assert!(options.close_providers);
+}

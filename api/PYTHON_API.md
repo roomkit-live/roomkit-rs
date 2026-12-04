@@ -13,6 +13,8 @@ the mapping and its tests. The check does not generate or update this document.
 
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
+| `roomkit::voice::VoiceChannelSession` | `VoiceChannel.bind_session` | An owned handle lets an application feed finite PCM, close the input and await the last room delivery or a recognition error. |
+| `roomkit::voice::VoiceBackend::rendered_audio` | `VoiceBackend.on_audio_played` | A transport may report its cumulative rendered duration. A barge-in then records the audio its listener actually heard. |
 | `roomkit::voice::TtsContextLevel::SelfOnly` | `TTSContextLevel.SELF` | Rust reserves `Self`. Both forms serialize as `"self"`. |
 | `TtsProvider::synthesize`, `TtsProvider::synthesize_stream`, `TtsProvider::synthesize_stream_input` | `TTSProvider.synthesize`, `TTSProvider.synthesize_stream`, `TTSProvider.synthesize_stream_input` | Pass `None` to use the configured voice. The two streaming methods also take `None` when there is no context. |
 | `TtsProvider::list_voices`, `roomkit::voice::filter_voices` | `TTSProvider.list_voices`, `filter_voices` | Pass `None` to omit any of the language, gender or query filters. |

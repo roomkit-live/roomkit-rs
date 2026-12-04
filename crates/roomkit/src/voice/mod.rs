@@ -11,8 +11,10 @@ pub use capture::{
 mod events;
 pub use events::{
     AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
-    SpeechBoundary,
+    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions,
 };
+mod channel;
+pub use channel::{VoiceChannel, VoiceChannelOptions, VoiceChannelSession};
 mod context;
 #[doc(hidden)]
 pub mod tools;
@@ -154,6 +156,11 @@ pub trait VoiceBackend: Send + Sync + 'static {
     /// Whether the transport is currently playing audio.
     fn is_playing(&self, _session: &VoiceSession) -> bool {
         false
+    }
+    /// Cumulative duration of response audio actually rendered for this session,
+    /// excluding silence inserted by the device. Used to record interrupted answers.
+    fn rendered_audio(&self, _session: &VoiceSession) -> Option<std::time::Duration> {
+        None
     }
     /// Disconnect one session.
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;

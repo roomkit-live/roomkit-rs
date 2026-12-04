@@ -2346,3 +2346,33 @@ rust = "roomkit::voice::filter_voices"
 params = ["language", "gender", "query"]
 approved = "2026-12-03"
 reason = "language: None leaves the corresponding voice catalog filter unset."
+
+
+[[missing]]
+python = "roomkit.VoiceChannel.__init__"
+params = ["pipeline", "streaming", "barge_in_threshold_ms", "interruption", "batch_mode", "max_audio_frames_per_second", "tts_filter", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "pipeline_speakers"]
+scope = "media"
+reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
+
+[[missing]]
+python = "roomkit.VoiceChannel.bind_session"
+params = ["backend"]
+scope = "media"
+reason = "Each Rust channel currently uses one backend across its bound sessions."
+
+[[missing]]
+python = "roomkit.VoiceChannel"
+members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "interrupt", "interrupt_all", "play", "say", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map", "wait_playback_done"]
+scope = "media"
+reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, buffered STT, runtime reconfiguration and media taps are separate media features."
+
+[[exception]]
+rust = "roomkit::voice::VoiceChannelSession"
+approved = "2026-12-04"
+reason = "language: the bound input owner and its completion future make finite sources and worker shutdown explicit."
+
+[[exception]]
+rust = "roomkit::voice::VoiceBackend"
+members = ["rendered_audio"]
+approved = "2026-12-04"
+reason = "language: a backend that measures rendered audio can report cumulative duration synchronously when the channel cuts a reply."

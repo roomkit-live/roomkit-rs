@@ -7,11 +7,11 @@ use tokio::time::Instant;
 /// Turn assembly for a cascaded voice session. The same stream stays open during playback.
 pub struct DuplexTurns<'a> {
     stream: BoxStream<'a, Result<TranscriptionResult, ChannelError>>,
-    segments: Vec<String>,
-    ready: VecDeque<String>,
+    segments: Vec<TranscriptionResult>,
+    ready: VecDeque<TranscriptionResult>,
     ended: bool,
     pending_echo: bool,
-    echo_segments: Vec<String>,
+    echo_segments: Vec<TranscriptionResult>,
     tail: Option<(String, Instant)>,
 }
 
@@ -43,6 +43,12 @@ impl<'a> DuplexTurns<'a> {
     /// # Errors
     /// Recognition failed or the stream ended before its final speech boundary.
     pub async fn next_turn(&mut self) -> Result<Option<String>, ChannelError> {
+        Ok(self.next_transcript().await?.map(|result| result.text))
+    }
+
+    pub(crate) async fn next_transcript(
+        &mut self,
+    ) -> Result<Option<TranscriptionResult>, ChannelError> {
         loop {
             if let Some(turn) = self.ready.pop_front() {
                 return Ok(Some(turn));
@@ -142,8 +148,8 @@ impl<'a> DuplexTurns<'a> {
             (!text.is_empty() && !echoed) || (result.is_speech_start && reference.is_none());
         if echoed {
             self.pending_echo = true;
-            if result.is_final {
-                self.echo_segments.push(text.to_owned());
+            if result.is_final || result.is_speech_end {
+                self.echo_segments.push(result.clone());
             }
         } else if speech {
             // A caller can begin with the same words as the reply. Keep these once
@@ -151,8 +157,8 @@ impl<'a> DuplexTurns<'a> {
             self.segments.append(&mut self.echo_segments);
             self.pending_echo = false;
             self.tail = None;
-            if !text.is_empty() && result.is_final {
-                self.segments.push(text.to_owned());
+            if !text.is_empty() && (result.is_final || result.is_speech_end) {
+                self.segments.push(result.clone());
             }
         }
         if result.is_speech_end {
@@ -164,10 +170,28 @@ impl<'a> DuplexTurns<'a> {
                 return Err("voice agent could not keep up with incoming turns".into());
             }
             self.ready
-                .push_back(std::mem::take(&mut self.segments).join(" "));
+                .push_back(complete(std::mem::take(&mut self.segments)));
         }
         Ok(speech)
     }
+}
+
+fn complete(parts: Vec<TranscriptionResult>) -> TranscriptionResult {
+    let mut result = TranscriptionResult::new(
+        parts
+            .iter()
+            .map(|p| p.text.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    result.is_speech_end = true;
+    for part in parts {
+        result.language = part.language;
+        result.confidence = part.confidence;
+        result.words.extend(part.words);
+        result.segments.extend(part.segments);
+    }
+    result
 }
 
 fn echoes(heard: &str, reply: &str, interim: bool) -> bool {
