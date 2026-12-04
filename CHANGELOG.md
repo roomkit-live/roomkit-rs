@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Applications can synthesize text into an audio clip or a stream of audio chunks through a standalone TTS provider.
+
 - Speech recognizers can transcribe audio directly or as a stream. Batch-only
   recognizers inherit a streaming fallback.
 

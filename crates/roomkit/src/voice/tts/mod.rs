@@ -1,0 +1,144 @@
+//! Standalone speech synthesis (RFC §12.2).
+use super::{AudioChunk, VoiceFuture, VoiceInfo};
+use crate::{ChannelError, model::AudioContent};
+use futures_util::stream::{self, BoxStream};
+
+mod context;
+mod dialogue;
+pub use context::{ConversationTurn, TtsContext, TtsContextLevel};
+pub use dialogue::DialogueTurn;
+
+/// A synthesizer usable independently of a voice channel.
+pub trait TtsProvider: Send + Sync {
+    /// Provider name, defaulting to the implementing type.
+    fn name(&self) -> &str {
+        let name = std::any::type_name::<Self>();
+        let class = name.split('<').next().unwrap_or(name);
+        class.rsplit("::").next().unwrap_or(class)
+    }
+    /// Maximum number of distinct speakers a single scripted exchange can use.
+    fn max_dialogue_speakers(&self) -> usize {
+        0
+    }
+    /// Generate a clip of the scripted exchange when supported.
+    fn synthesize_dialogue<'a>(
+        &'a self,
+        turns: &'a [DialogueTurn],
+        voices: &'a std::collections::BTreeMap<String, String>,
+    ) -> VoiceFuture<'a, AudioContent> {
+        Box::pin(async move {
+            dialogue::check(turns, voices, self.max_dialogue_speakers(), self.name())?;
+            Err(format!(
+                "{} announces dialogue but does not implement synthesize_dialogue",
+                self.name()
+            )
+            .into())
+        })
+    }
+    /// The voice used when the caller omits it.
+    fn default_voice(&self) -> Option<&str> {
+        None
+    }
+    /// The provider's offline catalog.
+    fn available_voices(&self) -> Vec<VoiceInfo> {
+        Vec::new()
+    }
+    /// Query the voice catalog. Providers with a live endpoint can override this.
+    fn list_voices<'a>(
+        &'a self,
+        language: Option<&'a str>,
+        gender: Option<&'a str>,
+        query: Option<&'a str>,
+    ) -> VoiceFuture<'a, Vec<VoiceInfo>> {
+        Box::pin(async move {
+            Ok(filter_voices(
+                self.available_voices(),
+                language,
+                gender,
+                query,
+            ))
+        })
+    }
+    /// Synthesize the complete text into one playable audio clip.
+    fn synthesize<'a>(
+        &'a self,
+        text: &'a str,
+        voice: Option<&'a str>,
+    ) -> VoiceFuture<'a, AudioContent>;
+    /// Yield audio as the complete text is spoken. A batch-only provider returns an error.
+    fn synthesize_stream<'a>(
+        &'a self,
+        _text: &'a str,
+        _voice: Option<&'a str>,
+        _context: Option<&'a TtsContext>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        Box::pin(stream::once(async {
+            Err(format!("{} does not support streaming synthesis", self.name()).into())
+        }))
+    }
+    /// Whether a single synthesis accepts text arriving incrementally.
+    fn supports_streaming_input(&self) -> bool {
+        false
+    }
+    /// Synthesize from an ongoing stream of text when supported.
+    fn synthesize_stream_input<'a>(
+        &'a self,
+        _text_stream: BoxStream<'a, Result<String, ChannelError>>,
+        _voice: Option<&'a str>,
+        _context: Option<&'a TtsContext>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        Box::pin(stream::once(async {
+            Err(format!("{} does not support streaming text input", self.name()).into())
+        }))
+    }
+    /// Which previous turns the caller should supply to a streaming call.
+    fn context_level(&self) -> TtsContextLevel {
+        TtsContextLevel::None
+    }
+    /// Drop session-specific synthesis state when the session ends.
+    fn release_context(&self, _context_id: &str) {}
+    /// Prepare the provider before its first call.
+    fn warmup(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Release resources after synthesis.
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Filter a catalog by BCP-47 prefix, gender, and a substring of the name or description.
+pub fn filter_voices(
+    voices: Vec<VoiceInfo>,
+    language: Option<&str>,
+    gender: Option<&str>,
+    query: Option<&str>,
+) -> Vec<VoiceInfo> {
+    let language = language.unwrap_or_default().to_lowercase();
+    let gender = gender.unwrap_or_default().to_lowercase();
+    let query = query.unwrap_or_default().to_lowercase();
+    voices
+        .into_iter()
+        .filter(|voice| {
+            let tag = voice.language.as_deref().unwrap_or_default().to_lowercase();
+            (language.is_empty()
+                || tag == language
+                || tag
+                    .strip_prefix(&language)
+                    .is_some_and(|rest| rest.starts_with('-')))
+                && (gender.is_empty()
+                    || voice.gender.as_deref().unwrap_or_default().to_lowercase() == gender)
+                && (query.is_empty()
+                    || format!(
+                        "{}\n{}",
+                        voice.name.as_deref().unwrap_or_default(),
+                        voice.description.as_deref().unwrap_or_default()
+                    )
+                    .to_lowercase()
+                    .contains(&query))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;
