@@ -142,8 +142,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   default as Python's `NotImplementedError`, `close`) and its public mock
   `MockTeamsProvider`; `teams_channel` and `TeamsChannelOptions` are
   Python's `TeamsChannel` factory: Teams capabilities (text and rich,
-  28,000 characters, threading, reactions, edits, deletes, read receipts,
-  rich text) and the recipient a binding's `teams_conversation_id`.
+  20,000 characters, which fit Teams' UTF-16 budget whatever they are,
+  RMK-2393; threading, reactions, edits, deletes, read receipts, rich
+  text) and the recipient a binding's `teams_conversation_id`.
   `TransportProvider::teams` hands a transport channel's deliveries to it,
   any keyword refused as Python's `TypeError`. The conformance runner
   builds the teams platform channel. The interface is Python's after

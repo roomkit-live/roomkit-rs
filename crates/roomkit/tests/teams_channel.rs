@@ -21,8 +21,8 @@ use roomkit::providers::teams::{MockTeamsProvider, TeamsProvider};
 use roomkit::testing::{RecordingTransport, RecordingTransportOptions};
 use roomkit::{
     AttachChannelOptions, Channel, ChannelError, ClassedError, CreateRoomOptions,
-    ProcessInboundOptions, RoomKit, RoomKitOptions, TeamsChannelOptions, TransportChannel,
-    TransportChannelOptions, TransportProvider, teams_channel,
+    ProcessInboundOptions, RoomKit, RoomKitOptions, SendEventOptions, TeamsChannelOptions,
+    TransportChannel, TransportChannelOptions, TransportProvider, teams_channel,
 };
 use serde_json::json;
 
@@ -48,15 +48,60 @@ fn teams(mock: &MockTeamsProvider) -> TransportChannel {
 // event, and the conversation its binding holds under teams_conversation_id.
 #[tokio::test]
 async fn a_room_s_message_reaches_the_teams_provider() {
-    let kit = RoomKit::new(RoomKitOptions::default());
     let mock = MockTeamsProvider::new();
+    let (kit, room_id) = kit_with_teams(&mock).await;
+    let message = InboundMessage::new(channel("ws"), "u1", TextContent::new("Hello"));
+    let inbound = ProcessInboundOptions {
+        room_id: Some(room_id),
+        ..ProcessInboundOptions::default()
+    };
+    kit.process_inbound(message, inbound).await.unwrap();
+    kit.close().await.unwrap();
+
+    let sent = mock.sent();
+    let to: Vec<&str> = sent.iter().map(|sent| sent.to.as_str()).collect();
+    assert_eq!(to, ["19:room-1@thread.v2"]);
+    assert_eq!(
+        sent[0].event.content,
+        EventContent::Text(TextContent::new("Hello"))
+    );
+}
+
+// Python (roomkit c477b0c50, RMK-2393): TeamsChannel declares max_length
+// 20000, as Teams measures a message in UTF-16 (80 KB recommended) and
+// max_length counts code points. 20,001 emoji sent through the kit reach
+// the provider cut to 20,000 with the marker (RFC §6.6), within 80,000
+// bytes of UTF-16.
+#[tokio::test]
+async fn a_long_text_reaches_teams_within_its_utf16_budget() {
+    let mock = MockTeamsProvider::new();
+    let (kit, room_id) = kit_with_teams(&mock).await;
+    let text = TextContent::new("\u{1F600}".repeat(20_001));
+    kit.send_event(&room_id, &channel("ws"), text, SendEventOptions::default())
+        .await
+        .unwrap();
+    kit.close().await.unwrap();
+
+    let sent = mock.sent();
+    let EventContent::Text(text) = &sent[0].event.content else {
+        panic!("Teams got {:?}", sent[0].event.content);
+    };
+    assert_eq!(text.body.chars().count(), 20_000);
+    assert!(text.body.ends_with("..."));
+    assert!(text.body.encode_utf16().count() * 2 <= 80_000);
+}
+
+/// A kit whose room `room-1` binds a websocket channel `ws` and a Teams
+/// channel over `mock`, to the conversation `19:room-1@thread.v2`.
+async fn kit_with_teams(mock: &MockTeamsProvider) -> (RoomKit, RoomId) {
+    let kit = RoomKit::new(RoomKitOptions::default());
     let ws = RecordingTransport::new(
         channel("ws"),
         ChannelType::WEBSOCKET,
         RecordingTransportOptions::default(),
     );
     kit.register_channel(ws).unwrap();
-    kit.register_channel(teams(&mock)).unwrap();
+    kit.register_channel(teams(mock)).unwrap();
     let room_id = room("room-1");
     let create = CreateRoomOptions {
         room_id: Some(room_id.clone()),
@@ -74,21 +119,7 @@ async fn a_room_s_message_reaches_the_teams_provider() {
     kit.attach_channel(&room_id, &channel("teams"), attach)
         .await
         .unwrap();
-    let message = InboundMessage::new(channel("ws"), "u1", TextContent::new("Hello"));
-    let inbound = ProcessInboundOptions {
-        room_id: Some(room_id),
-        ..ProcessInboundOptions::default()
-    };
-    kit.process_inbound(message, inbound).await.unwrap();
-    kit.close().await.unwrap();
-
-    let sent = mock.sent();
-    let to: Vec<&str> = sent.iter().map(|sent| sent.to.as_str()).collect();
-    assert_eq!(to, ["19:room-1@thread.v2"]);
-    assert_eq!(
-        sent[0].event.content,
-        EventContent::Text(TextContent::new("Hello"))
-    );
+    (kit, room_id)
 }
 
 /// What the channel's `deliver` gives for an agent's "Hello" to the
@@ -143,7 +174,7 @@ fn a_teams_channel_declares_its_type_s_capabilities_and_addressing() {
     let channel = teams(&MockTeamsProvider::new());
     let declared = serde_json::to_value(channel.capabilities()).unwrap();
     assert_eq!(declared["media_types"], json!(["text", "rich"]));
-    assert_eq!(declared["max_length"], json!(28_000));
+    assert_eq!(declared["max_length"], json!(20_000));
     let flags = [
         "supports_threading",
         "supports_reactions",

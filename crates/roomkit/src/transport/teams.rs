@@ -7,8 +7,11 @@ use roomkit_core::model::{ChannelCapabilities, ChannelId, ChannelMediaType, Chan
 use super::{TransportChannel, TransportChannelOptions, TransportProvider};
 
 /// The longest text a Teams channel declares (Appendix A.6, the platform's
-/// limit): Python's `TEAMS_CAPABILITIES.max_length`.
-const TEAMS_MAX_LENGTH: u64 = 28_000;
+/// limit): Python's `TEAMS_CAPABILITIES.max_length`. Teams measures a
+/// message in UTF-16 and refuses one past its budget (80 KB recommended,
+/// `413 MessageSizeTooBig`), while `max_length` counts code points (RFC
+/// §6.6): at four bytes a code point at most, any text cut to 20,000 fits.
+const TEAMS_MAX_LENGTH: u64 = 20_000;
 
 /// The keywords of [`teams_channel`]: Python's `provider=None`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,7 +23,7 @@ pub struct TeamsChannelOptions {
 
 /// A Teams transport channel (Appendix A.6): Python's
 /// `TeamsChannel(channel_id, *, provider=None)`. Its type is teams, its
-/// media text and rich, at most 28,000 characters, threading, reactions,
+/// media text and rich, at most 20,000 characters, threading, reactions,
 /// edits, deletes, read receipts and rich text supported. Its recipient is
 /// a binding's `teams_conversation_id`; each delivery hands its provider
 /// the event and that conversation.
