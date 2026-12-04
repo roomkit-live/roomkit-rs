@@ -127,19 +127,20 @@ pub mod model {
     }
     pub use roomkit_core::model::{
         Access, AgentResponsePolicy, AudioContent, ChannelBinding, ChannelCapabilities,
-        ChannelCategory, ChannelDirection, ChannelId, ChannelMediaType, ChannelOutput, ChannelSet,
-        ChannelType, CompositeContent, Confidence, DeleteContent, DeleteType, DeliveryError,
-        DeliveryResult, DeliveryResultStatus, DeliveryStatus, EditContent, EditSource, ErrorRecord,
-        EventContent, EventDirection, EventId, EventSource, EventStatus, EventType, HookAction,
-        HookResult, IdentificationStatus, Identity, IdentityHookResult, IdentityId, IdentityResult,
-        InboundMessage, InjectedEvent, Latitude, LocationContent, Longitude, MediaContent,
-        Metadata, ModelError, Observation, ObservationId, Participant, ParticipantId,
-        ParticipantRole, ParticipantStatus, PersistencePolicy, ProviderResult, RateLimit,
-        ResponseMetadata, RetryPolicy, RichContent, RichFormat, Room, RoomContext, RoomEvent,
-        RoomId, RoomStatus, RoomTimers, STANDALONE, SystemContent, TURNS_KEY, Task, TaskId,
-        TaskStatus, TemplateContent, TextContent, ThreadSummary, Timestamp, ToolCallContent,
-        ToolCallOutcome, ToolCallStatus, Verification, VerificationPolicy, VerificationRequest,
-        VerificationRequestStatus, VerificationStatus, VideoContent, Visibility,
+        ChannelCategory, ChannelData, ChannelDirection, ChannelId, ChannelMediaType, ChannelOutput,
+        ChannelSet, ChannelType, CompositeContent, Confidence, DeleteContent, DeleteType,
+        DeliveryError, DeliveryResult, DeliveryResultStatus, DeliveryStatus, EditContent,
+        EditSource, ErrorRecord, EventContent, EventDirection, EventId, EventSource, EventStatus,
+        EventType, HookAction, HookResult, IdentificationStatus, Identity, IdentityHookResult,
+        IdentityId, IdentityResult, InboundMessage, InjectedEvent, Latitude, LocationContent,
+        Longitude, MediaContent, Metadata, ModelError, Observation, ObservationId, Participant,
+        ParticipantId, ParticipantRole, ParticipantStatus, PersistencePolicy, ProviderResult,
+        RateLimit, ResponseMetadata, RetryPolicy, RichContent, RichFormat, Room, RoomContext,
+        RoomEvent, RoomId, RoomStatus, RoomTimers, STANDALONE, SystemContent, TURNS_KEY, Task,
+        TaskId, TaskStatus, TemplateContent, TextContent, ThreadSummary, Timestamp,
+        ToolCallContent, ToolCallOutcome, ToolCallStatus, Verification, VerificationPolicy,
+        VerificationRequest, VerificationRequestStatus, VerificationStatus, VideoContent,
+        Visibility,
     };
 
     #[doc(inline)]

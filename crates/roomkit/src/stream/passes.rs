@@ -78,7 +78,8 @@ pub(super) async fn read<S: ConversationStore>(
             commit_fallback(&read, &text, record).await;
             ChannelOutcome::Output(Box::new(first)).into()
         }
-        Ok(Next::Own(answering)) => second_pass(inner, *answering, stops, read).await,
+        // Boxed: the second pass's state holds the events it reads.
+        Ok(Next::Own(answering)) => Box::pin(second_pass(inner, *answering, stops, read)).await,
         Err(error) => raised(&read.responder.channel_id, error),
     }
 }

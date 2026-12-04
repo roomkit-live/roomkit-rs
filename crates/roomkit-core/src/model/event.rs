@@ -1,6 +1,9 @@
 //! Events: everything that happens in a room (RFC §4.3, §5.2, §8.5).
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, DeserializeOwned};
+use serde::ser::{self, SerializeMap};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 use super::{
     ChannelId, ChannelType, EventContent, EventId, Metadata, ParticipantId, RoomId, Timestamp,
@@ -109,6 +112,116 @@ pub enum EventDirection {
     Inbound,
     /// From the room towards outside.
     Outbound,
+}
+
+/// Provider-specific channel data, typed per channel (RFC §5.4): Python's
+/// `roomkit.models.ChannelData`. Its four members are always written, one
+/// not set as `null`, and read with their defaults when absent; the keys a
+/// channel writes beside them (an SMS's `segments`, an email's `subject`)
+/// are kept at the top level, in [`extra_data`](Self::extra_data), as
+/// Python keeps its model's extra fields. A key read twice keeps its last
+/// value, as Python reads it.
+///
+/// ```
+/// use roomkit_core::model::ChannelData;
+///
+/// let data: ChannelData = serde_json::from_str(r#"{"thread_id":"1189","segments":2}"#)?;
+/// assert_eq!(data.thread_id.as_deref(), Some("1189"));
+/// assert_eq!(
+///     serde_json::to_string(&data)?,
+///     r#"{"provider":null,"external_id":null,"thread_id":"1189","extra":{},"segments":2}"#
+/// );
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelData {
+    /// The provider that carried the message.
+    pub provider: Option<String>,
+    /// The provider's reference for the message.
+    pub external_id: Option<String>,
+    /// The provider's own thread reference, distinct from the event's
+    /// [`parent_event_id`](RoomEvent::parent_event_id).
+    pub thread_id: Option<String>,
+    /// Data written under `extra`.
+    pub extra: Metadata,
+    /// The other keys, Python's extra fields (`**extra_data`), written
+    /// after the members above, in their order. A key put here under a
+    /// member's name is that member's, as Python's `ChannelData(**data)`
+    /// takes it: written in the member's place, over the field's value,
+    /// never twice. Set the members through their fields; a value its member
+    /// does not take (a text or `null`, an object for `extra`) fails the
+    /// write, as Python's model refuses it.
+    pub extra_data: Metadata,
+}
+
+/// The members of [`ChannelData`], in the order they are written.
+const CHANNEL_DATA_MEMBERS: [&str; 4] = ["provider", "external_id", "thread_id", "extra"];
+
+impl Serialize for ChannelData {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let others = || {
+            self.extra_data
+                .iter()
+                .filter(|(key, _)| !CHANNEL_DATA_MEMBERS.contains(&key.as_str()))
+        };
+        let mut map =
+            serializer.serialize_map(Some(CHANNEL_DATA_MEMBERS.len() + others().count()))?;
+        let texts = [
+            ("provider", &self.provider),
+            ("external_id", &self.external_id),
+            ("thread_id", &self.thread_id),
+        ];
+        for (name, own) in texts {
+            match self.extra_data.get(name) {
+                None => map.serialize_entry(name, own)?,
+                Some(key @ (Value::Null | Value::String(_))) => map.serialize_entry(name, key)?,
+                Some(other) => return Err(not_taken(name, "a text or null", other)),
+            }
+        }
+        match self.extra_data.get("extra") {
+            None => map.serialize_entry("extra", &self.extra)?,
+            Some(key @ Value::Object(_)) => map.serialize_entry("extra", key)?,
+            Some(other) => return Err(not_taken("extra", "an object", other)),
+        }
+        for (key, value) in others() {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+/// The error of a write whose [`ChannelData::extra_data`] holds, under
+/// the member `name`, a value it does not take.
+fn not_taken<E: ser::Error>(name: &str, takes: &str, value: &Value) -> E {
+    E::custom(format!(
+        "channel data's key {name:?} is its member's, which takes {takes}, not {value}"
+    ))
+}
+
+impl<'de> Deserialize<'de> for ChannelData {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read as a map first: a key given twice keeps its first place and
+        // its last value, as Python's reader hands its model the keys.
+        let mut extra_data = Metadata::deserialize(deserializer)?;
+        Ok(Self {
+            provider: member(&mut extra_data, "provider")?,
+            external_id: member(&mut extra_data, "external_id")?,
+            thread_id: member(&mut extra_data, "thread_id")?,
+            extra: member(&mut extra_data, "extra")?,
+            extra_data,
+        })
+    }
+}
+
+/// The member `name` taken out of `data`, its default when absent.
+fn member<T: DeserializeOwned + Default, E: de::Error>(
+    data: &mut Metadata,
+    name: &str,
+) -> Result<T, E> {
+    data.shift_remove(name).map_or_else(
+        || Ok(T::default()),
+        |value| serde_json::from_value(value).map_err(E::custom),
+    )
 }
 
 /// Where an event came from (RFC §5.2).
@@ -225,10 +338,10 @@ pub struct RoomEvent {
     /// Integrator-defined data.
     #[serde(default)]
     pub metadata: Metadata,
-    /// Provider-specific structured data; unknown data is kept as it came
-    /// (RFC §5.4).
+    /// Provider-specific structured data, its keys no member names kept
+    /// as they came (RFC §5.4).
     #[serde(default)]
-    pub channel_data: Metadata,
+    pub channel_data: ChannelData,
     /// Per-channel delivery outcomes.
     #[serde(default)]
     pub delivery_results: Metadata,
@@ -296,7 +409,7 @@ impl RoomEvent {
             idempotency_key: None,
             created_at,
             metadata: Metadata::new(),
-            channel_data: Metadata::new(),
+            channel_data: ChannelData::default(),
             delivery_results: Metadata::new(),
         }
     }

@@ -13,15 +13,15 @@
 use pretty_assertions::assert_eq;
 use roomkit_core::model::hook::BlockOptions;
 use roomkit_core::model::{
-    Access, AgentResponsePolicy, AudioContent, ChannelBinding, ChannelCategory, ChannelDirection,
-    ChannelId, ChannelMediaType, ChannelOutput, ChannelSet, ChannelType, Confidence, DeleteContent,
-    DeleteType, DeliveryError, DeliveryResult, DeliveryResultStatus, EditContent, EditSource,
-    EventContent, EventId, EventSource, EventStatus, EventType, HookResult, IdentificationStatus,
-    Identity, InboundMessage, InjectedEvent, Latitude, LocationContent, Longitude, MediaContent,
-    Metadata, Observation, ObservationId, Participant, ParticipantId, ParticipantRole,
-    ParticipantStatus, RichContent, Room, RoomEvent, RoomId, RoomStatus, RoomTimers, SystemContent,
-    Task, TaskId, TaskStatus, TemplateContent, TextContent, Timestamp, ToolCallContent,
-    VerificationStatus, VideoContent, Visibility,
+    Access, AgentResponsePolicy, AudioContent, ChannelBinding, ChannelCategory, ChannelData,
+    ChannelDirection, ChannelId, ChannelMediaType, ChannelOutput, ChannelSet, ChannelType,
+    Confidence, DeleteContent, DeleteType, DeliveryError, DeliveryResult, DeliveryResultStatus,
+    EditContent, EditSource, EventContent, EventId, EventSource, EventStatus, EventType,
+    HookResult, IdentificationStatus, Identity, InboundMessage, InjectedEvent, Latitude,
+    LocationContent, Longitude, MediaContent, Metadata, Observation, ObservationId, Participant,
+    ParticipantId, ParticipantRole, ParticipantStatus, RichContent, Room, RoomEvent, RoomId,
+    RoomStatus, RoomTimers, SystemContent, Task, TaskId, TaskStatus, TemplateContent, TextContent,
+    Timestamp, ToolCallContent, VerificationStatus, VideoContent, Visibility,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -93,7 +93,11 @@ fn full_event() -> RoomEvent {
     event.correlation_id = Some("crm_77".to_owned());
     event.idempotency_key = Some("msg_SM123".to_owned());
     event.metadata = metadata(json!({ "edited": false }));
-    event.channel_data = metadata(json!({ "segments": 1 }));
+    event.channel_data = ChannelData {
+        thread_id: Some("1189".to_owned()),
+        extra_data: metadata(json!({ "segments": 1 })),
+        ..ChannelData::default()
+    };
     event.delivery_results = Metadata::new();
     event
 }
@@ -128,7 +132,13 @@ fn full_event_form() -> Value {
         "idempotency_key": "msg_SM123",
         "created_at": "2026-10-22T14:03:00Z",
         "metadata": { "edited": false },
-        "channel_data": { "segments": 1 },
+        "channel_data": {
+            "provider": null,
+            "external_id": null,
+            "thread_id": "1189",
+            "extra": {},
+            "segments": 1,
+        },
         "delivery_results": {},
     })
 }
@@ -136,6 +146,169 @@ fn full_event_form() -> Value {
 #[test]
 fn room_event() {
     assert_json_form(&full_event(), &full_event_form());
+}
+
+/// The `channel_data` Python writes for the event of `full_event_form()`
+/// read with each `channel_data` below (`None`: the key absent), as roomkit
+/// 6d7f6444 writes it back: `RoomEvent.model_validate_json(read)
+/// .model_dump_json()` (RMK-2424). Its four members always, one not set as
+/// `null`, then the keys no member names, in their order.
+const PYTHON_CHANNEL_DATA: [(Option<&str>, &str); 5] = [
+    (
+        None,
+        r#"{"provider":null,"external_id":null,"thread_id":null,"extra":{}}"#,
+    ),
+    (
+        Some("{}"),
+        r#"{"provider":null,"external_id":null,"thread_id":null,"extra":{}}"#,
+    ),
+    (
+        Some(r#"{"thread_id":"1189"}"#),
+        r#"{"provider":null,"external_id":null,"thread_id":"1189","extra":{}}"#,
+    ),
+    (
+        Some(r#"{"segments":1,"carrier":"acme","route":{"hops":["edge-1"],"cost":0.5}}"#),
+        r#"{"provider":null,"external_id":null,"thread_id":null,"extra":{},"segments":1,"carrier":"acme","route":{"hops":["edge-1"],"cost":0.5}}"#,
+    ),
+    (
+        Some(
+            r#"{"z_last":true,"provider":"sms-provider","external_id":"ext_9","thread_id":"1189","extra":{"k":"v"},"a_first":[1,null]}"#,
+        ),
+        r#"{"provider":"sms-provider","external_id":"ext_9","thread_id":"1189","extra":{"k":"v"},"z_last":true,"a_first":[1,null]}"#,
+    ),
+];
+
+/// An event's channel data is read and written as Python's `ChannelData`,
+/// byte for byte, whatever form it was read from (RMK-2424).
+#[test]
+fn an_event_s_channel_data_is_written_as_python_s() {
+    for (read, python) in PYTHON_CHANNEL_DATA {
+        let mut form = full_event_form();
+        let members = form.as_object_mut().unwrap();
+        members.shift_remove("channel_data");
+        if let Some(read) = read {
+            members.insert(
+                "channel_data".to_owned(),
+                serde_json::from_str(read).unwrap(),
+            );
+        }
+        let event: RoomEvent = serde_json::from_value(form).unwrap();
+        let written = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            serde_json::to_string(&written["channel_data"]).unwrap(),
+            python,
+            "read {read:?}"
+        );
+    }
+    // Python's `ChannelData()` and `ChannelData(provider="sms-provider",
+    // thread_id="1189", segments=2)`, built rather than read.
+    let built = ChannelData {
+        provider: Some("sms-provider".to_owned()),
+        thread_id: Some("1189".to_owned()),
+        extra_data: metadata(json!({ "segments": 2 })),
+        ..ChannelData::default()
+    };
+    assert_eq!(
+        (
+            serde_json::to_string(&ChannelData::default()).unwrap(),
+            serde_json::to_string(&built).unwrap()
+        ),
+        (
+            r#"{"provider":null,"external_id":null,"thread_id":null,"extra":{}}"#.to_owned(),
+            r#"{"provider":"sms-provider","external_id":null,"thread_id":"1189","extra":{},"segments":2}"#
+                .to_owned()
+        )
+    );
+}
+
+/// A key given twice is read as its last value, at its first place, as
+/// roomkit 47129c07 reads it: in an event's channel data as in a
+/// `ChannelData` read alone (RMK-2424).
+#[test]
+fn a_key_given_twice_is_read_as_its_last_value() {
+    let read = r#"{"thread_id":"a","segments":1,"thread_id":"b","segments":2}"#;
+    let python = r#"{"provider":null,"external_id":null,"thread_id":"b","extra":{},"segments":2}"#;
+    let committed = r#""channel_data":{"provider":null,"external_id":null,"thread_id":"1189","extra":{},"segments":1}"#;
+    let event = serde_json::to_string(&full_event_form()).unwrap();
+    assert!(event.contains(committed));
+    let event: RoomEvent =
+        serde_json::from_str(&event.replace(committed, &format!(r#""channel_data":{read}"#)))
+            .unwrap();
+    let alone: ChannelData = serde_json::from_str(read).unwrap();
+    assert_eq!(
+        (
+            serde_json::to_string(&event.channel_data).unwrap(),
+            serde_json::to_string(&alone).unwrap()
+        ),
+        (python.to_owned(), python.to_owned())
+    );
+}
+
+/// A key of `extra_data` named as a member is that member's, as roomkit
+/// 47129c07's `ChannelData(**data)` takes it: written once, in the member's
+/// place, over the field's value (Python reads the key written twice as its
+/// last value), and read back as the member. A value the member does not
+/// take fails the write, as Python's model refuses it (RMK-2424).
+#[test]
+fn a_member_s_key_in_extra_data_is_written_as_that_member() {
+    let thread = |id: &str| ChannelData {
+        thread_id: Some(id.to_owned()),
+        ..ChannelData::default()
+    };
+    let cases = [
+        // The old map's mechanical migration: `extra_data.insert("thread_id", …)`.
+        (
+            ChannelData {
+                extra_data: metadata(json!({ "thread_id": "1189" })),
+                ..ChannelData::default()
+            },
+            r#"{"provider":null,"external_id":null,"thread_id":"1189","extra":{}}"#,
+            thread("1189"),
+        ),
+        // The field and the key: Python reads `{"thread_id":"a",…,"thread_id":"b"}` as "b".
+        (
+            ChannelData {
+                extra_data: metadata(json!({ "thread_id": "b" })),
+                ..thread("a")
+            },
+            r#"{"provider":null,"external_id":null,"thread_id":"b","extra":{}}"#,
+            thread("b"),
+        ),
+        (
+            ChannelData {
+                extra_data: metadata(json!({ "extra": { "k": "v" }, "segments": 2 })),
+                ..ChannelData::default()
+            },
+            r#"{"provider":null,"external_id":null,"thread_id":null,"extra":{"k":"v"},"segments":2}"#,
+            ChannelData {
+                extra: metadata(json!({ "k": "v" })),
+                extra_data: metadata(json!({ "segments": 2 })),
+                ..ChannelData::default()
+            },
+        ),
+    ];
+    for (data, python, member) in cases {
+        let written = serde_json::to_string(&data).unwrap();
+        assert_eq!(
+            (
+                written.as_str(),
+                serde_json::from_str::<ChannelData>(&written).unwrap()
+            ),
+            (python, member)
+        );
+    }
+    for refused in [
+        json!({ "thread_id": 5 }),
+        json!({ "provider": ["x"] }),
+        json!({ "extra": 5 }),
+        json!({ "extra": null }),
+    ] {
+        let data = ChannelData {
+            extra_data: metadata(refused.clone()),
+            ..ChannelData::default()
+        };
+        assert!(serde_json::to_string(&data).is_err(), "wrote {refused}");
+    }
 }
 
 /// RFC §7.3: an empty visibility that reaches an event other than through

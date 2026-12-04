@@ -42,13 +42,33 @@ async fn an_event_is_read_as_it_was_committed<T: Held>(open: Open<'_, T>) {
     committed
         .metadata
         .insert("tags".to_owned(), json!(["a", 1, null]));
+    committed.channel_data.thread_id = Some("1189".to_owned());
     committed
         .channel_data
+        .extra_data
         .insert("segments".to_owned(), json!(2));
     let store = with_events(open, vec![committed.clone()]).await;
     assert_eq!(
         store.get_event(&event_id("evt_0")).await,
         Ok(Some(committed))
+    );
+}
+
+/// A channel data member set as a key of `extra_data`, the old map's
+/// `insert("thread_id", …)`, reads back as that member: a store that writes
+/// the event as JSON reads back what it wrote, as Python's model holds it
+/// (RMK-2424).
+async fn a_member_set_among_channel_data_s_keys_reads_back<T: Held>(open: Open<'_, T>) {
+    let mut committed = event(0);
+    committed
+        .channel_data
+        .extra_data
+        .insert("thread_id".to_owned(), json!("1189"));
+    let store = with_events(open, vec![committed]).await;
+    let read = store.get_event(&event_id("evt_0")).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_string(&read.channel_data).unwrap(),
+        r#"{"provider":null,"external_id":null,"thread_id":"1189","extra":{}}"#
     );
 }
 
@@ -825,6 +845,7 @@ fn received() -> ListEventsOptions {
 /// This module's checks, in order.
 pub(super) async fn check<T: Held>(open: Open<'_, T>) {
     an_event_is_read_as_it_was_committed(open).await;
+    a_member_set_among_channel_data_s_keys_reads_back(open).await;
     a_written_event_is_independent_of_caller_owned_values(open).await;
     commit_event_assigns_the_index(open).await;
     a_link_s_scheme_is_written_in_lower_case(open).await;

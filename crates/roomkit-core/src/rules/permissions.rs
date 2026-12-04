@@ -839,6 +839,7 @@ mod tests {
                 .insert("Body".to_owned(), json!("I need 5000$"));
             event
                 .channel_data
+                .extra_data
                 .insert("quoted".to_owned(), json!("I need 5000$"));
             event
         }

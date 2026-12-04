@@ -61,7 +61,9 @@ pub use delivery::{
 pub use delivery_status::DeliveryStatus;
 pub use direct::DirectEvent;
 pub use error::ModelError;
-pub use event::{EventDirection, EventSource, EventStatus, EventType, RoomEvent, ThreadSummary};
+pub use event::{
+    ChannelData, EventDirection, EventSource, EventStatus, EventType, RoomEvent, ThreadSummary,
+};
 pub use hook::{HookAction, HookResult, InjectedEvent};
 pub use identity::{Identity, IdentityHookResult, IdentityResult};
 pub use ids::{

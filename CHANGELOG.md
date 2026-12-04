@@ -356,6 +356,24 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attached again; the attach builds the binding anew from its options, so
   pass the stored access, visibility, mute and metadata again.
 
+- **BREAKING — `RoomEvent::channel_data` is a `ChannelData`, Python's
+  `roomkit.models.ChannelData`**, where it was a `Metadata` map (RMK-2424):
+  `provider`, `external_id` and `thread_id` as `Option<String>`, `extra`,
+  and the other keys in `extra_data`, flattened. An event now writes its
+  channel data as Python does, the four members always, one not set as
+  `null`, then the other keys in their order:
+  `{"provider":null,"external_id":null,"thread_id":null,"extra":{}}` where
+  it wrote `{}`. It reads `{}`, a partial form, unknown keys and a key
+  given twice (its last value) as Python does. Migration: read a
+  transport's `provider`, `external_id` or `thread_id` from their fields,
+  and a channel's own keys from `channel_data.extra_data`
+  (`event.channel_data.extra_data.get("segments")` for
+  `event.channel_data.get("segments")`). Set the three members, and
+  `extra`, through their fields: a key of `extra_data` named as one is that
+  member's, written once in its place over the field's value, and a value
+  the member does not take (a text or `null`, an object for `extra`) fails
+  the write.
+
 - **BREAKING — `ChannelCapabilities` has a new public field,
   `caption_max_length`**: a media's caption is cut to the smaller of it and
   `max_length`, as in Python (RFC §5.8, §6.6, RMK-2383). The Telegram

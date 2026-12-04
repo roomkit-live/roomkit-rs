@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
 use roomkit_core::model::{
-    ChannelBinding, ChannelCapabilities, ChannelId, ChannelOutput, ChannelType, EventContent,
-    EventSource, InboundMessage, Metadata, ParticipantId, RoomContext, RoomEvent,
+    ChannelBinding, ChannelCapabilities, ChannelData, ChannelId, ChannelOutput, ChannelType,
+    EventContent, EventSource, InboundMessage, Metadata, ParticipantId, RoomContext, RoomEvent,
 };
 use roomkit_core::rules::addresses::{
     ChannelAddressing, CountryCode, NormalizeOptions, addressing_of, written_recipient,
@@ -269,7 +269,12 @@ impl Channel for TransportChannel {
         source.provider_message_id = message.provider_message_id;
         let mut event = RoomEvent::new(context.room.id.clone(), source, message.content);
         event.r#type = message.event_type;
-        event.channel_data = channel_data(provider, message.external_id, message.thread_id);
+        event.channel_data = ChannelData {
+            provider,
+            external_id: message.external_id,
+            thread_id: message.thread_id,
+            ..ChannelData::default()
+        };
         event.idempotency_key = message.idempotency_key;
         event.metadata = message.metadata;
         if let Some(span) = span {
@@ -361,21 +366,4 @@ fn has_media(content: &EventContent) -> bool {
             .any(|part| matches!(part, EventContent::Media(_)));
     }
     matches!(content, EventContent::Media(_))
-}
-
-/// The channel data of an event, Python's `ChannelData(provider,
-/// external_id, thread_id)`, each field set when it is.
-fn channel_data(
-    provider: Option<String>,
-    external_id: Option<String>,
-    thread_id: Option<String>,
-) -> Metadata {
-    [
-        ("provider", provider),
-        ("external_id", external_id),
-        ("thread_id", thread_id),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| Some((key.to_owned(), Value::String(value?))))
-    .collect()
 }
