@@ -565,6 +565,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the kit's own executor runs, the rows the owner read for an executor
   elsewhere (RFC §1.4, §10.6.3, RMK-2409).
 
+- A realtime call that muted the input unmutes it before the channel counts
+  the call done (RFC §12.4, RMK-2423), as Python does. Before, a drain of the
+  session's calls on several workers could return with the input still muted.
+
 - A `TurnRequest` written with serde carries `channel_rows` when it is
   empty, as Python writes it (RFC §1.4, §10.6.3, RMK-2400). Before, the
   member was left out of the request of a turn that reads no rows of its

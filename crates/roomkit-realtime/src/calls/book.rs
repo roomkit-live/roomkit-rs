@@ -233,11 +233,16 @@ impl Drop for Reservation {
         book.release(&self.call);
         book.running.retain(|c| !Arc::ptr_eq(c, &self.call));
         let notify = self.call.mutes && !book.muting() && book.queue_mute(false);
-        book.tasks.send_modify(|count| *count -= 1);
         drop(book);
         if notify {
             publish_mute(&self.entry, self.transport.as_ref());
         }
+        // The call counts as done once the input it held is released: a
+        // drain that sees no call left sees the input unmuted, as Python's
+        // call releases it before the channel is idle (RFC §12.4).
+        lock(&self.entry.calls)
+            .tasks
+            .send_modify(|count| *count -= 1);
         self.entry.flows.update_idle(&self.entry);
         self.call.done.send_replace(true);
     }
