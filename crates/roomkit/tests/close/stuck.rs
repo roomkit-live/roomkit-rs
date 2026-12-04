@@ -1,7 +1,8 @@
 //! RFC §12.10.4: what waits behind the work a close is called from, a
 //! queued delivery, a call waiting for the room's lock or admission ticket
 //! that work holds, is cut at once, as everything not started is; every
-//! turn is cut at once, a spared delivery's included.
+//! turn is cut at once, a spared delivery's included; the room's cursor is
+//! moved past a spared delivery before the store is released.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -9,16 +10,20 @@ use std::time::Duration;
 use pretty_assertions::assert_eq;
 use roomkit::model::hook::AllowOptions;
 use roomkit::model::{HookResult, RoomEvent};
-use roomkit::{HookOptions, HookTrigger, RoomKit};
+use roomkit::testing::EventTap;
+use roomkit::{HookOptions, HookTrigger, RoomKit, RoomKitOptions};
 use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
 use roomkit_ai::{AiTool, ToolResult, Tools};
 use serde_json::json;
 use tokio::time::Instant;
 
+use crate::held::{Holding, into, kit_of, kit_with_options, said};
+use crate::store::StuckStore;
 use crate::support::{
     AT_ONCE, BOUND, Closer, Door, Witness, attach_agent, ended, kit_with, ok, open, room_id,
     spawn_message, stored,
 };
+use crate::warnings::Warnings;
 use roomkit_core::rules::transcoding::text_of;
 
 /// RFC §12.10.4: a delivery closes the kit while the room's next message
@@ -60,6 +65,75 @@ async fn the_deliveries_queued_behind_a_delivery_a_close_runs_in_are_dropped() {
             Some(ok(Some("kit_closed"), None)),
             vec!["Bye.".to_owned()]
         )
+    );
+}
+
+/// RFC §12.10.4, §13.5: a delivery closes the kit, which spares the set it
+/// runs: the close moves the room's cursor past that set before it
+/// releases the store, after the writes the room owes (`owing`: the write
+/// of the message before was refused twice), so that the set's own write,
+/// after the release, is not refused, as a SQL store refuses it. Another
+/// process on the same store then delivers the room's next message at
+/// once, with no `delivery_skipped`, as Python's
+/// `test_a_close_from_a_delivery_moves_its_cursor_before_the_store_goes`
+/// (RMK-2422): the write was refused, "the store is closed", and the next
+/// process waited `delivery_gap_timeout` on the index, then skipped it.
+#[tokio::test(start_paused = true)]
+async fn a_close_from_a_delivery_moves_its_cursor_before_the_store_goes() {
+    for owing in [false, true] {
+        closing_from_a_delivery(owing).await;
+    }
+}
+
+async fn closing_from_a_delivery(owing: bool) {
+    let (warnings, _capturing) = Warnings::capture();
+    let store = StuckStore::refusing_once_closed();
+    let same = store.again();
+    let closing = Holding::new("ws", []);
+    let kit = kit_of(store, &[&closing], &["r"]).await;
+    if owing {
+        *kit.store().cursor_refusals.lock().unwrap() = 2;
+        kit.process_inbound(said("Hi."), into("r")).await.unwrap();
+    }
+    let weak = kit.downgrade();
+    closing.closing_on_send(async move { weak.upgrade().unwrap().close().await.unwrap() });
+    tokio::time::timeout(BOUND, kit.process_inbound(said("Bye."), into("r")))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let options = RoomKitOptions {
+        delivery_gap_timeout: Duration::from_millis(50),
+        ..RoomKitOptions::with_store(same)
+    };
+    let witness = Holding::new("ws", []);
+    let again = kit_with_options(options, &[&witness], &[]).await;
+    let skipped = EventTap::on(&again, &["delivery_skipped"]);
+    again
+        .process_inbound(said("Again."), into("r"))
+        .await
+        .unwrap();
+    again.close().await.unwrap();
+    let mut sent = if owing {
+        vec!["Hi.".to_owned()]
+    } else {
+        vec![]
+    };
+    sent.push("Bye.".to_owned());
+    assert_eq!(
+        (
+            warnings.containing("the store is closed"),
+            skipped.types(),
+            closing.sent(),
+            witness.sent()
+        ),
+        (
+            Vec::<String>::new(),
+            Vec::<String>::new(),
+            sent,
+            vec!["Again.".to_owned()]
+        ),
+        "owing: {owing}"
     );
 }
 

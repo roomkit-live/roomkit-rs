@@ -189,9 +189,15 @@ impl<S: ConversationStore> RoomKit<S> {
         }
         self.unwind_turns().await;
         let failures = self.close_channels_with_observers().await;
-        // What the channels' closes started is cut, its grace over.
+        // What the channels' closes started is cut, its grace over; the
+        // cursors of the sets the close spares are moved from the start of
+        // that last unwind, within it, whatever cut work spends it.
         tasks.cut();
-        self.unwind().await;
+        let unwound = Instant::now() + CUT_UNWIND;
+        tokio::join!(
+            self.unwind_until(unwound),
+            self.pass_spared_cursors(unwound)
+        );
         let left = tasks.left();
         if !left.is_empty() {
             tracing::warn!(
@@ -215,6 +221,29 @@ impl<S: ConversationStore> RoomKit<S> {
         // as the Python implementation's close.
         self.inner.close_telemetry().await;
         failures
+    }
+
+    /// Moves the room's cursor past the set each run the close spares runs
+    /// (RFC §12.10.4, §13.5): that set runs on past the store's release,
+    /// where its own cursor write would be refused, leaving the next
+    /// process a hole to wait on, then skip as lost. From the start of the
+    /// close's last unwind, beside the cut work unwinding, until `until`,
+    /// its end: work that ignores its cut and spends the unwind takes none
+    /// of its time, and a write not done by then is given up, logged.
+    async fn pass_spared_cursors(&self, until: Instant) {
+        let tasks = &self.inner.tasks;
+        let store = &*self.inner.store;
+        let passing = self
+            .inner
+            .cursors
+            .pass_spared(store, |marks| tasks.spares(marks));
+        if tokio::time::timeout_at(until, passing).await.is_err() {
+            tracing::warn!(
+                target: "roomkit::kit",
+                "the delivery cursor of a set the close spares could not be moved before the \
+                 close's unwind ran out"
+            );
+        }
     }
 
     /// A channel may wait for its final observer to start. Admission
@@ -244,10 +273,15 @@ impl<S: ConversationStore> RoomKit<S> {
     /// Lets the work the close cut unwind, within [`CUT_UNWIND`]; what is
     /// left of it then is aborted, the runs included.
     async fn unwind(&self) {
+        self.unwind_until(Instant::now() + CUT_UNWIND).await;
+    }
+
+    /// [`unwind`](Self::unwind) until `until`.
+    async fn unwind_until(&self, until: Instant) {
         let tasks = &self.inner.tasks;
         let none = Notify::new();
         let unwound = tasks.unspared_idle(|| true, &none);
-        if tokio::time::timeout(CUT_UNWIND, unwound).await.is_err() {
+        if tokio::time::timeout_at(until, unwound).await.is_err() {
             tasks.abort_left();
             // The aborts are taken at the tasks' next poll.
             tokio::task::yield_now().await;
@@ -262,6 +296,10 @@ mod shutdown_contracts;
 #[cfg(test)]
 #[path = "tests/closing_observers.rs"]
 mod closing_observers;
+
+#[cfg(test)]
+#[path = "tests/spared_cursors.rs"]
+mod spared_cursors;
 
 #[cfg(test)]
 mod tests {

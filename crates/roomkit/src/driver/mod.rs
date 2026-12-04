@@ -1521,11 +1521,18 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             return None;
         }
         let inner: &'kit Arc<Inner<S>> = self.inner;
-        let room_id = over.map(|(room_id, indexes)| {
-            for (index, created_at) in indexes {
+        // An index the kit's close moved the cursor past is not written
+        // again: the store may be released (RFC §12.10.4).
+        let room_id = over.and_then(|(room_id, indexes)| {
+            let mut left = indexes
+                .into_iter()
+                .filter(|(index, _)| !inner.cursors.passed_by_close(&room_id, *index))
+                .peekable();
+            left.peek()?;
+            for (index, created_at) in left {
                 inner.cursors.over(&room_id, [index], created_at);
             }
-            room_id
+            Some(room_id)
         });
         let caught_up = async move {
             let outcome = answer.outcome().await;
@@ -1535,8 +1542,13 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             // The room's delivery claim goes once the cursor moved past the
             // set's index; the handlers of the skips its wait emitted are
             // waited for once it left its place (RFC §13.5).
-            if let Some(Turned { claim, skipped }) = turned {
-                drop(claim);
+            if let Some(Turned {
+                claim,
+                skipped,
+                runs,
+            }) = turned
+            {
+                drop((claim, runs));
                 for handled in skipped {
                     handled.wait().await;
                 }
@@ -1571,6 +1583,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
         deadline: Option<Instant>,
     ) -> Waiting<'kit> {
         let inner: &'kit Arc<Inner<S>> = self.inner;
+        let marks = self.marks.clone();
         Box::pin(async move {
             let (effect, waited) = waiting.await;
             let Waited::Place(key, place, true) = waited else {
@@ -1582,7 +1595,14 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             )
             .await
             {
-                Some(CursorTurn::Turn(turned)) => (effect, Waited::Claimed(key, place, turned)),
+                Some(CursorTurn::Turn(mut turned)) => {
+                    // Known to the kit's close until its cursor write.
+                    if let SetTurn::Index(index) = turn {
+                        let runs = inner.cursors.runs(&room_id, index, created_at, marks);
+                        turned.runs = Some(runs);
+                    }
+                    (effect, Waited::Claimed(key, place, turned))
+                }
                 Some(CursorTurn::Stale) => (effect, Waited::Stale(key, place)),
                 None => (effect, Waited::Place(key, place, false)),
             }

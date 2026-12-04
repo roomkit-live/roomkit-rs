@@ -1,5 +1,6 @@
-//! A store whose writes may never end, as a stuck database's, and whose
-//! reads by id may fail.
+//! A store whose writes may never end, as a stuck database's, whose
+//! reads by id may fail, and whose cursor calls may be refused once it is
+//! closed, as a SQL store's are.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use roomkit::model::{
     Metadata, Observation, Participant, ParticipantId, Room, RoomEvent, RoomId, Task,
 };
 use roomkit::store;
-use roomkit::{ConversationStore, InMemoryStore, StoreError};
+use roomkit::{ConversationStore, InMemoryStore, StoreError, StoreFailure};
 use roomkit_core::rules::transcoding::text_of;
 use tokio::sync::Notify;
 
@@ -26,7 +27,14 @@ pub(crate) struct CommittedRow {
 /// event by its id may fail.
 #[derive(Debug, Default)]
 pub(crate) struct StuckStore {
-    store: InMemoryStore,
+    /// The rows, which another process's store may share (`again`).
+    store: Arc<InMemoryStore>,
+    /// Once closed, its reads of a room and its cursor's reads and writes
+    /// fail, as a SQL store's do once released.
+    refuses_once_closed: bool,
+    /// The writes of a room's cursor left to refuse, as a store failing
+    /// for a moment does.
+    pub(crate) cursor_refusals: Mutex<usize>,
     pub(crate) commits: Mutex<Vec<CommittedRow>>,
     pub(crate) yield_commits: AtomicBool,
     pub(crate) commit_steps: Arc<Mutex<Vec<String>>>,
@@ -160,6 +168,32 @@ impl StuckStore {
         }
     }
 
+    /// A store whose reads of a room and of its cursor, and whose writes
+    /// of its cursor, fail once it is closed.
+    pub(crate) fn refusing_once_closed() -> Self {
+        Self {
+            refuses_once_closed: true,
+            ..Self::default()
+        }
+    }
+
+    /// Another process's store over the same rows, open.
+    pub(crate) fn again(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            refuses_once_closed: self.refuses_once_closed,
+            ..Self::default()
+        }
+    }
+
+    /// Fails once the store is closed, when it refuses then.
+    fn open(&self) -> Result<(), StoreError> {
+        if self.refuses_once_closed && !self.closes.lock().unwrap().is_empty() {
+            return Err(StoreError::Value("the store is closed".to_owned()));
+        }
+        Ok(())
+    }
+
     /// The same store, whose closes read whether the channel `closed`
     /// says closed was by then.
     pub(crate) fn closing_after(self, closed: &Arc<AtomicBool>) -> Self {
@@ -198,6 +232,7 @@ impl ConversationStore for StuckStore {
 
     async fn get_room(&self, room_id: &RoomId) -> Result<Option<Room>, StoreError> {
         self.read("room").await;
+        self.open()?;
         self.store.get_room(room_id).await
     }
 
@@ -267,6 +302,7 @@ impl ConversationStore for StuckStore {
     }
 
     async fn get_delivered_index(&self, room_id: &RoomId) -> Result<i64, StoreError> {
+        self.open()?;
         let delay = *self.cursor_delay.lock().unwrap();
         if let Some(delay) = delay {
             self.delayed_cursors.fetch_add(1, Ordering::SeqCst);
@@ -282,6 +318,16 @@ impl ConversationStore for StuckStore {
         index: u64,
         options: store::AdvanceDeliveredIndexOptions,
     ) -> Result<bool, StoreError> {
+        self.open()?;
+        let refused = {
+            let mut left = self.cursor_refusals.lock().unwrap();
+            let refused = *left > 0;
+            *left = left.saturating_sub(1);
+            refused
+        };
+        if refused {
+            return Err(StoreError::Unavailable(StoreFailure::new("refused")));
+        }
         let hangs = {
             let mut left = self.cursor_writes_left.lock().unwrap();
             match left.as_mut() {

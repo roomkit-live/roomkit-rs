@@ -42,6 +42,9 @@ pub(crate) enum Hold {
     ForEver,
 }
 
+/// What a send awaits once it sent its text.
+type OnSend = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// A transport whose send of a text it holds waits as its [`Hold`] says;
 /// it tells each send's start, keeps the texts it sent, and notes, in
 /// `steps`, a send dropped before it ended ("send cut") and its own close
@@ -50,6 +53,8 @@ pub(crate) enum Hold {
 pub(crate) struct Holding {
     id: &'static str,
     holds: Arc<HashMap<&'static str, Hold>>,
+    /// What its next send awaits once it sent its text: the kit's close.
+    closes: Arc<Mutex<Option<OnSend>>>,
     entered: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     pub(crate) release: Arc<Notify>,
     sent: Arc<Mutex<Vec<String>>>,
@@ -61,6 +66,7 @@ impl Holding {
         Self {
             id,
             holds: Arc::new(holds.into_iter().collect()),
+            closes: Arc::default(),
             entered: Arc::default(),
             release: Arc::default(),
             sent: Arc::default(),
@@ -76,6 +82,11 @@ impl Holding {
     /// Waits until a send of `text` started.
     pub(crate) async fn entered(&self, text: &str) {
         self.entered_on(text).notified().await;
+    }
+
+    /// Its next send awaits `close`, once it sent its text.
+    pub(crate) fn closing_on_send(&self, close: impl Future<Output = ()> + Send + 'static) {
+        *self.closes.lock().unwrap() = Some(Box::pin(close));
     }
 
     /// The texts it sent, in order.
@@ -165,6 +176,10 @@ impl Channel for Holding {
             }
             note.done = true;
             this.sent.lock().unwrap().push(text);
+            let close = this.closes.lock().unwrap().take();
+            if let Some(close) = close {
+                close.await;
+            }
             Ok(ChannelOutput::default())
         }
     }
@@ -194,7 +209,16 @@ pub(crate) async fn kit_of<S: ConversationStore>(
     targets: &[&Holding],
     rooms: &[&str],
 ) -> RoomKit<S> {
-    let kit = RoomKit::new(RoomKitOptions::with_store(store));
+    kit_with_options(RoomKitOptions::with_store(store), targets, rooms).await
+}
+
+/// As [`kit_of`], the kit made with `options`.
+pub(crate) async fn kit_with_options<S: ConversationStore>(
+    options: RoomKitOptions<S>,
+    targets: &[&Holding],
+    rooms: &[&str],
+) -> RoomKit<S> {
+    let kit = RoomKit::new(options);
     kit.register_channel(RecordingTransport::new(
         channel("sms"),
         ChannelType::SMS,

@@ -1554,7 +1554,7 @@ fn reaction_with_return(reaction: &Value, path: &str, found: &mut Vec<String>, k
         for (index, action) in items(&reaction[member]) {
             call(
                 action,
-                &["as", "expect", "own_task"],
+                &["as", "expect", "own_task", "kit"],
                 &format!("{path}.{member}[{index}]"),
                 found,
             );

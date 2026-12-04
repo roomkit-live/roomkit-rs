@@ -581,6 +581,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   past a set that never ended, and nothing outside its caller told it
   was cut.
 
+- A close called from a delivery's own work, a transport's send or a turn
+  the delivery runs, leaves the next process no hole, as Python's now does
+  (RMK-2422): the delivery set it spares wrote the room's delivery cursor
+  once the store was released, so a SQL store refused the write, and a
+  process started again on the same store waited `delivery_gap_timeout`
+  on that index, then skipped it as lost (`delivery_skipped`). The close
+  now moves the cursor past each set it spares, after the indexes the
+  room owes, from the start of its last unwind and within it, before it
+  releases the store; the set's own write is skipped. A close from outside
+  is unchanged.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario

@@ -41,7 +41,7 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::Instant;
 
-use crate::cursors::RoomCreatedAt;
+use crate::cursors::{RoomCreatedAt, Runs};
 use crate::events::{FrameworkEvent, Handled};
 use crate::kit::Inner;
 use crate::locks::{HeldLock, KitLocks};
@@ -268,6 +268,9 @@ pub(crate) enum CursorTurn {
 pub(crate) struct Turned {
     pub(crate) claim: ClaimHold,
     pub(crate) skipped: Vec<Handled>,
+    /// The set's place among the running sets, which the kit's close reads
+    /// (`RoomCursors::pass_spared`): a set with an index of its own.
+    pub(crate) runs: Option<Runs>,
 }
 
 /// Waits for the turn the room's cursor gives a set of `room_id`, created
@@ -301,7 +304,11 @@ pub(crate) async fn cursor_turn<S: ConversationStore>(
             AtCursor::Stale => return CursorTurn::Stale,
             AtCursor::Turn => {
                 let claim = inner.claims.hold(room_id).await;
-                return CursorTurn::Turn(Turned { claim, skipped });
+                return CursorTurn::Turn(Turned {
+                    claim,
+                    skipped,
+                    runs: None,
+                });
             }
             AtCursor::Wait => {}
         }
@@ -318,7 +325,11 @@ pub(crate) async fn cursor_turn<S: ConversationStore>(
             let claim = inner.claims.hold(room_id).await;
             // Never a skip of the cursor of a room created again.
             if room_gone(inner, room_id, created_at).await {
-                return CursorTurn::Turn(Turned { claim, skipped });
+                return CursorTurn::Turn(Turned {
+                    claim,
+                    skipped,
+                    runs: None,
+                });
             }
             let skip = skip_gap(inner, room_id, index).await;
             drop(claim);

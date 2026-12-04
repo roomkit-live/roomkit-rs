@@ -25,6 +25,14 @@
 //! its indexes out anew. The indexes of the deleted one never move the new
 //! one's cursor (RFC §13.5), as Python's lanes keep a lane per room and
 //! `created_at`.
+//!
+//! A set that holds its lane's turn is known here with the run's marks,
+//! until its cursor write: a set the kit's close spares (RFC §12.10.4), the
+//! close called from its own delivery, runs on past the store's release,
+//! where that write would be refused, the index left a hole the next
+//! process waits on, then skips as lost. The close moves the cursor past
+//! it before the release (`pass_spared`), and the set's own write is then
+//! skipped (RMK-2422).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,6 +41,7 @@ use roomkit_core::model::{RoomId, Timestamp};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::store::{AdvanceDeliveredIndexOptions, ConversationStore};
+use crate::tasks::Marks;
 
 /// The `created_at` of the room an index was committed in, read under the
 /// room's lock; `None` when the run read no room: such an index belongs to
@@ -43,6 +52,33 @@ pub(crate) type RoomCreatedAt = Option<Timestamp>;
 #[derive(Debug, Default)]
 pub(crate) struct RoomCursors {
     rooms: Mutex<HashMap<RoomId, Arc<Cursor>>>,
+    /// The sets holding their lane's turn, by room and index.
+    running: Arc<Mutex<HashMap<(RoomId, u64), RunningSet>>>,
+    /// Each room's highest index the kit's close moved the cursor past.
+    passed_by_close: Mutex<HashMap<RoomId, u64>>,
+}
+
+/// A set holding its lane's turn: the room it was committed in, and the
+/// marks of the run that runs it.
+#[derive(Debug)]
+struct RunningSet {
+    created_at: RoomCreatedAt,
+    marks: Marks,
+}
+
+/// A set's hold on its place among the running sets: dropped with its
+/// turn, after its cursor write.
+#[derive(Debug)]
+pub(crate) struct Runs {
+    running: Arc<Mutex<HashMap<(RoomId, u64), RunningSet>>>,
+    key: (RoomId, u64),
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.remove(&self.key);
+    }
 }
 
 /// One room's indexes waiting for its cursor, and its one writer.
@@ -163,6 +199,64 @@ impl RoomCursors {
             Arc::clone(held)
         };
         cursor.ready().extend(indexes);
+    }
+
+    /// Records that the set of `index` in `room_id`, created at
+    /// `created_at`, holds its lane's turn in the run of `marks`, until the
+    /// hold returned is dropped.
+    pub(crate) fn runs(
+        &self,
+        room_id: &RoomId,
+        index: u64,
+        created_at: RoomCreatedAt,
+        marks: Marks,
+    ) -> Runs {
+        let key = (room_id.clone(), index);
+        let set = RunningSet { created_at, marks };
+        self.running_sets().insert(key.clone(), set);
+        Runs {
+            running: Arc::clone(&self.running),
+            key,
+        }
+    }
+
+    /// Moves the cursor of each room past the set a run `spares` admits
+    /// runs, after the indexes it owes, as the kit's close does before it
+    /// releases `store` (RFC §12.10.4): what is left of such a set can no
+    /// longer write nor deliver, and its own write, after the release,
+    /// would be refused. That write is then skipped (`passed_by_close`). A
+    /// store that fails is logged, as every write of the cursor.
+    pub(crate) async fn pass_spared<S: ConversationStore>(
+        &self,
+        store: &S,
+        spares: impl Fn(&Marks) -> bool,
+    ) {
+        let passing: Vec<_> = self
+            .running_sets()
+            .iter()
+            .filter(|(_, set)| spares(&set.marks))
+            .map(|((room_id, index), set)| (room_id.clone(), *index, set.created_at))
+            .collect();
+        for (room_id, index, created_at) in passing {
+            self.passed_by_close
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(room_id.clone())
+                .and_modify(|passed| *passed = (*passed).max(index))
+                .or_insert(index);
+            self.over(&room_id, [index], created_at);
+            self.catch_up(store, &room_id).await;
+        }
+    }
+
+    /// Whether the kit's close moved `room_id`'s cursor past `index`
+    /// already: its set's own write is skipped.
+    pub(crate) fn passed_by_close(&self, room_id: &RoomId, index: u64) -> bool {
+        self.passed_by_close
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(room_id)
+            .is_some_and(|passed| index <= *passed)
     }
 
     /// Whether a completed local index still waits to be written. A new
@@ -286,6 +380,10 @@ impl RoomCursors {
 
     fn rooms(&self) -> MutexGuard<'_, HashMap<RoomId, Arc<Cursor>>> {
         self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn running_sets(&self) -> MutexGuard<'_, HashMap<(RoomId, u64), RunningSet>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
