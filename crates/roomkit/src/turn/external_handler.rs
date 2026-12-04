@@ -246,11 +246,13 @@ impl Notification {
     }
 
     async fn observe_tool_result(&self, event: &ToolCallEvent) {
-        // A channel can report a cancelled call during its own teardown. Once
-        // it returns, the kit cuts its remaining tasks. Give admitted observers
-        // their first poll while leaving their completion to the kit.
-        let starts = (event.cancelled && event.channel_type == ChannelType::REALTIME_VOICE)
-            .then(crate::StartOrder::default);
+        // A realtime channel can report a call during its own teardown: a
+        // cancelled call, or the result of a spared handler it waited for.
+        // Once it returns, the kit cuts its remaining tasks. Give admitted
+        // observers their first poll, as Python's loop runs a task it created
+        // before the close goes on, while leaving their completion to the kit.
+        let starts =
+            (event.channel_type == ChannelType::REALTIME_VOICE).then(crate::StartOrder::default);
         self.spawn_observers(event, starts.as_ref());
         if let Some(starts) = starts {
             starts.in_turn(async {}).await;

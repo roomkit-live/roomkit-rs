@@ -156,10 +156,18 @@ async fn applications_run_the_chain_and_claim_their_own_reports() {
     worker.close().await;
 }
 
-// RFC §12.4: a final cancelled call is observable before teardown cuts the
-// remaining tasks. A suspended observer must still let the cancellation return.
+// RFC §12.4: a realtime call's report, a cancelled call or a spared handler's
+// result, is observable before teardown cuts the remaining tasks: the channel
+// can make it during its own close. A suspended observer must still let the
+// report return.
 #[tokio::test]
-async fn a_cancelled_realtime_report_starts_its_observer_without_joining_it() {
+async fn a_realtime_report_starts_its_observer_without_joining_it() {
+    for cancelled in [true, false] {
+        a_realtime_report_starts_its_observer(cancelled).await;
+    }
+}
+
+async fn a_realtime_report_starts_its_observer(cancelled: bool) {
     let (link, _, _) = link(false);
     let request = &link.request;
     let worker = worker();
@@ -186,7 +194,7 @@ async fn a_cancelled_realtime_report_starts_its_observer_without_joining_it() {
     let mut call = event(&request.channel_id);
     call.room_id = Some(request.room_id.clone());
     call.channel_type = ChannelType::REALTIME_VOICE;
-    call.cancelled = true;
+    call.cancelled = cancelled;
     let wiring = worker.wiring();
     let tools = wiring.tools();
     let report = tools.tell_tool_call(&call, Some(&request.context), &request.channel_id);
@@ -194,7 +202,11 @@ async fn a_cancelled_realtime_report_starts_its_observer_without_joining_it() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(seen.try_recv().unwrap(), call.tool_call_id);
+    assert_eq!(
+        seen.try_recv().ok(),
+        Some(call.tool_call_id.clone()),
+        "cancelled: {cancelled}"
+    );
     release.notify_one();
     worker.close().await;
 }
