@@ -6,8 +6,15 @@
 //! while it runs: the stall counts as one silent interval, not as the
 //! executor's silence (RK-10.6.8-009).
 //!
-//! The block is a real one, so the bounds are a few milliseconds: a beat
-//! every 5 ms, 25 ms of silence lost, a tool blocking 150 ms.
+//! The block is a real one, so the bounds are real time. On one thread both
+//! sides stall together, and a loaded machine cannot part them: a beat
+//! every 5 ms, 25 ms of silence lost, a tool blocking 150 ms, the bounds of
+//! Python's single-loop twin. On several threads the executor and the owner
+//! run apart, and a loaded machine can hold the executor's thread back
+//! while the owner's counts: 25 ms of silence then lost the turn
+//! (RMK-2439). There the silence lost is ten times longer, 250 ms, and the
+//! tool blocks 500 ms, twice that bound, so that a beat stopping with the
+//! block still loses the turn.
 
 use std::time::Duration;
 
@@ -20,17 +27,19 @@ use crate::support::{asks, channel, kit, received, room};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tool_blocking_its_thread_past_the_heartbeat_timeout_ends_normally() {
-    a_blocking_tool_ends_normally().await;
+    a_blocking_tool_ends_normally(Duration::from_millis(250), Duration::from_millis(500)).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_tool_blocking_the_only_thread_past_the_heartbeat_timeout_ends_normally() {
-    a_blocking_tool_ends_normally().await;
+    a_blocking_tool_ends_normally(Duration::from_millis(25), Duration::from_millis(150)).await;
 }
 
-async fn a_blocking_tool_ends_normally() {
-    let kit = kit(|_call, _context| async {
-        std::thread::sleep(Duration::from_millis(150));
+/// A turn whose tool blocks its thread for `block`, past the
+/// `heartbeat_timeout` of `lost`, with a beat every 5 ms.
+async fn a_blocking_tool_ends_normally(lost: Duration, block: Duration) {
+    let kit = kit(move |_call, _context| async move {
+        std::thread::sleep(block);
         Ok(ToolResult::Text("42".to_owned()))
     })
     .await;
@@ -38,7 +47,7 @@ async fn a_blocking_tool_ends_normally() {
         &kit,
         TurnTimeouts {
             heartbeat_interval: Duration::from_millis(5),
-            heartbeat_timeout: Duration::from_millis(25),
+            heartbeat_timeout: lost,
             ..Default::default()
         },
     );
