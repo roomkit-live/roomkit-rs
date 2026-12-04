@@ -6,6 +6,7 @@ use tokio::time::Instant;
 
 /// Turn assembly for a cascaded voice session. The same stream stays open during playback.
 pub struct DuplexTurns<'a> {
+    observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<TranscriptionResult, ChannelError>>,
     segments: Vec<TranscriptionResult>,
     ready: VecDeque<TranscriptionResult>,
@@ -13,6 +14,14 @@ pub struct DuplexTurns<'a> {
     pending_echo: bool,
     echo_segments: Vec<TranscriptionResult>,
     tail: Option<(String, Instant)>,
+}
+
+pub(crate) trait TurnObserver: Send + Sync {
+    fn echo_reference(&self) -> Option<String>;
+    fn partial<'a>(
+        &'a self,
+        result: &'a TranscriptionResult,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
 impl std::fmt::Debug for DuplexTurns<'_> {
@@ -28,6 +37,7 @@ impl<'a> DuplexTurns<'a> {
     /// Take ownership of an already configured recognizer stream.
     pub fn new(stream: BoxStream<'a, Result<TranscriptionResult, ChannelError>>) -> Self {
         Self {
+            observer: None,
             stream,
             segments: Vec::new(),
             ready: VecDeque::new(),
@@ -36,6 +46,10 @@ impl<'a> DuplexTurns<'a> {
             echo_segments: Vec::new(),
             tail: None,
         }
+    }
+
+    pub(crate) fn observe(&mut self, observer: impl TurnObserver + 'a) {
+        self.observer = Some(Box::new(observer));
     }
 
     /// Read the next complete utterance, including words received during a reply.
@@ -120,7 +134,19 @@ impl<'a> DuplexTurns<'a> {
             }
             return Ok(false);
         };
-        self.accept(&result, playing.filter(|_| guard()))
+        let reference = self.observer.as_ref().and_then(|o| o.echo_reference());
+        let human = self.accept(
+            &result,
+            reference.as_deref().or_else(|| playing.filter(|_| guard())),
+        )?;
+        if human
+            && !result.is_speech_end
+            && !result.text.trim().is_empty()
+            && let Some(observer) = &self.observer
+        {
+            observer.partial(&result).await;
+        }
+        Ok(human)
     }
 
     fn accept(

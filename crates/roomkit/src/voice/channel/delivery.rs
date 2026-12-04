@@ -196,7 +196,7 @@ async fn stream_reply(
             .chain(stream::unfold(rx, |mut rx| async move {
                 rx.recv().await.map(|text| (Ok(text), rx))
             }))
-            .inspect_ok(|piece: &String| bound.words.send_modify(|words| words.push_str(piece)))
+            .inspect_ok(|piece: &String| lock(&bound.words).push_str(piece))
             .boxed();
         playback(
             &bound,
@@ -228,7 +228,8 @@ async fn playback(
         _ = cut.changed() => Ok(()),
         result = async {
             let _playing = bound.speaking.lock().await;
-            bound.words.send_replace(words.unwrap_or_default().to_owned());
+            *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
+            *lock(&bound.words) = words.unwrap_or_default().to_owned();
             let duration = std::sync::Mutex::new(std::time::Duration::ZERO);
             let measured = chunks.inspect_ok(|chunk| {
                 if chunk.format == "pcm_s16le" && chunk.sample_rate > 0 && chunk.channels > 0 {
@@ -240,7 +241,11 @@ async fn playback(
                 *lock(&bound.duration) = Some(*lock(&duration));
                 std::task::Poll::Ready(None)
             }));
-            backend.send_audio(&bound.session, VoiceAudio::Stream(measured.boxed())).await
+            backend.send_audio(&bound.session, VoiceAudio::Stream(measured.boxed())).await?;
+            if backend.feeds_aec_reference() {
+                *lock(&bound.echo_tail) = Some((lock(&bound.words).clone(), tokio::time::Instant::now()+std::time::Duration::from_millis(600)));
+            }
+            Ok(())
         } => result,
     }
 }

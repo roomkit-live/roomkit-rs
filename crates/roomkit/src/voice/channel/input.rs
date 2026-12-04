@@ -11,7 +11,7 @@ use crate::{
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::sync::Arc;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 impl<S: ConversationStore> VoiceChannel<S> {
     pub(super) fn subscribe(&self) {
@@ -125,12 +125,6 @@ async fn recognize<S: ConversationStore>(
             if result.is_speech_end {
                 boundary_hook::<S, false>(kit, bound).await;
             }
-            if !result.is_speech_end
-                && (!result.is_final || stt.supports_speech_end())
-                && !result.text.trim().is_empty()
-            {
-                partial(kit, bound, &result).await;
-            }
             let final_words = result.is_final && !result.text.trim().is_empty();
             // A continuous recognizer that defines turns by final transcripts ends one here.
             if !stt.supports_speech_end() && final_words {
@@ -172,6 +166,34 @@ async fn boundary_hook<S: ConversationStore, const START: bool>(
     }
 }
 
+struct Observer<'a, S: ConversationStore> {
+    kit: &'a WeakRoomKit<S>,
+    bound: &'a Bound,
+    backend: Option<&'a dyn VoiceBackend>,
+}
+impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
+    fn echo_reference(&self) -> Option<String> {
+        let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
+        let position = backend.rendered_audio(&self.bound.session);
+        let started = *lock(&self.bound.playback_start);
+        if backend.is_playing(&self.bound.session)
+            && started.zip(position).is_none_or(|(a, b)| b > a)
+        {
+            return Some(lock(&self.bound.words).clone());
+        }
+        lock(&self.bound.echo_tail)
+            .as_ref()
+            .filter(|(_, until)| *until > tokio::time::Instant::now())
+            .map(|(s, _)| s.clone())
+    }
+    fn partial<'a>(
+        &'a self,
+        result: &'a TranscriptionResult,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(partial(self.kit, self.bound, result))
+    }
+}
+
 async fn partial<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Bound,
@@ -210,6 +232,11 @@ async fn route<S: ConversationStore>(
 ) -> Result<(), ChannelError> {
     let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
     let mut turns = DuplexTurns::new(events.boxed());
+    turns.observe(Observer {
+        kit,
+        bound,
+        backend,
+    });
     if !barge_in {
         return uninterrupted(kit, bound, turns).await;
     }
@@ -218,14 +245,13 @@ async fn route<S: ConversationStore>(
             return Ok(());
         };
         *lock(&bound.duration) = None;
-        bound.words.send_replace(String::new());
         let started = backend.and_then(|b| b.rendered_audio(&bound.session));
         let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
         let Some(handle) = handle else {
             continue;
         };
         let _guard = super::interruption::Active(handle.clone());
-        let cut = superseded || listen(&mut turns, bound, backend, &handle).await?;
+        let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
         if cut {
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(b) = backend {
@@ -249,7 +275,7 @@ async fn uninterrupted<S: ConversationStore>(
     bound: &Bound,
     mut turns: DuplexTurns<'_>,
 ) -> Result<(), ChannelError> {
-    let mut pending = futures_util::stream::FuturesUnordered::new();
+    let mut pending = stream::FuturesUnordered::new();
     loop {
         tokio::select! {
             result = pending.next(), if !pending.is_empty() => { if let Some(result) = result { result?; } },
@@ -333,25 +359,4 @@ async fn wait(handle: &DeliveryHandle) -> Result<(), ChannelError> {
         return Err(error.message.into());
     }
     Ok(())
-}
-
-async fn listen(
-    turns: &mut DuplexTurns<'_>,
-    bound: &Bound,
-    backend: Option<&dyn VoiceBackend>,
-    handle: &DeliveryHandle,
-) -> Result<bool, ChannelError> {
-    let mut words: watch::Receiver<String> = bound.words.subscribe();
-    let wait = wait(handle);
-    tokio::pin!(wait);
-    loop {
-        let current = words.borrow_and_update().clone();
-        let echo =
-            || backend.is_some_and(|b| b.feeds_aec_reference() && b.is_playing(&bound.session));
-        tokio::select! {
-            biased;
-            _ = words.changed() => {},
-            result = turns.during_playback(&current, echo, &mut wait) => return result,
-        }
-    }
 }

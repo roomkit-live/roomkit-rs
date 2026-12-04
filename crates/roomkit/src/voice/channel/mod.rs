@@ -88,8 +88,10 @@ struct Bound {
     stopped: watch::Sender<bool>,
     cut: watch::Sender<u64>,
     speaking: tokio::sync::Mutex<()>,
+    playback_start: Mutex<Option<std::time::Duration>>,
+    echo_tail: Mutex<Option<(String, tokio::time::Instant)>>,
     duration: Mutex<Option<std::time::Duration>>,
-    words: watch::Sender<String>,
+    words: Mutex<String>,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -169,8 +171,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
             stopped: watch::channel(false).0,
             cut: watch::channel(0).0,
             speaking: tokio::sync::Mutex::new(()),
+            playback_start: Mutex::default(),
+            echo_tail: Mutex::default(),
             duration: Mutex::default(),
-            words: watch::channel(String::new()).0,
+            words: Mutex::default(),
             worker: Mutex::default(),
         });
         if let Some(stt) = self.0.options.stt.as_ref() {

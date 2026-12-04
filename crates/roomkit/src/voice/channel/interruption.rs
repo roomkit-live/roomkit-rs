@@ -28,7 +28,7 @@ pub(super) async fn record<S: ConversationStore>(
         &session.channel_id,
         &ChannelType::VOICE,
     );
-    let words = bound.words.borrow().clone();
+    let words = super::lock(&bound.words).clone();
     hooks
         .observe_after_context(&BargeInEvent::new(Arc::clone(session), words, ms))
         .await;

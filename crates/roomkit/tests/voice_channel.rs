@@ -199,3 +199,31 @@ async fn provisional_terminal_words_belong_to_the_completed_turn() -> Result<(),
     assert_eq!(words, ["hello there"]);
     Ok(())
 }
+
+#[path = "voice_channel/playback.rs"]
+mod playback;
+
+#[test]
+fn a_channel_without_speaker_attribution_refuses_a_diarizing_provider() {
+    struct Diarizing;
+    impl SttProvider for Diarizing {
+        fn supports_diarization(&self) -> bool {
+            true
+        }
+        fn transcribe<'a>(
+            &'a self,
+            _: SttAudio,
+            _: Option<&'a str>,
+        ) -> VoiceFuture<'a, TranscriptionResult> {
+            unreachable!()
+        }
+    }
+    let result = VoiceChannel::<roomkit::InMemoryStore>::new(
+        ChannelId::new("voice").unwrap(),
+        VoiceChannelOptions {
+            stt: Some(Arc::new(Diarizing)),
+            ..Default::default()
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("diarizing"));
+}
