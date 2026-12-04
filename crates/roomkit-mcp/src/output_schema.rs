@@ -330,4 +330,6 @@ fn bounded(text: &str) -> String {
 }
 
 #[cfg(test)]
+mod stress;
+#[cfg(test)]
 mod tests;
