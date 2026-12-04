@@ -533,7 +533,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `data:text/plain,abcd` gave three other bytes, and
   `data:text/plain,caf%C3%A9` or `data:image/png,%89PNG...` was refused, so
   an AI provider failed the turn of such an image. Base64 payloads read as
-  before.
+  before; base64 written without the marker no longer is:
+  `data:image/png,iVBORw0KGgo=` gives its 12 ASCII bytes, where it gave the
+  8 of a PNG signature.
 
 - The request a turn tap records carries `channel_rows`: empty for a turn
   the kit's own executor runs, the rows the owner read for an executor
