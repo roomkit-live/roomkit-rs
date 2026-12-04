@@ -172,7 +172,7 @@ struct Observer<'a, S: ConversationStore> {
     backend: Option<&'a dyn VoiceBackend>,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
-    fn echo_reference(&self) -> Option<String> {
+    fn echo_reference(&self, pending: bool) -> Option<String> {
         let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
         let position = backend.rendered_audio(&self.bound.session);
         let started = *lock(&self.bound.playback_start);
@@ -180,6 +180,9 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
             && started.zip(position).is_none_or(|(a, b)| b > a)
         {
             return Some(lock(&self.bound.words).clone());
+        }
+        if !pending {
+            return None;
         }
         lock(&self.bound.echo_tail)
             .as_ref()

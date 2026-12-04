@@ -17,7 +17,7 @@ pub struct DuplexTurns<'a> {
 }
 
 pub(crate) trait TurnObserver: Send + Sync {
-    fn echo_reference(&self) -> Option<String>;
+    fn echo_reference(&self, pending: bool) -> Option<String>;
     fn partial<'a>(
         &'a self,
         result: &'a TranscriptionResult,
@@ -134,7 +134,10 @@ impl<'a> DuplexTurns<'a> {
             }
             return Ok(false);
         };
-        let reference = self.observer.as_ref().and_then(|o| o.echo_reference());
+        let reference = self
+            .observer
+            .as_ref()
+            .and_then(|o| o.echo_reference(self.pending_echo && !result.is_speech_start));
         let human = self.accept(
             &result,
             reference.as_deref().or_else(|| playing.filter(|_| guard())),

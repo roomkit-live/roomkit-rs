@@ -230,22 +230,68 @@ async fn playback(
             let _playing = bound.speaking.lock().await;
             *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
             *lock(&bound.words) = words.unwrap_or_default().to_owned();
-            let duration = std::sync::Mutex::new(std::time::Duration::ZERO);
-            let measured = chunks.inspect_ok(|chunk| {
-                if chunk.format == "pcm_s16le" && chunk.sample_rate > 0 && chunk.channels > 0 {
-                    let samples = chunk.data.len() / (2 * usize::from(chunk.channels));
-                    *lock(&duration) += std::time::Duration::from_nanos(u64::try_from(samples as u128 * 1_000_000_000 / u128::from(chunk.sample_rate)).unwrap_or(u64::MAX));
-                }
+            let measured = stream::unfold((chunks, PcmLength::default()), |(mut chunks, mut length)| async move {
+                let Some(chunk) = chunks.next().await else {
+                    *lock(&bound.duration) = length.duration();
+                    return None;
+                };
+                if let Ok(chunk) = &chunk { length.add(chunk); }
+                Some((chunk, (chunks,length)))
             });
-            let measured = measured.chain(stream::poll_fn(|_| {
-                *lock(&bound.duration) = Some(*lock(&duration));
-                std::task::Poll::Ready(None)
-            }));
             backend.send_audio(&bound.session, VoiceAudio::Stream(measured.boxed())).await?;
             if backend.feeds_aec_reference() {
-                *lock(&bound.echo_tail) = Some((lock(&bound.words).clone(), tokio::time::Instant::now()+std::time::Duration::from_millis(600)));
+                *lock(&bound.echo_tail) = Some((lock(&bound.words).clone(), tokio::time::Instant::now()+std::time::Duration::from_secs(10)));
             }
             Ok(())
         } => result,
+    }
+}
+
+#[derive(Default)]
+struct PcmLength {
+    format: Option<(u32, u16)>,
+    bytes: u128,
+    unknown: bool,
+}
+impl PcmLength {
+    fn add(&mut self, chunk: &AudioChunk) {
+        if chunk.data.is_empty() {
+            return;
+        }
+        let format = (chunk.sample_rate, chunk.channels);
+        self.unknown |= chunk.format != "pcm_s16le"
+            || chunk.channels == 0
+            || chunk.sample_rate == 0
+            || self.format.is_some_and(|f| f != format);
+        self.format = Some(format);
+        self.bytes += chunk.data.len() as u128;
+    }
+    fn duration(&self) -> Option<std::time::Duration> {
+        let (rate, channels) = self.format?;
+        if self.unknown {
+            return None;
+        }
+        let samples = self.bytes / (2 * u128::from(channels));
+        Some(std::time::Duration::from_nanos(
+            u64::try_from(samples * 1_000_000_000 / u128::from(rate)).ok()?,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn calculate_pcm_duration_once_across_network_boundaries() {
+        let mut length = PcmLength::default();
+        for bytes in [vec![1], vec![0, 2, 0, 3, 0]] {
+            let mut chunk = AudioChunk::new(bytes.into());
+            chunk.sample_rate = 24_000;
+            length.add(&chunk);
+        }
+        assert_eq!(
+            length.duration(),
+            Some(std::time::Duration::from_micros(125))
+        );
     }
 }

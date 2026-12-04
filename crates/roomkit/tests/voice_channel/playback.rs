@@ -37,26 +37,20 @@ impl VoiceBackend for Speaker {
     }
 }
 
-#[tokio::test]
-async fn another_turn_enters_the_room_while_speech_plays_and_echo_is_filtered()
--> Result<(), ChannelError> {
+struct Call {
+    kit: RoomKit,
+    id: ChannelId,
+    room: RoomId,
+    speaker: Arc<Speaker>,
+    input: roomkit::voice::VoiceChannelSession,
+    partials: Arc<std::sync::atomic::AtomicUsize>,
+    model: MockAiProvider,
+}
+async fn open(script: Vec<TranscriptionResult>) -> Result<Call, ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
     let room = RoomId::new("voice")?;
     let speaker = Arc::new(Speaker::default());
-    let word = |text: &str| TranscriptionResult {
-        is_speech_end: true,
-        ..TranscriptionResult::new(text)
-    };
-    let script = vec![
-        word("Start"),
-        TranscriptionResult {
-            is_final: false,
-            ..TranscriptionResult::new("Good morning")
-        },
-        word("Good morning"),
-        word("Another question"),
-    ];
     let voice = VoiceChannel::new(
         id.clone(),
         VoiceChannelOptions {
@@ -113,6 +107,46 @@ async fn another_turn_enters_the_room_while_speech_plays_and_echo_is_filtered()
         VoiceSessionOptions::default(),
     ));
     let input = voice.bind_session(s, &room, binding)?;
+    Ok(Call {
+        kit,
+        id,
+        room,
+        speaker,
+        input,
+        partials,
+        model,
+    })
+}
+fn word(text: &str) -> TranscriptionResult {
+    TranscriptionResult {
+        is_speech_end: true,
+        ..TranscriptionResult::new(text)
+    }
+}
+fn partial(text: &str) -> TranscriptionResult {
+    TranscriptionResult {
+        is_final: false,
+        ..TranscriptionResult::new(text)
+    }
+}
+#[tokio::test]
+async fn another_turn_enters_the_room_while_speech_plays_and_echo_is_filtered()
+-> Result<(), ChannelError> {
+    let script = vec![
+        word("Start"),
+        partial("Good morning"),
+        word("Good morning"),
+        word("Another question"),
+    ];
+    let Call {
+        kit,
+        id,
+        room,
+        speaker,
+        input,
+        partials,
+        model,
+    } = open(script).await?;
     input.feed_audio(AudioChunk::new(vec![1].into())).await?;
     tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
     for _ in 0..3 {
@@ -150,6 +184,57 @@ async fn another_turn_enters_the_room_while_speech_plays_and_echo_is_filtered()
     input.finish_input();
     tokio::time::timeout(Duration::from_secs(3), input.wait()).await??;
     assert_eq!(model.calls().len(), 2);
+    kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_echo_finishes_its_utterance_and_the_next_caller_can_repeat_it()
+-> Result<(), ChannelError> {
+    let script = vec![
+        word("Start"),
+        partial("Good morning"),
+        word("Good morning"),
+        TranscriptionResult {
+            is_final: false,
+            is_speech_start: true,
+            ..TranscriptionResult::new("")
+        },
+        word("Good morning"),
+    ];
+    let Call {
+        kit,
+        id,
+        room,
+        speaker,
+        input,
+        model,
+        ..
+    } = open(script).await?;
+    input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
+    input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    // Let the recognizer and the session consume the provisional echo.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    speaker.resume.notify_one();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(model.calls().len(), 1);
+    for _ in 0..2 {
+        input.feed_audio(AudioChunk::new(vec![1].into())).await?;
+    }
+    tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
+    speaker.resume.notify_one();
+    input.finish_input();
+    tokio::time::timeout(Duration::from_secs(3), input.wait()).await??;
+    let events = kit
+        .get_timeline(&room, roomkit::GetTimelineOptions::default())
+        .await?;
+    assert_eq!(
+        events.iter().filter(|e| e.source.channel_id == id).count(),
+        2
+    );
     kit.close().await?;
     Ok(())
 }
