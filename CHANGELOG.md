@@ -537,6 +537,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `data:image/png,iVBORw0KGgo=` gives its 12 ASCII bytes, where it gave the
   8 of a PNG signature.
 
+- A turn tap records a request as its executor elsewhere is handed it
+  (RMK-2424): a turn cut once its rows were read and before its submit
+  was recorded, though never submitted. Such a turn now records nothing,
+  as one cut while its rows are read does.
+
 - The request a turn tap records carries `channel_rows`: empty for a turn
   the kit's own executor runs, the rows the owner read for an executor
   elsewhere (RFC §1.4, §10.6.3, RMK-2409).

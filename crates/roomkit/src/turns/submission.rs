@@ -299,11 +299,15 @@ impl Turns {
             };
         }
         handover.marker = request.handover.clone();
-        tell_request(&observers, &request);
+        // The tap is told as the backend is handed the request: a turn cut
+        // before then is never submitted, and the tap records nothing.
         let link = tokio::select! {
             biased;
             _ = closing.wait_for(|closing| *closing) => return Err(closed().into()),
-            link = app.backend.submit(request) => link.map_err(|e| super::TurnFailure::crossed(&self.error_classes().record(&e)))?,
+            link = async {
+                tell_request(&observers, &request);
+                app.backend.submit(request).await
+            } => link.map_err(|e| super::TurnFailure::crossed(&self.error_classes().record(&e)))?,
         };
         if link.request().turn_id.as_str() != turn_id.as_ref()
             || link.request().room_id != facts.room_id
