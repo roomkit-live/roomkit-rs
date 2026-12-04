@@ -622,6 +622,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   derives from `object`. A send that failed for good logs `Delivery to
   <channel> failed` once, at the level a provider's status calls for.
 
+- A failed send's delivery result believes only a boolean `retryable`, as
+  the retry loop and the breaker do (RMK-2489): an error declaring `0`,
+  `""` or `null` reported `retryable: false` after the loop had sent it
+  again. Any other value now says nothing, and the result reads
+  `retryable: true`, as for an error that declares none.
+
 - A delivery set the kit's close cuts past its grace leaves the room's
   delivery cursor below its index, as Python's does (RMK-2466; the
   conformance scenario

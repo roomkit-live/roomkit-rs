@@ -69,8 +69,9 @@ impl DeliveryResult {
     /// `code` its attributes declare, as `str()` writes it, when Python
     /// reads it true, else its type (Python's class name; a boxed Rust
     /// error has none, and reads `ChannelError`); its message; retryable
-    /// as Python reads its `retryable` attribute true, retryable when it
-    /// has none. Outside the public API.
+    /// as its `retryable` attribute says when it is a boolean, else
+    /// retryable, as the retry loop and the breaker read it (RMK-2489).
+    /// Outside the public API.
     #[doc(hidden)]
     pub fn raised(channel_id: ChannelId, error: &ErrorRecord) -> Self {
         Self {
@@ -130,7 +131,8 @@ impl DeliveryError {
         let retryable = error
             .attributes
             .get("retryable")
-            .is_none_or(|retryable| truthy_python_str(retryable).is_some());
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         Self {
             retryable,
             ..Self::new(code, error.message.clone())
@@ -341,8 +343,9 @@ mod tests {
     }
 
     /// Python's `_delivery_error(message, exc)`: `str(exc.code or
-    /// type(exc).__name__)` and `bool(getattr(exc, "retryable", True))`,
-    /// read off the error's record (RMK-1239).
+    /// type(exc).__name__)`, and `exc.retryable` when it is a boolean, else
+    /// retryable, as the retry loop and the breaker read it, read off the
+    /// error's record (RMK-1239, RMK-2489).
     #[test]
     fn a_raised_error_s_delivery_reads_its_declared_code_and_retryable() {
         let raised = |attributes: Value| {
@@ -358,8 +361,10 @@ mod tests {
         let read = [
             raised(json!({})),
             raised(json!({ "retryable": false })),
+            raised(json!({ "retryable": true })),
             raised(json!({ "retryable": null })),
             raised(json!({ "retryable": 0, "code": "E42" })),
+            raised(json!({ "retryable": "" })),
             raised(json!({ "retryable": "no", "code": 30007 })),
             raised(json!({ "code": "" })),
             raised(json!({ "code": null })),
@@ -370,8 +375,10 @@ mod tests {
             [
                 read_as("ProviderError", true),
                 read_as("ProviderError", false),
-                read_as("ProviderError", false),
-                read_as("E42", false),
+                read_as("ProviderError", true),
+                read_as("ProviderError", true),
+                read_as("E42", true),
+                read_as("ProviderError", true),
                 read_as("30007", true),
                 read_as("ProviderError", true),
                 read_as("ProviderError", true),

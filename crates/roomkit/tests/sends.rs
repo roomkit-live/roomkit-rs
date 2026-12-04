@@ -601,6 +601,23 @@ async fn a_failed_send_is_tried_again_as_its_binding_s_policy_says() {
     assert_eq!((ws.gaps(), reads), (vec![20, 30, 30], vec![sent_ok()]));
 }
 
+/// RFC §5.13, §13.2: a `retryable` that is no boolean says nothing in the
+/// delivery result either, which reads it retryable, as the retry did:
+/// Python's `_delivery_error` believes only a boolean, as its retry loop
+/// and breaker do (RMK-2489).
+#[tokio::test(start_paused = true)]
+async fn a_retryable_that_is_no_boolean_reads_retryable_as_the_retry_did() {
+    for said in ["0", "\"\"", "null", "\"false\""] {
+        let ws = Flaky::new(3, Failure::ClassedSaying(said));
+        let (reads, _) = sent(&ws, 1, Duration::ZERO, retrying(policy(1, None))).await;
+        assert_eq!(
+            (ws.sends(), reads),
+            (2, vec![failed("CarrierError", "rejected", true)]),
+            "retryable {said}"
+        );
+    }
+}
+
 /// RFC §13.2: an error raised across the turn backend, of a class this
 /// side does not rebuild, is retried when the policy names a class of the
 /// `RemoteTurnError` Python rebuilds it as: `RemoteTurnError`,

@@ -532,8 +532,10 @@ async fn a_send_into_another_kit_fails_with_what_its_part_raised() {
 /// the integrator's `CarrierError`, `rejected`, declaring a code and a
 /// `retryable`, or nothing, under a binding retrying once what derives
 /// from `ValueError`: the delivery reads the code and the `retryable` the
-/// error declares, and its own message, as Python's main 809f8281a reads
-/// them off the error it propagates, for every part (RMK-2500).
+/// error declares, and its own message, as Python reads them off the error
+/// it propagates, for every part (RMK-2500). Only a boolean `retryable`
+/// says whether to retry: `0` and `"no"` say nothing, and read retryable,
+/// as Python reads them (RMK-2489).
 #[tokio::test]
 async fn a_send_into_another_kit_reads_what_the_raised_error_declares() {
     // What the error declares; the code, the retryable and the sends read.
@@ -542,7 +544,7 @@ async fn a_send_into_another_kit_reads_what_the_raised_error_declares() {
         ("{}", "CarrierError", true, 1),
         (r#"{"retryable": true}"#, "CarrierError", true, 2),
         (r#"{"retryable": "no"}"#, "CarrierError", true, 1),
-        (r#"{"retryable": 0}"#, "CarrierError", false, 1),
+        (r#"{"retryable": 0}"#, "CarrierError", true, 1),
         (r#"{"code": 42}"#, "42", true, 1),
     ];
     let failed = "Delivery to out failed";

@@ -1527,12 +1527,13 @@ fn reaction_with_return(reaction: &Value, path: &str, found: &mut Vec<String>, k
     {
         found.push(format!("{path}.raises.kind: {kind}"));
     }
+    // A boolean, or another value, which says nothing (README, Reactions).
     if reaction
         .get("raises")
         .and_then(|raises| raises.get("retryable"))
-        .is_some_and(|retryable| !retryable.is_boolean())
+        .is_some_and(|retryable| retryable.is_array() || retryable.is_object())
     {
-        found.push(format!("{path}.raises.retryable: not a boolean"));
+        found.push(format!("{path}.raises.retryable: not a scalar"));
     }
     optional(
         &reaction["output"],
