@@ -41,10 +41,10 @@ use super::depth::Components;
 use super::reach::{Reach, Reached};
 
 /// What any reading may count.
-pub(super) const BASE: u64 = 100_000;
+pub(super) const BASE: u64 = 10_000;
 
 /// What each subschema read adds to the bound.
-pub(super) const PER: u64 = 300;
+pub(super) const PER: u64 = 10;
 
 /// The keywords that gather what was evaluated.
 const GATHERING: [&str; 2] = ["unevaluatedProperties", "unevaluatedItems"];

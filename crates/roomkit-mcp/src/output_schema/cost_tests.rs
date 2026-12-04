@@ -330,12 +330,13 @@ fn a_reading_is_bounded_by_the_subschemas_applied() {
 }
 
 /// A gatherer under a property no result holds, read in 94 subschemas: the
-/// root, the gatherer, its 39 references to `many`, `many`, its 45
+/// root, the gatherer, its 57 references to `many`, `many`, its 27
 /// references to `one`, `one`, and the gatherer's `if`, `then`, `else`,
-/// two `dependentSchemas` and `not`. It counts 128,200, the bound; `past`
-/// writes a second `true`: 128,201. An `aspect` of the rule is written
-/// beside, with as many more `true` as keep the count on the bound.
-/// Python's `_read_pair`.
+/// two `dependentSchemas` and `not`. It counts itself, 57 x (1 + 1 + 27 x
+/// (1 + 1 + 5)) through `many`, 47 for its `true`, then `if`, `then`,
+/// `else` and both dependent schemas: 10,940, the bound; `past` writes one
+/// `true` more: 10,941. An `aspect` of the rule is written beside, with as
+/// many more `true` as keep the count on the bound. Python's `_read_pair`.
 pub(super) fn read_pair(past: bool, aspect: Option<&Aspect>) -> Value {
     let (entries, defs, root, read, count) = aspect.map_or_else(
         || (Vec::new(), json!({}), json!({}), 0, 0),
@@ -349,8 +350,8 @@ pub(super) fn read_pair(past: bool, aspect: Option<&Aspect>) -> Value {
             )
         },
     );
-    let trues = 1 + PER * read - count + u64::from(past);
-    let mut all: Vec<Value> = (0..39).map(|_| json!({"$ref": "#/$defs/many"})).collect();
+    let trues = 47 + PER * read - count + u64::from(past);
+    let mut all: Vec<Value> = (0..57).map(|_| json!({"$ref": "#/$defs/many"})).collect();
     all.extend(entries);
     all.extend((0..trues).map(|_| json!(true)));
     let gatherer = json!({
@@ -364,8 +365,8 @@ pub(super) fn read_pair(past: bool, aspect: Option<&Aspect>) -> Value {
         "unevaluatedProperties": false,
     });
     let mut definitions = json!({
-        "many": {"allOf": (0..45).map(|_| json!({"$ref": "#/$defs/one"})).collect::<Vec<_>>()},
-        "one": {"anyOf": vec![json!(true); 71]},
+        "many": {"allOf": (0..27).map(|_| json!({"$ref": "#/$defs/one"})).collect::<Vec<_>>()},
+        "one": {"anyOf": vec![json!(true); 5]},
     });
     if let (Some(definitions), Some(more)) = (definitions.as_object_mut(), defs.as_object()) {
         definitions.extend(more.clone());
@@ -532,6 +533,9 @@ fn measure_builds() {
         .map(|levels| (format!("gatherers k={levels}"), gatherers(levels)))
         .collect();
     rows.push(("read at its bound".to_owned(), read_pair(false, None)));
+    for levels in [12, 14] {
+        rows.push((format!("resources k={levels}"), resources(levels, None)));
+    }
     for aspect in aspects() {
         rows.push((
             format!("{} at its bound", aspect.name),
@@ -571,6 +575,9 @@ fn measure_plain_builds() {
         .map(|levels| (format!("gatherers k={levels}"), gatherers(levels)))
         .collect();
     rows.push(("read at its bound".to_owned(), read_pair(false, None)));
+    for levels in [12, 14] {
+        rows.push((format!("resources k={levels}"), resources(levels, None)));
+    }
     for (name, schema) in rows {
         let started = std::time::Instant::now();
         let built = jsonschema::options()
@@ -630,6 +637,34 @@ fn one_entry(breadth: usize) -> Value {
 /// A family of shapes: its name, its sizes, and the shape at a size.
 type Family = (&'static str, &'static [usize], fn(usize) -> Value);
 
+/// Two resources at each of `levels` levels, each applying both of the
+/// next level's by `$ref`, each writing `gathering` when it is given. A
+/// `$ref` that leaves a resource adds it to the dynamic scope, and the
+/// engine compiles a target once per dynamic scope that reaches it.
+fn resources(levels: usize, gathering: Option<&str>) -> Value {
+    let mut defs = serde_json::Map::new();
+    for i in 0..=levels {
+        for side in ["a", "b"] {
+            let mut resource = serde_json::Map::new();
+            resource.insert(
+                "$id".to_owned(),
+                json!(format!("https://schemas.invalid/{side}{i}")),
+            );
+            if i < levels {
+                resource.insert(
+                    "allOf".to_owned(),
+                    json!([{"$ref": format!("a{}", i + 1)}, {"$ref": format!("b{}", i + 1)}]),
+                );
+            }
+            if let Some(gathering) = gathering {
+                resource.insert(gathering.to_owned(), json!(false));
+            }
+            defs.insert(format!("{side}{i}"), Value::Object(resource));
+        }
+    }
+    json!({"$id": "https://schemas.invalid/root", "$defs": defs, "$ref": "a0"})
+}
+
 /// What the engine's build costs, shape by shape, beside the reading's
 /// count: how many times it compiles an object whole, and the sum over
 /// objects of that number squared. Run by hand, in a release build, with
@@ -639,7 +674,8 @@ type Family = (&'static str, &'static [usize], fn(usize) -> Value);
 fn measure_engine_builds() {
     const LEVELS: [usize; 7] = [8, 9, 10, 11, 12, 13, 14];
     const BREADTHS: [usize; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
-    let families: [Family; 8] = [
+    const RESOURCES: [usize; 5] = [6, 8, 10, 12, 14];
+    let families: [Family; 10] = [
         ("all gatherers", &LEVELS, |k| chain(k, "allOf", |_| true)),
         ("top gatherer", &LEVELS, |k| chain(k, "allOf", |i| i == 0)),
         ("two top", &LEVELS, |k| chain(k, "allOf", |i| i < 2)),
@@ -648,14 +684,20 @@ fn measure_engine_builds() {
         ("all if", &LEVELS, |k| chain(k, "if", |_| true)),
         ("inline", &LEVELS, inline),
         ("one entry", &BREADTHS, one_entry),
+        ("resources", &RESOURCES, |k| resources(k, None)),
+        ("gathering resources", &RESOURCES, |k| {
+            resources(k, Some("unevaluatedProperties"))
+        }),
     ];
     for (name, sizes, family) in families {
         for &size in sizes {
             let schema = family(size);
-            let (count, _) = counted(draft(&schema), &schema);
+            let (count, read) = counted(draft(&schema), &schema);
             let (compiles, squares, elapsed) = compiles(&schema);
             println!(
-                "{name} {size}: count {count:?}, compiles {compiles}, squares {squares}, {elapsed:?}"
+                "{name} {size}: count {count:?} of {}, compiles {compiles}, squares {squares}, \
+                 {elapsed:?}",
+                BASE + PER * read
             );
             if elapsed.as_millis() > 700 {
                 break;

@@ -720,14 +720,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in Python (RMK-2336; the conformance scenario
   mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): a
   schema whose `unevaluatedProperties` and `unevaluatedItems` reach more
-  subschemas in place, path by path, than 100,000 plus 300 per subschema
+  subschemas in place, path by path, than 10,000 plus 10 per subschema
   read, or reach a cycle, is refused as it is read (`Invalid schema for
   tool X: it is too costly to check (more than N subschema
-  applications)`); the check of a result counts its own work and stops at
-  once past 50,000 steps plus 100 per value the result holds, never past
-  5,000,000 (`Invalid schema for tool X: checking this result is too
-  costly (more than N validation steps)`), where a server's schema could
-  keep the check running for seconds, doubling with each level it nests.
+  applications)`), a bound that keeps the engine's build under about
+  0.3 s while ordinary schemas stay 25 times under it; the check of a
+  result counts its own work and stops at once past 50,000 steps plus 100
+  per value the result holds, never past 5,000,000 (`Invalid schema for
+  tool X: checking this result is too costly (more than N validation
+  steps)`), where a server's schema could keep the check running for
+  seconds, doubling with each level it nests.
   The engine no longer keeps the result of a subschema applied to a value:
   one applied again is checked, and counted, again, as in Python.
 

@@ -782,3 +782,55 @@ fn many_random_schemas_are_read_and_checked_within_their_stack() {
     let outcomes = run(from..from + count, true);
     println!("{count} schemas in {:?}: {outcomes:#?}", started.elapsed());
 }
+
+/// What the engine's build of each random diamond costs, beside what its
+/// reading counts: `ROOMKIT_MCP_SCHEMA_SEEDS` seeds (500 by default), each
+/// read, then built when its reading stays within the bound. Run by hand,
+/// in a release build, with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measure: run by hand"]
+fn measure_diamond_builds() {
+    let seeds: u64 = std::env::var("ROOMKIT_MCP_SCHEMA_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(500);
+    let (mut built, mut refused, mut slowest) = (0_u32, 0_u32, (std::time::Duration::ZERO, 0, 0));
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for seed in 0..seeds {
+        let mut rng = Rng(seed);
+        let dialect = DIALECTS[usize::try_from(seed).unwrap() % DIALECTS.len()];
+        let schema = diamonds(&mut rng, dialect);
+        let measured = super::budget_tests::measured(&schema, &json!({}), Some(super::budget::CAP));
+        if measured
+            .outcome
+            .as_ref()
+            .is_err_and(|error| error.contains("it is too costly to check"))
+        {
+            refused += 1;
+            continue;
+        }
+        built += 1;
+        let draft = match dialect {
+            Dialect::Draft4 => jsonschema::Draft::Draft4,
+            Dialect::Draft6 => jsonschema::Draft::Draft6,
+            Dialect::Draft7 => jsonschema::Draft::Draft7,
+            Dialect::Draft201909 => jsonschema::Draft::Draft201909,
+            Dialect::Draft202012 => jsonschema::Draft::Draft202012,
+        };
+        let count = super::cost::counted(draft, &schema).0.unwrap_or(0);
+        if measured.build > slowest.0 {
+            slowest = (measured.build, seed, count);
+        }
+        if count >= 1_000 {
+            #[expect(clippy::cast_precision_loss, reason = "a measure's ratio")]
+            let per_step = measured.build.as_secs_f64() * 1e6 / count as f64;
+            least = least.min(per_step);
+            most = most.max(per_step);
+        }
+    }
+    println!(
+        "{built} built, {refused} refused; slowest {:?} (seed {}, count {}); \
+         us of build per counted step, counts from 1,000: {least:.2} to {most:.2}",
+        slowest.0, slowest.1, slowest.2
+    );
+}
