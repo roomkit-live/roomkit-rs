@@ -33,7 +33,6 @@ use roomkit_core::model::{
     ChannelBinding, ChannelId, ChannelOutput, RateLimit, RetryPolicy, RoomContext, RoomEvent,
 };
 use roomkit_core::ops::FrameworkEvent as CoreEvent;
-use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::ClassedError;
@@ -147,9 +146,7 @@ impl Sends {
         let transition = match &answered {
             Ok(_) => self.breaker(&channel_id).entry().succeeded(),
             Err(error) => {
-                if let Some(RoomKitError::NoRecipient { recipient_key, .. }) =
-                    error.downcast_ref::<RoomKitError>()
-                {
+                if let Some(recipient_key) = crate::raised::missing_recipient(&**error) {
                     tracing::warn!(target: "roomkit::core::delivery", channel_id = %channel_id, recipient_key,
                         "Delivery to {channel_id} refused: the binding has no {recipient_key}");
                 }
@@ -386,57 +383,14 @@ fn delay(policy: &RetryPolicy, attempt: u32) -> Duration {
 
 /// What a send's failure says of whether a retry of it may succeed, as
 /// Python reads any exception's `retryable` attribute (RFC §13.2): a
-/// boolean [`retryable_attribute`], `None` for any other or none. A
-/// failure that says `false` says the request was wrong, not that the
-/// provider is down: it is not tried again, and the channel's breaker,
-/// which every room on the channel shares, counts it neither as a failure
-/// nor as a success (§13.1).
+/// boolean [`attribute`](crate::raised::attribute), `None` for any other
+/// or none. A failure that says `false` says the request was wrong, not
+/// that the provider is down: it is not tried again, and the channel's
+/// breaker, which every room on the channel shares, counts it neither as
+/// a failure nor as a success (§13.1).
 fn declared_retryable(error: &(dyn Error + 'static)) -> Option<bool> {
-    retryable_attribute(error)?.as_bool()
+    crate::raised::attribute(error, crate::raised::RETRYABLE)?.as_bool()
 }
-
-/// The `retryable` attribute of the error a send raised, as Python reads it
-/// off the exception: a kit error's own word, a provider's refusal or a
-/// missing recipient's among them (§10.2 step 3d); the `retryable` a
-/// [`ClassedError`] carries among its attributes, an integrator's or a
-/// provider's own error class's (RMK-2461). It is read through the kit
-/// errors that hold another, as the error's class is (RMK-2489): a
-/// realtime failure's cause, the record of an error raised across the turn
-/// backend, the record of what a channel, the room's lock, the router or
-/// the identity resolver raised, which Python propagates as itself; and a
-/// [`ClassedError`] that carries none says what the error it classes
-/// says, as Python's subclass inherits its base's. `None` when the error
-/// says nothing.
-pub(crate) fn retryable_attribute(error: &(dyn Error + 'static)) -> Option<Value> {
-    if let Some(kit_error) = error.downcast_ref::<RoomKitError>() {
-        if let RoomKitError::Realtime(failure) = kit_error {
-            return retryable_attribute(&**failure);
-        }
-        if let RoomKitError::RemoteTurn {
-            detail: Some(detail),
-            ..
-        } = kit_error
-        {
-            return detail.record().attributes.get(RETRYABLE).cloned();
-        }
-        if let RoomKitError::Lock(record)
-        | RoomKitError::Router(record)
-        | RoomKitError::Identity(record)
-        | RoomKitError::Channel { error: record, .. } = kit_error
-        {
-            return record.attributes.get(RETRYABLE).cloned();
-        }
-        return kit_error.retryable().map(Value::Bool);
-    }
-    let classed = error.downcast_ref::<ClassedError>()?;
-    match classed.attributes().get(RETRYABLE) {
-        Some(said) => Some(said.clone()),
-        None => retryable_attribute(classed.error()),
-    }
-}
-
-/// The attribute an error declares whether it may be retried by.
-pub(crate) const RETRYABLE: &str = "retryable";
 
 /// Whether `error` may be tried again under `policy` (RFC §13.2): never
 /// the send's own cancel, which Python's retry, catching `Exception`, lets

@@ -376,6 +376,7 @@ impl TurnFailure {
             Some(delivery) => ChannelOutcome::Raised(Box::new(Raised {
                 error: self.record,
                 delivery: *delivery,
+                provider_result: None,
             }))
             .into(),
             None => Outcome::Failed(self.record),

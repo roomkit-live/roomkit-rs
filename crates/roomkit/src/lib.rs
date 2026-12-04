@@ -82,6 +82,7 @@ mod media;
 pub mod orchestration;
 pub mod providers;
 mod queues;
+mod raised;
 pub mod realtime;
 mod registered;
 mod room_turns;

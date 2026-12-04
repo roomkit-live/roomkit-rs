@@ -133,7 +133,8 @@ fn raised(responder: &ChannelId, error: RoomKitError) -> Outcome {
             let failed = DeliveryResult::raised(responder.clone(), &error);
             (error, failed)
         }
-        // A channel's failure reads as one of the two above.
+        // A channel's failure reads as one of the two above, or, when it
+        // holds a provider's refusal, already as raised (RMK-2496).
         other @ (Outcome::Hold(_)
         | Outcome::Store(_)
         | Outcome::Channel(_)
@@ -146,7 +147,12 @@ fn raised(responder: &ChannelId, error: RoomKitError) -> Outcome {
     let Some(delivery) = failed.error else {
         return Outcome::Failed(error);
     };
-    ChannelOutcome::Raised(Box::new(Raised { error, delivery })).into()
+    ChannelOutcome::Raised(Box::new(Raised {
+        error,
+        delivery,
+        provider_result: failed.provider_result,
+    }))
+    .into()
 }
 
 /// The agent's own turn on the event the strategy hands it, read as the

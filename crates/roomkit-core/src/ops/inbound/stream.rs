@@ -458,7 +458,9 @@ impl StreamRead {
 /// RFC §19.7.3), the turn's error and the failed delivery it declares.
 fn read_answer(outcome: Outcome) -> (Option<ChannelOutput>, Option<DeliveryError>) {
     if let Outcome::Channel(ChannelOutcome::Raised(raised)) = outcome {
-        let Raised { error, delivery } = *raised;
+        let Raised {
+            error, delivery, ..
+        } = *raised;
         let output = ChannelOutput {
             error: Some(error),
             ..ChannelOutput::default()

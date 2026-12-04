@@ -953,6 +953,10 @@ pub struct Raised {
     /// The failed delivery it declares: its code, its words, whether a
     /// retry may succeed.
     pub delivery: DeliveryError,
+    /// The provider's refusal it holds, Python's `provider_result` of an
+    /// integrator's subclass of `ProviderDeliveryError` (RMK-2496): its
+    /// delivery result keeps it, with its message id. `None` for any other.
+    pub provider_result: Option<ProviderResult>,
 }
 
 /// The driver's answer to a [`HookRequest`].

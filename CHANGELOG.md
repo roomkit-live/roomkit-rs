@@ -591,6 +591,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an error that said `false` was retried, counted by the circuit breaker
   and reported retryable.
 
+- A failed send's delivery result reads its `code` and `provider_result`
+  through what holds the error, as Python reads them off the exception
+  (RMK-2496): a missing recipient or a closed kit under the integrator's
+  class reads `no_recipient` or `kit_closed`, not the class's name, and a
+  provider's refusal under that class or in a realtime failure keeps its
+  `provider_result` and message id. A record a `Channel`, `Lock`, `Router`
+  or `Identity` error holds is read for the `code` it declares, as for
+  its `retryable` (RMK-2489): the record a lock manager raises carries
+  what it declares; the records the kit writes of what its router,
+  identity resolver or a channel raised carry nothing of it yet. A
+  `RemoteTurn` record whose class derives from `KitClosedError` inherits
+  its `kit_closed` and `retryable` when it declares neither, and one
+  deriving from `NoRecipientError` logs the missing-recipient warning, as
+  the integrator's class does.
+
 - A delivery set the kit's close cuts past its grace leaves the room's
   delivery cursor below its index, as Python's does (RMK-2466; the
   conformance scenario

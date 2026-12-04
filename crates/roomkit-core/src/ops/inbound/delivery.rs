@@ -541,10 +541,13 @@ impl DeliverySet {
                 self.on_event_refused(cx, index, *result);
             }
             (Call::OnEvent, Outcome::Channel(ChannelOutcome::Raised(raised))) => {
-                self.on_event_raised(cx, index, *raised);
+                self.on_event_raised(cx, index, &raised);
             }
             (Call::Deliver, Outcome::Channel(ChannelOutcome::ProviderDelivery(result))) => {
                 self.on_delivery_refused(index, *result);
+            }
+            (Call::Deliver, Outcome::Channel(ChannelOutcome::Raised(raised))) => {
+                self.on_delivery_raised(index, &raised);
             }
             (Call::OnEvent, outcome) => match outcome.into_turn_output() {
                 Ok((output, streamed)) => {
@@ -967,10 +970,10 @@ impl DeliverySet {
 
     /// A target's `on_event()` raised an error declaring its delivery
     /// error, its code and retryability (RMK-1085): a failure as any
-    /// raised, its delivery result reading what the error declares, with no
-    /// provider message id or answer, as Python reads an agent's error
-    /// rebuilt across its turn backend.
-    fn on_event_raised(&mut self, cx: &mut Cx<'_>, index: usize, raised: Raised) {
+    /// raised, its delivery result reading what the error declares, as
+    /// Python reads an agent's error rebuilt across its turn backend, and
+    /// keeping the provider's refusal it holds (RMK-2496).
+    fn on_event_raised(&mut self, cx: &mut Cx<'_>, index: usize, raised: &Raised) {
         let Some(target) = self.targets.get(index) else {
             return;
         };
@@ -978,15 +981,23 @@ impl DeliverySet {
             self.unreported.insert(target.binding.channel_id.clone());
             return;
         }
-        let failed = DeliveryResult {
-            error: Some(raised.delivery),
-            ..DeliveryResult::raised(target.binding.channel_id.clone(), &raised.error)
-        };
+        let failed = raised_result(target.binding.channel_id.clone(), raised);
         if target.role == Role::Agent {
             self.turn_failed(cx, index, &raised.error, failed);
         } else {
             self.report_failure(index, failed);
         }
+    }
+
+    /// A transport's `deliver()` raised an error declaring its delivery
+    /// error, which may hold a provider's refusal (RMK-2496): its delivery
+    /// result reads what the error declares, the refusal kept.
+    fn on_delivery_raised(&mut self, index: usize, raised: &Raised) {
+        let Some(target) = self.targets.get(index) else {
+            return;
+        };
+        let failed = raised_result(target.binding.channel_id.clone(), raised);
+        self.report_failure(index, failed);
     }
 
     /// A transport's `deliver()` raised Python's `ProviderDeliveryError`,
@@ -1200,6 +1211,20 @@ impl DeliverySet {
                 .failures
                 .insert(target.binding.channel_id.clone(), message);
         }
+    }
+}
+
+/// The failed delivery to `channel_id` of a call that raised `raised`, as
+/// Python's `_delivery_results` reads the exception: the delivery error it
+/// declares, and the provider's refusal it holds, if any, with its message
+/// id (RMK-2496).
+fn raised_result(channel_id: ChannelId, raised: &Raised) -> DeliveryResult {
+    let refusal = raised.provider_result.as_ref();
+    DeliveryResult {
+        error: Some(raised.delivery.clone()),
+        provider_message_id: refusal.and_then(|result| result.provider_message_id.clone()),
+        provider_result: refusal.cloned(),
+        ..DeliveryResult::raised(channel_id, &raised.error)
     }
 }
 

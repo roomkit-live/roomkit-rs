@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use roomkit_core::model::hook::AllowOptions;
 use roomkit_core::model::{
-    ChannelBinding, ChannelCategory, ChannelId, ChannelOutput, ErrorRecord, EventId, EventUpdates,
-    HookResult, IdentificationStatus, IdentityResult, InboundMessage, Metadata, ModelError,
-    Observation, Room, RoomContext, RoomEvent, RoomId, RoomUpdates, Task, Timestamp,
+    ChannelBinding, ChannelCategory, ChannelId, ChannelOutput, DeliveryError, ErrorRecord, EventId,
+    EventUpdates, HookResult, IdentificationStatus, IdentityResult, InboundMessage, Metadata,
+    ModelError, Observation, Room, RoomContext, RoomEvent, RoomId, RoomUpdates, Task, Timestamp,
 };
 use roomkit_core::ops::{
     AfterDelivery, CHANNEL_NOT_REGISTERED, ChannelOutcome, ChannelRequest, DiscussionOutcome,
     DiscussionRequest, EffectId, FrameworkEvent as CoreEvent, HookAnswer, HookRequest,
-    IdentityAnswer, IdentityRequest, KIT_CLOSED, NextTurn, Notice, Outcome, RecentEvents,
+    IdentityAnswer, IdentityRequest, KIT_CLOSED, NextTurn, Notice, Outcome, Raised, RecentEvents,
     StoreOutcome, StoreRequest, Unpersisted,
 };
 use roomkit_core::rules::hook_chain::HookOutcome;
@@ -1562,21 +1562,42 @@ fn strategy_output(result: Result<ChannelOutput, ChannelError>) -> Outcome {
 
 /// What a channel's `on_event()` or `deliver()` failing with `error` reads
 /// as: the provider's refusal it carries, when it is the kit's
-/// `ProviderDelivery`, Python's `ProviderDeliveryError`; a kit's error, a
-/// failure of the code its class carries, `kit_closed`, or else of its
-/// Python class's name, as Python's delivery reads an error's `code` or
-/// its type's name (RFC §5.13); any other a failure of the class a
-/// [`ClassedError`] names, its attributes kept, else of type
-/// `ChannelError`, a boxed error having no class name.
+/// `ProviderDelivery`, Python's `ProviderDeliveryError`; else the failure
+/// [`failure_record`] reads, carrying the provider's refusal the error
+/// holds under the integrator's class or in a realtime failure, Python's
+/// `provider_result` of its subclass of `ProviderDeliveryError` (RMK-2496).
 pub(crate) fn channel_failed(error: &ChannelError) -> Outcome {
     if let Some(record) = crate::text_errors::text_record(&**error) {
         return Outcome::Failed(record);
     }
     let kit_error = error.downcast_ref::<RoomKitError>();
-    let classed = error.downcast_ref::<ClassedError>();
     if let Some(result) = kit_error.and_then(RoomKitError::provider_result) {
         return ChannelOutcome::ProviderDelivery(Box::new(result.clone())).into();
     }
+    let record = failure_record(error, kit_error);
+    match crate::raised::provider_result(&**error) {
+        Some(result) => ChannelOutcome::Raised(Box::new(Raised {
+            delivery: DeliveryError::raised(&record),
+            error: record,
+            provider_result: Some(result.clone()),
+        }))
+        .into(),
+        None => Outcome::Failed(record),
+    }
+}
+
+/// The record of `error`, a channel's failure: a kit error of the code its
+/// class carries, `kit_closed`, or else of its Python class's name, as
+/// Python's delivery reads an error's `code` or its type's name (RFC
+/// §5.13); any other of the class a [`ClassedError`] names, its attributes
+/// kept, else of type `ChannelError`, a boxed error having no class name.
+/// An error held by another declares its `code` and `retryable` through
+/// it, as Python reads them off the error itself (RMK-2489, RMK-2496): a
+/// realtime failure's cause, a record from across the turn backend, the
+/// record of what a channel, the room's lock, the router or the identity
+/// resolver raised, the error a class names.
+fn failure_record(error: &ChannelError, kit_error: Option<&RoomKitError>) -> ErrorRecord {
+    let classed = error.downcast_ref::<ClassedError>();
     let code = match kit_error {
         Some(kit_error) => kit_error.code().unwrap_or_else(|| kit_error.class_name()),
         None => classed
@@ -1587,11 +1608,6 @@ pub(crate) fn channel_failed(error: &ChannelError) -> Outcome {
         .map(ClassedError::attributes)
         .cloned()
         .unwrap_or_default();
-    // An error held by another says whether it may be retried through it,
-    // as the send's retry reads it (RMK-2489): a realtime failure's cause,
-    // a record from across the turn backend, the record of what a channel,
-    // the room's lock, the router or the identity resolver raised, the
-    // error a class names.
     let holds = matches!(
         kit_error,
         None | Some(
@@ -1603,16 +1619,18 @@ pub(crate) fn channel_failed(error: &ChannelError) -> Outcome {
                 | RoomKitError::Channel { .. }
         )
     );
-    if holds
-        && !attributes.contains_key(crate::sends::RETRYABLE)
-        && let Some(said) = crate::sends::retryable_attribute(&**error)
-    {
-        attributes.insert(crate::sends::RETRYABLE.to_owned(), said);
+    for name in [crate::raised::CODE, crate::raised::RETRYABLE] {
+        if holds
+            && !attributes.contains_key(name)
+            && let Some(said) = crate::raised::attribute(&**error, name)
+        {
+            attributes.insert(name.to_owned(), said);
+        }
     }
-    Outcome::Failed(ErrorRecord {
+    ErrorRecord {
         attributes: Box::new(attributes),
         ..ErrorRecord::new(code, error.to_string())
-    })
+    }
 }
 
 /// A channel's answer, unless a response it carries holds a content its

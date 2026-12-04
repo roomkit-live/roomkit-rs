@@ -73,20 +73,8 @@ impl DeliveryResult {
     /// has none. Outside the public API.
     #[doc(hidden)]
     pub fn raised(channel_id: ChannelId, error: &ErrorRecord) -> Self {
-        let code = error
-            .attributes
-            .get("code")
-            .and_then(truthy_python_str)
-            .unwrap_or_else(|| error.error_type.clone());
-        let retryable = error
-            .attributes
-            .get("retryable")
-            .is_none_or(|retryable| truthy_python_str(retryable).is_some());
         Self {
-            error: Some(DeliveryError {
-                retryable,
-                ..DeliveryError::new(code, error.message.clone())
-            }),
+            error: Some(DeliveryError::raised(error)),
             ..Self::new(channel_id, DeliveryResultStatus::Failed)
         }
     }
@@ -126,6 +114,26 @@ impl DeliveryError {
             code: code.into(),
             message: message.into(),
             retryable: true,
+        }
+    }
+
+    /// The error of a call that raised `error`, as the Python
+    /// implementation's `_delivery_error` reads it: see
+    /// [`DeliveryResult::raised`]. Outside the public API.
+    #[doc(hidden)]
+    pub fn raised(error: &ErrorRecord) -> Self {
+        let code = error
+            .attributes
+            .get("code")
+            .and_then(truthy_python_str)
+            .unwrap_or_else(|| error.error_type.clone());
+        let retryable = error
+            .attributes
+            .get("retryable")
+            .is_none_or(|retryable| truthy_python_str(retryable).is_some());
+        Self {
+            retryable,
+            ..Self::new(code, error.message.clone())
         }
     }
 
