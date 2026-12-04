@@ -229,7 +229,7 @@ async fn playback(
         result = async {
             let _playing = bound.speaking.lock().await;
             *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
-            *lock(&bound.words) = words.unwrap_or_default().to_owned();
+            words.unwrap_or_default().clone_into(&mut lock(&bound.words));
             let measured = stream::unfold((chunks, PcmLength::default()), |(mut chunks, mut length)| async move {
                 let Some(chunk) = chunks.next().await else {
                     *lock(&bound.duration) = length.duration();
