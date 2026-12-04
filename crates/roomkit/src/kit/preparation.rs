@@ -33,7 +33,7 @@ use crate::{CreateRoomOptions, RoomKitError};
 /// waits for the delegation no longer than its grace. A delegation the
 /// close began outside those calls is not held, and a close from inside one
 /// of them spares the delegation. The Python implementation's close holds a
-/// delegation the same way, until it returns.
+/// delegation the same way, until its end has started.
 pub(super) struct CloseHold {
     tasks: Arc<Tasks>,
     unit: Unit,
