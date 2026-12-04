@@ -2,15 +2,17 @@
 //! reference implementation's `tests/tools/test_mcp_schema_cost.py`, row
 //! for row, with the same numbers.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use jsonschema::Draft;
 use serde_json::{Value, json};
 
-use super::OutputSchema;
 use super::budget::{CAP, limit};
 use super::cost::{BASE, PER, counted, too_costly};
+use super::metered::Metered;
 use super::reach::Reach;
+use super::{NoKeyword, OutputSchema};
 
 const D7: &str = "http://json-schema.org/draft-07/schema#";
 const D2019: &str = "https://json-schema.org/draft/2019-09/schema";
@@ -577,4 +579,139 @@ fn measure_plain_builds() {
             .is_ok();
         println!("{name}: plain build {built}, {:?}", started.elapsed());
     }
+}
+
+/// Definitions `l0` to `levels`, each applying the next twice by `keyword`,
+/// the levels `gathering` names writing `unevaluatedProperties: false`.
+fn chain(levels: usize, keyword: &str, gathering: impl Fn(usize) -> bool) -> Value {
+    let mut defs: serde_json::Map<String, Value> = (0..levels)
+        .map(|i| {
+            let next = json!({"$ref": format!("#/$defs/l{}", i + 1)});
+            let mut level = serde_json::Map::new();
+            if keyword == "if" {
+                level.insert("if".to_owned(), next.clone());
+                level.insert("then".to_owned(), next.clone());
+                level.insert("else".to_owned(), next);
+            } else {
+                level.insert(keyword.to_owned(), json!([next, next]));
+            }
+            if gathering(i) {
+                level.insert("unevaluatedProperties".to_owned(), json!(false));
+            }
+            (format!("l{i}"), Value::Object(level))
+        })
+        .collect();
+    let mut leaf = serde_json::Map::new();
+    if gathering(levels) {
+        leaf.insert("unevaluatedProperties".to_owned(), json!(false));
+    }
+    defs.insert(format!("l{levels}"), Value::Object(leaf));
+    json!({"$defs": defs, "$ref": "#/$defs/l0"})
+}
+
+/// Gatherers nested inline, each applying two copies of the next.
+fn inline(levels: usize) -> Value {
+    (0..levels).fold(
+        json!({"unevaluatedProperties": false}),
+        |inner, _| json!({"allOf": [inner, inner], "unevaluatedProperties": false}),
+    )
+}
+
+/// One gatherer applying `breadth` references to a subschema with one
+/// `allOf` entry: the engine compiles that entry at `breadth` locations.
+fn one_entry(breadth: usize) -> Value {
+    json!({
+        "$defs": {"t": {"allOf": [{"type": "object"}]}},
+        "allOf": vec![json!({"$ref": "#/$defs/t"}); breadth],
+        "unevaluatedProperties": false,
+    })
+}
+
+/// A family of shapes: its name, its sizes, and the shape at a size.
+type Family = (&'static str, &'static [usize], fn(usize) -> Value);
+
+/// What the engine's build costs, shape by shape, beside the reading's
+/// count: how many times it compiles an object whole, and the sum over
+/// objects of that number squared. Run by hand, in a release build, with
+/// `--ignored --nocapture`; a family stops past 0.7 s.
+#[test]
+#[ignore = "a measure: run by hand"]
+fn measure_engine_builds() {
+    const LEVELS: [usize; 7] = [8, 9, 10, 11, 12, 13, 14];
+    const BREADTHS: [usize; 5] = [1_000, 2_000, 4_000, 8_000, 16_000];
+    let families: [Family; 8] = [
+        ("all gatherers", &LEVELS, |k| chain(k, "allOf", |_| true)),
+        ("top gatherer", &LEVELS, |k| chain(k, "allOf", |i| i == 0)),
+        ("two top", &LEVELS, |k| chain(k, "allOf", |i| i < 2)),
+        ("alternate", &LEVELS, |k| chain(k, "allOf", |i| i % 2 == 0)),
+        ("all anyOf", &LEVELS, |k| chain(k, "anyOf", |_| true)),
+        ("all if", &LEVELS, |k| chain(k, "if", |_| true)),
+        ("inline", &LEVELS, inline),
+        ("one entry", &BREADTHS, one_entry),
+    ];
+    for (name, sizes, family) in families {
+        for &size in sizes {
+            let schema = family(size);
+            let (count, _) = counted(draft(&schema), &schema);
+            let (compiles, squares, elapsed) = compiles(&schema);
+            println!(
+                "{name} {size}: count {count:?}, compiles {compiles}, squares {squares}, {elapsed:?}"
+            );
+            if elapsed.as_millis() > 700 {
+                break;
+            }
+        }
+    }
+}
+
+/// `value` with `x-probe` in each of its objects.
+fn probed(value: &Value) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut members: serde_json::Map<String, Value> = members
+                .iter()
+                .map(|(name, member)| (name.clone(), probed(member)))
+                .collect();
+            members.insert("x-probe".to_owned(), json!(true));
+            Value::Object(members)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(probed).collect()),
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
+            other.clone()
+        }
+    }
+}
+
+/// How the engine builds `schema`: how many times it compiles an object
+/// whole, the sum over objects of that number squared, and how long the
+/// build takes.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a measure says how long the engine took"
+)]
+fn compiles(schema: &Value) -> (u64, u64, std::time::Duration) {
+    let compiled: Arc<Mutex<HashMap<usize, u64>>> = Arc::default();
+    let seen = Arc::clone(&compiled);
+    let schema = probed(schema);
+    let started = std::time::Instant::now();
+    let built = jsonschema::options_for::<Metered>()
+        .with_draft(draft(&schema))
+        .with_keyword("x-probe", move |parent, _, _| {
+            *seen
+                .lock()
+                .expect("a measure's lock")
+                .entry(std::ptr::from_ref(parent) as usize)
+                .or_default() += 1;
+            let keyword: Box<dyn for<'i> jsonschema::Keyword<'i, Metered>> = Box::new(NoKeyword);
+            Ok(keyword)
+        })
+        .build(&schema);
+    let elapsed = started.elapsed();
+    drop(built);
+    let compiled = compiled.lock().expect("a measure's lock");
+    (
+        compiled.values().sum(),
+        compiled.values().map(|count| count * count).sum(),
+        elapsed,
+    )
 }
