@@ -1,8 +1,11 @@
 """Generate and verify the RFC 10.6.3 text turn messages with Python's own codec.
 
-The historical probe supplies the event, binding and room. This corpus exercises
-the additional fields of a distributed request, RPCs, channel controls and calls
-after a turn. The reverse fixture must carry the Rust peer's own ids.
+The historical probe supplies the event, binding and room: python-case1-0.112.jsonl,
+which `make turns-fixture` never rewrites, so that a new capture of
+python-case1.jsonl leaves the ids and instants of python-rpc.jsonl and
+rust-rpc.jsonl what this corpus builds. This corpus exercises the additional
+fields of a distributed request, RPCs, channel controls and calls after a turn.
+The reverse fixture must carry the Rust peer's own ids.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ MODELS = {
 def corpus(peer: str) -> list[dict[str, Any]]:
     case = next(
         item["message"]
-        for line in (HERE / "python-case1.jsonl").read_text().splitlines()
+        for line in (HERE / "python-case1-0.112.jsonl").read_text().splitlines()
         if (item := json.loads(line))["direction"] == "request"
     )
     turn = f"{peer}-turn"

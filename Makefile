@@ -152,6 +152,8 @@ turns-fixture:
 		$(TURNS_FIXTURES)/read_rust.py $(TURNS_FIXTURES)/rust-case1.jsonl
 
 # Distributed RPC contract. The Python process must import the SDK at ROOMKIT_DIR.
+# rpc_contract.py builds its corpus on python-case1-0.112.jsonl, which
+# turns-fixture never rewrites: a new turn capture leaves this one true.
 .PHONY: turns-rpc-fixture
 turns-rpc-fixture:
 	@test -n "$$ROOMKIT_DIR" && test -d "$$ROOMKIT_DIR/src/roomkit"
