@@ -718,17 +718,17 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_text_ends_with_the_marker_within_the_limit() {
+    fn a_cut_text_or_notice_ends_with_the_marker_within_the_limit() {
         assert_eq!(cut_to(6, "élèves présents"), "élè...");
     }
 
     #[test]
-    fn a_cut_counts_code_points() {
+    fn a_cut_of_a_text_or_notice_counts_code_points() {
         assert_eq!(cut_to(4, "élève!").chars().count(), 4);
     }
 
     #[test]
-    fn a_limit_below_four_cuts_without_the_marker() {
+    fn a_limit_below_four_cuts_a_text_or_notice_without_the_marker() {
         assert_eq!(cut_to(3, "élève!"), "élè");
     }
 
