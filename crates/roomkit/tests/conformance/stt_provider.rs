@@ -1,4 +1,4 @@
-//! Read the language reported by a recognizer independently of the requested language (RFC §12.2).
+//! Observe the results of the public batch recognizer's streaming fallback (RFC §12.2).
 use super::calls::{Called, Unreadable, field, optional};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use roomkit::voice::{AudioChunk, SttAudio, SttProvider, TranscriptionResult, VoiceFuture};
@@ -29,10 +29,12 @@ pub(crate) async fn transcribe_stream(spec: &Value) -> Result<Called, Unreadable
     let requested: Option<String> = optional(spec, "language")?;
     let mut output = provider.transcribe_stream(audio, requested.as_deref());
     let mut languages = Vec::new();
+    let mut results = Vec::new();
     while let Some(result) = output.try_next().await.map_err(|e| e.to_string())? {
+        results.push(json!({"is_final": result.is_final, "is_speech_end": result.is_speech_end}));
         if result.is_final {
             languages.push(result.language);
         }
     }
-    Ok(Ok(json!({"languages": languages})))
+    Ok(Ok(json!({"languages": languages, "results": results})))
 }
