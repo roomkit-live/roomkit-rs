@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use roomkit_core::model::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -18,9 +19,32 @@ use crate::turns::wire::{
 
 const PYTHON: &str = include_str!("../../../tests/fixtures/turns/python-rpc.jsonl");
 
+/// `value` with each instant in the form this crate writes it, to compare
+/// instants as instants: Python's `.399190Z` is this crate's `.39919Z`
+/// (RFC §1.4 leaves an instant's precision free).
+fn instants_as_written(value: &Value) -> Value {
+    match value {
+        Value::String(text) => text
+            .parse::<Timestamp>()
+            .map_or_else(|_| value.clone(), |instant| instant.to_string().into()),
+        Value::Array(items) => items.iter().map(instants_as_written).collect(),
+        Value::Object(members) => members
+            .iter()
+            .map(|(name, member)| (name.clone(), instants_as_written(member)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+    }
+}
+
+/// `value` read as `T` writes back the same, its instants as instants.
+fn same_written(written: &impl Serialize, value: &Value) {
+    let written = serde_json::to_value(written).unwrap();
+    assert_eq!(instants_as_written(&written), instants_as_written(value));
+}
+
 fn typed<T: DeserializeOwned + Serialize>(value: &Value, update: impl FnOnce(&mut T)) -> Value {
     let mut parsed: T = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&parsed).unwrap(), *value);
+    same_written(&parsed, value);
     update(&mut parsed);
     serde_json::to_value(parsed).unwrap()
 }
@@ -34,7 +58,7 @@ fn rewrite(family: &str, value: &Value) -> Value {
             assert_eq!(carried.event, carried.channel_rows[0]);
             let mut request: TurnRequest =
                 serde_json::from_str(&carried.to_wire().unwrap()).unwrap();
-            assert_eq!(serde_json::to_value(&request).unwrap(), *value);
+            same_written(&request, value);
             request.turn_id = "rust-turn".into();
             serde_json::to_value(request).unwrap()
         }
@@ -96,6 +120,43 @@ fn python_and_rust_exchange_requests_and_turn_rpcs() {
         std::fs::write(&fixture, &result).unwrap();
     }
     assert_eq!(std::fs::read_to_string(fixture).unwrap(), result);
+}
+
+/// Each instant in `value` replaced by `instant`, and how many there were.
+fn with_instants(value: &mut Value, instant: &str) -> usize {
+    match value {
+        Value::String(text) => {
+            let is_instant = text.parse::<Timestamp>().is_ok();
+            if is_instant {
+                instant.clone_into(text);
+            }
+            usize::from(is_instant)
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| with_instants(item, instant))
+            .sum(),
+        Value::Object(members) => members
+            .values_mut()
+            .map(|member| with_instants(member, instant))
+            .sum(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+    }
+}
+
+/// RFC §1.4: an instant is an RFC 3339 string in UTC, its precision left
+/// free. Python writes six digits of a fraction (`.399190Z`), this crate
+/// leaves its trailing zeros out (`.39919Z`): each reads the other's as the
+/// same instant, so the exchange holds whatever instants a capture drew.
+#[test]
+fn an_instant_python_writes_with_a_trailing_zero_crosses_as_the_same_instant() {
+    let mut instants = 0;
+    for line in PYTHON.lines() {
+        let mut item: Value = serde_json::from_str(line).unwrap();
+        instants += with_instants(&mut item["message"], "2026-11-04T07:08:09.399190Z");
+        rewrite(item["direction"].as_str().unwrap(), &item["message"]);
+    }
+    assert!(instants > 0);
 }
 
 #[test]
