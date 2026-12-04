@@ -55,3 +55,22 @@ fn all_readers_report_the_provider_and_the_decoding_cause() {
         );
     }
 }
+
+// A data URI not marked `;base64` holds percent-encoded octets (RFC 2397):
+// a provider forwards them as the canonical base64 of those bytes, where
+// they were read as base64 and refused.
+#[test]
+fn a_percent_encoded_image_is_forwarded_as_its_bytes_in_base64() {
+    let image = AiImagePart {
+        url: "data:image/png,%89PNG%0D%0A%1A%0A".into(),
+        mime_type: None,
+    };
+    assert_eq!(
+        image_part_payload(&image, "demo").unwrap(),
+        ("image/png".into(), b"\x89PNG\r\n\x1a\n".to_vec())
+    );
+    assert_eq!(
+        image_part_uri(&image, "demo").unwrap(),
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+}

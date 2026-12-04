@@ -527,6 +527,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `parse_data_uri` reads a payload as base64 only where the header's last
+  parameter is `base64`, and percent-decodes any other, as RFC 2397 has it
+  and as Python's now does (RMK-2407). Every payload was read as base64:
+  `data:text/plain,abcd` gave three other bytes, and
+  `data:text/plain,caf%C3%A9` or `data:image/png,%89PNG...` was refused, so
+  an AI provider failed the turn of such an image. Base64 payloads read as
+  before.
+
 - The request a turn tap records carries `channel_rows`: empty for a turn
   the kit's own executor runs, the rows the owner read for an executor
   elsewhere (RFC §1.4, §10.6.3, RMK-2409).

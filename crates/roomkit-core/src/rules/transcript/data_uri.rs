@@ -1,7 +1,8 @@
-//! A `data:` URI's base64, as the Python implementation's providers write
+//! A `data:` URI's payload, as the Python implementation's providers write
 //! it and read it (`roomkit.providers.utils.to_data_uri` and
 //! `parse_data_uri`): standard base64 with its padding written, whitespace
-//! and a missing padding repaired when read.
+//! and a missing padding repaired when read; percent-encoded octets where
+//! the header does not say `;base64` (RFC 2397).
 
 use std::fmt;
 
@@ -40,7 +41,8 @@ pub fn to_data_uri(data: &[u8], kind: &str) -> String {
 pub enum DataUriError {
     /// The URL is no `data:` URI.
     NotADataUri,
-    /// It carries no payload, whitespace aside.
+    /// It carries no payload: none at all, or whitespace alone where it is
+    /// base64.
     NoPayload,
     /// Its payload is no base64: a character outside the standard
     /// alphabet (the URL-safe one's `-` and `_` included), or a length no
@@ -61,35 +63,86 @@ impl fmt::Display for DataUriError {
 impl std::error::Error for DataUriError {}
 
 /// The media type and the bytes of the `data:` URI `url`, its type the
-/// header's, else `fallback`, else `image/png`. Whitespace in the payload
-/// (an encoder that wrapped its lines) and a missing padding are repaired;
-/// anything else is refused. Python's `parse_data_uri`.
+/// header's, else `fallback`, else `image/png`. The payload is base64 when
+/// the header's last parameter is `base64` (in any case, whitespace
+/// around it aside), and percent-encoded octets otherwise (RFC 2397):
+/// `data:text/plain,a%20b` holds `a b`. In base64, whitespace (an encoder
+/// that wrapped its lines) and a missing padding are repaired; anything
+/// else is refused. Python's `parse_data_uri`.
 ///
 /// # Errors
 ///
 /// [`DataUriError`] for a URL that is no `data:` URI, carries no payload,
-/// or whose payload is no base64.
+/// or whose base64 payload does not decode.
 pub fn parse_data_uri(
     url: &str,
     fallback: Option<&str>,
 ) -> Result<(String, Vec<u8>), DataUriError> {
     let rest = url.strip_prefix("data:").ok_or(DataUriError::NotADataUri)?;
-    let (header, payload) = rest.split_once(',').ok_or(DataUriError::NoPayload)?;
-    let mut compact: String = payload.chars().filter(|c| !is_space(*c)).collect();
-    if compact.is_empty() {
-        return Err(DataUriError::NoPayload);
-    }
-    let declared = header.split(';').next().unwrap_or_default();
+    let (header, payload) = rest.split_once(',').unwrap_or((rest, ""));
+    let (declared, parameters) = header.split_once(';').unwrap_or((header, ""));
     let kind = [Some(declared), fallback]
         .into_iter()
         .flatten()
         .find(|kind| !kind.is_empty())
-        .unwrap_or(DEFAULT_TYPE);
+        .unwrap_or(DEFAULT_TYPE)
+        .to_owned();
+    if is_base64_marker(parameters) {
+        return Ok((kind, base64_payload(payload)?));
+    }
+    if payload.is_empty() {
+        return Err(DataUriError::NoPayload);
+    }
+    Ok((kind, percent_decoded(payload)))
+}
+
+/// Whether the last of a header's `parameters` (what follows its type's
+/// `;`) is `base64`, as Python's `strip().lower()` reads it.
+fn is_base64_marker(parameters: &str) -> bool {
+    let last = parameters.rsplit(';').next().unwrap_or_default();
+    last.trim_matches(is_space).eq_ignore_ascii_case("base64")
+}
+
+/// The bytes of a base64 `payload`, whitespace and a missing padding
+/// repaired.
+fn base64_payload(payload: &str) -> Result<Vec<u8>, DataUriError> {
+    let mut compact: String = payload.chars().filter(|c| !is_space(*c)).collect();
+    if compact.is_empty() {
+        return Err(DataUriError::NoPayload);
+    }
     while !compact.len().is_multiple_of(4) {
         compact.push('=');
     }
-    let data = decode(&compact).ok_or(DataUriError::NotBase64)?;
-    Ok((kind.to_owned(), data))
+    decode(&compact).ok_or(DataUriError::NotBase64)
+}
+
+/// The octets `text` percent-encodes, its UTF-8 bytes with each `%` and two
+/// hex digits read as the byte they write; a `%` not followed by two stays
+/// as written. Python's `urllib.parse.unquote_to_bytes`.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut ahead = bytes.clone();
+            let high = ahead.next().and_then(hex_value);
+            let low = ahead.next().and_then(hex_value);
+            if let (Some(high), Some(low)) = (high, low) {
+                decoded.push((high << 4) | low);
+                bytes = ahead;
+                continue;
+            }
+        }
+        decoded.push(byte);
+    }
+    decoded
+}
+
+/// The value of the hex digit `digit`, in either case.
+fn hex_value(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|value| u8::try_from(value).ok())
 }
 
 /// Whether `c` is whitespace as Python's `str.split()` reads it: Unicode's,
@@ -184,6 +237,47 @@ mod tests {
         }
     }
 
+    // Python: tests/test_providers/test_image.py::test_parse_data_uri_reads_base64_only_where_the_header_says_so
+    #[test]
+    fn parse_data_uri_reads_base64_only_where_the_header_says_so() {
+        for (url, data) in [
+            ("data:text/plain,abcd", &b"abcd"[..]),
+            (
+                "data:text/plain;charset=utf-8,caf%C3%A9%20au%20lait",
+                "caf\u{e9} au lait".as_bytes(),
+            ),
+            ("data:image/png,%89PNG%0D%0A%1A%0A", b"\x89PNG\r\n\x1a\n"),
+            ("data:text/plain,not*base64", b"not*base64"),
+            ("data:text/plain,100%", b"100%"),
+            ("data:text/plain;base64;charset=utf-8,QUJD", b"QUJD"),
+            ("data:image/png;BASE64,QUJD", b"ABC"),
+            ("data:image/png; base64 ,QUJD", b"ABC"),
+        ] {
+            assert_eq!(
+                parse_data_uri(url, None).map(|(_, bytes)| bytes),
+                Ok(data.to_vec()),
+                "{url}"
+            );
+        }
+    }
+
+    // Python's `unquote_to_bytes`, past the cases above: an escape in
+    // either case, one cut short at the end, and text past ASCII as its
+    // UTF-8 bytes.
+    #[test]
+    fn percent_decoding_reads_as_python_s() {
+        for (text, bytes) in [
+            ("%e9%C3%a9", &b"\xe9\xc3\xa9"[..]),
+            ("a%4", b"a%4"),
+            ("a%", b"a%"),
+            ("%%41", b"%A"),
+            ("%g1", b"%g1"),
+            ("caf\u{e9}", "caf\u{e9}".as_bytes()),
+        ] {
+            assert_eq!(percent_decoded(text), bytes, "{text}");
+        }
+    }
+
     // Python: tests/test_providers/test_image.py::test_parse_data_uri_takes_the_media_type_from_the_header_then_the_fallback
     #[test]
     fn parse_data_uri_takes_the_media_type_from_the_header_then_the_fallback() {
@@ -209,6 +303,9 @@ mod tests {
             "https://example.com/a.png",
             "data:image/png;base64,",
             "data:image/png;base64,  \n ",
+            "data:image/png;base64",
+            "data:text/plain,",
+            "data:text/plain",
             "data:image/png;base64,not*base64",
             "data:image/png;base64,QUJDM",
             "data:image/png;base64,QUJD-_==",
@@ -218,6 +315,9 @@ mod tests {
             refused,
             [
                 Some(DataUriError::NotADataUri),
+                Some(DataUriError::NoPayload),
+                Some(DataUriError::NoPayload),
+                Some(DataUriError::NoPayload),
                 Some(DataUriError::NoPayload),
                 Some(DataUriError::NoPayload),
                 Some(DataUriError::NotBase64),

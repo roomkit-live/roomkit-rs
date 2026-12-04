@@ -56,13 +56,14 @@ pub struct ParseDataUriOptions {
 }
 
 /// The media type and the bytes of the `data:` URI `url`: Python's
-/// `parse_data_uri`. Whitespace in the payload and a missing padding are
-/// repaired; anything else is refused.
+/// `parse_data_uri`. The payload is base64 under `;base64`, whitespace and
+/// a missing padding repaired, anything else refused; percent-encoded
+/// octets otherwise (RFC 2397).
 ///
 /// # Errors
 ///
 /// [`ImageRequestError`], Python's message, for a URL that is no `data:`
-/// URI, carries no payload, or whose payload is no base64.
+/// URI, carries no payload, or whose base64 payload does not decode.
 pub fn parse_data_uri(
     url: &str,
     options: ParseDataUriOptions,
