@@ -74,15 +74,34 @@ impl Gates {
             .clone()
     }
 
+    /// Holds the call until `name` opens. The call is told reached only
+    /// once it waits there, as on Python's one event loop: a step after
+    /// `wait_for` (a cut, the gate's opening) then finds it parked, where
+    /// on several workers it could still be running towards the gate and
+    /// pass it in the same poll, the cut unseen.
     pub(crate) async fn hold(&self, name: &str) {
         let gate = self.gate(name);
-        self.reach(name);
         let mut opened = gate.opened.subscribe();
+        let mut reached = false;
         while !*opened.borrow_and_update() {
+            let changed = opened.changed();
+            tokio::pin!(changed);
+            let waited = std::future::poll_fn(|cx| {
+                let polled = changed.as_mut().poll(cx);
+                if polled.is_pending() && !reached {
+                    reached = true;
+                    self.reach(name);
+                }
+                polled
+            })
+            .await;
             // The sender lives in the map for the whole run.
-            if opened.changed().await.is_err() {
+            if waited.is_err() {
                 break;
             }
+        }
+        if !reached {
+            self.reach(name);
         }
     }
 
