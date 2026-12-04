@@ -11,7 +11,7 @@ struct Speaker {
     playing: AtomicBool,
 }
 impl VoiceBackend for Speaker {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "held"
     }
     fn feeds_aec_reference(&self) -> bool {

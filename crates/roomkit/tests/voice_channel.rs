@@ -1,5 +1,6 @@
 //! Continuous speech through the public room transport, without external providers.
 #![expect(clippy::unwrap_used, reason = "a broken fixture fails its test")]
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt, TryStreamExt, stream::BoxStream};
 use roomkit::{
     ChannelError, RoomKit, VoiceChannel, VoiceChannelOptions, framework_aware,
@@ -11,6 +12,7 @@ use roomkit::{
 };
 use roomkit_ai::{AiChannel, AiChannelOptions, MockAiProvider, MockAiProviderOptions};
 use roomkit_realtime::MockRealtimeTransport;
+use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -157,19 +159,43 @@ async fn replay(
 }
 
 #[tokio::test]
-async fn stable_segments_and_duplicate_boundaries_create_one_reply() -> Result<(), ChannelError> {
-    let boundary = TranscriptionResult {
-        is_speech_end: true,
-        ..TranscriptionResult::new("")
-    };
-    let script = vec![
-        TranscriptionResult::new("good"),
-        TranscriptionResult::new("morning"),
-        boundary.clone(),
-        boundary,
-    ];
-    let (words, audio, calls) = replay(script, vec![vec![1]; 4], true).await?;
-    assert_eq!(words, ["good morning"]);
+async fn stable_segments_form_one_turn_at_the_recognizers_speech_end() -> Result<(), ChannelError> {
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../conformance/scenarios/voice/stable-segments-form-one-turn-at-the-recognizer-s-speech-end.json"
+    ))?;
+    let steps = case["steps"].as_array().unwrap();
+    let stt = &steps[0]["stt"];
+    let script = stt["streams"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| TranscriptionResult {
+            is_final: r["final"].as_bool().unwrap_or(true),
+            is_speech_end: r["speech_end"].as_bool().unwrap_or(false),
+            ..TranscriptionResult::new(r["text"].as_str().unwrap())
+        })
+        .collect();
+    let frames = steps
+        .iter()
+        .filter_map(|s| s["frames"].as_array())
+        .flatten()
+        .map(|v| STANDARD.decode(v.as_str().unwrap()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (turns, audio, calls) = replay(
+        script,
+        frames,
+        stt["supports_speech_end"].as_bool().unwrap(),
+    )
+    .await?;
+    assert_eq!(
+        json!(
+            turns
+                .iter()
+                .map(|text| json!({"content":{"body":text}}))
+                .collect::<Vec<_>>()
+        ),
+        case["expect"]["timeline"]["r1"]
+    );
     assert_eq!(calls, 1);
     assert_eq!(audio, "Hello there");
     Ok(())
