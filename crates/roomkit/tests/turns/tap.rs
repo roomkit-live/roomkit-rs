@@ -17,8 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
-use roomkit::model::{EventType, TextContent};
+use roomkit::model::{EventType, RoomEvent, TextContent};
 use roomkit::testing::{TappedMessage, TurnTap};
+use roomkit::turns::TurnRequest;
 use roomkit::{ConversationStore, SendEventOptions, current_turn_host};
 use roomkit_ai::{ToolError, ToolResult};
 use serde_json::Value;
@@ -200,6 +201,17 @@ async fn the_probe_s_turn_carries_python_s_messages() {
     let result = asks(&kit, "What is it?").await;
     roomkit::testing::idle(&kit).await;
     let messages = turn_messages(&tap);
+    // RK-1.4-005: the request is written whole, in the form of the one a
+    // configured backend is handed, its channel's rows included: none for
+    // a turn the kit's own executor runs.
+    let request = tap
+        .messages()
+        .into_iter()
+        .find(|message| message.family == "request")
+        .unwrap();
+    let typed: TurnRequest = serde_json::from_str(&request.json).unwrap();
+    assert_eq!(serde_json::to_string(&typed).unwrap(), request.json);
+    assert_eq!(typed.channel_rows, Vec::<RoomEvent>::new());
     let rust: Vec<String> = messages
         .iter()
         .map(|(family, message)| step(family, message))

@@ -160,6 +160,7 @@ impl CarriedRequest {
             turn_id: &request.turn_id,
             room_id: &request.room_id,
             channel_id: &request.channel_id,
+            event: None,
             binding: &request.binding,
             context: ContextOut::of(&request.context, None),
             strategy_turn: request.strategy_turn,
@@ -169,6 +170,7 @@ impl CarriedRequest {
             room_hooks: &request.room_hooks,
             previous_turn: request.previous_turn.as_ref(),
             trace: request.trace.as_ref(),
+            channel_rows: None,
         };
         Ok(Self {
             rest: rest.write()?,
@@ -198,35 +200,31 @@ pub(super) struct Request<'a> {
 }
 
 impl Request<'_> {
-    /// The request without its events, serialized within its bound; a tap
-    /// is told it whole.
+    /// The request without its events, serialized within its bound.
     ///
     /// # Errors
     ///
     /// What makes it unable to cross.
-    pub(super) fn write(&self, observers: &Observers) -> Result<String, String> {
-        let written = self.rest(None).write()?;
-        if observers.tapped() {
-            let whole = RequestOut {
-                rest: &self.rest(Some(self.history)),
-                event: self.event,
-            };
-            if let Ok(raw) = serde_json::to_string(&whole) {
-                observers.tell(Carried::Request, &raw);
-            }
-        }
-        Ok(written)
+    pub(super) fn write(&self) -> Result<String, String> {
+        self.rest(None).write()
     }
 
-    /// The request's fields, its context's recent events `history` when
-    /// written whole.
-    fn rest<'a>(&'a self, history: Option<&'a [RoomEvent]>) -> RestOut<'a> {
+    /// Tells a tap the request whole, its events and the channel's rows
+    /// `channel_rows` included.
+    pub(super) fn tell(&self, observers: &Observers, channel_rows: &[RoomEvent]) {
+        tell_request(observers, &self.rest(Some(channel_rows)));
+    }
+
+    /// The request's fields; written whole when given the channel's rows
+    /// `whole`, its event and its context's recent events included.
+    fn rest<'a>(&'a self, whole: Option<&'a [RoomEvent]>) -> RestOut<'a> {
         RestOut {
             turn_id: self.turn_id,
             room_id: &self.event.room_id,
             channel_id: &self.binding.channel_id,
+            event: whole.map(|_| self.event),
             binding: self.binding,
-            context: ContextOut::of(self.context, history),
+            context: ContextOut::of(self.context, whole.map(|_| self.history)),
             strategy_turn: self.strategy_turn,
             notes: Cow::Owned(discussion_notes(self.event)),
             in_place: discussion_turn(self.event),
@@ -234,16 +232,30 @@ impl Request<'_> {
             room_hooks: self.room_hooks,
             previous_turn: self.previous,
             trace: self.trace,
+            channel_rows: whole,
         }
     }
 }
 
-/// A request without its events, as it is written.
+/// Tells a tap `request`, a request written whole (RFC §1.4): the
+/// in-memory backend's, or the one a configured backend is handed.
+pub(super) fn tell_request(observers: &Observers, request: &impl Serialize) {
+    if observers.tapped()
+        && let Ok(raw) = serde_json::to_string(request)
+    {
+        observers.tell(Carried::Request, &raw);
+    }
+}
+
+/// A request as it is written: without its events to cross, whole for a
+/// tap, its members then in the order of [`TurnRequest`]'s.
 #[derive(Serialize)]
 struct RestOut<'a> {
     turn_id: &'a str,
     room_id: &'a RoomId,
     channel_id: &'a ChannelId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event: Option<&'a RoomEvent>,
     binding: &'a ChannelBinding,
     context: ContextOut<'a>,
     strategy_turn: bool,
@@ -253,6 +265,8 @@ struct RestOut<'a> {
     room_hooks: &'a [String],
     previous_turn: Option<&'a PreviousTurn>,
     trace: Option<&'a BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel_rows: Option<&'a [RoomEvent]>,
 }
 
 impl RestOut<'_> {
@@ -291,14 +305,6 @@ impl<'a> ContextOut<'a> {
             author_register: context.author_register.as_ref(),
         }
     }
-}
-
-/// A whole request, as a tap reads it.
-#[derive(Serialize)]
-struct RequestOut<'a> {
-    #[serde(flatten)]
-    rest: &'a RestOut<'a>,
-    event: &'a RoomEvent,
 }
 
 #[cfg(test)]

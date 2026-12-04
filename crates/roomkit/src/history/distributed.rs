@@ -1,5 +1,5 @@
 //! Separate the conversation a distributed channel receives from the agent's
-//! private tool and instruction rows (RFC §10.6.3, Python's `TurnOwner._channel_rows`).
+//! private tool and instruction rows (RFC §10.6.3, Python's `TurnClient._channel_rows`).
 
 use roomkit_core::model::{
     ChannelBinding, ChannelCategory, EventType, RoomContext, RoomEvent, RoomId,

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::error::TurnError;
 use super::executor::{self, Running};
-use super::memory::Request;
+use super::memory::{Request, tell_request};
 use super::owner;
 use super::pipe::pipe;
 use super::wire::PreviousTurn;
@@ -141,7 +141,12 @@ impl Turns {
             owner_tools: &owner_tools,
             trace: trace.as_ref(),
         };
-        let rest = request.write(observers).map_err(|why| uncarried(&why))?;
+        let rest = request.write().map_err(|why| uncarried(&why))?;
+        // A configured backend's request is told the tap as the backend is
+        // handed it (`start_application`), once a client has read its rows.
+        if local {
+            request.tell(observers, &channel_rows);
+        }
         records.put(
             &binding.channel_id,
             &event.room_id,
@@ -294,6 +299,7 @@ impl Turns {
             };
         }
         handover.marker = request.handover.clone();
+        tell_request(&observers, &request);
         let link = tokio::select! {
             biased;
             _ = closing.wait_for(|closing| *closing) => return Err(closed().into()),

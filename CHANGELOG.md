@@ -527,6 +527,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The request a turn tap records carries `channel_rows`: empty for a turn
+  the kit's own executor runs, the rows the owner read for an executor
+  elsewhere (RFC §1.4, §10.6.3, RMK-2409).
+
 - A `TurnRequest` written with serde carries `channel_rows` when it is
   empty, as Python writes it (RFC §1.4, §10.6.3, RMK-2400). Before, the
   member was left out of the request of a turn that reads no rows of its

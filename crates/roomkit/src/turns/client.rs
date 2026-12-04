@@ -9,6 +9,8 @@ mod ports;
 use port::ClientOwner;
 pub(super) mod publications;
 mod services;
+#[cfg(test)]
+mod tap_tests;
 pub use output::TurnClientOutput;
 pub use ports::{OwnerEvents, OwnerHost, OwnerTools};
 pub(super) use services::Services;

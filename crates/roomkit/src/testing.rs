@@ -470,8 +470,9 @@ impl EventTap {
 ///
 /// The messages are the backend's own: a test or a tool reads them to see
 /// a turn cross, never to build on. A request is written whole for the
-/// tap, its events included, which the in-memory backend hands over as
-/// they are (RFC §10.6.1).
+/// tap as its backend is handed it, its events and the channel's rows
+/// included, which the in-memory backend hands over as they are (RFC
+/// §10.6.1).
 ///
 /// It keeps every message, unbounded: set it for a test, not for a kit's
 /// life.

@@ -9,7 +9,7 @@ use roomkit::model::{
     EventType, InboundMessage, RoomContext, RoomEvent, TextContent, ToolCallContent,
 };
 use roomkit::testing::{
-    EchoAgent, EchoAgentOptions, RecordingTransport, RecordingTransportOptions,
+    EchoAgent, EchoAgentOptions, RecordingTransport, RecordingTransportOptions, TurnTap,
 };
 use roomkit::turns::{TurnBackend, TurnBackendHandle};
 use roomkit::{
@@ -67,7 +67,28 @@ impl Channel for Reader {
     }
 }
 
-async fn remote_turn(fail: bool) -> (usize, Vec<Vec<EventId>>, EventId) {
+/// What a turn did: the owner's tool reads, the rows each turn's host gave
+/// its channel, the rows each request a tap saw carried (`None` where it
+/// held no `channel_rows`), and the stored row's id.
+type RemoteTurn = (usize, Vec<Vec<EventId>>, Vec<Option<Vec<String>>>, EventId);
+
+/// The `channel_rows` of each request `tap` saw, by the rows' ids.
+fn tapped_rows(tap: &TurnTap) -> Vec<Option<Vec<String>>> {
+    tap.messages()
+        .into_iter()
+        .filter(|message| message.family == "request")
+        .map(|message| {
+            let request: serde_json::Value = serde_json::from_str(&message.json).unwrap();
+            let rows = request.get("channel_rows")?.as_array()?.iter();
+            Some(
+                rows.map(|row| row["id"].as_str().unwrap().to_owned())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+async fn remote_turn(fail: bool) -> RemoteTurn {
     let backend = Arc::new(InMemoryTurnBackend::new());
     let kit = RoomKit::new(RoomKitOptions {
         turn_backend: Some(TurnBackendHandle::new(Arc::<InMemoryTurnBackend>::clone(
@@ -136,6 +157,7 @@ async fn remote_turn(fail: bool) -> (usize, Vec<Vec<EventId>>, EventId) {
         .id;
     kit.store().tool_reads.store(0, Ordering::Relaxed);
     kit.store().fail_tool_read.store(fail, Ordering::Relaxed);
+    let tap = TurnTap::on(&kit);
     let result = kit
         .process_inbound(
             InboundMessage::new(src, "user", TextContent::new("hi")),
@@ -151,19 +173,23 @@ async fn remote_turn(fail: bool) -> (usize, Vec<Vec<EventId>>, EventId) {
     let rows = seen.lock().unwrap().clone();
     kit.close().await.unwrap();
     worker.close().await;
-    (count, rows, id)
+    (count, rows, tapped_rows(&tap), id)
 }
 
+// RK-1.4-005: a tap sees the request whole, the rows the owner read for
+// it included.
 #[tokio::test(start_paused = true)]
 async fn the_remote_executor_gets_the_rows_from_one_read() {
-    let (count, rows, id) = remote_turn(false).await;
-    assert_eq!(rows, [vec![id]]);
+    let (count, rows, tapped, id) = remote_turn(false).await;
+    assert_eq!(rows, [vec![id.clone()]]);
+    assert_eq!(tapped, [Some(vec![id.to_string()])]);
     assert_eq!(count, 1);
 }
 
 #[tokio::test(start_paused = true)]
 async fn one_failed_read_costs_the_remote_turn_its_rows() {
-    let (count, rows, _) = remote_turn(true).await;
+    let (count, rows, tapped, _) = remote_turn(true).await;
     assert_eq!(rows, [Vec::<EventId>::new()]);
+    assert_eq!(tapped, [Some(Vec::new())]);
     assert_eq!(count, 1);
 }
