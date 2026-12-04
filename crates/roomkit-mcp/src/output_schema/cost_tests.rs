@@ -111,7 +111,10 @@ fn counts() -> Vec<(&'static str, Value, Option<u64>)> {
             Some(2),
         ),
         // #n resolves to the root, which declares n, or lands on t, a
-        // document of its own declaring it too: the costlier, t.
+        // document of its own declaring it too: the costlier, t (2 for the
+        // root alone). 1 + max(1, 1 + 3), then the walk's 2: the anchor
+        // name the root's scope binds, and the resource searched resolving
+        // the reference.
         (
             "a-dynamic-ref-the-costliest-landing",
             json!({
@@ -123,9 +126,10 @@ fn counts() -> Vec<(&'static str, Value, Option<u64>)> {
                 }},
                 "properties": {"c": {"$dynamicRef": "#n", "unevaluatedProperties": false}},
             }),
-            Some(5),
+            Some(7),
         ),
-        // t, under a keyword no dialect knows, is no declarer: 1 + 1, not 5.
+        // t, under a keyword no dialect knows, is no declarer: 1 + 1, not 5;
+        // then the walk's 2, as above.
         (
             "a-declarer-under-an-unknown-keyword-unsearched",
             json!({
@@ -137,7 +141,7 @@ fn counts() -> Vec<(&'static str, Value, Option<u64>)> {
                 }},
                 "properties": {"c": {"$dynamicRef": "#n", "unevaluatedProperties": false}},
             }),
-            Some(2),
+            Some(4),
         ),
         (
             "a-ref-to-an-anchor-its-target-only",
@@ -163,7 +167,7 @@ fn counts() -> Vec<(&'static str, Value, Option<u64>)> {
                 "allOf": [{}, {}],
                 "properties": {"c": {"$recursiveRef": "#", "unevaluatedProperties": false}},
             }),
-            Some(4),
+            Some(5),
         ),
         // Read as Draft 7, the root has no gatherer; the engine checks p
         // as 2020-12.
@@ -265,6 +269,163 @@ fn a_reading_counts_what_its_gatherers_reach() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `https://schemas.invalid/` and `name`.
+fn r(name: &str) -> String {
+    format!("https://schemas.invalid/{name}")
+}
+
+/// A resource for each name, each referencing those `pairs` relate it to;
+/// the root references the first. Python's `_related`.
+fn related(pairs: &[(&str, &str)]) -> Value {
+    let mut names: Vec<&str> = Vec::new();
+    for name in pairs.iter().flat_map(|(of, to)| [*of, *to]) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let defs: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|name| {
+            let properties: serde_json::Map<String, Value> = pairs
+                .iter()
+                .filter(|(of, _)| of == name)
+                .map(|(_, to)| ((*to).to_owned(), json!({"$ref": to})))
+                .collect();
+            (
+                (*name).to_owned(),
+                json!({"$id": r(name), "properties": properties}),
+            )
+        })
+        .collect();
+    json!({"$id": r("root"), "$ref": names.first(), "$defs": defs})
+}
+
+/// Each schema, and what compiling its subschemas more than once costs, as
+/// the engine does: each compile beyond a subschema's first, and what its
+/// gathering counts. Without dynamic anchors, the count is the engine's own
+/// number of compiles less one for each subschema it compiles. Python's
+/// `_COMPILES`.
+fn recompiled() -> Vec<(&'static str, Value, u64)> {
+    let wxyz = ["w", "x", "y", "z"];
+    let each_other: Vec<(&str, &str)> = wxyz
+        .iter()
+        .flat_map(|of| wxyz.iter().map(move |to| (*of, *to)))
+        .filter(|(of, to)| of != to)
+        .collect();
+    vec![
+        // a2 and b2, each compiled from a1 and from b1.
+        ("a-diamond-of-resources", resources(2, None), 2),
+        (
+            "a-chain-of-resources",
+            json!({
+                "$id": r("root"),
+                "$ref": "a",
+                "$defs": {
+                    "a": {"$id": r("a"), "$ref": "b"},
+                    "b": {"$id": r("b"), "$ref": "c"},
+                    "c": {"$id": r("c")},
+                },
+            }),
+            0,
+        ),
+        // Customers, their orders, and the orders' products: each scope
+        // reaching a resource again closes a cycle on it, none compiles it
+        // twice.
+        (
+            "three-resources-reaching-one-another",
+            related(&[
+                ("customer", "order"),
+                ("order", "customer"),
+                ("order", "product"),
+                ("product", "order"),
+            ]),
+            0,
+        ),
+        // Each compiled once for each path without a repeat from the first.
+        (
+            "four-resources-each-reaching-the-others",
+            related(&each_other),
+            48,
+        ),
+        // Named by its $id, then by a pointer from the root: two targets, t
+        // and both its properties compiled twice.
+        (
+            "one-target-named-two-ways",
+            json!({
+                "$id": r("root"),
+                "$defs": {"t": {"$id": r("t"), "properties": {"a": {}, "b": {}}}},
+                "properties": {"named": {"$ref": "t"}, "pointed": {"$ref": "#/$defs/t"}},
+            }),
+            3,
+        ),
+        // The gatherings' 25, then a2 and b2 compiled twice, each weighing
+        // 1 and its gathering's 1: 25 + 2 x 2.
+        (
+            "a-gathering-resource-in-two-scopes",
+            resources(2, Some("unevaluatedProperties")),
+            29,
+        ),
+        // e, applied in place by the root, then referenced by it: e and up
+        // twice.
+        (
+            "a-resource-applied-in-place",
+            json!({
+                "$id": r("root"),
+                "allOf": [{"$id": "e", "properties": {"up": {"$ref": "root"}}}],
+                "properties": {"x": {"$ref": "e"}},
+            }),
+            2,
+        ),
+        // The specification's: the gathering's 4, then the anchor name the
+        // root's scope binds. The engine compiles nothing twice.
+        (
+            "the-strict-tree",
+            json!({
+                "$id": r("strict-tree"),
+                "$dynamicAnchor": "node",
+                "$ref": "tree",
+                "unevaluatedProperties": false,
+                "$defs": {
+                    "tree": {
+                        "$id": r("tree"),
+                        "$dynamicAnchor": "node",
+                        "type": "object",
+                        "properties": {
+                            "data": true,
+                            "children": {"type": "array", "items": {"$dynamicRef": "#node"}},
+                        },
+                    },
+                },
+            }),
+            5,
+        ),
+    ]
+}
+
+#[test]
+fn a_reading_counts_each_compile_beyond_a_subschemas_first() {
+    let mut wrong = Vec::new();
+    for (name, schema, expected) in recompiled() {
+        let count = count(&schema);
+        if count != Some(expected) {
+            wrong.push(format!("{name}: {count:?}, not {expected}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn resources_compiled_once_per_scope_fail_the_call_past_the_bound() {
+    // 12 levels: the engine compiles 16,382 times, no subschema gathering.
+    let schema = resources(12, None);
+    let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({})));
+    let message = checked.unwrap_err();
+    assert!(
+        message.starts_with("Invalid schema for tool count: it is too costly to check (more than "),
+        "{message}"
+    );
 }
 
 /// Each schema, refused for its gatherer reaching a cycle, and the
@@ -392,7 +553,8 @@ pub(super) struct Aspect {
 pub(super) fn aspects() -> Vec<Aspect> {
     vec![
         // The reference, o its target and t, where it may land:
-        // 1 + max(1, 1 + 50).
+        // 1 + max(1, 1 + 50); then the walk's 1, the resource searched
+        // resolving the reference.
         Aspect {
             name: "a-dynamic-ref-its-costliest-landing",
             entries: vec![json!({"$dynamicRef": "https://schemas.invalid/o#n"})],
@@ -406,7 +568,7 @@ pub(super) fn aspects() -> Vec<Aspect> {
             }),
             root: json!({}),
             read: 3,
-            count: 52,
+            count: 53,
         },
         // Read as Draft 7, nothing would gather: a $schema below the root,
         // in a keyword no dialect knows, has the whole schema read with
@@ -450,7 +612,7 @@ pub(super) fn aspects() -> Vec<Aspect> {
             count: 1,
         },
         // The reference and o, its target: t, under a keyword no dialect
-        // knows, is no declarer: 1 + 1, not 52.
+        // knows, is no declarer: 1 + 1, not 52; then the walk's 1, as above.
         Aspect {
             name: "a-declarer-under-an-unknown-keyword",
             entries: vec![json!({"$dynamicRef": "https://schemas.invalid/o#n"})],
@@ -461,7 +623,7 @@ pub(super) fn aspects() -> Vec<Aspect> {
                 "anyOf": vec![json!(true); 50],
             }}}),
             read: 2,
-            count: 2,
+            count: 3,
         },
     ]
 }
@@ -523,6 +685,99 @@ fn gatherers(levels: usize) -> Value {
     json!({"$defs": defs, "$ref": "#/$defs/g0"})
 }
 
+/// An ordinary bundle: an API's schemas, each a resource of its own,
+/// referencing one another; with `cycle`, a customer lists its orders too.
+fn bundle(cycle: bool) -> Value {
+    let mut customer = json!({
+        "type": "object",
+        "properties": {
+            "id": {"$ref": "common#/$defs/Id"},
+            "name": {"type": "string"},
+            "billing": {"$ref": "common#/$defs/Address"},
+            "shipping": {"$ref": "common#/$defs/Address"},
+        },
+        "required": ["id"],
+    });
+    if cycle {
+        customer["properties"]["orders"] =
+            json!({"type": "array", "items": {"$ref": "orders#/$defs/Order"}});
+    }
+    let money = json!({
+        "type": "object",
+        "properties": {
+            "amount": {"type": "string"},
+            "currency": {"type": "string", "minLength": 3, "maxLength": 3},
+        },
+        "required": ["amount", "currency"],
+    });
+    let address = json!({
+        "type": "object",
+        "properties": {
+            "street": {"type": "string"},
+            "city": {"type": "string"},
+            "country": {"type": "string"},
+        },
+    });
+    json!({
+        "$id": "https://api.invalid/result",
+        "type": "object",
+        "properties": {
+            "orders": {"type": "array", "items": {"$ref": "orders#/$defs/Order"}},
+            "customer": {"$ref": "customers#/$defs/Customer"},
+            "next": {"$ref": "common#/$defs/Cursor"},
+        },
+        "$defs": {
+            "common": {"$id": "https://api.invalid/common", "$defs": {
+                "Id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+                "Money": money,
+                "Address": address,
+                "Cursor": {"type": ["string", "null"]},
+            }},
+            "customers": {"$id": "https://api.invalid/customers", "$defs": {"Customer": customer}},
+            "products": {"$id": "https://api.invalid/products", "$defs": {"Product": {
+                "type": "object",
+                "properties": {
+                    "id": {"$ref": "common#/$defs/Id"},
+                    "price": {"$ref": "common#/$defs/Money"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                },
+            }}},
+            "orders": {"$id": "https://api.invalid/orders", "$defs": {
+                "Order": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"$ref": "common#/$defs/Id"},
+                        "customer": {"$ref": "customers#/$defs/Customer"},
+                        "lines": {"type": "array", "items": {"$ref": "#/$defs/Line"}},
+                        "total": {"$ref": "common#/$defs/Money"},
+                    },
+                    "unevaluatedProperties": false,
+                },
+                "Line": {
+                    "type": "object",
+                    "properties": {
+                        "product": {"$ref": "products#/$defs/Product"},
+                        "quantity": {"type": "integer", "minimum": 1},
+                        "price": {"$ref": "common#/$defs/Money"},
+                    },
+                },
+            }},
+        },
+    })
+}
+
+#[test]
+fn an_ordinary_bundle_counts_far_under_its_bound() {
+    for cycle in [false, true] {
+        let schema = bundle(cycle);
+        let (count, read) = counted(draft(&schema), &schema);
+        assert!(
+            count.is_some_and(|count| count < BASE / 10),
+            "{count:?} of {read}"
+        );
+    }
+}
+
 /// What reading and building costs: gatherers applying the next twice, up
 /// to the bound and past it, then the costliest readings the bound accepts.
 /// Run by hand, in a release build, with `--ignored --nocapture`.
@@ -533,9 +788,17 @@ fn measure_builds() {
         .map(|levels| (format!("gatherers k={levels}"), gatherers(levels)))
         .collect();
     rows.push(("read at its bound".to_owned(), read_pair(false, None)));
-    for levels in [12, 14] {
+    for levels in 8..=14 {
         rows.push((format!("resources k={levels}"), resources(levels, None)));
     }
+    for levels in 5..=12 {
+        rows.push((
+            format!("gathering resources k={levels}"),
+            resources(levels, Some("unevaluatedProperties")),
+        ));
+    }
+    rows.push(("bundle".to_owned(), bundle(false)));
+    rows.push(("bundle with a cycle".to_owned(), bundle(true)));
     for aspect in aspects() {
         rows.push((
             format!("{} at its bound", aspect.name),

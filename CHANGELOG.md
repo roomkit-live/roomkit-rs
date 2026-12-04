@@ -723,13 +723,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   subschemas in place, path by path, than 10,000 plus 10 per subschema
   read, or reach a cycle, is refused as it is read (`Invalid schema for
   tool X: it is too costly to check (more than N subschema
-  applications)`), a bound that keeps the engine's build under about
-  0.3 s while ordinary schemas stay 25 times under it; the check of a
-  result counts its own work and stops at once past 50,000 steps plus 100
-  per value the result holds, never past 5,000,000 (`Invalid schema for
-  tool X: checking this result is too costly (more than N validation
-  steps)`), where a server's schema could keep the check running for
-  seconds, doubling with each level it nests.
+  applications)`), and so is one the engine would compile too many times,
+  counted as it compiles: a reference's target once for each dynamic
+  scope reaching it and each way the schema names it (resources
+  referencing one another two by two over twelve levels compiled 16,382
+  times, with no gathering; related resources referencing one another, as
+  customers, their orders and the orders' products, compile each once).
+  The bound keeps the engine's build under about 0.3 s while ordinary
+  schemas stay 25 times under it; the check of a result counts its own work and stops
+  at once past 50,000 steps plus 100 per value the result holds, never
+  past 5,000,000 (`Invalid schema for tool X: checking this result is too
+  costly (more than N validation steps)`), where a server's schema could
+  keep the check running for seconds, doubling with each level it nests.
   The engine no longer keeps the result of a subschema applied to a value:
   one applied again is checked, and counted, again, as in Python.
 

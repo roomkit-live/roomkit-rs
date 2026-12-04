@@ -65,6 +65,7 @@ mod plan;
 mod reach;
 mod subschemas;
 mod unresolvable;
+mod walk;
 mod written;
 
 use std::panic::AssertUnwindSafe;

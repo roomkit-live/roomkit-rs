@@ -1132,6 +1132,12 @@ fn a_large_schema_of_many_references_checks_a_nested_result() {
     );
 }
 
+/// The levels of [`nested_targets`] the tests read. The engine compiles
+/// each target's members again: 88 levels are the most a reading's bound
+/// takes (11,484 compiles beyond the first, of 11,760), and a check's
+/// estimate is 4,806 levels for one place of the result.
+const NESTED: usize = 88;
+
 /// Targets nested in one another, each `a{j}` holding the next under
 /// `not`, the last applying them all (`allOf`), with `extra` among them:
 /// a cycle the engine walks again from each target it enters, on one level
@@ -1162,7 +1168,7 @@ fn xs(depth: usize) -> Value {
 /// a stack that holds them, never the caller's, which they would overflow.
 #[test]
 fn a_cycle_of_targets_nested_in_one_another_is_read_on_a_stack_of_its_own() {
-    let checked = read(nested_targets(115, None)).check_now("count", Some(&json!({})));
+    let checked = read(nested_targets(NESTED, None)).check_now("count", Some(&json!({})));
     assert_eq!(checked, Err(ROUND.to_owned()));
 }
 
@@ -1181,7 +1187,7 @@ fn a_check_going_round_a_branching_cycle_stops_at_its_first_turn() {
 /// the bound: the schema nests too deep for that result, never read.
 #[test]
 fn a_cycle_of_nested_targets_again_at_each_level_of_the_result_is_too_deep() {
-    let schema = nested_targets(115, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
+    let schema = nested_targets(NESTED, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
     assert_eq!(
         read(schema).check_now("count", Some(&xs(100))),
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())

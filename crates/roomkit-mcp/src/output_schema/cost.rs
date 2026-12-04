@@ -24,21 +24,26 @@
 //!   a definition, `contentSchema`, or a `then` or `else` without `if`; a
 //!   `$ref`'s siblings are read in every dialect;
 //! - a schema holding any object below its root with a member named
-//!   `$schema`, data included, is read whole with every dialect's keywords.
+//!   `$schema`, data included, is read whole with every dialect's keywords;
+//! - the engine compiles a reference's target once for each dynamic scope
+//!   reaching it, and each way the schema names it: the reading walks the
+//!   schema as the engine compiles it ([`recompiles`]), and each compile of
+//!   a subschema beyond its first adds one and what its gatherings count.
 //!
 //! The schema is too costly to check when that count passes [`BASE`] plus
 //! [`PER`] for each subschema read, or when a subschema writing either
-//! keyword reaches a cycle in place. Each subschema is counted once, the
-//! landings of one anchor once for every reference to it: the count's own
-//! work is linear in the subschemas read.
+//! keyword reaches a cycle in place. Each gathering is counted once, the
+//! landings of one anchor once for every reference to it; the walk stops
+//! past the bound, and counts its own work on dynamic anchors.
 
 use std::collections::HashMap;
 
 use jsonschema::Draft;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::depth::Components;
 use super::reach::{Reach, Reached};
+use super::walk::{Anchors, Compiled, RECURSIVE, Reference, Step, Subschema, recompiles};
 
 /// What any reading may count.
 pub(super) const BASE: u64 = 10_000;
@@ -64,9 +69,9 @@ const IN_PLACE: [&str; 7] = [
 
 /// Why `schema`, read in `draft`, is too costly to check, or `None`.
 pub(super) fn too_costly(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<String> {
-    let nodes = Reading::of(draft, schema, reach)?;
+    let (nodes, compiled) = Reading::of(draft, schema, reach)?;
     let limit = bound(&nodes);
-    match gathered(&nodes, limit) {
+    match total(&nodes, &compiled, limit) {
         Some(total) if total <= limit => None,
         _ => Some(format!(
             "it is too costly to check (more than {limit} subschema applications)"
@@ -153,6 +158,12 @@ impl Keywords {
         Some(shape)
     }
 
+    /// Whether jsonschema-rs compiles a `$ref` without its siblings, as in
+    /// drafts 4 to 7.
+    fn ref_alone(self) -> bool {
+        matches!(self, Self::Draft4 | Self::Draft6 | Self::Draft7)
+    }
+
     /// The keywords that reference a schema.
     fn references(self) -> &'static [&'static str] {
         match self {
@@ -197,11 +208,22 @@ impl Node {
     }
 }
 
-/// The subschemas a schema's root applies, and what each reaches in place.
+/// What a subschema reaches in place, and what jsonschema-rs compiles with
+/// it, as its reading fills them.
+#[derive(Default)]
+struct Filling {
+    groups: Vec<Vec<Option<usize>>>,
+    steps: Vec<Step>,
+}
+
+/// The subschemas a schema's root applies, what each reaches in place, and
+/// how jsonschema-rs compiles them.
 struct Reading<'r, 's> {
     reach: &'r Reach<'s>,
     keywords: Keywords,
     nodes: Vec<Node>,
+    /// Each node's subschema as jsonschema-rs compiles it, by its node.
+    compiled: Compiled,
     /// Each node of the reach read, by its node.
     index: HashMap<usize, usize>,
     /// Each node read and not filled yet, with its node of the reach.
@@ -215,9 +237,10 @@ struct Reading<'r, 's> {
 }
 
 impl<'r, 's> Reading<'r, 's> {
-    /// The nodes `schema`, read in `draft`, reaches, the root first; `None`
-    /// for a schema that is no object.
-    fn of(draft: Draft, schema: &'s Value, reach: &'r Reach<'s>) -> Option<Vec<Node>> {
+    /// The nodes `schema`, read in `draft`, reaches, the root first, and
+    /// how jsonschema-rs compiles them; `None` for a schema that is no
+    /// object.
+    fn of(draft: Draft, schema: &'s Value, reach: &'r Reach<'s>) -> Option<(Vec<Node>, Compiled)> {
         if !schema.is_object() {
             return None;
         }
@@ -230,6 +253,7 @@ impl<'r, 's> Reading<'r, 's> {
             reach,
             keywords,
             nodes: Vec::new(),
+            compiled: Compiled::default(),
             index: HashMap::new(),
             pending: Vec::new(),
             dynamic: HashMap::new(),
@@ -241,7 +265,8 @@ impl<'r, 's> Reading<'r, 's> {
         while let Some((node, at)) = reading.pending.pop() {
             reading.fill(node, at);
         }
-        Some(reading.nodes)
+        reading.compiled.anchors = reading.anchors();
+        Some((reading.nodes, reading.compiled))
     }
 
     /// The node of the reach's node `at`, read the first time: `None` for
@@ -253,28 +278,46 @@ impl<'r, 's> Reading<'r, 's> {
         }
         let node = self.nodes.len();
         self.nodes.push(Node::default());
+        self.compiled.subschemas.push(Subschema {
+            resource: self.reach.resource(at),
+            steps: Vec::new(),
+        });
         self.index.insert(at, node);
         self.pending.push((node, at));
         Some(node)
     }
 
-    /// The node of what a reference reaching `reached` reaches.
-    fn reached(&mut self, reached: Option<Reached>) -> Option<usize> {
+    /// The node of the reach the reference `keyword` of the node `at`
+    /// reaches: `#` for `$recursiveRef`, the root of its resource.
+    fn place(&self, keyword: &str, at: usize) -> Option<usize> {
+        let reached = if keyword == "$recursiveRef" {
+            self.reach.resource_root(at)
+        } else {
+            self.reach.reference(at, keyword)
+        };
         match reached? {
-            Reached::Node(at) => self.target(Some(at)),
+            Reached::Node(place) => Some(place),
             Reached::Elsewhere | Reached::Nothing => None,
         }
     }
 
-    /// Reads what the subschema at `at` reaches in place into `node`.
+    /// Reads what the subschema at `at` reaches in place into `node`, and
+    /// what jsonschema-rs compiles with it, in the order the schema writes
+    /// it.
     fn fill(&mut self, node: usize, at: usize) {
         let Some(Value::Object(contents)) = self.reach.value(at) else {
             return;
         };
-        let mut groups = Vec::new();
-        for keyword in self.keywords.references() {
-            if let Some(Value::String(reference)) = contents.get(*keyword) {
-                groups.push(self.reference(keyword, reference, at));
+        // Drafts 4 to 7: jsonschema-rs compiles a $ref without its siblings.
+        let alone = self.keywords.ref_alone() && contents.contains_key("$ref");
+        let mut filling = Filling::default();
+        for (keyword, value) in contents {
+            if !self.keywords.references().contains(&keyword.as_str()) {
+                self.applied(contents, keyword, value, alone, &mut filling);
+            } else if let Value::String(reference) = value {
+                let (group, step) = self.referenced(keyword, reference, at);
+                filling.groups.push(group);
+                filling.steps.extend(step.map(Step::Reference));
             }
         }
         let gathers = GATHERING
@@ -283,40 +326,126 @@ impl<'r, 's> Reading<'r, 's> {
                 self.keywords.shape(keyword).is_some() && contents.contains_key(**keyword)
             })
             .count();
-        for (keyword, value) in contents {
-            let Some(shape) = self.keywords.shape(keyword) else {
-                continue;
-            };
-            if matches!(keyword.as_str(), "then" | "else") && !contents.contains_key("if") {
-                // then and else apply only beside an if.
-                continue;
-            }
-            for subschema in held(shape, value) {
-                let target = self.target(self.reach.node_of(subschema));
-                if IN_PLACE.contains(&keyword.as_str()) {
-                    groups.push(vec![target]);
-                }
-            }
-        }
         if let Some(filled) = self.nodes.get_mut(node) {
-            filled.groups = groups;
+            filled.groups = filling.groups;
             filled.gathers = u64::try_from(gathers).unwrap_or(u64::MAX);
+        }
+        if let Some(subschema) = self.compiled.subschemas.get_mut(node) {
+            subschema.steps = filling.steps;
         }
     }
 
-    /// Where a reference lands: its target, or for a dynamic one, the
-    /// costliest of its target and where it may land instead.
-    fn reference(&mut self, keyword: &str, reference: &'s str, at: usize) -> Vec<Option<usize>> {
-        if keyword == "$recursiveRef" {
-            let root = self.reached(self.reach.resource_root(at));
-            return vec![root, Some(self.landing(None))];
+    /// Reads the subschemas `keyword` of `contents` applies, if it is one
+    /// that applies some, into `filling`; `alone` where a `$ref` beside them
+    /// is all jsonschema-rs compiles.
+    fn applied(
+        &mut self,
+        contents: &'s Map<String, Value>,
+        keyword: &str,
+        value: &'s Value,
+        alone: bool,
+        filling: &mut Filling,
+    ) {
+        let Some(shape) = self.keywords.shape(keyword) else {
+            return;
+        };
+        let branch = matches!(keyword, "then" | "else");
+        if branch && !contents.contains_key("if") {
+            // then and else apply only beside an if.
+            return;
         }
-        let target = self.reached(self.reach.reference(at, keyword));
+        for subschema in held(shape, value) {
+            let target = self.target(self.reach.node_of(subschema));
+            if IN_PLACE.contains(&keyword) {
+                filling.groups.push(vec![target]);
+            }
+            if !alone && !branch {
+                filling.steps.extend(target.map(Step::Child));
+            }
+        }
+        if keyword == "if" && !alone {
+            // jsonschema-rs compiles then and else with their if.
+            self.branches(contents, &mut filling.steps);
+        }
+    }
+
+    /// What the reference `keyword`, written `reference` in the node of the
+    /// reach `at`, reaches in place, and how jsonschema-rs compiles it.
+    fn referenced(
+        &mut self,
+        keyword: &str,
+        reference: &'s str,
+        at: usize,
+    ) -> (Vec<Option<usize>>, Option<Reference>) {
+        let place = self.place(keyword, at);
+        let target = self.target(place);
+        let group = self.reference(keyword, reference, target);
+        let step = place.and_then(|place| self.step(keyword, reference, at, place));
+        (group, step)
+    }
+
+    /// Adds the `then` and `else` beside an `if` to `steps`.
+    fn branches(&mut self, contents: &'s Map<String, Value>, steps: &mut Vec<Step>) {
+        for branch in ["then", "else"] {
+            let target = contents
+                .get(branch)
+                .and_then(|value| self.target(self.reach.node_of(value)));
+            steps.extend(target.map(Step::Child));
+        }
+    }
+
+    /// Where a reference to `target` lands: its target, or for a dynamic
+    /// one, the costliest of its target and where it may land instead.
+    fn reference(
+        &mut self,
+        keyword: &str,
+        reference: &'s str,
+        target: Option<usize>,
+    ) -> Vec<Option<usize>> {
+        if keyword == "$recursiveRef" {
+            return vec![target, Some(self.landing(None))];
+        }
         let anchor = reference.split_once('#').map_or("", |(_, anchor)| anchor);
         if keyword == "$dynamicRef" && !anchor.is_empty() && !anchor.starts_with('/') {
             return vec![target, Some(self.landing(Some(anchor)))];
         }
         vec![target]
+    }
+
+    /// The reference `keyword`, written `reference` in the node of the
+    /// reach `at` and reaching its node `place`, as jsonschema-rs compiles
+    /// it; `None` where it compiles nothing: empty, naming the subschema
+    /// writing it, or reaching nothing the schema holds.
+    fn step(&self, keyword: &str, reference: &str, at: usize, place: usize) -> Option<Reference> {
+        let named = if keyword == "$recursiveRef" {
+            "#"
+        } else {
+            reference
+        };
+        let target = self.index.get(&place).copied();
+        let target = target.filter(|_| !named.is_empty() && place != at)?;
+        let (document, fragment) = named.split_once('#').unwrap_or((named, ""));
+        let pointer = fragment.starts_with('/').then(|| fragment.to_owned());
+        let contents = self.reach.value(place);
+        let anchor = match keyword {
+            "$recursiveRef" => (contents.and_then(|contents| contents.get("$recursiveAnchor"))
+                == Some(&Value::Bool(true)))
+            .then(|| RECURSIVE.to_owned()),
+            "$dynamicRef" if !fragment.is_empty() && pointer.is_none() => {
+                let declared = contents
+                    .and_then(|contents| contents.get("$dynamicAnchor"))
+                    .and_then(Value::as_str);
+                (declared == Some(fragment)).then(|| fragment.to_owned())
+            }
+            _ => None,
+        };
+        let other_document = !document.is_empty() && self.reach.names_another_document(at, keyword);
+        Some(Reference {
+            target,
+            pointer,
+            other_document,
+            anchor,
+        })
     }
 
     /// The node standing for every subschema declaring `anchor` as its
@@ -331,6 +460,10 @@ impl<'r, 's> Reading<'r, 's> {
             landings: true,
             ..Node::default()
         });
+        self.compiled.subschemas.push(Subschema {
+            resource: usize::MAX,
+            steps: Vec::new(),
+        });
         self.landings.insert(anchor, node);
         let declared = match anchor {
             None => self.recursive.clone(),
@@ -344,6 +477,40 @@ impl<'r, 's> Reading<'r, 's> {
             landings.groups.push(group);
         }
         node
+    }
+
+    /// Where the dynamic references may land: the anchor names each
+    /// resource declares, and the node declaring each. jsonschema-rs looks
+    /// for `$recursiveAnchor` at a resource's root only.
+    fn anchors(&self) -> Anchors {
+        let mut anchors = Anchors::default();
+        let dynamic = self
+            .dynamic
+            .iter()
+            .map(|(name, held)| (*name, held.as_slice()));
+        let declared = dynamic.chain(std::iter::once((RECURSIVE, self.recursive.as_slice())));
+        for (name, held) in declared {
+            for at in held {
+                let resource = self.reach.resource(*at);
+                if name == RECURSIVE && resource != *at {
+                    continue;
+                }
+                anchors
+                    .declared
+                    .entry(resource)
+                    .or_default()
+                    .insert(name.to_owned());
+                if let Some(node) = self.index.get(at) {
+                    anchors
+                        .declarers
+                        .entry(resource)
+                        .or_default()
+                        .entry(name.to_owned())
+                        .or_insert(*node);
+                }
+            }
+        }
+        anchors
     }
 
     /// Finds where a dynamic reference may land: every subschema the schema
@@ -373,19 +540,38 @@ impl<'r, 's> Reading<'r, 's> {
     }
 }
 
+/// What reading the subschemas `nodes` counts: what its gatherings count,
+/// then what compiling its subschemas again costs ([`recompiles`]); `None`
+/// where a gathering reaches a cycle; past `limit`, any count past it.
+fn total(nodes: &[Node], compiled: &Compiled, limit: u64) -> Option<u64> {
+    let counts = reached(nodes, limit);
+    let gathered = gathered(nodes, &counts, limit)?;
+    if gathered > limit {
+        return Some(gathered);
+    }
+    let weights: Vec<u64> = nodes
+        .iter()
+        .zip(&counts)
+        .map(|(node, count)| {
+            node.gathers
+                .saturating_mul(count.unwrap_or(0))
+                .saturating_add(1)
+        })
+        .collect();
+    let recompiled = recompiles(compiled, &weights, limit.saturating_sub(gathered));
+    Some(gathered.saturating_add(recompiled))
+}
+
 /// What the subschemas gathering what was evaluated count, `None` where
 /// one reaches a cycle; past `limit`, any count past it.
-fn gathered(nodes: &[Node], limit: u64) -> Option<u64> {
-    let counts = reached(nodes, limit);
+fn gathered(nodes: &[Node], counts: &[Option<u64>], limit: u64) -> Option<u64> {
     let mut total = 0_u64;
-    for (node, read) in nodes.iter().enumerate() {
+    for (read, count) in nodes.iter().zip(counts) {
         if read.gathers == 0 {
             continue;
         }
-        let count = counts.get(node).copied().flatten()?;
-        total = total
-            .saturating_add(read.gathers.saturating_mul(count))
-            .min(limit.saturating_add(1));
+        let gathered = read.gathers.saturating_mul((*count)?);
+        total = total.saturating_add(gathered).min(limit.saturating_add(1));
     }
     Some(total)
 }
@@ -439,10 +625,10 @@ fn count(nodes: &[Node], node: usize, counts: &[Option<u64>], limit: u64) -> Opt
 #[cfg(test)]
 pub(super) fn counted(draft: Draft, schema: &Value) -> (Option<u64>, u64) {
     let reach = Reach::of(draft, schema);
-    let nodes = Reading::of(draft, schema, &reach).unwrap_or_default();
+    let (nodes, compiled) = Reading::of(draft, schema, &reach).unwrap_or_default();
     let read = nodes.iter().filter(|node| !node.landings).count();
     (
-        gathered(&nodes, 1 << 62),
+        total(&nodes, &compiled, 1 << 62),
         u64::try_from(read).unwrap_or(u64::MAX),
     )
 }

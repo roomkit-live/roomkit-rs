@@ -33,6 +33,8 @@ pub(super) struct Reach<'s> {
     /// Each reference that names nothing, by the words the engine says of
     /// it, and the reference as written.
     failures: Vec<(String, String)>,
+    /// The base URI of each resource, by the node starting it.
+    bases: HashMap<usize, String>,
 }
 
 struct Node<'s> {
@@ -47,6 +49,14 @@ struct Node<'s> {
     /// root of its resource, which Python's reading takes the reference to
     /// name, whatever it names.
     resource_root: Option<Reached>,
+    /// The node starting the resource it is in: the root, or the innermost
+    /// object holding it whose `$id` gives it another base URI.
+    resource: usize,
+}
+
+/// The document `uri` names: `uri` without its fragment.
+fn document(uri: &str) -> &str {
+    uri.split_once('#').map_or(uri, |(document, _)| document)
 }
 
 /// What a reference reaches.
@@ -79,6 +89,7 @@ impl<'s> Reach<'s> {
             children: Vec::new(),
             references: Vec::new(),
             resource_root: None,
+            resource: 0,
         }];
         let mut pending = vec![0_usize];
         while let Some(node) = pending.pop() {
@@ -105,6 +116,7 @@ impl<'s> Reach<'s> {
                     children: Vec::new(),
                     references: Vec::new(),
                     resource_root: None,
+                    resource: 0,
                 });
                 if let Some(holder) = nodes.get_mut(node) {
                     holder.children.push(child);
@@ -122,6 +134,7 @@ impl<'s> Reach<'s> {
             index,
             base: None,
             failures: Vec::new(),
+            bases: HashMap::new(),
         }
     }
 
@@ -141,17 +154,25 @@ impl<'s> Reach<'s> {
             return;
         };
         self.base = Some(base.as_str().to_owned());
-        let mut pending = vec![(0_usize, registry.resolver(base))];
-        while let Some((node, resolver)) = pending.pop() {
+        let mut pending = vec![(0_usize, registry.resolver(base), 0_usize)];
+        while let Some((node, resolver, resource)) = pending.pop() {
             let Some(value) = self.nodes.get(node).map(|node| node.value) else {
                 continue;
             };
+            let enclosing = resolver.base_uri();
             let resolver = if value.is_object() {
                 resolver
                     .in_subresource(draft.create_resource_ref(value))
                     .unwrap_or(resolver)
             } else {
                 resolver
+            };
+            let resource = if node == 0 || resolver.base_uri() != enclosing {
+                self.bases
+                    .insert(node, document(resolver.base_uri().as_str()).to_owned());
+                node
+            } else {
+                resource
             };
             let mut references = Vec::new();
             let resource_root = value
@@ -179,7 +200,12 @@ impl<'s> Reach<'s> {
             if let Some(node) = self.nodes.get_mut(node) {
                 node.references = references;
                 node.resource_root = resource_root;
-                pending.extend(node.children.iter().map(|child| (*child, resolver.clone())));
+                node.resource = resource;
+                pending.extend(
+                    node.children
+                        .iter()
+                        .map(|child| (*child, resolver.clone(), resource)),
+                );
             }
         }
     }
@@ -222,6 +248,22 @@ impl<'s> Reach<'s> {
                 .find(|(written, _, _)| *written == keyword)
                 .and_then(|(_, _, named)| named.as_deref())
         })
+    }
+
+    /// The node starting the resource the node `node` is in: the root, or
+    /// the innermost object holding it whose `$id` gives it another base
+    /// URI.
+    pub(super) fn resource(&self, node: usize) -> usize {
+        self.nodes.get(node).map_or(0, |node| node.resource)
+    }
+
+    /// Whether the reference `keyword` of the node `node` names a document
+    /// other than the resource it is in: the engine adds that resource to
+    /// the dynamic scope as it follows it, wherever it lands.
+    pub(super) fn names_another_document(&self, node: usize, keyword: &str) -> bool {
+        let base = self.bases.get(&self.resource(node));
+        self.named(node, keyword)
+            .is_some_and(|named| base.is_none_or(|base| document(named) != base))
     }
 
     /// What `#` reaches from the node `node`, when it writes a
