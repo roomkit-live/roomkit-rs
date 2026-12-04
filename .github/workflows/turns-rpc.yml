@@ -1,0 +1,58 @@
+name: Turn RPC fixtures
+
+# RoomKit's Python codec reads back the RPC fixtures of the turn wire, at the
+# roomkit commit they were written from (RPC_ROOMKIT_COMMIT): the read side of
+# `make turns-rpc-fixture`, `rpc_contract.py read-rust` (RMK-2464). It needs
+# no Rust and only roomkit's core dependencies, so it runs alone, when a
+# fixture of crates/roomkit/tests/fixtures/turns or this workflow changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/roomkit/tests/fixtures/turns/**"
+      - ".github/workflows/turns-rpc.yml"
+  pull_request:
+    paths:
+      - "crates/roomkit/tests/fixtures/turns/**"
+      - ".github/workflows/turns-rpc.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  read-rust:
+    name: Python reads the Rust RPC fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The roomkit commit the fixtures were written from
+        id: pin
+        run: |
+          commit=$(cat crates/roomkit/tests/fixtures/turns/RPC_ROOMKIT_COMMIT)
+          if ! printf '%s' "$commit" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::RPC_ROOMKIT_COMMIT holds no full commit id"
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          repository: roomkit-live/roomkit
+          ref: ${{ steps.pin.outputs.commit }}
+          path: roomkit-python
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      # The core dependencies as that commit's lock pins them: no extra, no
+      # dependency group.
+      - name: Install roomkit's core dependencies
+        working-directory: roomkit-python
+        run: uv sync --frozen --no-dev --python 3.13
+
+      # The Makefile's `turns-rpc-fixture` read side, on that checkout.
+      - name: rpc_contract.py read-rust
+        env:
+          PYTHONPATH: roomkit-python/src
+        run: roomkit-python/.venv/bin/python crates/roomkit/tests/fixtures/turns/rpc_contract.py read-rust
