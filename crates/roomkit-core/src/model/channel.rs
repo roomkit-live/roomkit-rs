@@ -271,6 +271,12 @@ pub struct ChannelCapabilities {
     /// decides).
     #[serde(deserialize_with = "bounded::max_length")]
     pub max_length: Option<u64>,
+    /// The longest caption of a media delivered as such, for a platform
+    /// that takes less of a caption than of a text (RFC §5.8, §6.6): a
+    /// caption is cut to the smaller of it and `max_length`; `None` leaves
+    /// the caption to `max_length`.
+    #[serde(deserialize_with = "bounded::caption_max_length")]
+    pub caption_max_length: Option<u64>,
     /// Formatted text.
     pub supports_rich_text: bool,
     /// Interactive buttons.
@@ -332,6 +338,7 @@ impl ChannelCapabilities {
     #[doc(hidden)]
     pub fn check(&self) -> Result<(), ModelError> {
         positive::count("max_length", self.max_length)?;
+        positive::count("caption_max_length", self.caption_max_length)?;
         positive::count("max_buttons", self.max_buttons)?;
         positive::count("max_media_size_bytes", self.max_media_size_bytes)?;
         positive::count(
@@ -357,6 +364,7 @@ impl Default for ChannelCapabilities {
         Self {
             media_types: BTreeSet::from([ChannelMediaType::Text]),
             max_length: None,
+            caption_max_length: None,
             supports_rich_text: false,
             supports_buttons: false,
             max_buttons: None,
@@ -423,6 +431,7 @@ impl RateLimit {
 mod bounded {
     super::deserializers!(super::positive::count =>
         max_length: Option<u64>,
+        caption_max_length: Option<u64>,
         max_buttons: Option<u32>,
         max_media_size_bytes: Option<u64>,
         max_audio_duration_seconds: Option<u64>,
@@ -513,6 +522,7 @@ mod tests {
     fn a_capability_limit_of_zero_is_refused_when_read() {
         let limits = [
             "max_length",
+            "caption_max_length",
             "max_buttons",
             "max_media_size_bytes",
             "max_audio_duration_seconds",

@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pretty_assertions::assert_eq;
 use roomkit::model::{
     ChannelBinding, ChannelCategory, ChannelDirection, ChannelId, ChannelType, EventContent,
-    EventSource, InboundMessage, Metadata, ProviderResult, Room, RoomContext, RoomEvent, RoomId,
-    TextContent, Timestamp,
+    EventSource, InboundMessage, MediaContent, Metadata, ProviderResult, Room, RoomContext,
+    RoomEvent, RoomId, TextContent, Timestamp,
 };
 use roomkit::providers::telegram::{MockTelegramProvider, TelegramProvider};
 use roomkit::testing::{RecordingTransport, RecordingTransportOptions};
@@ -88,6 +88,71 @@ async fn a_room_s_message_reaches_the_telegram_provider() {
         sent[0].event.content,
         EventContent::Text(TextContent::new("Hello"))
     );
+}
+
+/// What the Telegram provider receives when a websocket channel of its room
+/// sends `content` through `process_inbound`.
+async fn reaching_telegram(content: EventContent) -> EventContent {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let mock = MockTelegramProvider::new();
+    let ws = RecordingTransport::new(
+        channel("ws"),
+        ChannelType::WEBSOCKET,
+        RecordingTransportOptions::default(),
+    );
+    kit.register_channel(ws).unwrap();
+    kit.register_channel(telegram(&mock)).unwrap();
+    let room_id = room("room-1");
+    let create = CreateRoomOptions {
+        room_id: Some(room_id.clone()),
+        ..CreateRoomOptions::default()
+    };
+    kit.create_room(create).await.unwrap();
+    kit.attach_channel(&room_id, &channel("ws"), AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let attach = AttachChannelOptions {
+        metadata: serde_json::from_value(json!({"telegram_chat_id": 42})).unwrap(),
+        ..AttachChannelOptions::default()
+    };
+    kit.attach_channel(&room_id, &channel("tg"), attach)
+        .await
+        .unwrap();
+    let inbound = ProcessInboundOptions {
+        room_id: Some(room_id),
+        ..ProcessInboundOptions::default()
+    };
+    let message = InboundMessage::new(channel("ws"), "u1", content);
+    kit.process_inbound(message, inbound).await.unwrap();
+    kit.close().await.unwrap();
+    let sent = mock.sent();
+    assert_eq!(sent.len(), 1);
+    sent.into_iter().next().unwrap().event.content
+}
+
+// Python: tests/test_transcoding_rules.py::TestTheDeclarationsChannelsShip::
+// test_telegram_and_whatsapp_take_a_caption_of_1024_and_a_text_of_4096. The
+// Bot API refuses a caption over 1024 characters and a text over 4096: a
+// caption is cut to 1024 with the marker, a text to 4096 (RFC §6.6).
+#[tokio::test]
+async fn telegram_takes_a_caption_of_1024_and_a_text_of_4096() {
+    let grin = "\u{1F600}";
+    let photo = |caption: String| {
+        let mut photo = MediaContent::new("https://example.com/a.jpg", "image/jpeg").unwrap();
+        photo.caption = Some(caption);
+        EventContent::Media(photo)
+    };
+    let text = EventContent::Text(TextContent::new(grin.repeat(4096)));
+
+    assert_eq!(
+        reaching_telegram(photo(grin.repeat(1024))).await,
+        photo(grin.repeat(1024))
+    );
+    assert_eq!(
+        reaching_telegram(photo(grin.repeat(1025))).await,
+        photo(grin.repeat(1021) + "...")
+    );
+    assert_eq!(reaching_telegram(text.clone()).await, text);
 }
 
 /// What the channel's `deliver` gives for an agent's "Hello" to the chat `42`.

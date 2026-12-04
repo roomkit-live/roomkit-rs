@@ -11,6 +11,11 @@ use super::{TransportChannel, TransportChannelOptions, TransportProvider};
 /// platform's limit): Python's `TELEGRAM_CAPABILITIES.max_length`.
 const TELEGRAM_MAX_LENGTH: u64 = 4096;
 
+/// The longest caption a Telegram channel declares (the Bot API takes a
+/// caption of 0 to 1024 characters): Python's
+/// `TELEGRAM_CAPABILITIES.caption_max_length`.
+const TELEGRAM_CAPTION_MAX_LENGTH: u64 = 1024;
+
 /// The keywords of [`telegram_channel`]: Python's `provider=None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TelegramChannelOptions {
@@ -22,10 +27,10 @@ pub struct TelegramChannelOptions {
 /// A Telegram transport channel (Appendix A.13): Python's
 /// `TelegramChannel(channel_id, *, provider=None)`. Its type is telegram,
 /// its media text, rich, media, audio, video and location, at most 4096
-/// characters, buttons (inline keyboards), rich text, typing, edits,
-/// deletes, reactions and media supported. Its recipient is a binding's
-/// `telegram_chat_id`; each delivery hands its provider the event and that
-/// chat, written as a string.
+/// characters, a caption at most 1024, buttons (inline keyboards), rich
+/// text, typing, edits, deletes, reactions and media supported. Its
+/// recipient is a binding's `telegram_chat_id`; each delivery hands its
+/// provider the event and that chat, written as a string.
 ///
 /// ```
 /// use roomkit::model::ChannelId;
@@ -72,6 +77,7 @@ fn telegram_capabilities() -> ChannelCapabilities {
     ChannelCapabilities {
         media_types: BTreeSet::from(media),
         max_length: Some(TELEGRAM_MAX_LENGTH),
+        caption_max_length: Some(TELEGRAM_CAPTION_MAX_LENGTH),
         supports_buttons: true,
         supports_rich_text: true,
         supports_typing: true,

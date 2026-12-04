@@ -52,6 +52,7 @@ fn intersected(
     shared.supports_audio &= other.supports_audio;
     shared.supports_video &= other.supports_video;
     shared.max_length = smallest(shared.max_length, other.max_length);
+    shared.caption_max_length = smallest(shared.caption_max_length, other.caption_max_length);
     shared.max_buttons = smallest(shared.max_buttons, other.max_buttons);
     shared.max_media_size_bytes = smallest(shared.max_media_size_bytes, other.max_media_size_bytes);
     shared.max_audio_duration_seconds = smallest(

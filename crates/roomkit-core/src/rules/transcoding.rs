@@ -26,20 +26,26 @@ use crate::model::{
 ///   unless the limit is below 4 code points (gap G-008): a text's and a
 ///   system notice's body (its code and data kept), a rich text's body,
 ///   with no regard for its markup, and its plain text (its format,
-///   buttons, cards and quick replies kept), a media's caption, a native
-///   edit's new content by the same rules, and each such part of a
-///   composite. A template is never cut, alone, in a composite or in an
-///   edit: it is checked against the model approved for it, which a cut
-///   would break. Nothing else is cut.
+///   buttons, cards and quick replies kept), a native edit's new content
+///   by the same rules, and each such part of a composite. A media's
+///   caption is cut alike to the smaller of `caption_max_length` and
+///   `max_length`, for a platform that takes less of a caption than of a
+///   text. A template is never cut, alone, in a composite or in an edit:
+///   it is checked against the model approved for it, which a cut would
+///   break. Nothing else is cut.
 pub(crate) fn transcode(
     content: &EventContent,
     capabilities: &ChannelCapabilities,
 ) -> EventContent {
     let transcoded = transcode_content(content, capabilities);
-    match capabilities.max_length {
-        Some(max_length) => truncate(transcoded, max_length),
-        None => transcoded,
-    }
+    let limits = Limits {
+        text: capabilities.max_length,
+        caption: [capabilities.caption_max_length, capabilities.max_length]
+            .into_iter()
+            .flatten()
+            .min(),
+    };
+    truncate(transcoded, limits)
 }
 
 /// What the author wrote in `content` (RFC §6.6): its text, a media's caption,
@@ -261,38 +267,49 @@ fn transcode_composite(
     EventContent::Composite(CompositeContent::from_derived_parts(parts))
 }
 
-fn truncate(content: EventContent, max_length: u64) -> EventContent {
+/// The limits a channel cuts a content's texts to, `None` for none (RFC
+/// §6.6).
+#[derive(Clone, Copy)]
+struct Limits {
+    /// A text's, a system notice's and a rich text's: `max_length`.
+    text: Option<u64>,
+    /// A media's caption: the smaller of `caption_max_length` and
+    /// `max_length`.
+    caption: Option<u64>,
+}
+
+fn truncate(content: EventContent, limits: Limits) -> EventContent {
     match content {
         EventContent::Text(text) => EventContent::Text(TextContent {
-            body: truncate_body(text.body, max_length),
+            body: truncate_body(text.body, limits.text),
             ..text
         }),
         EventContent::System(system) => EventContent::System(SystemContent {
-            body: truncate_body(system.body, max_length),
+            body: truncate_body(system.body, limits.text),
             ..system
         }),
         EventContent::Rich(rich) => EventContent::Rich(RichContent {
-            body: truncate_body(rich.body, max_length),
+            body: truncate_body(rich.body, limits.text),
             plain_text: rich
                 .plain_text
-                .map(|plain| truncate_body(plain, max_length)),
+                .map(|plain| truncate_body(plain, limits.text)),
             ..rich
         }),
         EventContent::Media(media) => EventContent::Media(MediaContent {
             caption: media
                 .caption
-                .map(|caption| truncate_body(caption, max_length)),
+                .map(|caption| truncate_body(caption, limits.caption)),
             ..media
         }),
         EventContent::Edit(edit) => EventContent::Edit(EditContent {
-            new_content: Box::new(truncate(*edit.new_content, max_length)),
+            new_content: Box::new(truncate(*edit.new_content, limits)),
             ..edit
         }),
         EventContent::Composite(composite) => {
             let parts = composite
                 .into_parts()
                 .into_iter()
-                .map(|part| truncate(part, max_length))
+                .map(|part| truncate(part, limits))
                 .collect();
             // Truncation changes no part's kind.
             EventContent::Composite(CompositeContent::from_derived_parts(parts))
@@ -310,7 +327,12 @@ fn truncate(content: EventContent, max_length: u64) -> EventContent {
 /// into UCS-2 and shrink its segments (gap G-008).
 const CUT_MARKER: &str = "...";
 
-fn truncate_body(body: String, max_length: u64) -> String {
+/// `body` cut to `max_length` code points; the same string when it fits
+/// or when there is no limit.
+fn truncate_body(body: String, max_length: Option<u64>) -> String {
+    let Some(max_length) = max_length else {
+        return body;
+    };
     let max_length = usize::try_from(max_length).unwrap_or(usize::MAX);
     if body.chars().count() <= max_length {
         return body;
@@ -890,6 +912,72 @@ mod tests {
                 photo("A new..."),
             ]))
         );
+    }
+
+    /// A channel taking rich texts, files and native edits, its texts
+    /// limited to `max_length` and its captions to `caption_max_length`.
+    fn captioned(max_length: Option<u64>, caption_max_length: u64) -> ChannelCapabilities {
+        let media_types = [
+            ChannelMediaType::Text,
+            ChannelMediaType::Rich,
+            ChannelMediaType::Media,
+        ];
+        ChannelCapabilities {
+            max_length,
+            caption_max_length: Some(caption_max_length),
+            supports_edit: true,
+            ..carrying(&media_types)
+        }
+    }
+
+    /// `content` alone, as the part of a composite a file keeps whole, and
+    /// as a native edit's new content.
+    fn held(content: EventContent) -> [EventContent; 3] {
+        let uncaptioned = media("https://example.com/b.jpg", None, None);
+        [
+            content.clone(),
+            composite(vec![content.clone(), uncaptioned]),
+            EventContent::Edit(EditContent::new(EventId::new("evt_1").unwrap(), content)),
+        ]
+    }
+
+    #[test]
+    fn a_caption_is_cut_to_the_smaller_of_its_limit_and_max_length() {
+        let photo = |caption: &str| media("https://example.com/a.jpg", Some(caption), None);
+        let cases = [
+            (Some(8), 6, "Tha..."),
+            (Some(8), 20, "Thank..."),
+            (None, 6, "Tha..."),
+            (None, 3, "Tha"),
+        ];
+        for (max_length, caption_max_length, caption) in cases {
+            let capabilities = captioned(max_length, caption_max_length);
+            let cut: Vec<EventContent> = held(photo("Thank you for calling"))
+                .iter()
+                .map(|content| transcode(content, &capabilities))
+                .collect();
+            assert_eq!(
+                cut,
+                held(photo(caption)),
+                "max_length {max_length:?}, caption_max_length {caption_max_length}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_caption_limit_leaves_every_other_text_to_max_length() {
+        let capabilities = captioned(None, 3);
+        let calling = "Thank you for calling";
+        let texts = [
+            TextContent::new(calling).into(),
+            notice(calling).into(),
+            paying_rich(calling, RichFormat::Markdown, Some(calling)).into(),
+        ];
+        for text in texts {
+            for content in held(text) {
+                assert_eq!(transcode(&content, &capabilities), content);
+            }
+        }
     }
 
     #[test]

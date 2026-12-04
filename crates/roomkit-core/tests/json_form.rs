@@ -244,6 +244,7 @@ fn channel_binding() {
             "capabilities": {
                 "media_types": ["text", "rich"],
                 "max_length": 4096,
+                "caption_max_length": null,
                 "supports_rich_text": false,
                 "supports_buttons": false,
                 "max_buttons": null,

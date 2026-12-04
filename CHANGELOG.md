@@ -347,6 +347,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **BREAKING — `ChannelCapabilities` has a new public field,
+  `caption_max_length`**: a media's caption is cut to the smaller of it and
+  `max_length`, as in Python (RFC §5.8, §6.6, RMK-2383). The Telegram
+  channel declares 1024, since the Bot API takes a text of 4096 characters
+  but a caption of 1024 and refused a longer one; `None`, the default,
+  leaves a caption to `max_length`. An AI channel's target capabilities take
+  the smallest caption limit of its targets. Migration: add
+  `caption_max_length: None` to a `ChannelCapabilities` literal that names
+  every field, or end it with `..ChannelCapabilities::default()`.
+
 - An ACP agent's `TOOL_CALL_END` row keeps the call's output once, and
   about 10,000 characters of its text (RFC §21.5, Appendix A.9.1), as
   Python's does: its `result` is the agent's raw output alone, so a call
