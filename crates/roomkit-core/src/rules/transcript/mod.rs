@@ -53,6 +53,9 @@ use std::collections::BTreeSet;
 
 mod asker;
 mod content;
+mod cuts;
+#[doc(hidden)]
+pub use cuts::voice_cut_record;
 mod data_uri;
 mod fence;
 mod images;
@@ -503,8 +506,10 @@ fn conversation_read(
     let spoken: Vec<String> = read.iter().map(|speaker| speaker.label.clone()).collect();
     let labelled = force_names || labels_turns(sources, people.len());
     let requester = labelled.then(|| asker(&turns)).flatten();
-    let (turns, ends_on) = cleaned(turns, labelled, &memory.ends_on);
+    let (mut turns, ends_on) = cleaned(turns, labelled, &memory.ends_on);
+    let cut = cuts::mark(&mut turns, context, channel_id);
     let notes = Notes {
+        cut,
         labelled,
         people: &people,
         spoken: &spoken,
@@ -540,6 +545,7 @@ fn asker(turns: &[Turn]) -> Option<String> {
     reason = "independent facts of one turn, each read on its own"
 )]
 struct Turn {
+    event_id: Option<crate::model::EventId>,
     role: Role,
     content: TurnContent,
     speaker: Option<Speaker>,
@@ -562,6 +568,7 @@ impl Turn {
     ) -> Self {
         let own = &event.source.channel_id == channel_id;
         Self {
+            event_id: Some(event.id.clone()),
             role: if own { Role::Assistant } else { Role::User },
             content: read(event),
             speaker: if own { None } else { speaker(event, authors) },
@@ -584,6 +591,7 @@ impl Turn {
     ) -> Self {
         let instruction = event.r#type == EventType::Instruction;
         Self {
+            event_id: None,
             role: Role::User,
             content: if instruction {
                 TurnContent::Text(text_of(&event.content))
@@ -610,6 +618,7 @@ impl Turn {
     /// one (RFC §10.1.1).
     fn kept(instruction: &KeptInstruction) -> Self {
         Self {
+            event_id: None,
             role: Role::User,
             content: instruction.content(),
             speaker: None,
@@ -659,7 +668,11 @@ fn past_turns(
     let turns: Vec<Turn> = context
         .recent_events
         .iter()
-        .filter(|past| past.id != event.id && is_conversation(past))
+        .filter(|past| {
+            past.id != event.id
+                && is_conversation(past)
+                && !voice_cut_record(past, channel_id, context)
+        })
         .map(|past| Turn::past(past, channel_id, authors, read))
         .filter(|turn| !turn.content.is_blank())
         .collect();
@@ -973,6 +986,7 @@ pub fn earlier_turns(
 /// what the memory retrieved for the turn (`remembered`), then the
 /// channel's `own` (the room's tasks, a discussion's).
 struct Notes<'a> {
+    cut: bool,
     labelled: bool,
     people: &'a [String],
     spoken: &'a [String],
@@ -995,6 +1009,7 @@ impl Notes<'_> {
         speaker_note
             .into_iter()
             .chain(people_note(self.people, self.spoken))
+            .chain(self.cut.then(|| cuts::NOTE.to_owned()))
             .chain(cleaned_notes(&self.after_the_runtime_s()))
             .collect()
     }

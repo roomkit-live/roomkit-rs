@@ -1410,6 +1410,13 @@ impl<P: AiProvider> AiChannel<P> {
             let viewed = RoomContext {
                 recent_events: viewed
                     .into_iter()
+                    .filter(|past| {
+                        !roomkit_core::rules::transcript::voice_cut_record(
+                            past,
+                            &self.channel_id,
+                            context,
+                        )
+                    })
                     .map(|past| with_attached_media(past, attached))
                     .collect(),
                 ..context.clone()
@@ -1427,6 +1434,9 @@ impl<P: AiProvider> AiChannel<P> {
             measured(footprint, read).await?
         };
         let mut recent_events = events;
+        recent_events.retain(|e| {
+            !roomkit_core::rules::transcript::voice_cut_record(e, &self.channel_id, context)
+        });
         recent_events.extend(rows.into_iter().cloned());
         // A copy of a mark split over its consecutive user messages is cut,
         // and so, by the conversation, is one running from the user messages

@@ -188,6 +188,24 @@ const PHRASES: &[Phrase] = &[
         short: false,
     },
     Phrase {
+        text: super::cuts::NOTE,
+        bracketed: false,
+        replacement: COPIED_MARK,
+        short: false,
+    },
+    Phrase {
+        text: super::cuts::OPENING,
+        bracketed: true,
+        replacement: COPIED_MARK,
+        short: false,
+    },
+    Phrase {
+        text: "[Cut answers, from the runtime",
+        bracketed: true,
+        replacement: COPIED_MARK,
+        short: false,
+    },
+    Phrase {
         text: PEOPLE_NOTE_OPENING,
         bracketed: true,
         replacement: COPIED_MARK,

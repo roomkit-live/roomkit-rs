@@ -206,7 +206,7 @@ impl<P: AiProvider> AiChannel<P> {
         // beside its content among its parts, as its history (RFC §6.4).
         let kit = KitMedia::of(looped.turn.as_ref());
         let read = with_attached_media(event, kit.attached.as_ref());
-        let recalled = self
+        let mut recalled = self
             .recalled(
                 &read,
                 context,
@@ -215,6 +215,9 @@ impl<P: AiProvider> AiChannel<P> {
             )
             .await
             .map_err(rows::provider_failure)?;
+        if !stands_alone {
+            self.restore_voice_cuts(&mut recalled.history, looped.turn.as_ref(), context);
+        }
         let images = (self.author_images((&read, &recalled.history), &kit, vision)).await;
         looped.sent_images = Some(SentImages {
             refused: Arc::clone(&self.media.refused),
@@ -237,6 +240,29 @@ impl<P: AiProvider> AiChannel<P> {
         settings.validated()?;
         looped.place_turn_input(&messages, input.filter(|_| memory.in_place));
         Ok(messages)
+    }
+
+    fn restore_voice_cuts(
+        &self,
+        history: &mut RoomContext,
+        turn: Option<&TurnHost>,
+        context: &RoomContext,
+    ) {
+        let cuts = turn
+            .into_iter()
+            .flat_map(TurnHost::voice_cut_records)
+            .chain(context.recent_events.iter().filter(|event| {
+                roomkit_core::rules::transcript::voice_cut_record(event, &self.channel_id, context)
+            }));
+        let mut seen: std::collections::HashSet<_> = history
+            .recent_events
+            .iter()
+            .map(|event| event.id.clone())
+            .collect();
+        history.recent_events.extend(
+            cuts.filter(|record| seen.insert(record.id.clone()))
+                .cloned(),
+        );
     }
 
     /// Own the policy for this prepared turn; another turn never changes it.

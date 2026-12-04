@@ -267,6 +267,15 @@ impl TurnHost {
         )
     }
 
+    /// Playback interruptions recorded by this agent's voice transport in this turn's room.
+    #[doc(hidden)]
+    pub fn voice_cut_records(&self) -> impl Iterator<Item = &RoomEvent> {
+        let context = self.initial_context();
+        context.recent_events.iter().filter(|e| {
+            roomkit_core::rules::transcript::voice_cut_record(e, &self.shared.channel_id, context)
+        })
+    }
+
     pub(crate) fn initial_context(&self) -> &RoomContext {
         &self.shared.context
     }

@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+unicode-normalization.workspace = true
 bytes.workspace = true
 # The model's filling constructors, which read the system clock (step 5,
 # lot 2).

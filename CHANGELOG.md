@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Cascaded voice sessions can keep listening through playback. On the next turn, the assistant sees where the listener interrupted its answer.
+
 - A speech recognizer can mark the end of an utterance on `TranscriptionResult.is_speech_end`, independently of whether a transcript segment is final.
 
 - Applications can synthesize text into an audio clip or a stream of audio chunks through a standalone TTS provider.
