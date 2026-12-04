@@ -2313,3 +2313,44 @@ rust = "roomkit::voice::SttProvider::transcribe_stream"
 params = ["language"]
 approved = "2026-12-03"
 reason = "language: None supplies Python's omitted language for the stream."
+
+[[exception]]
+rust = "roomkit::voice::TtsContextLevel::SelfOnly"
+approved = "2026-12-03"
+reason = "language: Self is reserved in Rust. SelfOnly serializes as self."
+
+[[exception]]
+python = "roomkit.TTSContextLevel"
+members = ["SELF"]
+approved = "2026-12-03"
+reason = "language: The SELF context level is the Rust variant SelfOnly."
+
+[[exception]]
+rust = "roomkit::voice::TtsProvider::synthesize"
+params = ["voice"]
+approved = "2026-12-03"
+reason = "language: None selects the configured voice when Python omits voice."
+
+[[exception]]
+rust = "roomkit::voice::TtsProvider::synthesize_stream"
+params = ["_voice", "_context"]
+approved = "2026-12-03"
+reason = "language: None supplies an omitted voice or context for streamed audio."
+
+[[exception]]
+rust = "roomkit::voice::TtsProvider::synthesize_stream_input"
+params = ["_voice", "_context"]
+approved = "2026-12-03"
+reason = "language: None supplies an omitted voice or context for streamed text input."
+
+[[exception]]
+rust = "roomkit::voice::TtsProvider::list_voices"
+params = ["language", "gender", "query"]
+approved = "2026-12-03"
+reason = "language: None leaves the corresponding voice catalog filter unset."
+
+[[exception]]
+rust = "roomkit::voice::filter_voices"
+params = ["language", "gender", "query"]
+approved = "2026-12-03"
+reason = "language: None leaves the corresponding voice catalog filter unset."

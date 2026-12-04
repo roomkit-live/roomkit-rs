@@ -13,6 +13,9 @@ the mapping and its tests. The check does not generate or update this document.
 
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
+| `roomkit::voice::TtsContextLevel::SelfOnly` | `TTSContextLevel.SELF` | Rust reserves `Self`. Both forms serialize as `"self"`. |
+| `TtsProvider::synthesize`, `TtsProvider::synthesize_stream`, `TtsProvider::synthesize_stream_input` | `TTSProvider.synthesize`, `TTSProvider.synthesize_stream`, `TTSProvider.synthesize_stream_input` | Pass `None` to use the configured voice. The two streaming methods also take `None` when there is no context. |
+| `TtsProvider::list_voices`, `roomkit::voice::filter_voices` | `TTSProvider.list_voices`, `filter_voices` | Pass `None` to omit any of the language, gender or query filters. |
 | `roomkit::voice::SttProvider::transcribe`, `roomkit::voice::SttProvider::transcribe_stream` | `STTProvider.transcribe`, `STTProvider.transcribe_stream` | Pass `None` to use the configured language, as when Python omits `language`. |
 | `roomkit::voice::SttAudio` | `STTProvider.transcribe(audio)` | `Content`, `Chunk` and `Frame` carry the three accepted audio types. |
 | `roomkit::voice::SpeechBoundary`, `AudioLevelEvent` | Voice session and `voice.events.AudioLevelEvent` | The const parameter identifies the registered speech edge or audio direction (HITL 2f73c42c). |
