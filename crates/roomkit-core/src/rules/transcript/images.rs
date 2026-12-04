@@ -3,12 +3,13 @@
 //! opaque until the runtime asks its host. Which images a turn sends is the
 //! channel's to decide.
 
-use super::data_uri::{is_space, to_data_uri};
+use super::data_uri::{is_base64_data_uri, is_space, percent_decoded_len, to_data_uri};
 use crate::model::is_safe_reference;
 
 /// The most bytes an image holds: Anthropic's documented per-image limit,
-/// Python's `MAX_AUTHOR_IMAGE_BYTES`. An inline image's are read off its
-/// base64's length, a resolved image's on its bytes.
+/// Python's `MAX_AUTHOR_IMAGE_BYTES`. A `data:` URI's are read off its
+/// base64's length, or are the octets it percent-encodes without
+/// `;base64` (RFC 2397); a resolved image's are its bytes.
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
 /// The image types every vision provider takes: Python's
@@ -33,7 +34,8 @@ impl std::fmt::Debug for Image {
 impl Image {
     /// Accept an image of a type every vision provider takes (RFC §6.4), as
     /// Python's `_inline` reads it. A `data:` URI holds some data and at
-    /// most 5 MiB, read off its length, and goes as written, its scheme,
+    /// most 5 MiB, read off its base64's length, or the octets it
+    /// percent-encodes without `;base64`, and goes as written, its scheme,
     /// type and parameters in lower case (Python's `canonical_data_uri`):
     /// the base64's form is the provider's to judge. A link (`http`,
     /// `https`) goes as written, its scheme in lower case: the provider
@@ -121,11 +123,16 @@ fn vision_type(mime_type: &str) -> Option<String> {
 
 /// The data URI `url` as Python's `_inline` sends it: refused only when
 /// its data, what follows its first comma, is empty or past 5 MiB, read
-/// off its length (`len(data) * 3 // 4`); spelled as
-/// [`canonical_data_uri`] spells it.
+/// off its length when base64 (`len(data) * 3 // 4`), else the octets it
+/// percent-encodes (RFC 2397); spelled as [`canonical_data_uri`] spells
+/// it.
 fn inline(url: &str, mime_type: String) -> Option<Image> {
     let data = url.split_once(',').map_or(url, |(_, data)| data);
-    let size = data.chars().count() * 3 / 4;
+    let size = if is_base64_data_uri(url) {
+        data.chars().count() * 3 / 4
+    } else {
+        percent_decoded_len(data)
+    };
     if size == 0 || size > MAX_IMAGE_BYTES {
         return None;
     }
@@ -218,8 +225,8 @@ mod tests {
         );
     }
 
-    /// Python's `_inline` and `_resolved` read 5 MiB apart: an inline
-    /// image's size off its base64's length, a resolved one's on its bytes.
+    /// Python's `_inline` and `_resolved` read 5 MiB apart: a base64
+    /// `data:` URI's size off its length, a resolved image's on its bytes.
     // Python: tests/test_author_images.py::TestMention::test_an_image_that_does_not_resolve_leaves_the_turn_a_mention
     #[test]
     fn five_mib_is_read_off_a_data_uri_and_on_resolved_bytes() {

@@ -96,6 +96,34 @@ pub fn parse_data_uri(
     Ok((kind, percent_decoded(payload)))
 }
 
+/// Whether the payload of the `data:` URI `url` is base64: its header's
+/// last parameter is `base64`, as [`parse_data_uri`] reads it. Python's
+/// `is_base64_data_uri`.
+#[must_use]
+pub(super) fn is_base64_data_uri(url: &str) -> bool {
+    let header = url.split_once(',').map_or(url, |(header, _)| header);
+    header
+        .split_once(';')
+        .is_some_and(|(_, parameters)| is_base64_marker(parameters))
+}
+
+/// The number of octets the percent-encoded `text` writes, each `%` and
+/// two hex digits one, as [`percent_decoded`] reads them, without
+/// decoding them.
+pub(super) fn percent_decoded_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut octets = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let escape = bytes.get(at) == Some(&b'%')
+            && bytes.get(at + 1).is_some_and(u8::is_ascii_hexdigit)
+            && bytes.get(at + 2).is_some_and(u8::is_ascii_hexdigit);
+        at += if escape { 3 } else { 1 };
+        octets += 1;
+    }
+    octets
+}
+
 /// Whether the last of a header's `parameters` (what follows its type's
 /// `;`) is `base64`, as Python's `strip().lower()` reads it.
 fn is_base64_marker(parameters: &str) -> bool {
@@ -302,6 +330,7 @@ mod tests {
             ("caf\u{e9}", "caf\u{e9}".as_bytes()),
         ] {
             assert_eq!(percent_decoded(text), bytes, "{text}");
+            assert_eq!(percent_decoded_len(text), bytes.len(), "{text}");
         }
     }
 

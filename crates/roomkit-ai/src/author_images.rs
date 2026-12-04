@@ -634,6 +634,35 @@ mod tests {
         );
     }
 
+    /// A `data:` URI without `;base64` carries percent-encoded octets
+    /// (RFC 2397), and the 5 MiB bound reads them: it was read off the
+    /// payload's length as base64, which sized an image written in escapes
+    /// past its bytes and one written plain short of them. Each case writes
+    /// 512 Ki units, then plain characters up to 5 MiB, then to one byte
+    /// past it.
+    // Python: tests/test_author_images.py::TestConstraints::test_a_percent_encoded_image_is_sized_by_its_bytes
+    #[test]
+    fn a_percent_encoded_image_is_sized_by_its_bytes() {
+        let unavailable = text("[Image unavailable: “lamp.png”]");
+        for (unit, octets) in [
+            ("%89", 1),    // an escape
+            ("%e9", 1),    // an escape in lower case
+            ("%z", 2),     // a "%" that starts no escape stays
+            ("%4z", 3),    // as does a "%" before one hex digit
+            ("\u{e9}", 2), // a character, as its UTF-8 bytes
+        ] {
+            let units = unit.repeat(512 * 1024);
+            let filled = 5 * 1024 * 1024 - 512 * 1024 * octets;
+            let read = [0, 1].map(|more| {
+                let url = format!("data:image/png,{units}{}", "A".repeat(filled + more));
+                let event = photo("e1", &url, "lamp.png");
+                let (decided, _) = decide(&[&event], Some(4), &HashSet::new());
+                said(&AuthorImages { decided }, &event) == unavailable
+            });
+            assert_eq!(read, [false, true], "{unit}");
+        }
+    }
+
     /// The kit's reader in the Python tests' shape: each file the event's
     /// `files` metadata names, as a png.
     fn reader() -> AttachedMedia {
