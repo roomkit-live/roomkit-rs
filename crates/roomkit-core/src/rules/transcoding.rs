@@ -3,7 +3,7 @@
 
 use crate::model::{
     ChannelCapabilities, ChannelMediaType, CompositeContent, EditContent, EventContent,
-    LocationContent, MediaContent, SystemContent, TextContent,
+    LocationContent, MediaContent, RichContent, SystemContent, TextContent,
 };
 
 /// The content a channel with `capabilities` receives for `content`
@@ -21,11 +21,16 @@ use crate::model::{
 ///   text, it becomes one text, its text form: the parts joined by a
 ///   newline, an empty one skipped (gaps G-007, G-072).
 /// - System and tool-call contents are delivered unchanged.
-/// - Text, and a system notice's body, are then cut to the channel's
-///   `max_length`, counted in Unicode code points; a cut text ends with
-///   `...` within the limit, unless the limit is below 4 code points (gap
-///   G-008). A system notice keeps its code and data, since a transport
-///   sends its body.
+/// - These texts are then cut to the channel's `max_length`, counted in
+///   Unicode code points; a cut text ends with `...` within the limit,
+///   unless the limit is below 4 code points (gap G-008): a text's and a
+///   system notice's body (its code and data kept), a rich text's body,
+///   with no regard for its markup, and its plain text (its format,
+///   buttons, cards and quick replies kept), a media's caption, a native
+///   edit's new content by the same rules, and each such part of a
+///   composite. A template is never cut, alone, in a composite or in an
+///   edit: it is checked against the model approved for it, which a cut
+///   would break. Nothing else is cut.
 pub(crate) fn transcode(
     content: &EventContent,
     capabilities: &ChannelCapabilities,
@@ -266,6 +271,23 @@ fn truncate(content: EventContent, max_length: u64) -> EventContent {
             body: truncate_body(system.body, max_length),
             ..system
         }),
+        EventContent::Rich(rich) => EventContent::Rich(RichContent {
+            body: truncate_body(rich.body, max_length),
+            plain_text: rich
+                .plain_text
+                .map(|plain| truncate_body(plain, max_length)),
+            ..rich
+        }),
+        EventContent::Media(media) => EventContent::Media(MediaContent {
+            caption: media
+                .caption
+                .map(|caption| truncate_body(caption, max_length)),
+            ..media
+        }),
+        EventContent::Edit(edit) => EventContent::Edit(EditContent {
+            new_content: Box::new(truncate(*edit.new_content, max_length)),
+            ..edit
+        }),
         EventContent::Composite(composite) => {
             let parts = composite
                 .into_parts()
@@ -275,13 +297,10 @@ fn truncate(content: EventContent, max_length: u64) -> EventContent {
             // Truncation changes no part's kind.
             EventContent::Composite(CompositeContent::from_derived_parts(parts))
         }
-        EventContent::Rich(_)
-        | EventContent::Media(_)
-        | EventContent::Location(_)
+        EventContent::Location(_)
         | EventContent::Audio(_)
         | EventContent::Video(_)
         | EventContent::Template(_)
-        | EventContent::Edit(_)
         | EventContent::Delete(_)
         | EventContent::ToolCall(_) => content,
     }
@@ -771,6 +790,122 @@ mod tests {
                 photo
             ])
         );
+    }
+
+    fn limited(max_length: u64, media_types: &[ChannelMediaType]) -> ChannelCapabilities {
+        ChannelCapabilities {
+            max_length: Some(max_length),
+            supports_edit: true,
+            ..carrying(media_types)
+        }
+    }
+
+    fn paying_rich(body: &str, format: RichFormat, plain_text: Option<&str>) -> RichContent {
+        let mut pay = Metadata::new();
+        pay.insert("text".to_owned(), Value::from("Pay"));
+        pay.insert("callback_data".to_owned(), Value::from("pay"));
+        RichContent {
+            body: body.to_owned(),
+            format,
+            plain_text: plain_text.map(str::to_owned),
+            buttons: vec![pay],
+            cards: Vec::new(),
+            quick_replies: vec!["Later".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_rich_text_s_body_and_plain_text_are_cut_with_no_regard_for_its_markup() {
+        let capabilities = limited(8, &[ChannelMediaType::Text, ChannelMediaType::Rich]);
+        let markdown = paying_rich(
+            "**Thank you** for calling",
+            RichFormat::Markdown,
+            Some("Thank you for calling"),
+        );
+        assert_eq!(
+            transcode(&markdown.clone().into(), &capabilities),
+            EventContent::Rich(RichContent {
+                body: "**Tha...".to_owned(),
+                plain_text: Some("Thank...".to_owned()),
+                ..markdown
+            })
+        );
+        let html = paying_rich(
+            "<a href=\"https://example.com\">pricing</a>",
+            RichFormat::Html,
+            None,
+        );
+        assert_eq!(
+            transcode(&html.clone().into(), &capabilities),
+            EventContent::Rich(RichContent {
+                body: "<a hr...".to_owned(),
+                ..html
+            })
+        );
+    }
+
+    #[test]
+    fn a_media_s_caption_is_cut_to_the_max_length() {
+        let capabilities = limited(8, &[ChannelMediaType::Text, ChannelMediaType::Media]);
+        let photo =
+            |caption: &str| media("https://example.com/a.jpg", Some(caption), Some("a.jpg"));
+        assert_eq!(
+            transcode(&photo("Thank you for calling"), &capabilities),
+            photo("Thank...")
+        );
+        let tiny = limited(3, &[ChannelMediaType::Text, ChannelMediaType::Media]);
+        assert_eq!(
+            transcode(&photo("Thank you for calling"), &tiny),
+            photo("Tha")
+        );
+    }
+
+    #[test]
+    fn a_native_edit_s_new_content_is_cut_part_by_part() {
+        let capabilities = limited(8, &[ChannelMediaType::Text, ChannelMediaType::Media]);
+        let edit_to = |new_content: EventContent| {
+            EventContent::Edit(EditContent::new(
+                EventId::new("evt_1").unwrap(),
+                new_content,
+            ))
+        };
+        let photo = |caption: &str| media("https://example.com/a.jpg", Some(caption), None);
+        assert_eq!(
+            transcode(
+                &edit_to(TextContent::new("Thank you for holding").into()),
+                &capabilities
+            ),
+            edit_to(TextContent::new("Thank...").into())
+        );
+        assert_eq!(
+            transcode(
+                &edit_to(composite(vec![
+                    TextContent::new("Thank you for holding").into(),
+                    photo("A new drawing of the hall"),
+                ])),
+                &capabilities
+            ),
+            edit_to(composite(vec![
+                TextContent::new("Thank...").into(),
+                photo("A new..."),
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_template_is_never_cut_alone_in_a_composite_or_in_an_edit() {
+        let capabilities = limited(8, &[ChannelMediaType::Text, ChannelMediaType::Template]);
+        let order = template(Some("Your order is ready for pickup"));
+        assert_eq!(transcode(&order, &capabilities), order);
+        assert_eq!(
+            transcode(
+                &composite(vec![order.clone(), TextContent::new("Thank you").into()]),
+                &capabilities
+            ),
+            composite(vec![order.clone(), TextContent::new("Thank...").into()])
+        );
+        let edit_to = EventContent::Edit(EditContent::new(EventId::new("evt_1").unwrap(), order));
+        assert_eq!(transcode(&edit_to, &capabilities), edit_to);
     }
 
     fn file(mime_type: &str, size_bytes: Option<u64>) -> EventContent {

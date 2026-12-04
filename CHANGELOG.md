@@ -517,6 +517,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A rich text, a media's caption and a native edit's new content are cut to
+  the channel's `max_length` as a text is (RFC §6.6, RMK-2379), as in
+  Python: a rich text's body, with no regard for its markup, and its plain
+  text, its buttons, cards and quick replies kept; a caption; an edit's new
+  content by the same rules, a composite's parts included. Before, each
+  reached the channel whole. A template is still never cut.
+
 - A system notice's body is cut to the channel's `max_length` as a text is
   (RFC §6.6, RMK-2375), as in Python: alone or as a part of a composite,
   ending with `...` from four code points, its code and data kept.
