@@ -10,6 +10,19 @@
 //!   given `then: true`, which every result keeps.
 //! - A reference of a cycle at one place of the result is wrapped in
 //!   markers that fail the result whose check goes round it ([`cycle`]).
+//!   Since 2019-09 a reference's siblings apply with it: the wrapper joins
+//!   the subschema's `allOf`, the reference leaving it, so that it stays in
+//!   its resource, whose dynamic scope a `$dynamicRef` or `$recursiveRef`
+//!   reads. Draft 4 to 7 read no sibling of `$ref`, nor a dynamic scope:
+//!   the `$ref` is pointed at its wrapper, held in a member of the root the
+//!   reading's secret names, the subschema otherwise kept as written, so
+//!   that a pointer to one of its siblings names it still.
+//! - Python's reading holds a root without `$id` at no URI, so that its
+//!   resource is never in a dynamic scope, where the engine holds it at
+//!   `json-schema:///`, in every dynamic scope: such a root's 2019-09
+//!   `$recursiveAnchor` is dropped, and its resource's 2020-12
+//!   `$dynamicAnchor`s become `$anchor`s, which a reference names as
+//!   before and no dynamic reference lands on.
 //! - A 2019-09 `$recursiveRef` other than `#` names a schema, which the rule
 //!   resolves, where the engine reads it as `#`, the only value 2019-09
 //!   defines; and the engine's registry retrieves no document a 2020-12
@@ -25,12 +38,14 @@ use super::cycle;
 
 /// `schema`, read in `draft`, as the engine is given it, or `None` when the
 /// engine reads it as written; `subschemas` are the JSON pointers of the
-/// subschemas the reading reads, `secret` names the member no result has.
+/// subschemas the reading reads, `root` the URI the engine holds the schema
+/// at, `secret` names the member no result has.
 pub(super) fn adapted(
     draft: Draft,
     schema: &Value,
     subschemas: &[String],
     cycles: &[Site],
+    root: Option<&str>,
     secret: &str,
 ) -> Option<Value> {
     let hidden = match draft {
@@ -54,24 +69,141 @@ pub(super) fn adapted(
             changed |= hidden_reference(subschema, keyword, secret);
         }
     }
-    for site in cycles {
-        if let Some(subschema) = adapted
-            .pointer_mut(&site.pointer)
-            .and_then(Value::as_object_mut)
-        {
-            changed |= cycle::wrap(subschema, site.keyword, site.target, draft, secret);
-        }
+    if unnamed(schema) {
+        changed |= match draft {
+            Draft::Draft201909 => adapted
+                .as_object_mut()
+                .and_then(|root| root.shift_remove("$recursiveAnchor"))
+                .is_some(),
+            Draft::Draft202012 => plain_anchors(&mut adapted, schema, subschemas),
+            // A dialect without dynamic references.
+            Draft::Draft4 | Draft::Draft6 | Draft::Draft7 | _ => false,
+        };
     }
+    changed |= wrapped(&mut adapted, draft, cycles, root, secret);
     changed.then_some(adapted)
 }
 
+/// Whether `schema` is an object naming itself by no `$id`.
+fn unnamed(schema: &Value) -> bool {
+    schema.is_object() && !schema.get("$id").is_some_and(Value::is_string)
+}
+
+/// Makes each `$dynamicAnchor` of the subschemas at `subschemas` in the
+/// resource of `schema`'s root an `$anchor`, in `adapted`, unless the
+/// subschema writes one already; whether it made one.
+fn plain_anchors(adapted: &mut Value, schema: &Value, subschemas: &[String]) -> bool {
+    let mut changed = false;
+    for pointer in subschemas {
+        let anchored = schema
+            .pointer(pointer)
+            .is_some_and(|subschema| subschema.get("$dynamicAnchor").is_some());
+        if !anchored || !in_the_root_resource(schema, pointer) {
+            continue;
+        }
+        let Some(subschema) = adapted.pointer_mut(pointer).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if subschema.contains_key("$anchor") {
+            continue;
+        }
+        if let Some(anchor) = subschema.shift_remove("$dynamicAnchor") {
+            subschema.insert("$anchor".to_owned(), anchor);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Whether the member of `schema` at `pointer` is in the root's resource:
+/// no object on the way to it, itself included, names one by `$id`.
+fn in_the_root_resource(schema: &Value, pointer: &str) -> bool {
+    let mut at = schema;
+    for segment in pointer.split('/').skip(1) {
+        let segment = segment.replace("~1", "/").replace("~0", "~");
+        let next = match at {
+            Value::Object(members) => members.get(&segment),
+            Value::Array(items) => segment
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        if next.get("$id").is_some_and(Value::is_string) {
+            return false;
+        }
+        at = next;
+    }
+    true
+}
+
 /// A reference of a cycle at one place of a result ([`cycle`]): the JSON
-/// pointer of the subschema writing it, its keyword, the schema's member it
-/// reaches.
+/// pointer of the subschema writing it, its keyword, the URI it names,
+/// resolved against the subschema's base URI.
 pub(super) struct Site {
     pub(super) pointer: String,
     pub(super) keyword: &'static str,
-    pub(super) target: usize,
+    pub(super) named: String,
+}
+
+/// Wraps each reference of `cycles` in its markers, the site its index;
+/// whether it wrapped one. In Draft 4 to 7 each wrapper is held in the
+/// member of the root `secret` names, at its index there, which the
+/// reference names from then on, by `root`, the URI the engine holds the
+/// schema at; since 2019-09, it joins the subschema's `allOf`.
+fn wrapped(
+    adapted: &mut Value,
+    draft: Draft,
+    cycles: &[Site],
+    root: Option<&str>,
+    secret: &str,
+) -> bool {
+    let legacy = matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
+    let holder = root.filter(|_| adapted.is_object());
+    let mut held = Vec::new();
+    let mut changed = false;
+    for (site, cycle) in cycles.iter().enumerate() {
+        let Some(subschema) = adapted
+            .pointer_mut(&cycle.pointer)
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(reference) = subschema
+            .get(cycle.keyword)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if legacy {
+            let Some(root) = holder else {
+                continue;
+            };
+            let at = format!("{root}#/{secret}/{}", held.len());
+            held.push(cycle::wrapper(cycle.keyword, &cycle.named, site, secret));
+            subschema.insert(cycle.keyword.to_owned(), Value::String(at));
+            changed = true;
+            continue;
+        }
+        let Value::Array(all) = subschema
+            .entry("allOf")
+            .or_insert_with(|| Value::Array(Vec::new()))
+        else {
+            // Any other value is no schema: the meta-schema refuses it.
+            continue;
+        };
+        all.push(cycle::wrapper(cycle.keyword, &reference, site, secret));
+        subschema.shift_remove(cycle.keyword);
+        changed = true;
+    }
+    if let (false, Some(members)) = (held.is_empty(), adapted.as_object_mut()) {
+        members.insert(secret.to_owned(), Value::Array(held));
+    }
+    changed
 }
 
 /// Gives an `if` without `then` or `else` a `then` every result keeps;

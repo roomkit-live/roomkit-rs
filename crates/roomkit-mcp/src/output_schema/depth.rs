@@ -16,11 +16,12 @@
 //! references form a cycle. Up a build, the engine enters a target of the
 //! cycle once for each name its references give it (a JSON pointer, or
 //! none) and each way the dynamic anchors bind, then gives a placeholder;
-//! up a check on one place of the result, once: the markers of
-//! [`super::cycle`] fail a check that goes round. It walks the members
-//! under each entry, so a cycle counts, on a path, the members under where
-//! the path enters it plus, for each entry of a target, the members under
-//! that target and one.
+//! up a check on one place of the result, it follows each reference of the
+//! cycle once: the markers of [`super::cycle`] fail a check that goes round,
+//! and a reference no marker wraps is on no cycle the check follows. It
+//! walks the members under each entry, so a cycle counts, on a path, the
+//! members under where the path enters it plus, for each entry, the members
+//! under what it enters and one.
 //!
 //! - A build goes the longest path of the whole schema, twice where a
 //!   schema writes `unevaluatedProperties` or `unevaluatedItems`, which
@@ -30,8 +31,10 @@
 //!   once for each level of the result.
 
 use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::reach::Graph;
 
@@ -88,14 +91,14 @@ impl Depth {
     pub(super) fn of(whole: &Graph, place: &Graph, unevaluated: bool, bindings: usize) -> Self {
         let elsewhere = whole.elsewhere;
         let again = 1 + usize::from(unevaluated);
-        let build = longest(whole, bindings).saturating_mul(again);
+        let build = longest(whole, Entries::Targets(bindings)).saturating_mul(again);
         Self {
             build: if elsewhere {
                 build.saturating_add(ELSEWHERE)
             } else {
                 build
             },
-            place: longest(place, 1).saturating_mul(again),
+            place: longest(place, Entries::References).saturating_mul(again),
             elsewhere,
         }
     }
@@ -122,14 +125,24 @@ fn stack(levels: usize, each: usize) -> Option<usize> {
     (stack <= CAP).then_some(stack)
 }
 
-/// The longest path through `graph`, in levels, a cycle's targets
-/// entered again under each of `bindings`.
-fn longest(graph: &Graph, bindings: usize) -> usize {
+/// What a path enters again in a cycle.
+#[derive(Clone, Copy)]
+enum Entries {
+    /// Each target, once for each name the references give it and each of
+    /// so many bindings: a build.
+    Targets(usize),
+    /// Each reference, once: a check on one place of the result.
+    References,
+}
+
+/// The longest path through `graph`, in levels, a cycle's members entered
+/// again as `entries` says.
+fn longest(graph: &Graph, entries: Entries) -> usize {
     let components = Components::of(graph);
     let mut longest = vec![0_usize; components.members.len()];
     // Tarjan's algorithm closes each component after those it reaches.
     for (component, members) in components.members.iter().enumerate() {
-        let weight = weight(graph, &components, component, members, bindings);
+        let weight = weight(graph, &components, component, members, entries);
         let beyond = members
             .iter()
             .flat_map(|node| graph.edges_of(*node))
@@ -150,25 +163,20 @@ fn longest(graph: &Graph, bindings: usize) -> usize {
 /// The levels the component `component`, of `members`, takes on a path: a
 /// member that reaches nothing of its own component one, a landing set
 /// none; a cycle the most members under one of its members, plus, for each
-/// target of a reference within it, under each name the references give it
-/// and each of `bindings`, the members under that target and one.
+/// entry `entries` counts, the members under what it enters and one.
 fn weight(
     graph: &Graph,
     components: &Components,
     component: usize,
     members: &[usize],
-    bindings: usize,
+    entries: Entries,
 ) -> usize {
-    let mut targets = HashSet::new();
-    let mut cyclic = members.len() > 1;
-    for edge in members.iter().flat_map(|node| graph.edges_of(*node)) {
-        if components.of_node.get(edge.to) == Some(&component) {
-            cyclic = true;
-            if edge.reference {
-                targets.insert((edge.to, edge.name));
-            }
-        }
-    }
+    let within = |node: usize| components.of_node.get(node) == Some(&component);
+    let cyclic = members.len() > 1
+        || members
+            .iter()
+            .flat_map(|node| graph.edges_of(*node))
+            .any(|edge| within(edge.to));
     if !cyclic {
         return members.iter().filter(|node| **node < graph.members).count();
     }
@@ -177,12 +185,52 @@ fn weight(
         .map(|node| graph.height(*node))
         .max()
         .unwrap_or(0);
+    let entered = match entries {
+        Entries::Targets(bindings) => targets(graph, members, within).saturating_mul(bindings),
+        Entries::References => references(graph, members, within),
+    };
+    entered.saturating_add(entry)
+}
+
+/// The members under each target a reference among `members` enters within
+/// the cycle, and one, for each name the references give it.
+fn targets(graph: &Graph, members: &[usize], within: impl Fn(usize) -> bool) -> usize {
+    let targets: HashSet<(usize, usize)> = members
+        .iter()
+        .flat_map(|node| graph.edges_of(*node))
+        .filter(|edge| edge.reference && within(edge.to))
+        .map(|edge| (edge.to, edge.name))
+        .collect();
     targets
         .iter()
         .map(|(target, _)| graph.height(*target).saturating_add(1))
         .fold(0, usize::saturating_add)
-        .saturating_mul(bindings)
-        .saturating_add(entry)
+}
+
+/// The members under what each reference of the schema's members among
+/// `members` enters within the cycle, and one: a reference to a landing set
+/// lands on the deepest of it.
+fn references(graph: &Graph, members: &[usize], within: impl Fn(usize) -> bool) -> usize {
+    members
+        .iter()
+        .filter(|node| **node < graph.members)
+        .flat_map(|node| graph.edges_of(*node))
+        .filter(|edge| within(edge.to))
+        .filter_map(|edge| {
+            if edge.reference {
+                return Some(graph.height(edge.to));
+            }
+            (edge.to >= graph.members).then(|| {
+                graph
+                    .edges_of(edge.to)
+                    .iter()
+                    .map(|landing| graph.height(landing.to))
+                    .max()
+                    .unwrap_or(0)
+            })
+        })
+        .map(|height| height.saturating_add(1))
+        .fold(0, usize::saturating_add)
 }
 
 /// The strongly connected components of a graph: the members of each, in
@@ -328,6 +376,28 @@ fn nesting(value: &Value) -> usize {
     deepest
 }
 
+/// How many readings may run at once, in the whole process: as many as the
+/// host runs threads at once.
+pub(super) fn readers() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
+/// The readings that may run at once ([`readers`]).
+static READERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(readers())));
+
+/// Waits until a reading may run: the permit it holds while it does. A
+/// caller dropped while it waits takes none.
+///
+/// # Errors
+///
+/// [`Unread::NoThread`] if the readings' bound is closed, which it never is.
+pub(super) async fn reader() -> Result<OwnedSemaphorePermit, Unread> {
+    Arc::clone(&READERS)
+        .acquire_owned()
+        .await
+        .map_err(|_| Unread::NoThread)
+}
+
 /// Runs `work` on a thread of its own whose stack is `stack`, which the
 /// handle joins.
 ///
@@ -342,6 +412,8 @@ pub(super) fn spawn(
     if REFUSE_THREADS.get() {
         return Err(Unread::NoThread);
     }
+    #[cfg(test)]
+    let work = held(stack, work);
     std::thread::Builder::new()
         .name("roomkit-mcp-output-schema".to_owned())
         .stack_size(stack)
@@ -360,6 +432,117 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn refuse_threads(refuse: bool) {
     REFUSE_THREADS.set(refuse);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The hold of the readings this thread starts, for a test.
+    static HOLD: std::cell::RefCell<Option<Arc<Hold>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The readings a test's thread starts, held before they run: each counted
+/// with its stack as its thread is started, which then waits until the hold
+/// is released.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Hold {
+    state: std::sync::Mutex<Held>,
+    changed: std::sync::Condvar,
+}
+
+/// What a [`Hold`] has seen.
+#[cfg(test)]
+#[derive(Default)]
+struct Held {
+    /// The stack of each reading started.
+    started: Vec<usize>,
+    finished: usize,
+    released: bool,
+}
+
+#[cfg(test)]
+impl Hold {
+    /// Holds the readings this thread starts from now on, until the guard
+    /// returned is dropped.
+    pub(super) fn readings() -> HoldGuard {
+        let hold = Arc::new(Self::default());
+        HOLD.set(Some(Arc::clone(&hold)));
+        HoldGuard(hold)
+    }
+
+    /// The stack of each reading started so far.
+    pub(super) fn started(&self) -> Vec<usize> {
+        self.state.lock().unwrap().started.clone()
+    }
+
+    /// Lets the readings held run, and those started from now on.
+    pub(super) fn release(&self) {
+        self.state.lock().unwrap().released = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits until every reading started has run, for at most ten seconds:
+    /// how many did.
+    pub(super) fn wait_finished(&self) -> usize {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, std::time::Duration::from_secs(10), |state| {
+                state.finished < state.started.len()
+            })
+            .unwrap();
+        state.finished
+    }
+
+    fn start(&self, stack: usize) {
+        self.state.lock().unwrap().started.push(stack);
+    }
+
+    fn enter(&self) {
+        let state = self.state.lock().unwrap();
+        drop(
+            self.changed
+                .wait_while(state, |state| !state.released)
+                .unwrap(),
+        );
+    }
+
+    fn leave(&self) {
+        self.state.lock().unwrap().finished += 1;
+        self.changed.notify_all();
+    }
+}
+
+/// Releases its [`Hold`] when dropped, and stops holding this thread's
+/// readings.
+#[cfg(test)]
+pub(super) struct HoldGuard(pub(super) Arc<Hold>);
+
+#[cfg(test)]
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        HOLD.set(None);
+        self.0.release();
+    }
+}
+
+/// `work`, held by the hold of this thread, if any.
+#[cfg(test)]
+fn held(stack: usize, work: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+    let hold = HOLD.with_borrow(Clone::clone);
+    if let Some(hold) = &hold {
+        hold.start(stack);
+    }
+    move || {
+        if let Some(hold) = &hold {
+            hold.enter();
+        }
+        work();
+        if let Some(hold) = &hold {
+            hold.leave();
+        }
+    }
 }
 
 /// Why a reading did not run to its end on a thread of its own.

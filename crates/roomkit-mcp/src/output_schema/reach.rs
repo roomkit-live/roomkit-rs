@@ -27,6 +27,9 @@ const DEFAULT_BASE: &str = "json-schema:///";
 pub(super) struct Reach<'s> {
     nodes: Vec<Node<'s>>,
     index: HashMap<*const Value, usize>,
+    /// The URI the engine holds the schema at, when it builds a registry of
+    /// it.
+    base: Option<String>,
     /// Each reference that names nothing, by the words the engine says of
     /// it, and the reference as written.
     failures: Vec<(String, String)>,
@@ -37,8 +40,9 @@ struct Node<'s> {
     /// The node holding it and its member's name or item's index.
     parent: Option<(usize, String)>,
     children: Vec<usize>,
-    /// Each reference it writes: its keyword and what it reaches.
-    references: Vec<(&'static str, Reached)>,
+    /// Each reference it writes: its keyword, what it reaches, and the URI
+    /// it names, resolved against the node's base URI.
+    references: Vec<(&'static str, Reached, Option<String>)>,
 }
 
 /// What a reference reaches.
@@ -110,6 +114,7 @@ impl<'s> Reach<'s> {
         Self {
             nodes,
             index,
+            base: None,
             failures: Vec::new(),
         }
     }
@@ -129,6 +134,7 @@ impl<'s> Reach<'s> {
         let Ok(registry) = registry else {
             return;
         };
+        self.base = Some(base.as_str().to_owned());
         let mut pending = vec![(0_usize, registry.resolver(base))];
         while let Some((node, resolver)) = pending.pop() {
             let Some(value) = self.nodes.get(node).map(|node| node.value) else {
@@ -146,6 +152,10 @@ impl<'s> Reach<'s> {
                 let Some(reference) = value.get(keyword).and_then(Value::as_str) else {
                     continue;
                 };
+                let named =
+                    jsonschema::uri::resolve_against(&resolver.base_uri().borrow(), reference)
+                        .ok()
+                        .map(|uri| uri.as_str().to_owned());
                 let reached = match resolver.lookup(reference) {
                     Ok(target) => self
                         .index
@@ -157,7 +167,7 @@ impl<'s> Reach<'s> {
                         Reached::Nothing
                     }
                 };
-                references.push((keyword, reached));
+                references.push((keyword, reached, named));
             }
             if let Some(node) = self.nodes.get_mut(node) {
                 node.references = references;
@@ -191,7 +201,7 @@ impl<'s> Reach<'s> {
             for value in written.into_iter().rev() {
                 pending.extend(self.index.get(&std::ptr::from_ref(value)));
             }
-            for (keyword, reached) in references {
+            for (keyword, reached, _) in references {
                 if let (true, Reached::Node(target)) =
                     (keywords.references.contains(keyword), reached)
                 {
@@ -232,11 +242,19 @@ impl<'s> Reach<'s> {
         self.graph_through(|_| true)
     }
 
+    /// The URI the engine holds the schema at, without a fragment; `None`
+    /// when the engine cannot build a registry of it.
+    pub(super) fn base(&self) -> Option<&str> {
+        self.base
+            .as_deref()
+            .map(|base| base.split_once('#').map_or(base, |(base, _)| base))
+    }
+
     /// The reference sites of a cycle at one place of a result, among
     /// `subschemas`, each with the keyword of `references` it writes and
-    /// the member it reaches: a reference that, through references and the
-    /// members that apply to the same value, leads back to itself. A
-    /// member applied to an object's member or an array's item steps into
+    /// the URI it names, resolved: a reference that, through references
+    /// and the members that apply to the same value, leads back to itself.
+    /// A member applied to an object's member or an array's item steps into
     /// the result, which ends such a cycle; any other member counts as
     /// applied to the same value, which may find more of them than the
     /// dialect applies, never fewer.
@@ -244,7 +262,7 @@ impl<'s> Reach<'s> {
         &self,
         subschemas: &[usize],
         references: &[&str],
-    ) -> Vec<(usize, &'static str, usize)> {
+    ) -> Vec<(usize, &'static str, String)> {
         let graph = self.same_place_graph(subschemas);
         let components = Components::of(&graph);
         let mut sites = Vec::new();
@@ -252,8 +270,8 @@ impl<'s> Reach<'s> {
             let Some(member) = self.nodes.get(node) else {
                 continue;
             };
-            for (keyword, reached) in &member.references {
-                let Reached::Node(target) = reached else {
+            for (keyword, reached, named) in &member.references {
+                let (Reached::Node(target), Some(named)) = (reached, named) else {
                     continue;
                 };
                 let landing = graph
@@ -265,7 +283,7 @@ impl<'s> Reach<'s> {
                     .chain(landing)
                     .any(|to| components.same(node, to));
                 if references.contains(keyword) && cyclic {
-                    sites.push((node, *keyword, *target));
+                    sites.push((node, *keyword, named.clone()));
                 }
             }
         }
@@ -363,7 +381,7 @@ impl<'s> Reach<'s> {
                 .filter(|child| keep(**child))
                 .map(|child| Edge::child(*child))
                 .collect();
-            for (keyword, reached) in &node.references {
+            for (keyword, reached, _) in &node.references {
                 match reached {
                     Reached::Node(target) => {
                         let pointer = node

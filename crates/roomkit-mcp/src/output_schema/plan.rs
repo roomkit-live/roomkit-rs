@@ -166,13 +166,13 @@ fn adapt(
     let cycles: Vec<adapted::Site> = reach
         .cycle_sites(subschemas, keywords.references)
         .into_iter()
-        .map(|(node, keyword, target)| adapted::Site {
+        .map(|(node, keyword, named)| adapted::Site {
             pointer: reach.pointer(node),
             keyword,
-            target,
+            named,
         })
         .collect();
-    adapted::adapted(draft, schema, &pointers, &cycles, secret)
+    adapted::adapted(draft, schema, &pointers, &cycles, reach.base(), secret)
 }
 
 /// The members the engine checks a result against where the reference

@@ -46,7 +46,9 @@
 //! engine reads by recursion: every build and check runs on a thread of its
 //! own, with a stack sized from what the schema and the result hold, which
 //! the caller awaits; a schema it would go too deep in is invalid
-//! ([`depth`]).
+//! ([`depth`]). At most [`depth::readers`] such threads run at once in the
+//! process, and concurrent first checks of a schema share its build. A
+//! thread cannot be stopped: one a dropped call started runs to its end.
 
 mod adapted;
 mod cycle;
@@ -58,13 +60,14 @@ mod unresolvable;
 mod written;
 
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use depth::Unread;
 use jsonschema::{Draft, Keyword, ValidationError, Validator};
-use plan::Plan;
+use plan::{Plan, Ready};
 use roomkit_core::rules::python_repr;
 use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, oneshot, watch};
 
 /// The Draft 3 meta-schema's URI, which `$schema` or a reference may end
 /// with an empty fragment.
@@ -101,12 +104,15 @@ const UNREAD: &str = "it could not be read";
 /// A tool's output schema as its listing gave it, read at the tool's first
 /// result and kept with the listing (Python's `SchemaReading`, kept per
 /// tool by the provider): made ready for the engine on the caller's
-/// thread, built and checked on a thread of its own.
+/// thread, built once and checked on threads of their own.
 #[derive(Debug)]
 pub(crate) struct OutputSchema {
     schema: Value,
     plan: OnceLock<Plan>,
     validator: OnceLock<Result<Box<Validator>, String>>,
+    /// The build under way, once one started: it says `true` when the
+    /// validator is kept.
+    building: Mutex<Option<watch::Receiver<bool>>>,
 }
 
 impl Drop for OutputSchema {
@@ -155,13 +161,19 @@ impl OutputSchema {
             schema,
             plan: OnceLock::new(),
             validator: OnceLock::new(),
+            building: Mutex::new(None),
         }
     }
 
     /// Checks `structured`, the structured content of a successful result
-    /// of the tool `name`, against this schema, read at the first check, on
-    /// a thread of its own: the caller awaits it, holding no thread of its
-    /// runtime.
+    /// of the tool `name`, against this schema, built at the first check:
+    /// the build and the check each run on a thread of their own, which the
+    /// caller awaits, holding no thread of its runtime.
+    ///
+    /// Concurrent first checks share one build. A reading waits for one of
+    /// the process's [`depth::readers`] before its thread starts: a call
+    /// dropped while it waits starts none. A thread already running is not
+    /// stopped by the call's drop: it runs to its end, its outcome dropped.
     ///
     /// # Errors
     ///
@@ -173,31 +185,6 @@ impl OutputSchema {
         name: &str,
         structured: Option<&Value>,
     ) -> Result<(), String> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        self.begin(name, structured, move |checked| drop(sender.send(checked)))?;
-        receiver.await.unwrap_or_else(|_| {
-            Err(format!(
-                "Invalid schema for tool {name}: {UNREAD}: {}",
-                Unread::Panicked.words()
-            ))
-        })
-    }
-
-    /// Starts checking `structured` as [`check`](Self::check) does, the
-    /// thread giving its outcome to `answer`.
-    ///
-    /// # Errors
-    ///
-    /// The outcome when it is known before a thread starts, `answer` then
-    /// never called: no structured content, a schema that is invalid or too
-    /// deep for this result, no thread to check on (a want that passes:
-    /// nothing is kept, a later call tries again).
-    fn begin(
-        self: &Arc<Self>,
-        name: &str,
-        structured: Option<&Value>,
-        answer: impl FnOnce(Result<(), String>) + Send + 'static,
-    ) -> Result<(), String> {
         let Some(structured) = structured.filter(|content| !content.is_null()) else {
             return Err(format!(
                 "Tool {name} has an output schema but did not return structured content"
@@ -208,59 +195,132 @@ impl OutputSchema {
             Plan::Invalid(why) => return Err(invalid(why)),
             Plan::Ready(ready) => ready,
         };
-        if let Some(Err(why)) = self.validator.get() {
-            return Err(invalid(why));
-        }
-        let build = if self.validator.get().is_some() {
-            Some(0)
-        } else {
-            ready.depth.build_stack()
-        };
-        let stack = build
-            .zip(ready.depth.check_stack(structured))
-            .map(|(build, check)| build.max(check))
+        self.built(ready).await.map_err(|why| invalid(&why))?;
+        let stack = ready
+            .depth
+            .check_stack(structured)
             .ok_or_else(|| invalid(TOO_DEEP))?;
-        let (this, name, structured) = (Arc::clone(self), name.to_owned(), structured.clone());
-        depth::spawn(stack, move || answer(this.check_here(&name, &structured)))
-            .map(drop)
-            .map_err(|why| invalid(&format!("{UNREAD}: {}", why.words())))
+        let permit = depth::reader().await.map_err(|why| unread(name, why))?;
+        let (sender, receiver) = oneshot::channel();
+        let (this, name_owned, structured) =
+            (Arc::clone(self), name.to_owned(), structured.clone());
+        depth::spawn(stack, move || {
+            let checked = this.check_here(&name_owned, &structured);
+            drop(permit);
+            drop(sender.send(checked));
+        })
+        .map_err(|why| unread(name, why))?;
+        receiver
+            .await
+            .unwrap_or_else(|_| Err(unread(name, Unread::Panicked)))
     }
 
-    /// Checks `structured` on this thread, building the validator first if
-    /// no call has.
-    fn check_here(&self, name: &str, structured: &Value) -> Result<(), String> {
-        let Some(Plan::Ready(ready)) = self.plan.get() else {
-            return Err(format!("Invalid schema for tool {name}: {UNREAD}"));
+    /// Waits until the validator is built, building it if no call is: the
+    /// words of why the schema is invalid, if it is.
+    ///
+    /// # Errors
+    ///
+    /// Why the schema is invalid, or could not be read: no thread could be
+    /// started to build it (a want that passes: nothing is kept, a later
+    /// call tries again).
+    async fn built(self: &Arc<Self>, ready: &Ready) -> Result<(), String> {
+        loop {
+            if let Some(built) = self.validator.get() {
+                return built.as_ref().map(drop).map_err(Clone::clone);
+            }
+            if let Some(mut building) = self.under_way() {
+                drop(building.wait_for(|kept| *kept).await);
+                if self.validator.get().is_none() {
+                    return Err(format!("{UNREAD}: {}", Unread::Panicked.words()));
+                }
+                continue;
+            }
+            let permit = depth::reader()
+                .await
+                .map_err(|why| format!("{UNREAD}: {}", why.words()))?;
+            self.start_building(ready, permit)?;
+        }
+    }
+
+    /// The build under way, if one started.
+    fn under_way(&self) -> Option<watch::Receiver<bool>> {
+        self.building
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Starts the build on a thread of its own, holding `permit`, unless
+    /// one is under way or done.
+    ///
+    /// # Errors
+    ///
+    /// No thread could be started to build it.
+    fn start_building(
+        self: &Arc<Self>,
+        ready: &Ready,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<(), String> {
+        let mut building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if building.is_some() || self.validator.get().is_some() {
+            return Ok(());
+        }
+        let Some(stack) = ready.depth.build_stack() else {
+            return Err(TOO_DEEP.to_owned());
         };
-        let built = || {
+        let (sender, receiver) = watch::channel(false);
+        let this = Arc::clone(self);
+        depth::spawn(stack, move || {
+            this.build_here();
+            drop(permit);
+            sender.send_replace(true);
+        })
+        .map_err(|why| format!("{UNREAD}: {}", why.words()))?;
+        *building = Some(receiver);
+        Ok(())
+    }
+
+    /// Builds the validator on this thread, unless it is built.
+    fn build_here(&self) {
+        let Some(Plan::Ready(ready)) = self.plan.get() else {
+            return;
+        };
+        self.validator.get_or_init(|| {
             std::panic::catch_unwind(AssertUnwindSafe(|| ready.built(&self.schema)))
                 .unwrap_or_else(|_| Err(format!("{UNREAD}: {}", Unread::Panicked.words())))
                 .map(Box::new)
-        };
-        match self.validator.get_or_init(built) {
-            Ok(validator) => checked(name, validator, structured),
-            Err(why) => Err(format!("Invalid schema for tool {name}: {why}")),
+        });
+    }
+
+    /// Checks `structured` on this thread against the validator built.
+    fn check_here(&self, name: &str, structured: &Value) -> Result<(), String> {
+        match self.validator.get() {
+            Some(Ok(validator)) => checked(name, validator, structured),
+            Some(Err(why)) => Err(format!("Invalid schema for tool {name}: {why}")),
+            None => Err(format!("Invalid schema for tool {name}: {UNREAD}")),
         }
     }
 }
 
+/// What a call says of a reading of the tool `name`'s schema that did not
+/// run to its end.
+fn unread(name: &str, why: Unread) -> String {
+    format!("Invalid schema for tool {name}: {UNREAD}: {}", why.words())
+}
+
 #[cfg(test)]
 impl OutputSchema {
-    /// [`check`](Self::check) for a test without a runtime: waits for the
-    /// thread.
+    /// [`check`](Self::check) for a test without a runtime: runs it on one
+    /// of its own.
     pub(crate) fn check_now(
         self: &Arc<Self>,
         name: &str,
         structured: Option<&Value>,
     ) -> Result<(), String> {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.begin(name, structured, move |checked| drop(sender.send(checked)))?;
-        receiver.recv().unwrap_or_else(|_| {
-            Err(format!(
-                "Invalid schema for tool {name}: {UNREAD}: {}",
-                Unread::Panicked.words()
-            ))
-        })
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(self.check(name, structured))
     }
 }
 

@@ -9,42 +9,44 @@
 //! held, and, where targets nest in one another, walks every path round them,
 //! which can take time exponential in their number.
 //!
-//! Each reference of such a cycle is given to the engine wrapped in
-//! markers, a keyword of their own: one entering its target for the value
-//! checked, one leaving it when the target kept the value, one leaving it
-//! when the target broke it; the entry fails when it finds that target
-//! entered already for that value up the same check: the check has gone
-//! round. From then on every entry fails at once, so the engine's walk ends
-//! there, and the schema is invalid for that result.
+//! Each reference of such a cycle, a site, is given to the engine wrapped
+//! in markers, a keyword of their own: one entering the site for the value
+//! checked, one leaving it when its target kept the value, one leaving it
+//! when its target broke it; the entry fails when it finds the site entered
+//! already for that value up the same check: the check has gone round,
+//! since the reference names the same schema again, a dynamic one landing
+//! where it landed (the resources it may land on only gain inner ones up
+//! the check). From then on every entry fails at once, so the engine's walk
+//! ends there, and the schema is invalid for that result. A site is told
+//! apart from another naming the same target: a dynamic reference whose
+//! static target was entered may land elsewhere.
 //!
 //! ```text
-//! {"$ref": T}  ->  {"anyOf": [
-//!     {"allOf": [{MARK: [secret, "enter", target]}, {"$ref": T},
-//!                {MARK: [secret, "pass", target]}]},
-//!     {MARK: [secret, "leave", target]}]}
+//! {"anyOf": [
+//!     {"allOf": [{MARK: [secret, "enter", site]}, {"$ref": T},
+//!                {MARK: [secret, "pass", site]}]},
+//!     {MARK: [secret, "leave", site]}]}
 //! ```
 //!
 //! Every dialect has `anyOf` and `allOf`. The engine evaluates `anyOf`'s
 //! branches in order, stopping at the first that holds, and `allOf`'s
 //! members in order; to report errors it may evaluate them again, all of
 //! them. A leaving marker therefore leaves only the entry on top of the
-//! check's entries when that entry is its own target's for the value:
-//! leaving twice leaves once. Draft 4 to 7 ignore a `$ref`'s siblings, so
-//! the reference's object becomes the wrapper; later dialects keep them,
-//! the wrapper joining their `allOf`.
+//! check's entries when that entry is its own site's for the value:
+//! leaving twice leaves once. Where the wrapper goes is [`super::adapted`]'s.
 
 use std::cell::RefCell;
 
-use jsonschema::{Draft, Keyword, ValidationError};
-use serde_json::{Map, Value, json};
+use jsonschema::{Keyword, ValidationError};
+use serde_json::{Value, json};
 
 /// The markers' keyword. A schema that writes it itself reads as no
 /// keyword: a marker carries the reading's secret.
 pub(super) const KEYWORD: &str = "x-roomkit-cycle";
 
 thread_local! {
-    /// The targets entered up the check running on this thread, each with
-    /// the value it was entered for; whether the check went round a cycle.
+    /// The sites entered up the check running on this thread, each with the
+    /// value it was entered for; whether the check went round a cycle.
     static CHECK: RefCell<(Vec<(u64, usize)>, bool)> = const { RefCell::new((Vec::new(), false)) };
 }
 
@@ -61,43 +63,14 @@ pub(super) fn watching(check: impl FnOnce()) -> bool {
     })
 }
 
-/// Wraps the reference `keyword` of `subschema`, whose target is the
-/// schema's member `target`, in the markers, in `draft`; whether it did.
-pub(super) fn wrap(
-    subschema: &mut Map<String, Value>,
-    keyword: &str,
-    target: usize,
-    draft: Draft,
-    secret: &str,
-) -> bool {
-    let Some(reference) = subschema
-        .get(keyword)
-        .filter(|reference| reference.is_string())
-    else {
-        return false;
-    };
-    let mark = |kind: &str| json!({ KEYWORD: [secret, kind, target] });
-    let wrapper = json!({"anyOf": [
+/// The wrapper of the reference site `site`, whose keyword `keyword` names
+/// `reference`, in a reading whose secret is `secret`.
+pub(super) fn wrapper(keyword: &str, reference: &str, site: usize, secret: &str) -> Value {
+    let mark = |kind: &str| json!({ KEYWORD: [secret, kind, site] });
+    json!({"anyOf": [
         {"allOf": [mark("enter"), { keyword: reference }, mark("pass")]},
         mark("leave"),
-    ]});
-    if matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
-        // Its siblings are not read: only a container of definitions,
-        // which a pointer may name, stays.
-        subschema.retain(|member, _| member == "definitions" || member == "$defs");
-        subschema.insert("allOf".to_owned(), Value::Array(vec![wrapper]));
-        return true;
-    }
-    let Value::Array(all) = subschema
-        .entry("allOf")
-        .or_insert_with(|| Value::Array(Vec::new()))
-    else {
-        // Any other value is no schema: the meta-schema refuses it.
-        return false;
-    };
-    all.push(wrapper);
-    subschema.shift_remove(keyword);
-    true
+    ]})
 }
 
 /// What [`KEYWORD`] holding `value` compiles to in a reading whose secret
@@ -107,11 +80,11 @@ pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i
         .as_array()
         .filter(|marker| marker.first().and_then(Value::as_str) == Some(secret))
         .and_then(|marker| {
-            let target = marker.get(2).and_then(Value::as_u64)?;
+            let site = marker.get(2).and_then(Value::as_u64)?;
             match marker.get(1).and_then(Value::as_str)? {
-                "enter" => Some(Marker::Enter(target)),
-                "pass" => Some(Marker::Leave(target, true)),
-                "leave" => Some(Marker::Leave(target, false)),
+                "enter" => Some(Marker::Enter(site)),
+                "pass" => Some(Marker::Leave(site, true)),
+                "leave" => Some(Marker::Leave(site, false)),
                 _ => None,
             }
         });
@@ -121,13 +94,13 @@ pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i
     }
 }
 
-/// A marker round a reference of a cycle.
+/// A marker round a reference site of a cycle.
 enum Marker {
-    /// Enters the target for the value: fails when it is entered already
-    /// up the check, or the check went round.
+    /// Enters the site for the value: fails when it is entered already up
+    /// the check, or the check went round.
     Enter(u64),
-    /// Leaves the target, holding as the bool says: whether the target
-    /// kept the value.
+    /// Leaves the site, holding as the bool says: whether its target kept
+    /// the value.
     Leave(u64, bool),
 }
 
@@ -135,19 +108,19 @@ impl Marker {
     fn holds(&self, instance: &Value) -> bool {
         let value = std::ptr::from_ref(instance) as usize;
         CHECK.with_borrow_mut(|(entered, round)| match *self {
-            Self::Enter(target) => {
+            Self::Enter(site) => {
                 if *round {
                     return false;
                 }
-                if entered.contains(&(target, value)) {
+                if entered.contains(&(site, value)) {
                     *round = true;
                     return false;
                 }
-                entered.push((target, value));
+                entered.push((site, value));
                 true
             }
-            Self::Leave(target, holds) => {
-                if !*round && entered.last() == Some(&(target, value)) {
+            Self::Leave(site, holds) => {
+                if !*round && entered.last() == Some(&(site, value)) {
                     entered.pop();
                 }
                 holds

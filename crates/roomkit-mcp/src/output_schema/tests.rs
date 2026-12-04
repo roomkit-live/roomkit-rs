@@ -542,7 +542,149 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
             json!({"n": 1}),
             None,
         ),
+        (
+            "dynamic-reference-landing-on-the-root-s-anchor",
+            landing(true, true, false),
+            json!({"x": 1}),
+            None,
+        ),
+        (
+            "dynamic-reference-landing-on-the-root-s-anchor-checked",
+            landing(true, true, true),
+            json!({"x": 1}),
+            Some(BROKEN),
+        ),
+        (
+            "recursive-reference-landing-on-the-root-s-anchor",
+            landing(false, true, false),
+            json!({"x": 1}),
+            None,
+        ),
+        (
+            "dynamic-reference-under-a-root-without-id-goes-round",
+            landing(true, false, false),
+            json!({"x": 1}),
+            Some(ROUND),
+        ),
+        (
+            "dynamic-reference-under-a-root-without-id-not-applied",
+            landing(true, false, false),
+            json!({"y": 1}),
+            None,
+        ),
+        (
+            "recursive-reference-under-a-root-without-id-goes-round",
+            landing(false, false, false),
+            json!({"x": 1}),
+            Some(ROUND),
+        ),
+        (
+            "dynamic-reference-without-an-outer-anchor-goes-round",
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "properties": {"x": {"$ref": "#/$defs/m"}},
+                "$defs": {
+                    "m": {"allOf": [{"$ref": "#/$defs/t"}]},
+                    "t": {
+                        "$id": "https://h.invalid/t",
+                        "$dynamicAnchor": "n",
+                        "allOf": [{"$dynamicRef": "#n"}],
+                    },
+                },
+            }),
+            json!({"x": 1}),
+            Some(ROUND),
+        ),
+        (
+            "draft-4-pointer-to-a-sibling-of-a-reference-of-a-cycle",
+            sibling_of_a_cycle("http://json-schema.org/draft-04/schema#", "extra"),
+            json!({"y": 1}),
+            None,
+        ),
+        (
+            "draft-7-pointer-to-a-sibling-of-a-reference-of-a-cycle",
+            sibling_of_a_cycle(D7, "extra"),
+            json!({"y": 1}),
+            None,
+        ),
+        (
+            "draft-7-pointer-to-a-sibling-of-a-reference-of-a-cycle-checked",
+            sibling_of_a_cycle(D7, "extra"),
+            json!({"y": "s"}),
+            Some(BROKEN),
+        ),
+        (
+            "draft-7-pointer-into-the-all-of-beside-a-reference-of-a-cycle",
+            sibling_of_a_cycle(D7, "allOf"),
+            json!({"y": "s"}),
+            None,
+        ),
+        (
+            "draft-7-pointer-into-the-all-of-beside-a-reference-of-a-cycle-checked",
+            sibling_of_a_cycle(D7, "allOf"),
+            json!({"y": 1}),
+            Some(BROKEN),
+        ),
     ]
+}
+
+/// A schema whose `x` reaches, through `m`, a resource `t` whose dynamic
+/// reference (2020-12's `$dynamicRef`, else 2019-09's `$recursiveRef`)
+/// names its own anchor, which the root declares too, the root naming
+/// itself by `$id` when `root_id`, typed an object when `typed`. Python's
+/// dynamic scope holds the resources a URI names: the reference lands on
+/// the root when it has an `$id`, else on `t` itself, round and round.
+fn landing(dynamic: bool, root_id: bool, typed: bool) -> Value {
+    let (dialect, anchor, anchored, reference) = if dynamic {
+        (
+            "https://json-schema.org/draft/2020-12/schema",
+            "$dynamicAnchor",
+            json!("n"),
+            json!({"$dynamicRef": "#n"}),
+        )
+    } else {
+        (
+            "https://json-schema.org/draft/2019-09/schema",
+            "$recursiveAnchor",
+            json!(true),
+            json!({"$recursiveRef": "#"}),
+        )
+    };
+    let mut root = Map::new();
+    root.insert("$schema".to_owned(), json!(dialect));
+    if root_id {
+        root.insert("$id".to_owned(), json!("https://h.invalid/root"));
+    }
+    root.insert(anchor.to_owned(), anchored.clone());
+    if typed {
+        root.insert("type".to_owned(), json!("object"));
+    }
+    root.insert("properties".to_owned(), json!({"x": {"$ref": "#/$defs/m"}}));
+    let mut t = Map::new();
+    t.insert("$id".to_owned(), json!("https://h.invalid/t"));
+    t.insert(anchor.to_owned(), anchored);
+    t.insert("allOf".to_owned(), json!([reference]));
+    root.insert(
+        "$defs".to_owned(),
+        json!({"m": {"allOf": [{"$ref": "#/$defs/t"}]}, "t": t}),
+    );
+    Value::Object(root)
+}
+
+/// A schema in `dialect` (Draft 4 to 7) whose `a` references itself beside
+/// `sibling`, which a `$ref` hides: `extra`, an integer, or an `allOf` of a
+/// string. `y` names that sibling's schema by a JSON pointer.
+fn sibling_of_a_cycle(dialect: &str, sibling: &str) -> Value {
+    let (beside, named) = if sibling == "allOf" {
+        (json!([{"type": "string"}]), "#/definitions/a/allOf/0")
+    } else {
+        (json!({"type": "integer"}), "#/definitions/a/extra")
+    };
+    json!({
+        "$schema": dialect,
+        "definitions": {"a": {"$ref": "#/definitions/a", sibling: beside}},
+        "properties": {"x": {"$ref": "#/definitions/a"}, "y": {"$ref": named}},
+    })
 }
 
 #[test]
@@ -961,4 +1103,68 @@ fn a_check_leaves_the_caller_s_thread_free_while_it_runs() {
         .build()
         .unwrap();
     assert_eq!(runtime.block_on(check), Ok(()));
+}
+
+/// Concurrent first checks of a schema build its validator once: one
+/// reading takes the build's stack, the others wait for it, holding no
+/// thread, then check on the check's stack.
+#[test]
+fn concurrent_first_checks_build_the_schema_once() {
+    let schema = read(models(400));
+    let content = fields(8);
+    let hold = super::depth::Hold::readings();
+    let mut checks: Vec<_> = (0..6)
+        .map(|_| Box::pin(schema.check("count", Some(&content))))
+        .collect();
+    let mut waking = Context::from_waker(Waker::noop());
+    for check in &mut checks {
+        assert!(check.as_mut().poll(&mut waking).is_pending());
+    }
+    hold.0.release();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for check in checks {
+        assert_eq!(runtime.block_on(check), Ok(()));
+    }
+    let (build, _) = stacks(&schema, &content);
+    let started = hold.0.started();
+    drop(hold);
+    let builds = started
+        .iter()
+        .filter(|stack| **stack >> 10 >= build)
+        .count();
+    assert_eq!(builds, 1, "stacks started: {started:?}, build {build} KiB");
+}
+
+/// Checks run on a bounded number of threads at once: calls past the
+/// bound wait for one, holding none, and a call dropped while it waits
+/// never starts one. A thread already running is not stopped.
+#[test]
+fn checks_past_the_bound_wait_and_a_dropped_one_starts_no_thread() {
+    let schema = read(models(30));
+    let content = fields(8);
+    assert_eq!(schema.check_now("count", Some(&content)), Ok(()));
+    let readers = super::depth::readers();
+    let hold = super::depth::Hold::readings();
+    let mut checks: Vec<_> = (0..2 * readers)
+        .map(|_| Box::pin(schema.check("count", Some(&content))))
+        .collect();
+    let mut waking = Context::from_waker(Waker::noop());
+    for check in &mut checks {
+        assert!(check.as_mut().poll(&mut waking).is_pending());
+    }
+    let started = hold.0.started().len();
+    drop(checks);
+    hold.0.release();
+    let finished = hold.0.wait_finished();
+    let after = hold.0.started().len();
+    drop(hold);
+    assert!(
+        started <= readers,
+        "{started} threads started for {} calls, at most {readers}",
+        2 * readers
+    );
+    assert_eq!((after, finished), (started, started));
+    assert_eq!(schema.check_now("count", Some(&content)), Ok(()));
 }
