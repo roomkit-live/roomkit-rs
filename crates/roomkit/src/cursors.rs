@@ -17,7 +17,8 @@
 //! its own that this process did not commit (`gaps`): those are another
 //! process's, or no lane's, and skipped after `gap_timeout`. An index this
 //! process committed whose turn never comes (its run ended before its set
-//! did, as the kit's shutdown ends it) holds the cursor below it.
+//! did, as the kit's shutdown ends it), or whose set the shutdown cut past
+//! its grace, holds the cursor below it.
 //!
 //! A room is its id and its `created_at`: a room deleted while its sets
 //! run, then created again under the same id, is another room, which gives

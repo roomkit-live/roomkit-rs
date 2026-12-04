@@ -422,6 +422,17 @@ async fn open_process(
     Ok(())
 }
 
+/// `options` with what a process of `setup.processes` names for its own
+/// kit (README, `processes`): its identity verification policy and the
+/// grace its close gives its running work, `close_grace_ms`.
+pub(crate) fn process_options<S>(options: RoomKitOptions<S>, process: &Value) -> RoomKitOptions<S> {
+    let mut options = crate::verification_calls::kit_options(options, process);
+    if let Some(grace) = process["close_grace_ms"].as_u64() {
+        options.close_grace = Duration::from_millis(grace);
+    }
+    options
+}
+
 async fn set_up(run: &Arc<Run>, setup: &Value) -> Result<(), String> {
     run.capture.setup(&setup["capture_sources"])?;
     run.auditors

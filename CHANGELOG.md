@@ -554,6 +554,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A delivery set the kit's close cuts past its grace leaves the room's
+  delivery cursor below its index, as Python's does (RMK-2466; the
+  conformance scenario
+  kit-close/a-set-the-close-cut-holds-the-cursor-until-the-next-process-skips-it
+  reads it): another process's lane waits on it for
+  `delivery_gap_timeout` (30 s by default), logs the index as declared
+  lost, then skips it with `delivery_skipped`. Before, the cursor moved
+  past a set that never ended, and nothing outside its caller told it
+  was cut.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario

@@ -38,7 +38,7 @@ const SETUP: &[&str] = &[
     "event_handlers",
     "virtual_clock",
 ];
-const PROCESS: &[&str] = &["id", "verification_policy", "store"];
+const PROCESS: &[&str] = &["id", "verification_policy", "store", "close_grace_ms"];
 const EVENT_HANDLER: &[&str] = &["event", "reactions"];
 const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "registers", "spawn", "gate", "do"];
 const KIT: &[&str] = &[

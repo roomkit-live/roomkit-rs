@@ -158,9 +158,9 @@ pub(crate) async fn process_kit(
     connection: Option<run::OwnerConnection>,
     process: &serde_json::Value,
 ) -> Kit {
-    // Its own verification policy, when the setup gives it one (README,
-    // `processes`).
-    RoomKit::new(verification_calls::kit_options(
+    // Its own verification policy and close grace, when the setup gives
+    // it them (README, `processes`).
+    RoomKit::new(harness::process_options(
         RoomKitOptions {
             turn_backend: connection.as_ref().map(|node| node.turns.clone()),
             realtime: connection.and_then(|node| node.realtime),
@@ -174,12 +174,13 @@ pub(crate) async fn process_kit(
 
 /// Another process over a store and a lock manager of its own, the
 /// in-memory ones, made anew (README, `processes`, `store: own`), with
-/// its own verification policy when the setup gives it one.
+/// its own verification policy and close grace when the setup gives it
+/// them.
 pub(crate) fn process_kit_of_its_own(
     connection: Option<run::OwnerConnection>,
     process: &serde_json::Value,
 ) -> Kit {
-    RoomKit::new(verification_calls::kit_options(
+    RoomKit::new(harness::process_options(
         RoomKitOptions {
             turn_backend: connection.as_ref().map(|node| node.turns.clone()),
             realtime: connection.and_then(|node| node.realtime),

@@ -1422,11 +1422,14 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
         let (room_id, over) = match request {
             HoldRequest::LeaveLane { room_id, event_id } => {
                 let index = self.indexes.left(room_id, event_id);
-                // A queued set the close dropped never obtained its turn.
-                // Its index stays undelivered: reading or moving the cursor
-                // here would hold its result behind the active set's read
-                // and could credit a delivery that never ran (§12.10.4).
-                if self.inner.tasks.is_closing() && !claimed {
+                // A queued set the close dropped never obtained its turn,
+                // and a set the close cut past its grace never ran to its
+                // end. Its index stays undelivered, a hole the next
+                // process's lane skips after `gap_timeout`, as Python's
+                // lane leaves it: reading or moving the cursor here would
+                // hold its result behind the active set's read and could
+                // credit a delivery that never ran (§12.10.4, §13.5).
+                if self.inner.tasks.is_closing() && (!claimed || self.cut_now) {
                     return None;
                 }
                 (room_id, index.into_iter().collect())

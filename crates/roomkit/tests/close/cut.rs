@@ -84,7 +84,10 @@ async fn a_send_ending_within_the_grace_is_delivered() {
 /// `failed`, code `kit_closed`, retryable, while a target delivered keeps
 /// `sent` (Python's
 /// `test_a_send_outlasting_the_grace_is_cut_and_reported_failed`). On
-/// fefbfac the call read `lane_cancelled`, with no delivery result.
+/// fefbfac the call read `lane_cancelled`, with no delivery result. The
+/// set cut has not run: its index holds the room's delivery cursor below
+/// it, as Python's lane leaves it (RFC §13.5). On 204f8b92 the cursor
+/// stood at its index.
 #[tokio::test(start_paused = true)]
 async fn a_send_outlasting_the_grace_is_cut_and_reported_failed() {
     let quick = Holding::new("a", []);
@@ -92,7 +95,8 @@ async fn a_send_outlasting_the_grace_is_cut_and_reported_failed() {
     let kit = kit_of(InMemoryStore::default(), &[&quick, &held], &["r"]).await;
     let call = deferred(&kit, "both", "r").await;
     held.entered("both").await;
-    let event_id = call.event.as_ref().unwrap().id.clone();
+    let event = call.event.as_ref().unwrap();
+    let (event_id, index) = (event.id.clone(), i64::try_from(event.index).unwrap());
     let started = Instant::now();
 
     closed(spawn_close(&kit)).await;
@@ -101,10 +105,12 @@ async fn a_send_outlasting_the_grace_is_cut_and_reported_failed() {
     let result = call.delivery.unwrap().wait().await.unwrap();
     // Its record is no aftermath of a set the close cut, as Python's.
     let recorded = kit.store().get_event(&event_id).await.unwrap().unwrap();
+    let cursor = kit.store().get_delivered_index(&room("r")).await.unwrap();
     assert_eq!(
         (
             took >= Duration::from_secs(5) && took < Duration::from_secs(6),
             recorded.delivery_results.is_empty(),
+            cursor,
             result.cancellation_reason.as_deref(),
             statuses(&result),
             held.sent(),
@@ -113,6 +119,7 @@ async fn a_send_outlasting_the_grace_is_cut_and_reported_failed() {
         (
             true,
             true,
+            index - 1,
             Some("kit_closed"),
             BTreeMap::from([
                 ("a".to_owned(), (DeliveryResultStatus::Sent, None)),
