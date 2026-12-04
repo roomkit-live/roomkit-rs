@@ -588,8 +588,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sending its body declares.
 
 - When a realtime tool closes the kit, asynchronous tool hooks receive the
-  cancellation of other active calls before shutdown cuts those hooks. So do
-  they the result of a spared handler the close waited for (RMK-2423).
+  cancellation of other active calls before shutdown cuts those hooks. They
+  also receive the result of a spared handler the close waited for (RMK-2423).
 
 - A skill an MCP server points to by its URI is reached with nothing listed
   (RFC §24.7, RMK-2312), as in Python: a registry that registered a server
