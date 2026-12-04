@@ -120,12 +120,25 @@ async fn cancel_at_return(at: Boundary) {
 // acp/standalone-second-cancel-during-the-cut-session-s-close).
 #[tokio::test]
 async fn test_a_second_cancel_ends_a_cut_standalone_turn_held_by_its_close() {
-    tokio::time::timeout(PATIENCE, second_cancel_during_the_close())
+    tokio::time::timeout(PATIENCE, second_cancel_during_the_close(false))
         .await
         .unwrap();
 }
 
-async fn second_cancel_during_the_close() {
+// Python: tests/test_channels/test_acp_session_setup.py::
+// TestACancelReachesATurnWhileItsSessionOpens::
+// test_a_second_cancel_ends_the_wait_for_the_cut_standalone_sessions_close
+// (conformance: acp/standalone-two-cancels-in-a-row-during-its-setup).
+#[tokio::test]
+async fn test_two_cancels_in_a_row_end_a_cut_standalone_turn_held_by_its_close() {
+    tokio::time::timeout(PATIENCE, second_cancel_during_the_close(true))
+        .await
+        .unwrap();
+}
+
+/// The second cancel lands while the agent holds the cut session's close,
+/// or, `back_to_back`, right after the first, before the turn wakes from it.
+async fn second_cancel_during_the_close(back_to_back: bool) {
     let setup = Metadata::from_iter([("mode".to_owned(), json!("default"))]);
     let (channel, mut incoming, _) = boundary::channel(Some(setup));
     let room = RoomId::new("r1").unwrap();
@@ -137,12 +150,17 @@ async fn second_cancel_during_the_close() {
         let setting = agent.read().await;
         assert_eq!(setting["method"], "session/set_config_option");
         assert!(channel.cancel(&room).await.unwrap());
+        if back_to_back {
+            assert!(channel.cancel(&room).await.unwrap());
+        }
         let close = agent.read().await;
         assert_eq!(close["method"], "session/close");
         assert_eq!(close["params"]["sessionId"], "temporary");
-        // The close is out and held: the second cancel reaches the turn
-        // waiting for it, and sends nothing.
-        assert!(channel.cancel(&room).await.unwrap());
+        if !back_to_back {
+            // The close is out and held: the second cancel reaches the turn
+            // waiting for it, and sends nothing.
+            assert!(channel.cancel(&room).await.unwrap());
+        }
         (agent, close)
     };
     let ((texts, failed), (mut agent, close)) = tokio::join!(drained(&mut stream), agent);

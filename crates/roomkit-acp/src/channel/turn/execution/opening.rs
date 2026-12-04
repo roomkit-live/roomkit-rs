@@ -36,7 +36,9 @@ pub(super) async fn open<T: AcpTransport>(
 /// Close the standalone session whose setup the cancel cut, as a part of
 /// the preparation a further cancel stops: the turn waits for that close,
 /// and a second cancel ends the wait, the close already sent (Python's
-/// `_prepared`, whose runner closes it in `_open_turn_session`).
+/// `_close_cut_turn_session`). A second cancel that landed back to back
+/// with the first stops the run before it starts the release: the
+/// session's drop sends the close instead.
 async fn release_cut<T: AcpTransport>(hold: &mut Hold<T>) {
     let Some(mut session) = hold.temporary.take() else {
         return;

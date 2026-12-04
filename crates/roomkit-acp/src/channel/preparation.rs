@@ -16,7 +16,10 @@ pub(super) struct Preparation {
 #[derive(Default)]
 struct State {
     phase: Phase,
-    cancelled: bool,
+    /// The cancels no stopped run has taken yet. Each counts: two landing
+    /// before the turn wakes from the first stop the run and the one after
+    /// it (Python's turn reads its second cancel apart from its runner's).
+    cancels: u32,
 }
 
 #[derive(Default)]
@@ -49,7 +52,7 @@ impl Preparation {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match &state.phase {
             Phase::Preparing => {
-                state.cancelled = true;
+                state.cancels = state.cancels.saturating_add(1);
                 self.changed.notify_one();
                 Some(Cancellation::Preparing)
             }
@@ -83,18 +86,17 @@ impl Preparation {
         if !matches!(state.phase, Phase::Preparing) {
             return false;
         }
-        state.cancelled = true;
+        state.cancels = state.cancels.saturating_add(1);
         self.changed.notify_one();
         true
     }
 
-    /// Let a further cancel stop the next `run`, the one before it having
-    /// been stopped by a cancel.
+    /// Take the cancel that stopped the `run` before, so that only a further
+    /// one stops the next: one that landed before this, back to back with
+    /// the first, still does.
     pub(super) fn rearm(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .cancelled = false;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.cancels = state.cancels.saturating_sub(1);
     }
 
     pub(super) async fn run<F: Future>(&self, work: F) -> Option<F::Output> {
@@ -107,7 +109,7 @@ impl Preparation {
             () = self.cancelled() => None,
             result = work => {
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                (!state.cancelled).then_some(result)
+                (state.cancels == 0).then_some(result)
             }
         }
     }
@@ -119,7 +121,8 @@ impl Preparation {
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .cancelled
+                .cancels
+                > 0
             {
                 return;
             }
@@ -138,7 +141,7 @@ impl Preparation {
                 return work.as_mut().poll(cx).map(Some);
             }
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.cancelled {
+            if state.cancels > 0 {
                 return std::task::Poll::Ready(None);
             }
             state.phase = Phase::Prompting(session.clone());
