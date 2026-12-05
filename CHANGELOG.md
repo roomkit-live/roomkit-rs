@@ -723,14 +723,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `unevaluatedItems` reach in place, path by path, and the compiles the
   engine repeats: a reference's target once for each dynamic scope
   reaching it and each way the schema names it, each compile weighing what
-  the subschema holds, and a meta-schema at each compile. Past 10,000 plus
-  10 per subschema read, or on a cycle in place, the call fails with
-  `Invalid schema for tool X: it is too costly to check (more than N
-  subschema applications)`; a schema also invalid otherwise says why it is
-  invalid, as in Python. Resources referencing one another two by two over
-  twelve levels, compiled 16,382 times, are refused; related resources
-  referencing one another, as customers, their orders and the orders'
-  products, compile each once.
+  the subschema holds and the locations the engine writes for it (a name
+  of 100,000 characters above 4,000 subschemas took 800 MB to build), and
+  a meta-schema at each compile, by the same count in Python and Rust.
+  Past 10,000 plus 10 per subschema read, or on a cycle in place, the call
+  fails with `Invalid schema for tool X: it is too costly to check (more
+  than N subschema applications)`; a schema also invalid otherwise says why
+  it is invalid, as in Python. Resources referencing one another two by
+  two over twelve levels, compiled 16,382 times, are refused; related
+  resources referencing one another, as customers, their orders and the
+  orders' products, compile each once.
   roomkit-rs builds jsonschema from the roomkit-live fork, through
   `[patch.crates-io]`, until upstream releases its compiler fix
   (Stranger6667/jsonschema#2084): an application building `roomkit-mcp`
@@ -745,6 +747,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each level it nests. The engine no longer keeps the result of a
   subschema applied to a value: one applied again is checked, and counted,
   again, as in Python.
+
+- An output schema whose references two engines would resolve apart fails
+  the call, as in Python (RMK-2336; the conformance scenario
+  mcp/an-output-schema-whose-references-engines-would-resolve-apart-fails-the-call
+  reads it): a reference whose JSON pointer reaches an object writing
+  `$id` (`id` in Draft 4) where the dialect writes no subschema, such as
+  under an unknown keyword, and one anchor name two subschemas of one
+  resource declare, make the schema invalid (`a reference reaches an
+  identifier outside the subschemas (…)`, `an anchor is declared twice in
+  one resource (…)`). Python and roomkit-rs resolved them to different
+  subschemas, and checked a result apart. An identifier or an anchor where
+  Python's crawl reads no subschema and the engine's does (Draft 4's
+  `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`) declares
+  nothing either: a reference naming it reaches a document not held, or
+  names nothing, as in Python.
 
 - A turn's request, frames and controls, a channel or room call and its
   answer, and an executor's declaration that give a key twice in an
