@@ -15,7 +15,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{ChannelBinding, ChannelId, DeliveryResult, EventContent, Metadata, RoomEvent};
+use crate::model::{
+    ChannelBinding, ChannelId, DeliveryResult, ErrorRecord, EventContent, Metadata, RoomEvent,
+};
 use crate::ops::Cx;
 use crate::ops::protocol::{EffectId, Outcome, StoreRequest};
 use crate::rules::native_changes;
@@ -39,9 +41,12 @@ enum State {
 /// What an answer to one of its effects came to.
 #[derive(Debug)]
 pub(super) enum Answered {
-    /// The target's delivery outcomes, as stored: none when the read
-    /// failed or found no target.
+    /// The target's delivery outcomes, as stored: none when the read found
+    /// no target.
     Read(Metadata),
+    /// The read failed: the set fails with the store's error, as Python's
+    /// lane fails the plan whose read raised (RFC §6.6).
+    Failed(ErrorRecord),
     /// The set's ids were written, or the write failed and was logged.
     Written,
 }
@@ -166,24 +171,14 @@ impl ProviderIds {
         match self.state {
             State::Reading(_) => {
                 self.state = State::Unwritten;
-                let recorded = match outcome.into_event() {
-                    Ok(target) => target
-                        .map(|target| target.delivery_results)
-                        .unwrap_or_default(),
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "roomkit::core::delivery",
-                            room_id = %event.room_id,
-                            event_id = %event.id,
-                            error_type = %error.error_type,
-                            message = %error.message,
-                            "reading a change's target failed; the change reaches a channel \
-                             that changes by the platform's id as its text form"
-                        );
-                        Metadata::new()
-                    }
-                };
-                Answered::Read(recorded)
+                match outcome.into_event() {
+                    Ok(target) => Answered::Read(
+                        target
+                            .map(|target| target.delivery_results)
+                            .unwrap_or_default(),
+                    ),
+                    Err(error) => Answered::Failed(error),
+                }
             }
             State::Writing(_) => {
                 self.state = State::Done;

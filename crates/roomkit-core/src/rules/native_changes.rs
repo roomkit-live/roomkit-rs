@@ -39,14 +39,20 @@ pub(crate) fn is_change(content: &EventContent) -> bool {
 /// The ids the platform gave the messages a delivery left sent, read off its
 /// outcome in the serialized form: every id its provider's result names in
 /// `metadata.sent_message_ids`, else its `provider_message_id`; none for a
-/// delivery that left nothing.
+/// delivery that left nothing, nor for an outcome, or a provider result, a
+/// store holds as anything but an object (RFC §5.13).
 #[must_use]
 pub(crate) fn delivered_ids(outcome: Option<&Value>) -> Vec<String> {
-    let Some(outcome) = outcome else {
+    let Some(outcome) = outcome.filter(|outcome| outcome.is_object()) else {
         return Vec::new();
     };
-    let sent = outcome
+    let provider_result = outcome
         .get("provider_result")
+        .filter(|result| !result.is_null());
+    if provider_result.is_some_and(|result| !result.is_object()) {
+        return Vec::new();
+    }
+    let sent = provider_result
         .and_then(|result| result.get("metadata"))
         .and_then(|metadata| metadata.get(SENT_MESSAGE_IDS))
         .and_then(Value::as_array);
@@ -147,6 +153,28 @@ pub(crate) fn native_change(
         | EventContent::Template(_)
         | EventContent::ToolCall(_) => None,
     }
+}
+
+/// `event` as a pass takes it: a change names no platform id as it arrives,
+/// which the framework alone sets, on the change it hands a target that
+/// changes by them (RFC §6.6). Python's `without_target_ids`.
+#[must_use]
+pub(crate) fn without_target_ids(mut event: RoomEvent) -> RoomEvent {
+    match &mut event.content {
+        EventContent::Edit(edit) => edit.target_provider_message_ids = None,
+        EventContent::Delete(delete) => delete.target_provider_message_ids = None,
+        EventContent::Text(_)
+        | EventContent::Rich(_)
+        | EventContent::Media(_)
+        | EventContent::Location(_)
+        | EventContent::Audio(_)
+        | EventContent::Video(_)
+        | EventContent::Composite(_)
+        | EventContent::System(_)
+        | EventContent::Template(_)
+        | EventContent::ToolCall(_) => {}
+    }
+    event
 }
 
 /// Whether `capabilities` declare `change` natively.
@@ -348,6 +376,15 @@ mod tests {
         assert_eq!(ids(None, Some("")), Vec::<String>::new());
         assert_eq!(ids(None, None), Vec::<String>::new());
         assert_eq!(delivered_ids(None), Vec::<String>::new());
+        // An outcome, or a provider result, a store holds as anything but an
+        // object names none, whatever else it holds.
+        let odd = |outcome: Value| delivered_ids(Some(&outcome));
+        assert_eq!(odd(json!("sent")), Vec::<String>::new());
+        let beside =
+            json!({"status": "sent", "provider_message_id": "p-7", "provider_result": "x"});
+        assert_eq!(odd(beside), Vec::<String>::new());
+        let null = json!({"status": "sent", "provider_message_id": "p-7", "provider_result": null});
+        assert_eq!(odd(null), ["p-7"]);
     }
 
     /// Only the outcomes of the targets that change by the platform's id,

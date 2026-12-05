@@ -830,6 +830,22 @@ impl DeliverySet {
                 }
                 self.deliver(cx)
             }
+            Answered::Failed(error) => {
+                // Python's lane logs the plan whose read raised, at ERROR,
+                // and delivers none of it (RFC §15.2, `lanes._execute`).
+                tracing::error!(
+                    target: "roomkit::lanes",
+                    room_id = %self.event.room_id,
+                    error_type = %error.error_type,
+                    error = %error.message,
+                    "Delivery execution failed for room {} index {}",
+                    self.event.room_id,
+                    self.event.index
+                );
+                self.outcome.error.get_or_insert(error);
+                self.outcome.not_asked.clear();
+                self.progress(cx)
+            }
             Answered::Written => self.progress(cx),
         }
     }

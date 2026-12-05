@@ -508,9 +508,10 @@ pub(in crate::ops::inbound) fn without_routing_stamps(mut event: RoomEvent) -> R
 impl CommitPass {
     /// A pass of `event`, stamped already, from `origin`, without the
     /// routing stamps it arrived with: a check's outcome keeps those its
-    /// off-lock hooks wrote (RFC §19.4).
+    /// off-lock hooks wrote (RFC §19.4); nor the platform ids a change
+    /// arrived naming, which the framework alone sets (§6.6).
     pub(super) fn new(origin: PassOrigin, event: RoomEvent) -> Self {
-        let event = without_routing_stamps(event);
+        let event = crate::rules::native_changes::without_target_ids(without_routing_stamps(event));
         let lineage = match origin {
             PassOrigin::Adopted(entry) => Lineage::Entry(entry),
             PassOrigin::Trigger | PassOrigin::Response { .. } | PassOrigin::Injected { .. } => {
