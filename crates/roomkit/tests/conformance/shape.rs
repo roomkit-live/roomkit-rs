@@ -1230,7 +1230,8 @@ fn channel(channel: &Value, path: &str, found: &mut Vec<String>) {
         "close",
     ] {
         for (index, reaction) in items(&channel[kind]) {
-            self::reaction(reaction, &format!("{path}.{kind}[{index}]"), found);
+            let records = unchecked_records(kind);
+            self::reaction(reaction, &format!("{path}.{kind}[{index}]"), found, records);
         }
     }
     for kind in ["model", "fallback_model"] {
@@ -1437,6 +1438,7 @@ fn hook_of(hook: &Value, known: &[&str], path: &str, found: &mut Vec<String>) {
             &format!("{path}.reactions[{index}]"),
             found,
             invalid_return_kinds(hook),
+            &["event"],
         );
     }
     if let Some(router) = hook.get("router") {
@@ -1473,11 +1475,42 @@ fn invalid_return_kinds(hook: &Value) -> &'static [&'static str] {
     }
 }
 
-fn reaction(reaction: &Value, path: &str, found: &mut Vec<String>) {
-    reaction_with_return(reaction, path, found, &[]);
+/// The records a channel's reaction of `kind` builds, which its `unchecked`
+/// may name (README, Reactions): the event its parse builds, the responses
+/// it answers.
+fn unchecked_records(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "parse" => &["event"],
+        "on_event" | "deliver" => &["respond"],
+        _ => &[],
+    }
 }
 
-fn reaction_with_return(reaction: &Value, path: &str, found: &mut Vec<String>, kinds: &[&str]) {
+fn reaction(reaction: &Value, path: &str, found: &mut Vec<String>, records: &[&str]) {
+    reaction_with_return(reaction, path, found, &[], records);
+}
+
+/// A reaction's members; `records`, those its `unchecked` may name, the
+/// records it builds (README, Reactions).
+fn reaction_with_return(
+    reaction: &Value,
+    path: &str,
+    found: &mut Vec<String>,
+    kinds: &[&str],
+    records: &[&str],
+) {
+    for name in reaction["unchecked"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| name)
+    {
+        if !records.contains(&name.as_str()) {
+            found.push(format!(
+                "{path}.unchecked.{name}: no record this reaction builds"
+            ));
+        }
+    }
     if let Some(abandon) = reaction.get("close_while_reading") {
         let at = format!("{path}.close_while_reading");
         members(abandon, &["running", "closed"], &at, found);
@@ -1894,6 +1927,42 @@ fn model_call(call: &Value, path: &str, found: &mut Vec<String>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Python: tests/conformance/test_scenario_shape.py::test_a_channel_s_unchecked_names_a_record_its_door_builds
+    #[test]
+    fn a_channel_s_unchecked_names_a_record_its_door_builds() {
+        for (door, record, problems) in [
+            ("parse", "event", Vec::<&str>::new()),
+            ("on_event", "respond", vec![]),
+            ("deliver", "respond", vec![]),
+            (
+                "parse",
+                "respond",
+                vec!["setup.channels[0].parse[0].unchecked.respond"],
+            ),
+            (
+                "deliver",
+                "event",
+                vec!["setup.channels[0].deliver[0].unchecked.event"],
+            ),
+            (
+                "close",
+                "event",
+                vec!["setup.channels[0].close[0].unchecked.event"],
+            ),
+        ] {
+            let reaction = json!({"unchecked": {record: {"channel_data": {"thread_id": 5}}}});
+            let scenario = json!({"setup": {"channels": [
+                {"id": "c", "type": "websocket", door: [reaction]}
+            ]}});
+            let found = unknown_members(&scenario);
+            let named: Vec<&str> = found
+                .iter()
+                .map(|problem| problem.split(':').next().unwrap_or_default())
+                .collect();
+            assert_eq!(named, problems, "{door} {record}");
+        }
+    }
 
     // Python: tests/conformance/test_scenario_shape.py::test_requirement_citations_pass_and_unknown_members_do_not
     #[test]
