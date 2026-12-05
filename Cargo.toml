@@ -96,6 +96,13 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 # Identity verification's hash runs at its production work factor in the
 # tests and examples too (RFC §11.7.7): optimized in debug builds, one hash
 # costs tens of milliseconds rather than most of a second.
+[patch.crates-io]
+# jsonschema 0.64.0 with its compiler's caches hashing their whole keys: a
+# subschema compiled at many locations or in many dynamic scopes builds in
+# linear time, as the output schema reading's bound assumes (RMK-2336). The
+# fix is proposed upstream: https://github.com/Stranger6667/jsonschema/pull/2084
+jsonschema = { git = "https://github.com/roomkit-live/jsonschema", rev = "3db9f4c52fb258a2e3d8b998e5857a784dbea58e" }
+
 [profile.dev.package.scrypt]
 opt-level = 3
 

@@ -731,6 +731,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   twelve levels, compiled 16,382 times, are refused; related resources
   referencing one another, as customers, their orders and the orders'
   products, compile each once.
+  roomkit-rs builds jsonschema from the roomkit-live fork, through
+  `[patch.crates-io]`, until upstream releases its compiler fix
+  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp`
+  adds the same entry, or such a schema builds in time quadratic in its
+  compiles.
 
 - A result too costly to check fails the call, as in Python (RMK-2336):
   the check counts its own work and fails past 50,000 steps plus 100 per
