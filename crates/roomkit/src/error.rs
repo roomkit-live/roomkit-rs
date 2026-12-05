@@ -937,9 +937,22 @@ pub(crate) fn logged(error: &RoomKitError) -> (String, Option<&str>) {
 /// `error`'s message, then each of its causes', joined by `: `: what a log
 /// line or a record shows of an error and the chain of its sources. A cause
 /// its holder shows in its own words, a store's or a realtime
-/// publication's, is shown once (RMK-2545).
-pub(crate) fn with_causes(error: &dyn std::error::Error) -> String {
+/// publication's, is shown once (RMK-2545). A failure that holds the record
+/// of what it met, a lock's, a channel's, the router's or the identity
+/// resolver's, shows that record's causes, as Python's `logger.exception`
+/// shows the `__cause__` chain (RMK-2552).
+pub(crate) fn with_causes(error: &(dyn std::error::Error + 'static)) -> String {
     let mut message = error.to_string();
+    if let Some(record) = error
+        .downcast_ref::<RoomKitError>()
+        .and_then(crate::raised::held)
+    {
+        for cause in &record.causes {
+            message.push_str(": ");
+            message.push_str(&cause.message);
+        }
+        return message;
+    }
     let mut shown = message.clone();
     let mut cause = error.source();
     while let Some(next) = cause {
@@ -1091,6 +1104,32 @@ mod tests {
                 "pool timed out",
                 "pool timed out: connection refused",
             ]
+        );
+    }
+
+    /// RMK-2552: a log line of a lock's, a channel's, the router's or the
+    /// resolver's failure follows its words with the causes its record
+    /// keeps, as Python's `logger.exception` shows the `__cause__` chain.
+    /// It showed the words alone.
+    #[test]
+    fn a_recorded_failure_s_log_line_shows_its_causes() {
+        let record = ErrorRecord {
+            causes: vec![
+                ErrorRecord::new("OSError", "redis refused"),
+                ErrorRecord::new("Error", "connection reset"),
+            ],
+            ..ErrorRecord::new("RuntimeError", "lock down")
+        };
+        let channel_id = ChannelId::new("sms").unwrap();
+        assert_eq!(
+            [
+                with_causes(&RoomKitError::Lock(record.clone())),
+                with_causes(&RoomKitError::Channel {
+                    channel_id,
+                    error: record,
+                }),
+            ],
+            ["lock down: redis refused: connection reset"; 2]
         );
     }
 

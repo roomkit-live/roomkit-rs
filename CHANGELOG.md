@@ -623,7 +623,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failure keep the causes of the error they met the same way (`["dns
   failed"]`), where they kept none, and the log lines that name a failed
   call nobody waits for, a timer check and a strategy's uninstall carry
-  its class (`error_type`) and, for a channel's, the channel's id.
+  its class (`error_type`) and, for a channel's, the channel's id, its
+  words followed by those causes, as Python's `logger.exception` shows
+  the `__cause__` chain.
 
 - A channel data read from JSON whose member holds a value of another
   type (`thread_id: 5`, an `extra` that is no object) is refused naming

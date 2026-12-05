@@ -137,7 +137,7 @@ pub(crate) fn nearest_rebuilt<'a>(kind: &'a str, bases: &'a [String]) -> Option<
 /// The record a kit error holds of what a channel, the room's lock, the
 /// router or the identity resolver raised, which Python propagates as
 /// itself.
-fn held(error: &RoomKitError) -> Option<&ErrorRecord> {
+pub(crate) fn held(error: &RoomKitError) -> Option<&ErrorRecord> {
     if let RoomKitError::Lock(record)
     | RoomKitError::Router(record)
     | RoomKitError::Identity(record)
