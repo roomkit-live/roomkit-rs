@@ -716,6 +716,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error is `ModelError::InvalidChannelDataMember`, as when such an event
   is written, where it was serde's words, which named no member and
   repeated the value.
+
 - An output schema too costly to read fails the call, as in Python
   (RMK-2336; the conformance scenario
   mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): the
@@ -723,9 +724,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `unevaluatedItems` reach in place, path by path, and the compiles the
   engine repeats: a reference's target once for each dynamic scope
   reaching it and each way the schema names it, each compile weighing what
-  the subschema holds and the locations the engine writes for it (a name
-  of 100,000 characters above 4,000 subschemas took 800 MB to build), and
-  a meta-schema at each compile, by the same count in Python and Rust.
+  the subschema holds, and a meta-schema at each compile; every compile,
+  the first too, also weighs the locations the engine writes for the
+  subschema (a name of 100,000 characters above 4,000 subschemas took
+  800 MB to build). Python and Rust count the same.
   Past 10,000 plus 10 per subschema read, or on a cycle in place, the call
   fails with `Invalid schema for tool X: it is too costly to check (more
   than N subschema applications)`; a schema also invalid otherwise says why
@@ -754,15 +756,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads it): an identifier (`$id`, `id` in Draft 4) written where the
   dialect writes no subschema, such as under an unknown keyword, in a
   subschema a reference's JSON pointer reaches or one that subschema
-  applies in place, and one anchor name two subschemas of one resource
-  declare, make the schema invalid (`a reference reaches an identifier
-  outside the subschemas (…)`, `an anchor is declared twice in one
-  resource (…)`). Python and roomkit-rs resolved them to different
-  subschemas, and checked a result apart. An identifier or an anchor where
-  Python's crawl reads no subschema and the engine's does (Draft 4's
-  `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`) declares
-  nothing either: a reference naming it reaches a document not held, or
-  names nothing, as in Python.
+  applies, to the result or to its members, and one anchor name two
+  subschemas of one resource declare, make the schema invalid (`a
+  reference reaches an identifier outside the subschemas (…)`, `an anchor
+  is declared twice in one resource (…)`). Python and roomkit-rs resolved
+  them to different subschemas, and checked a result apart. An identifier or
+  an anchor where Python's crawl reads no subschema and the engine's does
+  (Draft 4's `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`)
+  declares nothing either: a reference naming it reaches a document not
+  held, or names nothing, as in Python.
 
 - A turn's request, frames and controls, a channel or room call and its
   answer, and an executor's declaration that give a key twice in an

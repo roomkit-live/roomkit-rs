@@ -8,8 +8,8 @@
 //! a result apart. So a schema is invalid where:
 //!
 //! - a subschema written where the dialect writes none, which a reference's
-//!   JSON pointer reaches or which one it reaches applies in place, writes
-//!   an identifier: `referencing` does not hold it, while each engine
+//!   JSON pointer reaches or which one it reaches applies, writes an
+//!   identifier: `referencing` does not hold it, while each engine
 //!   resolves references from it, and jsonschema-rs, which crawls more
 //!   places than `referencing`, holds it ([`applied_outside`]);
 //! - two subschemas of one resource declare one anchor name: each engine
@@ -130,7 +130,7 @@ pub(super) fn declared_twice(draft: Draft, schema: &Value) -> Option<String> {
 /// none and writes an identifier, if any: the subschemas the dialect applies
 /// are walked from the root and through the references, as `reach` resolves
 /// them, each read in the dialect its `$schema` switches to. A subschema one
-/// applies in place is led to by the reference leading to that one. A
+/// applies is led to by the reference leading to that one. A
 /// reference naming nothing ends the walk, as it ends the reference
 /// implementation's: the engine says so as it builds.
 pub(super) fn applied_outside(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<String> {
