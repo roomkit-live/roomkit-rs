@@ -115,20 +115,25 @@ pub(super) async fn wait<S: ConversationStore>(
     let Some(channel) = ctx.kit.inner.channel(id) else {
         return Ok(());
     };
-    let Some(host) = channel
+    let idle = if let Some(playback) = channel.classic_playback_wait(&ctx.room_id, timeout) {
+        playback.await;
+        Ok(())
+    } else if let Some(host) = channel
         .realtime_model_host()
         .filter(|host| host.realtime_model_plugged())
-    else {
+    {
+        let scope = WaitIdleOptions {
+            timeout,
+            session_ids: ctx
+                .voice
+                .get()
+                .map(|pinned| pinned.sessions.iter().map(|s| s.id.clone()).collect()),
+        };
+        host.wait_idle(&ctx.room_id, &scope).await
+    } else {
         return Ok(());
     };
-    let scope = WaitIdleOptions {
-        timeout,
-        session_ids: ctx
-            .voice
-            .get()
-            .map(|pinned| pinned.sessions.iter().map(|s| s.id.clone()).collect()),
-    };
-    if let Err(err) = host.wait_idle(&ctx.room_id, &scope).await {
+    if let Err(err) = idle {
         if err.is::<tokio::time::error::Elapsed>() {
             tracing::warn!(room_id = %ctx.room_id, "Voice idle timeout; delivering");
             return Ok(());

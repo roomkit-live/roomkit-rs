@@ -214,6 +214,16 @@ pub trait Channel: Send + Sync + 'static {
         None
     }
 
+    /// Internal dispatch for a classic voice channel, irrespective of its store type.
+    #[doc(hidden)]
+    fn classic_playback_wait<'a>(
+        &'a self,
+        _room_id: &'a RoomId,
+        _timeout: std::time::Duration,
+    ) -> Option<BoxFuture<'a, ()>> {
+        None
+    }
+
     /// The realtime model interface this channel implements, if any.
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         None
@@ -833,6 +843,11 @@ pub(crate) type BoxFuture<'call, T> = Pin<Box<dyn Future<Output = T> + Send + 'c
 /// type: its calls, and the synchronous members a router reads.
 pub(crate) trait DynChannel: Send + Sync {
     fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>>;
+    fn classic_playback_wait<'a>(
+        &'a self,
+        room_id: &'a RoomId,
+        timeout: std::time::Duration,
+    ) -> Option<BoxFuture<'a, ()>>;
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost>;
     fn set_turn_wiring(&self, wiring: crate::turns::TurnWiring);
     fn turn_wiring(&self) -> Option<crate::turns::TurnWiring>;
@@ -954,6 +969,13 @@ impl<C: Channel> DynChannel for C {
     }
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         Channel::realtime_model_host(self)
+    }
+    fn classic_playback_wait<'a>(
+        &'a self,
+        room_id: &'a RoomId,
+        timeout: std::time::Duration,
+    ) -> Option<BoxFuture<'a, ()>> {
+        Channel::classic_playback_wait(self, room_id, timeout)
     }
     fn set_turn_wiring(&self, wiring: crate::turns::TurnWiring) {
         Channel::set_turn_wiring(self, wiring);

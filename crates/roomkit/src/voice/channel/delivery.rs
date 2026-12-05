@@ -17,6 +17,16 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 impl<S: ConversationStore> Channel for VoiceChannel<S> {
+    fn classic_playback_wait<'a>(
+        &'a self,
+        room_id: &'a RoomId,
+        timeout: std::time::Duration,
+    ) -> Option<crate::channel::BoxFuture<'a, ()>> {
+        Some(Box::pin(self.wait_playback_done(
+            room_id,
+            super::WaitPlaybackDoneOptions { timeout },
+        )))
+    }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()
     }
@@ -227,7 +237,7 @@ async fn playback(
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
         result = async {
-            let _playing = bound.speaking.lock().await;
+            let _playing = bound.playback.start().await;
             *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
             words.unwrap_or_default().clone_into(&mut lock(&bound.words));
             let measured = stream::unfold((chunks, PcmLength::default()), |(mut chunks, mut length)| async move {

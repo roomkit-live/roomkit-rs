@@ -53,7 +53,8 @@ impl Default for QueuedOptions {
 /// outcome (RFC §22.2): Python's `Queued`. Requests of other rooms,
 /// transports, addresses, sessions, intents or metadata stay apart; a keyed
 /// request publishes alone. Shared, one strategy queues for every room it
-/// delivers into. A realtime batch waits for its selected sessions before collecting followers.
+/// delivers into. Voice batches use the same playback wait and buffer as
+/// [`WaitForIdle`](crate::WaitForIdle) before collecting followers.
 pub struct Queued<S = InMemoryStore> {
     options: QueuedOptions,
     state: Arc<Mutex<Drain<S>>>,

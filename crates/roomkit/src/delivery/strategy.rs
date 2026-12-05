@@ -203,7 +203,9 @@ impl Default for WaitForIdleOptions {
 }
 
 /// Waits for the channel to go idle, then delivers (RFC §22.2): Python's
-/// `WaitForIdle`. A model host waits for the selected sessions and then the buffer.
+/// `WaitForIdle`. A classic voice channel waits for ongoing playback in the room
+/// and then the buffer, even when playback timed out. A realtime model host
+/// waits for its selected sessions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaitForIdle {
     options: WaitForIdleOptions,

@@ -52,6 +52,14 @@ impl SttProvider for Script {
 }
 struct Speech;
 impl TtsProvider for Speech {
+    fn synthesize_stream<'a>(
+        &'a self,
+        text: &'a str,
+        _: Option<&'a str>,
+        _: Option<&'a TtsContext>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        futures_util::stream::iter([Ok(AudioChunk::new(text.as_bytes().to_vec().into()))]).boxed()
+    }
     fn supports_streaming_input(&self) -> bool {
         true
     }
@@ -253,3 +261,6 @@ fn a_channel_without_speaker_attribution_refuses_a_diarizing_provider() {
     );
     assert!(result.unwrap_err().to_string().contains("diarizing"));
 }
+
+#[path = "voice_channel/idle_delivery.rs"]
+mod idle_delivery;

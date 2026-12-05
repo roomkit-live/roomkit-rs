@@ -2060,6 +2060,9 @@ fn capture_defaults() {
 
 #[test]
 fn continuous_voice_channel_defaults() {
+    let wait = roomkit::WaitPlaybackDoneOptions::default();
+    // roomkit.VoiceChannel.wait_playback_done(timeout) = 15.0
+    assert_eq!(wait.timeout, Duration::from_secs(15));
     let options = roomkit::VoiceChannelOptions::default();
     // roomkit.VoiceChannel.__init__(backend) = None
     assert!(options.backend.is_none());

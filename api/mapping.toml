@@ -2362,7 +2362,7 @@ reason = "Each Rust channel currently uses one backend across its bound sessions
 
 [[missing]]
 python = "roomkit.VoiceChannel"
-members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "interrupt", "interrupt_all", "play", "say", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map", "wait_playback_done"]
+members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "interrupt", "interrupt_all", "play", "say", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map"]
 scope = "media"
 reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, buffered STT, runtime reconfiguration and media taps are separate media features."
 

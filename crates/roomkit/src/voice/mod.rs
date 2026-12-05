@@ -14,7 +14,9 @@ pub use events::{
     SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions,
 };
 mod channel;
-pub use channel::{VoiceChannel, VoiceChannelOptions, VoiceChannelSession};
+pub use channel::{
+    VoiceChannel, VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions,
+};
 mod context;
 #[doc(hidden)]
 pub mod tools;
