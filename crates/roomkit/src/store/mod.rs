@@ -486,7 +486,7 @@ pub trait ConversationStore: Send + Sync + 'static {
     /// lane. False by default, as the provided record reads the event and
     /// writes it back whole: the ids are then recorded under the room lock
     /// once the set has left its place, and a change right behind the
-    /// message takes its text form. A store whose record writes the map
+    /// message may take its text form. A store whose record writes the map
     /// alone says so; a store that overrides
     /// [`record_delivery_results`](Self::record_delivery_results) with a read
     /// of the event and a rewrite of it leaves it false.
