@@ -577,23 +577,21 @@ impl ScriptedChannel {
         }
         let output = reaction.get("output").cloned().unwrap_or_default();
         let channel_id = self.declaration.channel_id.to_string();
-        let responses: Vec<Value> = if respond {
-            reaction
-                .get("respond")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|template| {
-                    let mut template = template.clone();
-                    if template.get("chain_depth").is_none() {
-                        template["chain_depth"] = json!(event.chain_depth + 1);
-                    }
-                    complete_event(&template, &room_id, &self.source())
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // A deliver's responses ride on its output and never answer the
+        // event (README, `respond`).
+        let responses: Vec<Value> = reaction
+            .get("respond")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|template| {
+                let mut template = template.clone();
+                if template.get("chain_depth").is_none() {
+                    template["chain_depth"] = json!(event.chain_depth + 1);
+                }
+                complete_event(&template, &room_id, &self.source())
+            })
+            .collect();
         let mut dumped = side_effects(&output, &room_id, &channel_id);
         // Whether it answered the event, its responses re-entering only then
         // (README, `output.responded`).
@@ -602,7 +600,12 @@ impl ScriptedChannel {
             .unwrap_or_else(|| reaction.get("respond").is_some());
         dumped["responded"] = json!(respond && answered);
         dumped["response_events"] = json!(responses);
-        Ok(serde_json::from_value(dumped)?)
+        let mut output: ChannelOutput = serde_json::from_value(dumped)?;
+        // What it answered past the model's check (README, `unchecked`).
+        for response in &mut output.response_events {
+            set_unchecked(response, reaction.get("unchecked"), "respond");
+        }
+        Ok(output)
     }
 }
 
@@ -769,11 +772,13 @@ impl Channel for ScriptedChannel {
         };
         let scope = Scope::in_room(&room_id);
         perform(&run, &reaction, &scope).await?;
-        let Some(patch) = reaction.get("parsed") else {
-            return Ok(event);
+        let mut event = match reaction.get("parsed") {
+            Some(patch) => parsed_event(event, &run.resolve(patch.clone(), &scope).await)?,
+            None => event,
         };
-        let patch = run.resolve(patch.clone(), &scope).await;
-        Ok(parsed_event(event, &patch)?)
+        // What its wire put past the model's check (README, `unchecked`).
+        set_unchecked(&mut event, reaction.get("unchecked"), "event");
+        Ok(event)
     }
 
     async fn on_event(
