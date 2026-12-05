@@ -36,6 +36,17 @@ pub fn content_logging_enabled() -> bool {
     state().load(Ordering::Relaxed)
 }
 
+/// *text* when content logging is enabled, else its length: what a person
+/// said or an agent wrote, for a DEBUG record only (Python's
+/// `roomkit.telemetry.redaction.redact`).
+pub(crate) fn redact(text: &str) -> String {
+    if content_logging_enabled() {
+        text.to_owned()
+    } else {
+        format!("<redacted:{} chars>", text.chars().count())
+    }
+}
+
 /// Enable or disable raw content in ordinary logs process-wide.
 ///
 /// Overrides the initial `ROOMKIT_LOG_CONTENT` choice. It changes neither

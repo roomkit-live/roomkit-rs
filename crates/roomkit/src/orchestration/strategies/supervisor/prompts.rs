@@ -10,6 +10,7 @@ use roomkit_core::rules::transcript::fence;
 use serde_json::{Value, json};
 
 use super::results::{python_str, truthy};
+use crate::content_logging::redact;
 use crate::tasks::ResultTool;
 use crate::tasks::handback::worker_block;
 
@@ -90,10 +91,15 @@ pub(super) fn parse_verdict(raw: &str) -> Verdict {
             normalize_verdict(&payload)
         }
         _ => {
-            let shown: String = raw.chars().take(200).collect();
+            // The review's words reach no record above DEBUG (RMK-2589).
             tracing::warn!(
                 target: "roomkit::orchestration",
-                raw = %shown,
+                chars = raw.chars().count(),
+                "No supervisor verdict; rejecting by default"
+            );
+            tracing::debug!(
+                target: "roomkit::orchestration",
+                raw = %redact(raw),
                 "No supervisor verdict; rejecting by default"
             );
             Verdict::none()
@@ -255,7 +261,11 @@ pub(super) fn compose_supervised_handoff(framing: &str, prior: &[Step]) -> Strin
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::{Debug, Write};
+    use std::sync::{Arc, Mutex};
+
     use serde_json::json;
+    use tracing::Level;
 
     use super::{
         Step, USER_REQUEST, Verdict, format_supervised_digest, parse_verdict, task_heading,
@@ -309,6 +319,59 @@ mod tests {
                     .starts_with("This step could not be reviewed")
             );
         }
+    }
+
+    /// A subscriber keeping each event's level and fields while it is the
+    /// thread's default, the test's `caplog`.
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<(Level, String)>>>);
+
+    impl tracing::Subscriber for Logs {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Fields<'a>(&'a mut String);
+            impl tracing::field::Visit for Fields<'_> {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
+                    let _ = write!(self.0, "{}={value:?} ", field.name());
+                }
+            }
+            let mut fields = String::new();
+            event.record(&mut Fields(&mut fields));
+            let level = *event.metadata().level();
+            self.0.lock().unwrap().push((level, fields));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    // Python: tests/test_supervisor.py::TestParseVerdict::test_a_review_s_words_reach_no_record_above_debug
+    #[test]
+    fn a_review_s_words_reach_no_record_above_debug() {
+        let logs = Logs::default();
+        tracing::subscriber::with_default(logs.clone(), || {
+            parse_verdict("Looks good to me, Zanzibar!");
+        });
+        let records = logs.0.lock().unwrap().clone();
+        let above_debug: Vec<_> = records
+            .iter()
+            .filter(|(level, _)| *level < Level::DEBUG)
+            .collect();
+        assert_eq!(above_debug.len(), 1, "{records:?}");
+        assert!(above_debug[0].1.contains("chars=27"), "{records:?}");
+        assert!(!above_debug[0].1.contains("Zanzibar"), "{records:?}");
     }
 
     // Python: tests/test_supervisor.py::TestParseVerdict::test_only_a_real_true_approves

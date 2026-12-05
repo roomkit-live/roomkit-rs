@@ -375,6 +375,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A supervisor review that holds no verdict is logged at WARN with its
+  length only, its words at DEBUG and only with content logging enabled,
+  as Python does (RMK-2589).
+
 - The Telegram and Teams channels declare no edit or delete, and the
   Messenger channel no delete (RMK-2382): their providers send neither, so
   an edit reaches them as its text form, `Correction: …`, and a delete as
