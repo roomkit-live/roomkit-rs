@@ -168,24 +168,29 @@ impl ChannelData {
     #[doc(hidden)]
     pub fn check(&self) -> Result<(), ModelError> {
         for name in CHANNEL_DATA_MEMBERS {
-            let Some(value) = self.extra_data.get(name) else {
-                continue;
-            };
-            let (fits, takes) = if name == "extra" {
-                (value.is_object(), "an object")
-            } else {
-                (value.is_null() || value.is_string(), "a text or null")
-            };
-            if !fits {
-                return Err(ModelError::InvalidChannelDataMember {
-                    name,
-                    takes,
-                    got: json_type(value),
-                });
+            let value = self.extra_data.get(name);
+            if let Some(refused) = value.and_then(|value| refused_member(name, value)) {
+                return Err(refused);
             }
         }
         Ok(())
     }
+}
+
+/// The refusal of `value` under the channel data's member `name`, where
+/// that member does not take it: a text or `null` for `provider`,
+/// `external_id` and `thread_id`, an object for `extra`.
+fn refused_member(name: &'static str, value: &serde_json::Value) -> Option<ModelError> {
+    let (fits, takes) = if name == "extra" {
+        (value.is_object(), "an object")
+    } else {
+        (value.is_null() || value.is_string(), "a text or null")
+    };
+    (!fits).then(|| ModelError::InvalidChannelDataMember {
+        name,
+        takes,
+        got: json_type(value),
+    })
 }
 
 /// The JSON type of `value`, as an error names what it got: never the
@@ -252,15 +257,21 @@ impl<'de> Deserialize<'de> for ChannelData {
     }
 }
 
-/// The member `name` taken out of `data`, its default when absent.
+/// The member `name` taken out of `data`, its default when absent. A value
+/// the member does not take is refused naming the member, as Python's
+/// model names it (`channel_data.thread_id`), and the value's JSON type,
+/// never the value ([`ModelError::InvalidChannelDataMember`]).
 fn member<T: DeserializeOwned + Default, E: de::Error>(
     data: &mut Metadata,
-    name: &str,
+    name: &'static str,
 ) -> Result<T, E> {
-    data.shift_remove(name).map_or_else(
-        || Ok(T::default()),
-        |value| serde_json::from_value(value).map_err(E::custom),
-    )
+    let Some(value) = data.shift_remove(name) else {
+        return Ok(T::default());
+    };
+    if let Some(refused) = refused_member(name, &value) {
+        return Err(E::custom(refused));
+    }
+    serde_json::from_value(value).map_err(E::custom)
 }
 
 /// Where an event came from (RFC §5.2).

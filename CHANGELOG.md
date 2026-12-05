@@ -558,6 +558,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A channel data read from JSON whose member holds a value of another
+  type (`thread_id: 5`, an `extra` that is no object) is refused naming
+  the member, as Python's `ValidationError` names it (RMK-2518): the
+  error is `ModelError::InvalidChannelDataMember`, as when such an event
+  is written, where it was serde's words, which named no member and
+  repeated the value.
+
 - A turn's request, frames and controls, a channel or room call and its
   answer, and an executor's declaration that give a key twice in an
   object are read as Python reads them, the last value at the key's

@@ -271,7 +271,10 @@ fn an_event_giving_a_key_twice_is_read_as_python_by_the_shared_read_only() {
 /// 47129c07's `ChannelData(**data)` takes it: written once, in the member's
 /// place, over the field's value (Python reads the key written twice as its
 /// last value), and read back as the member. A value the member does not
-/// take fails the write, as Python's model refuses it (RMK-2424).
+/// take fails the write, as Python's model refuses it (RMK-2424), and the
+/// read of a channel data or of an event that holds it, naming the member
+/// as Python's `ValidationError` names it (`channel_data.thread_id`), never
+/// the value (RMK-2518).
 #[test]
 fn a_member_s_key_in_extra_data_is_written_as_that_member() {
     let thread = |id: &str| ChannelData {
@@ -347,9 +350,17 @@ fn a_member_s_key_in_extra_data_is_written_as_that_member() {
         };
         assert_eq!(
             serde_json::to_string(&data).map_err(|error| error.to_string()),
-            Err(message),
+            Err(message.clone()),
             "{refused}"
         );
+        let mut event = full_event_form();
+        event["channel_data"] = refused.clone();
+        let read = (
+            serde_json::from_value::<ChannelData>(refused.clone())
+                .map_err(|error| error.to_string()),
+            serde_json::from_value::<RoomEvent>(event).map_err(|error| error.to_string()),
+        );
+        assert_eq!(read, (Err(message.clone()), Err(message)), "{refused}");
     }
 }
 
