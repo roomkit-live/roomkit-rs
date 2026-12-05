@@ -416,13 +416,13 @@ fn named_through_the_root(x: &Value) -> Value {
     json!({"$id": r("root"), "$ref": "a", "$defs": {"a": resource, "t": t}})
 }
 
-/// A resource r whose root writes `$recursiveRef: "#"`, the root naming r
-/// as `named` says. Python's `_recursive`.
-fn recursive(named: &str) -> Value {
+/// A resource r whose root writes `keyword` `"#"`, the root naming r as
+/// `named` says. Python's `_recursive`.
+fn recursive(named: &str, keyword: &str) -> Value {
     json!({
-        "$schema": D2019,
+        "$schema": if keyword == "$dynamicRef" { D2020 } else { D2019 },
         "$id": r("root"),
-        "$defs": {"r": {"$id": "r", "$recursiveRef": "#", "properties": {"q": {"type": "string"}}}},
+        "$defs": {"r": {"$id": "r", keyword: "#", "properties": {"q": {"type": "string"}}}},
         "properties": {"p": {"$ref": named}},
     })
 }
@@ -501,6 +501,21 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
                 .collect::<serde_json::Map<String, Value>>()})),
             42,
         ),
+        // Each weighing 1, and 1 for each 8 of its 11 values: the string's
+        // 1, and 1 for each 128 of its characters.
+        (
+            "a-string-weighs-by-its-length",
+            holding(&json!({"const": "x".repeat(1280)})),
+            4,
+        ),
+        // Each weighing 1, its boolean's 1, and 1 for each 8 of its 11
+        // values: the properties' object, and 1 for each 128 characters of
+        // the name.
+        (
+            "a-member-name-weighs-by-its-length",
+            holding(&json!({"properties": {"x".repeat(1280): true}})),
+            6,
+        ),
         // Each weighing 1, and 1 for each 8 of its 41 values, the array
         // included: 6.
         (
@@ -546,12 +561,24 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
         // where the root named r by its $id.
         (
             "a-recursive-ref-to-its-resource-named-by-a-pointer",
-            recursive("#/$defs/r"),
+            recursive("#/$defs/r", "$recursiveRef"),
             2,
         ),
         (
             "a-recursive-ref-to-its-resource-named-by-its-id",
-            recursive("r"),
+            recursive("r", "$recursiveRef"),
+            0,
+        ),
+        // Any other reference naming the subschema writing it compiles
+        // nothing.
+        (
+            "a-ref-to-the-subschema-writing-it",
+            recursive("#/$defs/r", "$ref"),
+            0,
+        ),
+        (
+            "a-dynamicRef-to-the-subschema-writing-it",
+            recursive("#/$defs/r", "$dynamicRef"),
             0,
         ),
         // b binds m: a, reached again from b while it compiles, compiles
@@ -760,6 +787,18 @@ fn a_schema_invalid_besides_too_costly_says_why_it_is_invalid() {
     assert_eq!(
         said(with(&costly, &json!({"minLength": -1}))),
         "Invalid schema for tool t: -1 is less than the minimum of 0"
+    );
+}
+
+#[test]
+fn a_meta_schema_is_none_of_the_subschemas_read() {
+    // The root, 98 references and 98 resources: 10,000 + 10 x 197, past
+    // which 98 compiles of the meta-schema, 12,054, fail the call.
+    let checked = Arc::new(OutputSchema::new(meta(98))).check_now("count", Some(&json!({})));
+    assert_eq!(
+        checked.unwrap_err(),
+        "Invalid schema for tool count: it is too costly to check (more than 11970 subschema \
+         applications)"
     );
 }
 

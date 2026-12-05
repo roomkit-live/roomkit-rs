@@ -728,9 +728,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Invalid schema for tool X: it is too costly to check (more than N
   subschema applications)`; a schema also invalid otherwise says why it is
   invalid, as in Python. Resources referencing one another two by two over
-  twelve levels compiled 16,382 times; related resources referencing one
-  another, as customers, their orders and the orders' products, compile
-  each once.
+  twelve levels, compiled 16,382 times, are refused; related resources
+  referencing one another, as customers, their orders and the orders'
+  products, compile each once.
 
 - A result too costly to check fails the call, as in Python (RMK-2336):
   the check counts its own work and fails past 50,000 steps plus 100 per

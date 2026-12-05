@@ -29,7 +29,8 @@
 //!   reaching it, and each way the schema names it: the reading walks the
 //!   schema as the engine compiles it ([`recompiles`]), and each compile of
 //!   a subschema beyond its first adds what the subschema holds weighs
-//!   (one, its boolean subschemas, one per [`PER_VALUE`] other values) and
+//!   (one, its boolean subschemas, one per [`PER_VALUE`] other values, a
+//!   string or a name counting one more per [`PER_CHARACTERS`] characters) and
 //!   what its gatherings count; each compile of a meta-schema a reference
 //!   reaches adds the objects it reaches there, the first too.
 //!
@@ -59,6 +60,11 @@ pub(super) const PER: u64 = 10;
 /// or values of an `enum`, in about the time it compiles a subschema; a
 /// boolean subschema, in about that time too.
 const PER_VALUE: u64 = 8;
+
+/// How many characters of a string, or of a member's name, weigh as much as
+/// one more value: the engine copies them at each compile, about 1 KB in the
+/// time of a subschema's compile.
+const PER_CHARACTERS: u64 = 128;
 
 /// The keywords that gather what was evaluated.
 const GATHERING: [&str; 2] = ["unevaluatedProperties", "unevaluatedItems"];
@@ -238,7 +244,7 @@ fn held(shape: Shape, value: &Value) -> impl Iterator<Item = &Value> {
 /// What compiling `contents` weighs, what it applies aside
 /// ([`Node::weight`]).
 fn weight(contents: &Map<String, Value>) -> u64 {
-    let (mut booleans, mut values) = (0_u64, 0_u64);
+    let (mut booleans, mut values) = (0_u64, names(contents));
     for (keyword, value) in contents {
         let (written_booleans, written) = outside(Keywords::Written.shape(keyword), value);
         booleans = booleans.saturating_add(written_booleans);
@@ -256,7 +262,9 @@ fn outside(shape: Option<Shape>, value: &Value) -> (u64, u64) {
     let (held, container): (Box<dyn Iterator<Item = &Value>>, u64) = match (shape, value) {
         (Some(Shape::One), _) => (Box::new(std::iter::once(value)), 0),
         (Some(Shape::Either), _) if !value.is_array() => (Box::new(std::iter::once(value)), 0),
-        (Some(Shape::Named), Value::Object(members)) => (Box::new(members.values()), 1),
+        (Some(Shape::Named), Value::Object(members)) => {
+            (Box::new(members.values()), names(members).saturating_add(1))
+        }
         (Some(Shape::Each | Shape::Either), Value::Array(items)) => (Box::new(items.iter()), 1),
         _ => return (0, values(value)),
     };
@@ -273,18 +281,37 @@ fn outside(shape: Option<Shape>, value: &Value) -> (u64, u64) {
     (booleans, written)
 }
 
-/// The JSON values `value` holds, itself included.
+/// The JSON values `value` holds, itself included, a string and a member's
+/// name counting one more for each [`PER_CHARACTERS`] characters.
 fn values(value: &Value) -> u64 {
     let (mut total, mut pending) = (0_u64, vec![value]);
     while let Some(each) = pending.pop() {
         total = total.saturating_add(1);
         match each {
-            Value::Object(members) => pending.extend(members.values()),
+            Value::String(text) => total = total.saturating_add(characters(text)),
+            Value::Object(members) => {
+                total = total.saturating_add(names(members));
+                pending.extend(members.values());
+            }
             Value::Array(items) => pending.extend(items),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
     }
     total
+}
+
+/// What the names of `members` count: one for each [`PER_CHARACTERS`]
+/// characters of each.
+fn names(members: &Map<String, Value>) -> u64 {
+    members
+        .keys()
+        .fold(0_u64, |total, name| total.saturating_add(characters(name)))
+}
+
+/// What `text`'s length counts: one for each [`PER_CHARACTERS`] characters,
+/// counted as Python counts them, by code point.
+fn characters(text: &str) -> u64 {
+    u64::try_from(text.chars().count()).unwrap_or(u64::MAX) / PER_CHARACTERS
 }
 
 /// A subschema read, or the subschemas a dynamic reference may land on:
@@ -297,7 +324,8 @@ struct Node {
     gathers: u64,
     /// What compiling it weighs, what it applies aside: one, one for each
     /// boolean subschema it holds, and one for each [`PER_VALUE`] other
-    /// values it writes outside its subschemas.
+    /// values it writes outside its subschemas, a string, and a member's
+    /// name, counting one more for each [`PER_CHARACTERS`] characters.
     weight: u64,
     /// Whether it stands for where a dynamic reference may land, no
     /// subschema.
