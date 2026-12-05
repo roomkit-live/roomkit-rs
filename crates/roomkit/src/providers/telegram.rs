@@ -46,6 +46,16 @@ pub trait TelegramProvider: Send + Sync + 'static {
         to: &'a str,
     ) -> impl Future<Output = Result<ProviderResult, ChannelError>> + Send + 'a;
 
+    /// Whether [`send`](Self::send) edits and deletes a message it sent, by
+    /// the ids Telegram gave it (RFC §6.6, Appendix A.13): an edit or a
+    /// delete naming them in `target_provider_message_ids`. The Telegram
+    /// channel then declares edits and deletes on its bindings; without
+    /// it, a change reaches the chat as its text form. Python's
+    /// `changes_by_provider_message_id`, false by default.
+    fn changes_by_provider_message_id(&self) -> bool {
+        false
+    }
+
     /// Whether a webhook came from the vendor, as `signature` (the
     /// request's `X-Telegram-Bot-Api-Secret-Token`) says of `payload`, its
     /// raw body: Python's `verify_signature(payload, signature)`.

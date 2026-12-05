@@ -46,6 +46,16 @@ pub trait TeamsProvider: Send + Sync + 'static {
         to: &'a str,
     ) -> impl Future<Output = Result<ProviderResult, ChannelError>> + Send + 'a;
 
+    /// Whether [`send`](Self::send) edits and deletes a message it sent, by
+    /// the ids Teams gave it (RFC §6.6, Appendix A.6): an edit or a
+    /// delete naming them in `target_provider_message_ids`. The Teams
+    /// channel then declares edits and deletes on its bindings; without
+    /// it, a change reaches the conversation as its text form. Python's
+    /// `changes_by_provider_message_id`, false by default.
+    fn changes_by_provider_message_id(&self) -> bool {
+        false
+    }
+
     /// Whether a webhook came from the vendor, as `signature` (the
     /// request's `Authorization` header) says of `payload`, its raw body:
     /// Python's `verify_signature(payload, signature)`.

@@ -37,6 +37,26 @@ pub use self::rcs::{RcsChannelOptions, rcs_channel};
 pub use self::sms::{SmsChannelOptions, sms_channel};
 pub use self::teams::{TeamsChannelOptions, teams_channel};
 pub use self::telegram::{TelegramChannelOptions, telegram_channel};
+
+/// `capabilities`, declaring edits and deletes by the platform's id when
+/// `provider` says it changes a message so (RFC §6.6, Appendix A.6, A.13):
+/// a change then reaches it natively with the ids its delivery of the
+/// message kept, and as its text form without them. Python's
+/// `_with_provider_changes`.
+fn with_provider_changes(
+    capabilities: ChannelCapabilities,
+    provider: Option<&TransportProvider>,
+) -> ChannelCapabilities {
+    if !provider.is_some_and(TransportProvider::changes_by_provider_message_id) {
+        return capabilities;
+    }
+    ChannelCapabilities {
+        supports_edit: true,
+        supports_delete: true,
+        changes_by_provider_message_id: true,
+        ..capabilities
+    }
+}
 use crate::channel::{Channel, ChannelError};
 use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_telemetry};
 

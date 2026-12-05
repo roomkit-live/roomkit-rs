@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use roomkit_core::model::{ChannelCapabilities, ChannelId, ChannelMediaType, ChannelType};
 
-use super::{TransportChannel, TransportChannelOptions, TransportProvider};
+use super::{TransportChannel, TransportChannelOptions, TransportProvider, with_provider_changes};
 
 /// The longest text a Teams channel declares (Appendix A.6, the platform's
 /// limit): Python's `TEAMS_CAPABILITIES.max_length`. Teams measures a
@@ -24,9 +24,11 @@ pub struct TeamsChannelOptions {
 /// A Teams transport channel (Appendix A.6): Python's
 /// `TeamsChannel(channel_id, *, provider=None)`. Its type is teams, its
 /// media text and rich, at most 20,000 characters, threading, reactions,
-/// edits, deletes, read receipts and rich text supported. Its recipient is
-/// a binding's `teams_conversation_id`; each delivery hands its provider
-/// the event and that conversation.
+/// read receipts and rich text supported, and edits and deletes by Teams'
+/// activity ids when its provider changes a message so
+/// ([`changes_by_provider_message_id`](crate::providers::teams::TeamsProvider::changes_by_provider_message_id),
+/// RFC §6.6). Its recipient is a binding's `teams_conversation_id`; each
+/// delivery hands its provider the event and that conversation.
 ///
 /// ```
 /// use roomkit::model::ChannelId;
@@ -49,8 +51,11 @@ pub fn teams_channel(channel_id: ChannelId, options: TeamsChannelOptions) -> Tra
         channel_id,
         ChannelType::TEAMS,
         TransportChannelOptions {
+            capabilities: Some(with_provider_changes(
+                teams_capabilities(),
+                options.provider.as_ref(),
+            )),
             provider: options.provider,
-            capabilities: Some(teams_capabilities()),
             ..TransportChannelOptions::default()
         },
     )

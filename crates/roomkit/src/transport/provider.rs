@@ -96,6 +96,13 @@ impl TransportProvider {
         self.0.name()
     }
 
+    /// Whether the provider changes a message by the platform's id, as its
+    /// kind's interface says (RFC §6.6): its channel then declares edits
+    /// and deletes.
+    pub(crate) fn changes_by_provider_message_id(&self) -> bool {
+        self.0.changes_by_provider_message_id()
+    }
+
     /// Sends `event` to `to` with `keywords`, the channel's defaults as
     /// they are read for this delivery.
     pub(crate) fn send<'a>(
@@ -131,6 +138,12 @@ impl PartialEq for TransportProvider {
 /// A provider of some kind, its send taking keywords.
 trait Sends: Send + Sync {
     fn name(&self) -> String;
+
+    /// A kind whose interface has no such member changes no message by the
+    /// platform's id.
+    fn changes_by_provider_message_id(&self) -> bool {
+        false
+    }
 
     fn send<'a>(
         &'a self,
@@ -282,6 +295,10 @@ impl<P: TeamsProvider> Sends for Teams<P> {
         self.0.name().to_owned()
     }
 
+    fn changes_by_provider_message_id(&self) -> bool {
+        self.0.changes_by_provider_message_id()
+    }
+
     fn send<'a>(
         &'a self,
         event: &'a RoomEvent,
@@ -355,6 +372,10 @@ struct Telegram<P>(P);
 impl<P: TelegramProvider> Sends for Telegram<P> {
     fn name(&self) -> String {
         self.0.name().to_owned()
+    }
+
+    fn changes_by_provider_message_id(&self) -> bool {
+        self.0.changes_by_provider_message_id()
     }
 
     fn send<'a>(

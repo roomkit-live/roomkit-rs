@@ -8,14 +8,14 @@
 #![expect(clippy::unwrap_used, reason = "a test fails on a broken fixture")]
 
 use std::future::{Future, ready};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pretty_assertions::assert_eq;
 use roomkit::model::{
-    ChannelBinding, ChannelCategory, ChannelDirection, ChannelId, ChannelType, EventContent,
-    EventSource, InboundMessage, Metadata, ProviderResult, Room, RoomContext, RoomEvent, RoomId,
-    TextContent, Timestamp,
+    ChannelBinding, ChannelCategory, ChannelDirection, ChannelId, ChannelType, DeleteContent,
+    EventContent, EventSource, EventType, InboundMessage, Metadata, ParticipantId, ProviderResult,
+    Room, RoomContext, RoomEvent, RoomId, TextContent, Timestamp,
 };
 use roomkit::providers::teams::{MockTeamsProvider, TeamsProvider};
 use roomkit::testing::{RecordingTransport, RecordingTransportOptions};
@@ -224,4 +224,99 @@ async fn closing_the_channel_closes_its_provider() {
     };
     teams_channel(channel("teams"), options).close().await;
     assert_eq!(closing.0.load(Ordering::SeqCst), 1);
+}
+
+/// A Teams provider that changes an activity by Teams' ids, as
+/// roomkit-providers' Bot Framework provider does: it answers each send
+/// with the next activity id and keeps the content it was handed.
+#[derive(Clone, Default)]
+struct ByIds(Arc<Mutex<Vec<EventContent>>>);
+
+impl TeamsProvider for ByIds {
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        _to: &'a str,
+    ) -> impl Future<Output = Result<ProviderResult, ChannelError>> + Send + 'a {
+        let mut handed = self.0.lock().unwrap();
+        handed.push(event.content.clone());
+        let mut result = ProviderResult::new(true);
+        result.provider_message_id = Some(format!("activity-{}", handed.len()));
+        ready(Ok(result))
+    }
+
+    fn changes_by_provider_message_id(&self) -> bool {
+        true
+    }
+}
+
+// Python: tests/test_providers/test_teams.py::TestBotFrameworkChanges::
+// test_a_message_is_updated_then_deleted_by_its_activity_id_through_the_kit
+// (RMK-2456, RFC §6.6, Appendix A.6). A provider that changes an activity
+// by Teams' ids makes its channel declare edits and deletes, and a delete
+// of a message is handed the activity's id its delivery kept; with the
+// mock, which does not, the channel declares neither.
+#[tokio::test]
+async fn a_provider_that_changes_by_teams_ids_is_handed_the_delete_with_them() {
+    let declared = teams(&MockTeamsProvider::new()).capabilities();
+    assert!(!declared.supports_delete && !declared.changes_by_provider_message_id);
+    let provider = ByIds::default();
+    let options = TeamsChannelOptions {
+        provider: Some(TransportProvider::teams(provider.clone())),
+    };
+    let target = teams_channel(channel("teams"), options);
+    let declared = target.capabilities();
+    assert!(declared.supports_edit && declared.supports_delete);
+    assert!(declared.changes_by_provider_message_id);
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let ws = RecordingTransport::new(
+        channel("ws"),
+        ChannelType::WEBSOCKET,
+        RecordingTransportOptions::default(),
+    );
+    kit.register_channel(ws).unwrap();
+    kit.register_channel(target).unwrap();
+    let room_id = room("room-1");
+    let create = CreateRoomOptions {
+        room_id: Some(room_id.clone()),
+        ..CreateRoomOptions::default()
+    };
+    kit.create_room(create).await.unwrap();
+    kit.attach_channel(&room_id, &channel("ws"), AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let attach = AttachChannelOptions {
+        metadata: serde_json::from_value(json!({"teams_conversation_id": "conv-1"})).unwrap(),
+        ..AttachChannelOptions::default()
+    };
+    kit.attach_channel(&room_id, &channel("teams"), attach)
+        .await
+        .unwrap();
+    let as_u1 = |event_type| SendEventOptions {
+        event_type,
+        participant_id: Some(ParticipantId::new("u1").unwrap()),
+        ..SendEventOptions::default()
+    };
+
+    let hello = kit
+        .send_event(
+            &room_id,
+            &channel("ws"),
+            TextContent::new("Hello"),
+            as_u1(EventType::Message),
+        )
+        .await
+        .unwrap();
+    let delete = DeleteContent::new(hello.id.clone());
+    kit.send_event(&room_id, &channel("ws"), delete, as_u1(EventType::Delete))
+        .await
+        .unwrap();
+    kit.close().await.unwrap();
+
+    let handed = provider.0.lock().unwrap().clone();
+    let deleted = DeleteContent {
+        target_provider_message_ids: Some(vec!["activity-1".to_owned()]),
+        ..DeleteContent::new(hello.id.clone())
+    };
+    assert_eq!(handed[1], EventContent::Delete(deleted));
 }

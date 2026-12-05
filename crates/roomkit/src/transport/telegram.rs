@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use roomkit_core::model::{ChannelCapabilities, ChannelId, ChannelMediaType, ChannelType};
 
-use super::{TransportChannel, TransportChannelOptions, TransportProvider};
+use super::{TransportChannel, TransportChannelOptions, TransportProvider, with_provider_changes};
 
 /// The longest text a Telegram channel declares (Appendix A.13, the
 /// platform's limit): Python's `TELEGRAM_CAPABILITIES.max_length`.
@@ -28,9 +28,12 @@ pub struct TelegramChannelOptions {
 /// `TelegramChannel(channel_id, *, provider=None)`. Its type is telegram,
 /// its media text, rich, media, audio, video and location, at most 4096
 /// characters, a caption at most 1024, buttons (inline keyboards), rich
-/// text, typing, edits, deletes, reactions and media supported. Its
-/// recipient is a binding's `telegram_chat_id`; each delivery hands its
-/// provider the event and that chat, written as a string.
+/// text, typing, reactions and media supported, and edits and deletes by
+/// Telegram's ids when its provider changes a message so
+/// ([`changes_by_provider_message_id`](crate::providers::telegram::TelegramProvider::changes_by_provider_message_id),
+/// RFC §6.6). Its recipient is a binding's `telegram_chat_id`; each
+/// delivery hands its provider the event and that chat, written as a
+/// string.
 ///
 /// ```
 /// use roomkit::model::ChannelId;
@@ -56,8 +59,11 @@ pub fn telegram_channel(
         channel_id,
         ChannelType::TELEGRAM,
         TransportChannelOptions {
+            capabilities: Some(with_provider_changes(
+                telegram_capabilities(),
+                options.provider.as_ref(),
+            )),
             provider: options.provider,
-            capabilities: Some(telegram_capabilities()),
             ..TransportChannelOptions::default()
         },
     )

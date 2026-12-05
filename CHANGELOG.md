@@ -14,6 +14,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `VoiceChannel` binds a continuous recognizer, a speech synthesizer and a voice transport to a room. It delivers each completed utterance once, streams model text to synthesis, and keeps listening during playback for interruptions.
 
+- `TelegramProvider` and `TeamsProvider` gain `changes_by_provider_message_id`,
+  false by default; `telegram_channel` and `teams_channel` declare edits,
+  deletes and `changes_by_provider_message_id` when their provider's is true,
+  as Python does (RMK-2456).
+
 - A channel whose capabilities set `changes_by_provider_message_id` keeps the
   platform's ids of its deliveries, a success included, and receives an edit
   or a delete natively with them in `target_provider_message_ids`, or its

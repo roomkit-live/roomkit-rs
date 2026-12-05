@@ -8,21 +8,22 @@
 #![expect(clippy::unwrap_used, reason = "a test fails on a broken fixture")]
 
 use std::future::{Future, ready};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pretty_assertions::assert_eq;
 use roomkit::model::{
-    ChannelBinding, ChannelCategory, ChannelDirection, ChannelId, ChannelType, EventContent,
-    EventSource, InboundMessage, MediaContent, Metadata, ProviderResult, Room, RoomContext,
-    RoomEvent, RoomId, TextContent, Timestamp,
+    ChannelBinding, ChannelCategory, ChannelDirection, ChannelId, ChannelType, DeleteContent,
+    EditContent, EventContent, EventSource, EventType, InboundMessage, MediaContent, Metadata,
+    ParticipantId, ProviderResult, Room, RoomContext, RoomEvent, RoomId, TextContent, Timestamp,
 };
 use roomkit::providers::telegram::{MockTelegramProvider, TelegramProvider};
 use roomkit::testing::{RecordingTransport, RecordingTransportOptions};
 use roomkit::{
-    AttachChannelOptions, Channel, ChannelError, ClassedError, CreateRoomOptions,
-    ProcessInboundOptions, RoomKit, RoomKitOptions, TelegramChannelOptions, TransportChannel,
-    TransportChannelOptions, TransportProvider, telegram_channel,
+    AttachChannelOptions, Channel, ChannelError, ClassedError, ConversationStore,
+    CreateRoomOptions, ProcessInboundOptions, RoomKit, RoomKitOptions, SendEventOptions,
+    TelegramChannelOptions, TransportChannel, TransportChannelOptions, TransportProvider,
+    telegram_channel,
 };
 use serde_json::json;
 
@@ -257,4 +258,119 @@ async fn closing_the_channel_closes_its_provider() {
     };
     telegram_channel(channel("tg"), options).close().await;
     assert_eq!(closing.0.load(Ordering::SeqCst), 1);
+}
+
+/// A Telegram provider that changes a message by Telegram's ids, as
+/// roomkit-providers' `TelegramBotProvider` does: it answers each send with
+/// the next message id, from 70, and keeps the content it was handed.
+#[derive(Clone, Default)]
+struct ByIds(Arc<Mutex<Vec<EventContent>>>);
+
+impl TelegramProvider for ByIds {
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        _to: &'a str,
+    ) -> impl Future<Output = Result<ProviderResult, ChannelError>> + Send + 'a {
+        let mut handed = self.0.lock().unwrap();
+        handed.push(event.content.clone());
+        let mut result = ProviderResult::new(true);
+        result.provider_message_id = Some((69 + handed.len()).to_string());
+        ready(Ok(result))
+    }
+
+    fn changes_by_provider_message_id(&self) -> bool {
+        true
+    }
+}
+
+// Python: tests/test_providers/test_telegram_bot.py::TestTelegramChanges::
+// test_a_message_is_edited_then_deleted_by_its_telegram_id_through_the_kit
+// (RMK-2456, RFC §6.6, Appendix A.13). A provider that changes a message by
+// Telegram's ids makes its channel declare edits and deletes; the message's
+// delivery keeps the id, and the edit and the delete are handed it.
+#[tokio::test]
+async fn a_provider_that_changes_by_telegram_s_ids_is_handed_the_change_with_them() {
+    let provider = ByIds::default();
+    let tg = telegram_channel(
+        channel("tg"),
+        TelegramChannelOptions {
+            provider: Some(TransportProvider::telegram(provider.clone())),
+        },
+    );
+    let declared = tg.capabilities();
+    assert!(declared.supports_edit && declared.supports_delete);
+    assert!(declared.changes_by_provider_message_id);
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let ws = RecordingTransport::new(
+        channel("ws"),
+        ChannelType::WEBSOCKET,
+        RecordingTransportOptions::default(),
+    );
+    kit.register_channel(ws).unwrap();
+    kit.register_channel(tg).unwrap();
+    let room_id = room("room-1");
+    let create = CreateRoomOptions {
+        room_id: Some(room_id.clone()),
+        ..CreateRoomOptions::default()
+    };
+    kit.create_room(create).await.unwrap();
+    kit.attach_channel(&room_id, &channel("ws"), AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let attach = AttachChannelOptions {
+        metadata: serde_json::from_value(json!({"telegram_chat_id": "9"})).unwrap(),
+        ..AttachChannelOptions::default()
+    };
+    kit.attach_channel(&room_id, &channel("tg"), attach)
+        .await
+        .unwrap();
+    let as_u1 = |event_type| SendEventOptions {
+        event_type,
+        participant_id: Some(ParticipantId::new("u1").unwrap()),
+        ..SendEventOptions::default()
+    };
+
+    let hello = kit
+        .send_event(
+            &room_id,
+            &channel("ws"),
+            TextContent::new("Hello"),
+            as_u1(EventType::Message),
+        )
+        .await
+        .unwrap();
+    let edit = EditContent::new(hello.id.clone(), TextContent::new("Hello, fixed"));
+    kit.send_event(&room_id, &channel("ws"), edit, as_u1(EventType::Edit))
+        .await
+        .unwrap();
+    let delete = DeleteContent::new(hello.id.clone());
+    kit.send_event(&room_id, &channel("ws"), delete, as_u1(EventType::Delete))
+        .await
+        .unwrap();
+    let stored = kit.store().get_event(&hello.id).await.unwrap().unwrap();
+    kit.close().await.unwrap();
+
+    assert_eq!(
+        stored.delivery_results["tg"]["provider_message_id"],
+        json!("70")
+    );
+    let handed = provider.0.lock().unwrap().clone();
+    let ids = Some(vec!["70".to_owned()]);
+    let edited = EditContent {
+        target_provider_message_ids: ids.clone(),
+        ..EditContent::new(hello.id.clone(), TextContent::new("Hello, fixed"))
+    };
+    let deleted = DeleteContent {
+        target_provider_message_ids: ids,
+        ..DeleteContent::new(hello.id.clone())
+    };
+    assert_eq!(
+        handed,
+        [
+            EventContent::Text(TextContent::new("Hello")),
+            EventContent::Edit(edited),
+            EventContent::Delete(deleted),
+        ]
+    );
 }
