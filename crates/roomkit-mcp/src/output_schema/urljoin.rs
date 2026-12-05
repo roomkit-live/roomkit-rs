@@ -6,7 +6,10 @@
 //! Only the scheme is lowercased, dot segments go only where `urljoin`
 //! removes them, and nothing is percent-decoded nor a host normalized. The
 //! checks by which `urljoin` raises are not made: a bracketed host that is
-//! no IPv6 address, a host that NFKC normalization changes.
+//! no IPv6 address, a host that NFKC normalization changes. An identifier
+//! they refuse is no URI reference, which the engine refuses as it builds:
+//! the schema is invalid in both (`a reference is no URI reference (…)`
+//! here, `a reference cannot be read (ValueError)` in Python).
 
 /// The schemes whose URLs resolve a relative reference.
 const USES_RELATIVE: [&str; 20] = [

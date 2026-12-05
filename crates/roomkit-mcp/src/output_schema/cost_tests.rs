@@ -1159,6 +1159,31 @@ fn an_anchor_s_resource_is_the_uri_python_joins() {
 }
 
 #[test]
+fn an_identifier_python_cannot_join_makes_the_schema_invalid() {
+    // Python's urljoin raises: "a reference cannot be read (ValueError)".
+    let ids = [
+        "http://[x/y",
+        "http://[1.2.3.4]/y",
+        "http://[::1]x/y",
+        "http://a[::1]/y",
+        "http://ex\u{2100}ample.com/y",
+        "http://e.com\u{ff0f}x/y",
+    ];
+    let mut wrong = Vec::new();
+    for id in ids {
+        let schema = json!({"$id": "http://e.com/r", "$defs": {"a": {"$id": id}}});
+        let checked = Arc::new(OutputSchema::new(schema)).check_now("t", Some(&json!({})));
+        if !checked
+            .as_ref()
+            .is_err_and(|error| error.starts_with("Invalid schema for tool t: "))
+        {
+            wrong.push(format!("{id}: {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn a_schema_both_engines_resolve_alike_is_read() {
     let mut wrong = Vec::new();
     for (name, schema) in alike() {
