@@ -469,21 +469,28 @@ async fn a_key_its_channel_holds_refuses_another_event<T: Held>(open: Open<'_, T
 /// Python: `tests/test_store_binding_contract.py::test_a_key_its_channel_holds_refuses_another_event`,
 /// its inserts: an event added, at its index or the room's next, whose key
 /// its channel holds in the room is refused, nothing written, the stored
-/// one kept and the room's counters unmoved.
+/// one kept and the room's counters unmoved; one added at the index the
+/// key's holder holds too is refused for its key (RMK-2560).
 async fn an_added_event_whose_key_its_channel_holds_is_refused<T: Held>(open: Open<'_, T>) {
     let store = with_thread(open).await;
-    commit(&store, keyed(2, "sms", "SM1"), None).await.unwrap();
+    let holder = commit(&store, keyed(2, "sms", "SM1"), None).await.unwrap();
     let before = store.get_room(&room_id()).await.unwrap().unwrap();
+    let at_its_index = RoomEvent {
+        index: holder.index,
+        ..keyed(9, "sms", "SM1")
+    };
     let refused = (
         store.add_event(keyed(7, "sms", "SM1")).await,
         store
             .add_event_auto_index(&room_id(), keyed(8, "sms", "SM1"))
             .await,
+        store.add_event(at_its_index).await,
     );
     let after = store.get_room(&room_id()).await.unwrap().unwrap();
     let written = (
         store.get_event(&event_id("evt_k7")).await,
         store.get_event(&event_id("evt_k8")).await,
+        store.get_event(&event_id("evt_k9")).await,
     );
     let holder = store
         .get_event_by_idempotency_key(&room_id(), "SM1", Some(&channel("sms")))
@@ -498,8 +505,8 @@ async fn an_added_event_whose_key_its_channel_holds_is_refused<T: Held>(open: Op
     assert_eq!(
         (refused, written, holder, after.event_count),
         (
-            (Err(taken()), Err(taken())),
-            (Ok(None), Ok(None)),
+            (Err(taken()), Err(taken()), Err(taken())),
+            (Ok(None), Ok(None), Ok(None)),
             Some(event_id("evt_k2")),
             before.event_count
         )

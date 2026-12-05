@@ -585,7 +585,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   naming the target's key.
   `roomkit::testing::check_conversation_store` checks both on any
   store, and that a rewrite onto an index and a key both held by other
-  events is refused for its key, as every Python store refuses it.
+  events is refused for its key, as every Python store refuses it, and
+  so is an event added there (RMK-2560).
 
 - A room whose `ON_ROOM_CREATED` hook closes the kit is refused once its
   hooks return, as Python's `create_room` (RMK-2535; RFC §12.10.4
