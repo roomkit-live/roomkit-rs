@@ -776,20 +776,19 @@ fn located() -> Value {
     json!({"properties": {"x".repeat(10_240): {"anyOf": entries}}})
 }
 
-/// A subschema whose JSON pointer, `/anyOf/10/properties/~0~1a…`, is 512
-/// characters long, its name's `~` and `/` escaped, its index two digits:
-/// with its one member, its locations weigh 1, just.
-fn located_at_the_bound() -> Value {
-    let mut entries = vec![json!({}); 10];
-    let name = format!("~/{}", "a".repeat(487));
-    entries.push(json!({"properties": {name: {"type": "string"}}}));
-    json!({"anyOf": entries})
+/// Its pointer escaped, `~` and `/` two characters each, and its index
+/// written in full: the property weighs (1 + 1) x 1,015 / 1,024, entry 10
+/// (1 + 0) x 1,024 / 1,024, entries 0 to 9 (1 + 0) x 1,023 / 1,024.
+/// Python's `_ESCAPED`.
+fn escaped() -> Value {
+    let name = format!("{}{}", "~/".repeat(10), "x".repeat(963));
+    json!({"properties": {name: {"anyOf": vec![json!({}); 11]}}})
 }
 
 #[test]
 fn a_compile_weighs_the_locations_the_engine_builds() {
     assert_eq!(count(&located()), Some(100));
-    assert_eq!(count(&located_at_the_bound()), Some(1));
+    assert_eq!(count(&escaped()), Some(2));
 }
 
 /// A Draft 4 root holding under `$defs`, under a name of `length`
