@@ -922,6 +922,18 @@ impl From<StoreError> for RoomKitError {
     }
 }
 
+/// What a log line names of `error` beside its words, which are those of
+/// the error it met (RMK-2552): its Python class, as Python's line reads
+/// `RuntimeError: …`, and the channel whose failure it is.
+pub(crate) fn logged(error: &RoomKitError) -> (String, Option<&str>) {
+    let channel_id = if let RoomKitError::Channel { channel_id, .. } = error {
+        Some(channel_id.as_str())
+    } else {
+        None
+    };
+    (error.class_name(), channel_id)
+}
+
 /// `error`'s message, then each of its causes', joined by `: `: what a log
 /// line or a record shows of an error and the chain of its sources. A cause
 /// its holder shows in its own words, a store's or a realtime

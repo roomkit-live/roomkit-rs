@@ -17,7 +17,7 @@ use roomkit_core::rules::timers;
 use super::RoomKit;
 use super::options::{CheckAllTimersOptions, CheckRoomTimersOptions};
 use crate::driver;
-use crate::error::{RoomKitError, with_causes};
+use crate::error::{RoomKitError, logged, with_causes};
 use crate::store::rooms::rooms_read_by;
 use crate::store::{ConversationStore, RoomFilter};
 
@@ -107,18 +107,30 @@ impl<S: ConversationStore> RoomKit<S> {
             Ok(Ok(checked)) if !checked.transitions.is_empty() => return Ok(Some(checked.room)),
             Ok(Ok(_)) => {}
             Err(RoomKitError::KitClosed) => return Err(RoomKitError::KitClosed),
-            Ok(Err(error)) => tracing::warn!(
-                target: "roomkit::timers",
-                room_id = %room.id,
-                %error,
-                "checking a room's timers failed"
-            ),
-            Err(error) => tracing::error!(
-                target: "roomkit::timers",
-                room_id = %room.id,
-                error = %with_causes(&error),
-                "checking a room's timers broke the driver"
-            ),
+            Ok(Err(error)) => {
+                // In the words of what it met, beside its class (RMK-2552).
+                let error = RoomKitError::from(error);
+                let (error_type, channel_id) = logged(&error);
+                tracing::warn!(
+                    target: "roomkit::timers",
+                    room_id = %room.id,
+                    error_type = %error_type,
+                    channel_id,
+                    error = %with_causes(&error),
+                    "checking a room's timers failed"
+                );
+            }
+            Err(error) => {
+                let (error_type, channel_id) = logged(&error);
+                tracing::error!(
+                    target: "roomkit::timers",
+                    room_id = %room.id,
+                    error_type = %error_type,
+                    channel_id,
+                    error = %with_causes(&error),
+                    "checking a room's timers broke the driver"
+                );
+            }
         }
         Ok(None)
     }

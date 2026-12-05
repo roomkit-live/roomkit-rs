@@ -22,7 +22,7 @@ use tokio::sync::Notify;
 
 use super::RoomKit;
 use crate::context::{ExecutionContext, Section};
-use crate::error::{RoomKitError, with_causes};
+use crate::error::{RoomKitError, logged, with_causes};
 use crate::kit::{AttachChannelOptions, DetachChannelOptions, GetRoomOptions};
 use crate::orchestration::{Discussion, Orchestration, StrategyAgent};
 use crate::store::{ConversationStore, PatchRoomMetadataOptions, StoreError};
@@ -407,9 +407,13 @@ impl<S: ConversationStore> RoomKit<S> {
                 let taken = self.uninstall_closed_room(&room_id, held).await;
                 rooms.taken_back(&room_id);
                 if let Err(error) = taken {
+                    // In the words of what it met, beside its class (RMK-2552).
+                    let (error_type, channel_id) = logged(&error);
                     tracing::error!(
                         target: "roomkit::strategies",
                         room_id = %room_id,
+                        error_type = %error_type,
+                        channel_id,
                         error = %with_causes(&error),
                         "taking the strategy of a closed room back out failed"
                     );

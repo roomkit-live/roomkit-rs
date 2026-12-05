@@ -46,7 +46,7 @@ use super::in_flight::InFlight;
 use super::{Committed, Driven, Leases, Stop};
 use crate::context::{ExecutionContext, Lease, ReadTurns};
 use crate::delivery_keys::{CancelRequest, Named, NamedGuard};
-use crate::error::{RoomKitError, with_causes};
+use crate::error::{RoomKitError, logged, with_causes};
 use crate::kit::Inner;
 use crate::locks::HeldLock;
 use crate::store::ConversationStore;
@@ -1071,20 +1071,26 @@ impl Caller {
             ),
             // Its commit failed: the writes its caller left (RFC §13.6).
             Ok(Err(InboundError::Store(error))) if self.gone => calls::log_left_failed(error),
-            Ok(Err(error)) => tracing::warn!(
-                target: "roomkit::driver",
-                call,
-                %error,
-                "a call nobody waits for any more failed"
-            ),
-            Err(error) => tracing::warn!(
-                target: "roomkit::driver",
-                call,
-                error = %with_causes(&error),
-                "a call nobody waits for any more failed"
-            ),
+            Ok(Err(error)) => log_failed(call, &RoomKitError::from(error.clone())),
+            Err(error) => log_failed(call, error),
         }
     }
+}
+
+/// Logs the failure of the call `call` nobody waits for any more: its
+/// words with their causes, the class of what it met and, for a channel's
+/// failure, the channel, as Python's line reads `RuntimeError: …`
+/// (RMK-2552).
+fn log_failed(call: &'static str, error: &RoomKitError) {
+    let (error_type, channel_id) = logged(error);
+    tracing::warn!(
+        target: "roomkit::driver",
+        call,
+        error_type = %error_type,
+        channel_id,
+        error = %with_causes(error),
+        "a call nobody waits for any more failed"
+    );
 }
 
 /// Runs `inbound`, made by the kit's call `call` into `room_id` (`None` for

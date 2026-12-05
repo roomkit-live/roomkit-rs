@@ -202,7 +202,15 @@ mod timers {
         drop(guard);
         assert_eq!(statuses(&paused), vec![RoomStatus::Paused]);
         assert_eq!(paused[0].id, room_id());
-        assert_eq!(warnings.containing("NUL").len(), 1);
+        // In the lock's words, beside the class of what it met, as Python's
+        // line reads `ValueError: …` (RMK-2552).
+        assert_eq!(
+            (
+                warnings.containing("NUL").len(),
+                warnings.containing("error_type=ValueError").len()
+            ),
+            (1, 1)
+        );
     }
 
     // Python: tests/test_room_timers.py::test_a_late_check_pauses_then_closes_each_at_its_instant

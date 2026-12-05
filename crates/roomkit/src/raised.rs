@@ -156,7 +156,9 @@ fn held(error: &RoomKitError) -> Option<&ErrorRecord> {
 /// else `unclassed`; of its [`message`]; carrying what a delivery reads off
 /// it, the `code`, `retryable`, `provider` and `status_code` it declares,
 /// the key a missing recipient lacks, and the provider's answer it carries,
-/// as JSON. The record an error holds is its own.
+/// as JSON; its causes the sources of the error whose words it reads, as
+/// Python's `error_record` keeps the `__cause__` chain (RMK-2552). The
+/// record an error holds is its own.
 pub(crate) fn record(error: &(dyn Error + 'static), unclassed: &str) -> ErrorRecord {
     let kit_error = error.downcast_ref::<RoomKitError>();
     if let Some(record) = kit_error.and_then(held) {
@@ -183,7 +185,23 @@ pub(crate) fn record(error: &(dyn Error + 'static), unclassed: &str) -> ErrorRec
     }
     ErrorRecord {
         attributes: Box::new(attributes),
+        causes: crate::turns::cause_records(said(error)),
         ..ErrorRecord::new(class, message(error))
+    }
+}
+
+/// The error whose words a record of `error` reads ([`message`]): through
+/// a [`ClassedError`], a realtime failure and a store's, the error each
+/// holds. Its sources are the record's causes, which so never repeat its
+/// words.
+fn said<'a>(error: &'a (dyn Error + 'static)) -> &'a (dyn Error + 'static) {
+    if let Some(classed) = error.downcast_ref::<ClassedError>() {
+        return said(classed.error());
+    }
+    match error.downcast_ref::<RoomKitError>() {
+        Some(RoomKitError::Realtime(failure)) => said(&**failure),
+        Some(RoomKitError::Store(failure)) => said(&**failure),
+        _ => error,
     }
 }
 

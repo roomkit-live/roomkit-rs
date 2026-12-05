@@ -619,6 +619,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its words alone, that error's sources among its `causes`, where its
   message followed them; crossing the turn backend, they follow it as
   causes of their own, as those of a failure the kit met directly do.
+  The records of a lock's, a channel's, the router's and the resolver's
+  failure keep the causes of the error they met the same way (`["dns
+  failed"]`), where they kept none, and the log lines that name a failed
+  call nobody waits for, a timer check and a strategy's uninstall carry
+  its class (`error_type`) and, for a channel's, the channel's id.
 
 - A channel data read from JSON whose member holds a value of another
   type (`thread_id: 5`, an `extra` that is no object) is refused naming
