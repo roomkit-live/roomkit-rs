@@ -66,6 +66,7 @@ mod plan;
 mod reach;
 mod subschemas;
 mod unresolvable;
+mod urljoin;
 mod walk;
 mod written;
 

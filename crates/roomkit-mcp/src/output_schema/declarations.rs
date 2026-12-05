@@ -30,10 +30,7 @@ use serde_json::{Map, Value};
 use super::DIALECTS;
 use super::reach::Reach;
 use super::subschemas::{Holding, Keywords};
-
-/// The base URI a schema naming none is read at, its resources resolved
-/// against it.
-const BASE: &str = "json-schema:///";
+use super::urljoin::urljoin;
 
 /// What a step of a JSON pointer reaches.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,16 +54,24 @@ struct Declared<'s> {
 /// Each subschema `schema`, read in `draft`, writes where its dialect
 /// writes one, as `referencing`'s crawl finds them. The object values of
 /// Draft 4-7 `dependencies` are all read, whatever the values beside them.
+/// A resource is at the URI the reference implementation gives it: its
+/// identifier joined by [`urljoin`] to the URI of the resource holding it,
+/// from the root's identifier, or from no URI.
 fn declarations(draft: Draft, schema: &Value) -> Vec<Declared<'_>> {
     let mut declared = Vec::new();
-    let mut pending = vec![(BASE.to_owned(), draft, schema)];
+    let base = draft
+        .create_resource_ref(schema)
+        .id()
+        .unwrap_or_default()
+        .to_owned();
+    let mut pending = vec![(base, draft, schema)];
     while let Some((resource, dialect, contents)) = pending.pop() {
         let Value::Object(members) = contents else {
             // A boolean declares nothing; anything else is no schema.
             continue;
         };
         let resource = match dialect.create_resource_ref(contents).id() {
-            Some(identifier) => resolved(&resource, identifier),
+            Some(identifier) => urljoin(&resource, identifier),
             None => resource,
         };
         let mut written = Vec::new();
@@ -83,14 +88,6 @@ fn declarations(draft: Draft, schema: &Value) -> Vec<Declared<'_>> {
         });
     }
     declared
-}
-
-/// `identifier` resolved against the URI `base`; `base` where either is no
-/// URI.
-fn resolved(base: &str, identifier: &str) -> String {
-    jsonschema::uri::from_str(base)
-        .and_then(|base| jsonschema::uri::resolve_against(&base.borrow(), identifier))
-        .map_or_else(|_| base.to_owned(), |uri| uri.as_str().to_owned())
 }
 
 /// The dialect `contents`, read in `dialect`, names by its `$schema`, as

@@ -959,6 +959,88 @@ fn alike() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// Each schema whose subschemas `a` and `b` declare the anchor `n`, and
+/// whether Python's reading finds them in one resource: a resource is at
+/// the URI `urljoin` gives its identifier, nothing normalized, from the
+/// root's identifier or from no URI.
+fn grouped() -> Vec<(&'static str, Value, bool)> {
+    let pair = |a: &str, b: &str| json!({"$defs": {"a": {"$id": a, "$anchor": "n"}, "b": {"$id": b, "$anchor": "n"}}});
+    let from_root =
+        |a: &str, b: &str| with(&json!({"$id": "https://e.com/s/root.json"}), &pair(a, b));
+    vec![
+        ("a-dot-segment-from-no-base", pair("./x", "x"), false),
+        (
+            "a-dot-segment-from-the-root-s-id",
+            from_root("./x", "x"),
+            true,
+        ),
+        (
+            "dot-segments-in-an-absolute-id",
+            pair("http://e.com/a/../x", "http://e.com/x"),
+            false,
+        ),
+        ("dot-segments-in-a-relative-id", pair("a/../x", "x"), false),
+        (
+            "a-dot-segment-back-to-the-root",
+            json!({"$id": "root", "$anchor": "n", "$defs": {"a": {"$id": "../root", "$anchor": "n"}}}),
+            true,
+        ),
+        (
+            "an-empty-fragment",
+            pair("http://e.com/x#", "http://e.com/x"),
+            true,
+        ),
+        (
+            "a-scheme-and-host-in-capitals",
+            pair("HTTP://E.com/x", "http://e.com/x"),
+            false,
+        ),
+        (
+            "a-percent-encoded-tilde",
+            pair("http://e.com/%7Ex", "http://e.com/~x"),
+            false,
+        ),
+        ("one-relative-id-twice", pair("x", "x"), true),
+        (
+            "a-relative-id-and-the-default-base",
+            pair("x", "json-schema:///x"),
+            false,
+        ),
+        (
+            "a-scheme-in-capitals-from-the-root-s-id",
+            from_root("HTTPS:x", "https://e.com/s/x"),
+            true,
+        ),
+        (
+            "a-urn-and-a-fragment",
+            json!({
+                "$id": "urn:example:root",
+                "$anchor": "n",
+                "$defs": {"a": {"$id": "urn:example:root#", "$anchor": "n"}},
+            }),
+            true,
+        ),
+    ]
+}
+
+#[test]
+fn an_anchor_s_resource_is_the_uri_python_joins() {
+    let twice = "Invalid schema for tool t: an anchor is declared twice in one resource ('n')";
+    let mut wrong = Vec::new();
+    for (name, schema, one_resource) in grouped() {
+        let checked = Arc::new(OutputSchema::new(schema)).check_now("t", Some(&json!({})));
+        let expected = if one_resource {
+            Err(twice.to_owned())
+        } else {
+            Ok(())
+        };
+        if checked != expected {
+            wrong.push(format!("{name}: {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_schema_both_engines_resolve_alike_is_read() {
     let mut wrong = Vec::new();
