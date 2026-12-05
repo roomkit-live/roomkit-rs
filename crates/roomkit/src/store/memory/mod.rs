@@ -93,31 +93,44 @@ impl Record {
     /// Writes `event` whole over the room's stored copy of it, as each
     /// rewrite of an event's row does (`update_event`, a change's target, a
     /// target written alone), Python's `_rewrite`: refused before anything
-    /// is written at a key its channel holds in the room for another event
-    /// (RFC §13.4) or at an index another event holds (RFC §8.1), as an
-    /// insert is; its stored `delivery_results` kept (RFC §14.3); the
-    /// room's next index kept past the index it moves to. The event as
-    /// written.
+    /// is written ([`Record::refused_rewrite`]), then written
+    /// ([`Record::write_rewrite`]). The event as written.
     ///
     /// # Errors
     ///
     /// [`StoreError::EventNotFound`] for an event the room does not hold,
     /// [`StoreError::IdempotencyKeyTaken`] and
     /// [`StoreError::EventIndexTaken`].
-    fn rewrite(&mut self, mut event: RoomEvent) -> Result<RoomEvent, StoreError> {
+    fn rewrite(&mut self, event: RoomEvent) -> Result<RoomEvent, StoreError> {
+        match self.refused_rewrite(&event) {
+            Some(refused) => Err(refused),
+            None => Ok(self.write_rewrite(event)),
+        }
+    }
+
+    /// The refusal of a rewrite of `event`, before anything is written:
+    /// [`StoreError::EventNotFound`] for an event the room does not hold,
+    /// then, as Python's `_refuse_the_rewrite`, a key its channel holds in
+    /// the room for another event (RFC §13.4) and an index another event
+    /// holds (RFC §8.1), as an insert is refused.
+    fn refused_rewrite(&self, event: &RoomEvent) -> Option<StoreError> {
         if !self.events.iter().any(|stored| stored.id == event.id) {
-            return Err(StoreError::EventNotFound(event.id));
+            return Some(StoreError::EventNotFound(event.id.clone()));
         }
-        if let Some(refused) = taken_key(&self.events, &event).or_else(|| held_index(self, &event))
-        {
-            return Err(refused);
-        }
+        taken_key(&self.events, event).or_else(|| held_index(self, event))
+    }
+
+    /// Writes `event` over the room's stored copy of it, its refusals read
+    /// already ([`Record::refused_rewrite`]), Python's `_write_the_rewrite`:
+    /// its stored `delivery_results` kept (RFC §14.3); the room's next index
+    /// kept past the index it moves to. The event as written.
+    fn write_rewrite(&mut self, mut event: RoomEvent) -> RoomEvent {
         if let Some(stored) = self.events.iter_mut().find(|stored| stored.id == event.id) {
             event.delivery_results = mem::take(&mut stored.delivery_results);
             stored.clone_from(&event);
         }
         self.next_index = self.next_index.max(event.index.saturating_add(1));
-        Ok(event)
+        event
     }
 
     /// Moves `channel_id`'s read marker to `index` when that is higher.
@@ -294,24 +307,29 @@ fn key_its_target_takes(change: &RoomEvent, target: &RoomEvent) -> Option<StoreE
     })
 }
 
-/// The refusal of `change`'s commit when its key, under its channel, is
-/// held by another event once the commit has rewritten `target` (RFC
-/// §13.4, §14.3), as Python's store refuses it, before anything is written:
-/// the commit is one write, and at its end each key is held by one event.
-/// A key the target gives up in the commit is the change's to take; the one
-/// the target takes is not.
-fn taken_change_key(
-    events: &[RoomEvent],
+/// The refusal of `change`'s commit before anything is written, in the
+/// order SQLite and Postgres refuse it, as Python's `_refuse_the_commit`:
+/// its `target` first, gone from the room or rewritten onto what another
+/// event holds ([`Record::refused_rewrite`]), then the change's key as the
+/// keys stand once the target is rewritten (RFC §13.4, §14.3): the commit
+/// is one write, and at its end each key is held by one event. A key the
+/// target gives up in the commit is the change's to take; the one the
+/// target takes is not.
+fn refused_commit(
+    record: &Record,
     change: &RoomEvent,
     target: Option<&RoomEvent>,
 ) -> Option<StoreError> {
     let Some(target) = target else {
-        return taken_key(events, change);
+        return taken_key(&record.events, change);
     };
-    key_its_target_takes(change, target).or_else(|| {
-        let others = events.iter().filter(|stored| stored.id != target.id);
-        taken_key(others, change)
-    })
+    record
+        .refused_rewrite(target)
+        .or_else(|| key_its_target_takes(change, target))
+        .or_else(|| {
+            let others = record.events.iter().filter(|stored| stored.id != target.id);
+            taken_key(others, change)
+        })
 }
 
 impl InMemoryStore {
@@ -987,11 +1005,11 @@ impl ConversationStore for InMemoryStore {
         event.idempotency_key = idempotency::key(event.idempotency_key);
         let now = activity.then(super::written::now);
         self.write(room_id, |record| {
-            if let Some(taken) = taken_change_key(&record.events, &event, target.as_ref()) {
-                return Err(taken);
+            if let Some(refused) = refused_commit(record, &event, target.as_ref()) {
+                return Err(refused);
             }
             if let Some(target) = target {
-                let target = record.rewrite(target)?;
+                let target = record.write_rewrite(target);
                 if events::deletes(&event, &target.id) {
                     events::mark_edits_deleted(&mut record.events, &target.id);
                 }

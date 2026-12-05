@@ -186,6 +186,66 @@ async fn a_change_takes_the_key_its_target_gives_up_in_its_commit<T: Held>(open:
     );
 }
 
+/// Python: `test_a_change_s_target_is_refused_before_its_key`: a change's
+/// commit refuses its target first, gone from the room or rewritten onto
+/// what another event holds, then the change's own key, held by another
+/// event (`k1`) or the one its commit gives its target (`k2`): every store
+/// gives the same error, nothing written.
+async fn a_change_s_target_is_refused_before_its_key<T: Held>(open: Open<'_, T>) {
+    let gone = || event(7);
+    let moved = |index, key: &str| RoomEvent {
+        index,
+        content: TextContent::new("v2").into(),
+        ..keyed(event(2), key)
+    };
+    let key_taken = |key: &str| StoreError::IdempotencyKeyTaken {
+        room_id: room_id(),
+        channel_id: channel("sms"),
+        key: key.to_owned(),
+    };
+    let index_taken = || StoreError::EventIndexTaken {
+        room_id: room_id(),
+        index: 0,
+    };
+    let not_found = || StoreError::EventNotFound(event_id("evt_7"));
+    let cases = [
+        ("k1", gone(), not_found()),
+        ("k1", moved(0, "kt"), index_taken()),
+        ("k1", moved(2, "k5"), key_taken("k5")),
+        ("k2", keyed(gone(), "k2"), not_found()),
+        ("k2", moved(0, "k2"), index_taken()),
+    ];
+    for (key, target, refusal) in cases {
+        let held = vec![
+            keyed(event(0), "k1"),
+            keyed(event(1), "k5"),
+            keyed(event(2), "kt"),
+        ];
+        let store = with_events(open, held).await;
+        let target_index = if target.id == event_id("evt_7") { 7 } else { 2 };
+        let change = keyed(edit_of(9, target_index), key);
+        let refused = commit(&store, change, Some(target)).await;
+        let stored = store.get_event(&event_id("evt_2")).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                refused.map(drop),
+                stored.index,
+                stored.idempotency_key.as_deref(),
+                stored.content,
+                next_index(&store).await
+            ),
+            (
+                Err(refusal),
+                2,
+                Some("kt"),
+                TextContent::new("hi").into(),
+                Ok(3)
+            ),
+            "{key}"
+        );
+    }
+}
+
 /// Python: `test_a_rewrite_writes_the_whole_record`, its later commit: an
 /// index a rewrite moves its event to is held like any other (RFC §8.1),
 /// the room's next index past it; a change's own index is reserved after
@@ -215,5 +275,6 @@ pub(super) async fn check<T: Held>(open: Open<'_, T>) {
     a_rewrite_onto_a_key_another_event_holds_is_refused(open).await;
     a_change_under_the_key_its_target_takes_is_refused(open).await;
     a_change_takes_the_key_its_target_gives_up_in_its_commit(open).await;
+    a_change_s_target_is_refused_before_its_key(open).await;
     a_rewrite_that_moves_its_event_s_index_keeps_the_next_index_past_it(open).await;
 }
