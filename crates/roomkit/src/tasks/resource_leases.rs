@@ -59,20 +59,30 @@ impl ResourceLeases {
             let released = self.released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
-            if self.state().held.is_empty() {
-                break;
+            if self.seal_if_none() {
+                return Vec::new();
             }
             if tokio::time::timeout_at(until, released).await.is_err() {
                 break;
             }
         }
-        // No await between the last look at the reads and the seal: no
-        // read is granted once the wait concluded.
+        // The deadline came: sealed under the lock that reads what is still
+        // in flight, which the store is released under.
         let mut state = self.state();
         state.sealed = true;
         let mut left: Vec<String> = state.held.values().cloned().collect();
         left.sort_unstable();
         left
+    }
+
+    /// Seals if no read is in flight, under the lock a read is granted
+    /// under: no read is granted between that look and the seal, on any
+    /// thread. Whether it sealed.
+    fn seal_if_none(&self) -> bool {
+        let mut state = self.state();
+        let none = state.held.is_empty();
+        state.sealed |= none;
+        none
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -84,5 +94,51 @@ impl Drop for ResourceLease {
     fn drop(&mut self) {
         self.leases.state().held.remove(&self.key);
         self.leases.released.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::ResourceLeases;
+
+    // RFC §12.10.4 RK-12.10.4-031: a read another thread asks between the
+    // seal's last look at the reads in flight and the seal itself is
+    // granted, and the close releases the store under it. A seal that ends
+    // before its deadline names no read: none was in flight, and none was
+    // granted after its look. The RMK-2528 review measured 405 of 2000
+    // seals naming such a read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_seal_grants_no_read_after_its_last_look() {
+        for _ in 0..500 {
+            let leases = Arc::new(ResourceLeases::default());
+            let stop = Arc::new(AtomicBool::new(false));
+            let started = Arc::new(AtomicBool::new(false));
+            let reader = {
+                let (leases, stop) = (Arc::clone(&leases), Arc::clone(&stop));
+                let started = Arc::clone(&started);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if let Some(read) = leases.take(|| "a read".to_owned()) {
+                            started.store(true, Ordering::Release);
+                            drop(read);
+                        }
+                    }
+                })
+            };
+            // The reader takes reads before the seal looks: a seal looking
+            // first would find none in flight, with no race to lose.
+            while !started.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+            let until = tokio::time::Instant::now() + Duration::from_secs(10);
+            let left = leases.seal_once_over(until).await;
+            stop.store(true, Ordering::Relaxed);
+            reader.join().unwrap();
+            assert_eq!(left, Vec::<String>::new());
+        }
     }
 }
