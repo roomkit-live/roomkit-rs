@@ -1094,6 +1094,7 @@ impl ConversationStore for InMemoryStore {
         event_id: &EventId,
         results: Metadata,
     ) -> Result<(), StoreError> {
+        super::written::delivery_results(&results)?;
         if let Some(record) = self.rooms().get_mut(room_id)
             && let Some(stored) = record.events.iter_mut().find(|event| &event.id == event_id)
         {

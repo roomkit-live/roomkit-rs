@@ -573,6 +573,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Every store refuses an event holding the character U+0000 in one of its
+  texts, a key of one of its maps included, as Python's stores refuse it
+  (RMK-2543): Postgres keeps no U+0000 in a text column or a JSON
+  document, and the in-memory store kept it. Each write of an event and
+  `record_delivery_results` now fail with `StoreError::Value` naming the
+  event's member, never the value (`an event's metadata holds the
+  character U+0000, which a store cannot keep`), nothing written. A store
+  outside this crate checks the results it records with
+  `store::written::delivery_results`, as it checks an event with
+  `store::written::event`.
+
 - A channel's parse or answer holding what its model refuses fails in
   Python's class, as Python's pipeline refuses it (RMK-2531): the event a
   channel's `handle_inbound()` built with a content its constructor refuses

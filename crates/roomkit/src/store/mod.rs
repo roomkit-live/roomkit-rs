@@ -51,14 +51,18 @@ use self::rooms::rooms_read_by;
 /// record never fails on it (RFC §6.4 media URLs, a rate limit not above
 /// 0, a channel data member's key holding a value the member does not
 /// take). The Python implementation refuses such a value when its model is
-/// built; Rust refuses it at each door that writes it. Every store of this
-/// crate runs them, and a store written outside it calls them where it
-/// writes an event or a binding, and reads its clock from [`written::now`].
+/// built; Rust refuses it at each door that writes it. So is an event, or
+/// the delivery results a store records, holding U+0000 in a text, which
+/// no store keeps (RFC §14.3). Every store of this crate runs them, and a
+/// store written outside it calls them where it writes an event, its
+/// delivery results or a binding, and reads its clock from
+/// [`written::now`].
 pub mod written {
     use std::future::Future;
 
-    use roomkit_core::model::{ChannelBinding, RoomEvent, Timestamp};
+    use roomkit_core::model::{ChannelBinding, Metadata, RoomEvent, Timestamp};
     use roomkit_core::ops::Environment;
+    use serde_json::Value;
 
     use super::StoreError;
     use crate::environment::SystemEnvironment;
@@ -73,10 +77,67 @@ pub mod written {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Value`] for a content its model refuses, or a
-    /// channel data member's key holding a value the member does not take.
+    /// Returns [`StoreError::Value`] for a content its model refuses, a
+    /// channel data member's key holding a value the member does not take,
+    /// or one of its texts or its maps' keys holding U+0000, which no store
+    /// keeps (RFC §14.3, HITL ba05cb9d): Postgres keeps it in no text column
+    /// and no JSON document. That refusal names the event's first member,
+    /// in the model's order, holding one, never the value, in the Python
+    /// implementation's words. A Rust text holds no lone surrogate, which
+    /// the Python implementation refuses alike.
     pub fn event(event: &mut RoomEvent) -> Result<(), StoreError> {
-        Ok(event.check()?)
+        event.check()?;
+        let members =
+            serde_json::to_value(&*event).map_err(|error| StoreError::Value(error.to_string()))?;
+        let Value::Object(members) = members else {
+            return Ok(());
+        };
+        match members.iter().find(|(_, value)| holds_nul(value)) {
+            Some((member, _)) => Err(unkept(member)),
+            None => Ok(()),
+        }
+    }
+
+    /// The delivery results a store records on an event (RFC §10.3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Value`], nothing written, when one of their
+    /// texts or keys holds U+0000, as [`event`] refuses one.
+    pub fn delivery_results(results: &Metadata) -> Result<(), StoreError> {
+        if results
+            .iter()
+            .any(|(key, value)| key.contains('\0') || holds_nul(value))
+        {
+            return Err(unkept("delivery_results"));
+        }
+        Ok(())
+    }
+
+    /// The refusal of an event whose member `member` holds U+0000.
+    fn unkept(member: &str) -> StoreError {
+        StoreError::Value(format!(
+            "an event's {member} holds the character U+0000, which a store cannot keep"
+        ))
+    }
+
+    /// Whether `value` holds U+0000 in one of its texts or its objects' keys.
+    fn holds_nul(value: &Value) -> bool {
+        let mut held = vec![value];
+        while let Some(found) = held.pop() {
+            match found {
+                Value::String(text) if text.contains('\0') => return true,
+                Value::Array(items) => held.extend(items),
+                Value::Object(members) => {
+                    if members.keys().any(|key| key.contains('\0')) {
+                        return true;
+                    }
+                    held.extend(members.values());
+                }
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            }
+        }
+        false
     }
 
     /// A binding a store writes.
@@ -1112,7 +1173,8 @@ pub trait ConversationStore: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Value`], nothing written, when `update_event` kept the
+    /// [`StoreError::Value`], nothing written, for results holding U+0000
+    /// ([`written::delivery_results`]), or when `update_event` kept the
     /// stored results (Python's `NotImplementedError`).
     fn record_delivery_results(
         &self,
@@ -1121,6 +1183,7 @@ pub trait ConversationStore: Send + Sync + 'static {
         results: Metadata,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
+            written::delivery_results(&results)?;
             let Some(mut stored) = self.get_event(event_id).await? else {
                 return Ok(());
             };
