@@ -9,7 +9,8 @@
 //! meta-schema first, then for a reference naming nothing, as the reference
 //! implementation checks them in that order; the engine is given a copy
 //! declaring nothing where the reference implementation's crawl declares
-//! nothing, and what reading costs is counted on the schema as listed.
+//! nothing, and what reading costs is counted on the schema as listed, its
+//! references resolved as in that copy.
 
 use std::collections::HashSet;
 
@@ -79,12 +80,13 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
     let resolved = copy
         .as_ref()
         .and_then(|copy| Reach::of(draft, copy).with_objects_of(&reach));
-    if let Some(why) = apart(draft, schema, resolved.as_ref().unwrap_or(&reach)) {
+    let resolved = resolved.as_ref().unwrap_or(&reach);
+    if let Some(why) = apart(draft, schema, resolved) {
         return refused(draft, &reach, &keywords, why);
     }
-    // What reading costs is counted on the schema as listed: the copy is
-    // the engine's.
-    let costly = cost::too_costly(draft, schema, &reach);
+    // What reading costs is counted on the schema as listed, as the
+    // reference implementation resolves it: the copy is the engine's.
+    let costly = cost::too_costly(draft, schema, resolved);
     match copy {
         Some(copy) => {
             let copied = Reach::of(draft, &copy);

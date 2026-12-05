@@ -835,10 +835,14 @@ fn count(nodes: &[Node], node: usize, counts: &[Option<u64>], limit: u64) -> Opt
 }
 
 /// What reading `schema`, read in `draft`, counts, unbounded, and the
-/// subschemas it reads: `None` for a count reaching a cycle.
+/// subschemas it reads: `None` for a count reaching a cycle. Its references
+/// are resolved as in the copy the engine is given, as the plan reads them.
 #[cfg(test)]
 pub(super) fn counted(draft: Draft, schema: &Value) -> (Option<u64>, u64) {
-    let reach = Reach::of(draft, schema);
-    let (nodes, compiled) = Reading::of(draft, schema, &reach).unwrap_or_default();
+    let listed = Reach::of(draft, schema);
+    let resolved = super::declarations::undeclared(draft, schema, &listed)
+        .and_then(|copy| Reach::of(draft, &copy).with_objects_of(&listed));
+    let reach = resolved.as_ref().unwrap_or(&listed);
+    let (nodes, compiled) = Reading::of(draft, schema, reach).unwrap_or_default();
     (total(&nodes, &compiled, 1 << 62), read(&nodes))
 }

@@ -792,34 +792,49 @@ fn a_compile_weighs_the_locations_the_engine_builds() {
     assert_eq!(count(&located_at_the_bound()), Some(1));
 }
 
-/// A Draft 4 root referencing by a pointer a subschema under `$defs`, held
-/// under a name of `length` characters, writing `id: "#n"`, which only the
-/// engine's crawl declares there, beside `members`.
-fn held_under_a_long_name(length: usize, members: &Value) -> Value {
+/// A Draft 4 root holding under `$defs`, under a name of `length`
+/// characters, a subschema writing `id`, which only the engine's crawl
+/// declares there, beside `members`, and referencing it by `reference`,
+/// given that name.
+fn held_under_a_long_name(
+    length: usize,
+    id: &str,
+    members: &Value,
+    reference: fn(&str) -> String,
+) -> Value {
     let name = "N".repeat(length);
     json!({
         "$schema": D4,
-        "$defs": {name.clone(): with(&json!({"id": "#n"}), members)},
-        "properties": {"p": {"$ref": format!("#/$defs/{name}")}},
+        "$defs": {name.clone(): with(&json!({"id": id}), members)},
+        "properties": {"p": {"$ref": reference(&name)}},
     })
 }
 
 #[test]
 fn what_reading_costs_is_counted_on_the_schema_as_listed() {
+    let pointer = |name: &str| format!("#/$defs/{name}");
     // Python counts 6, the `id` the engine's copy leaves out included.
-    let schema = held_under_a_long_name(2041, &json!({"type": "string"}));
+    let typed = json!({"type": "string"});
+    let schema = held_under_a_long_name(2041, "#n", &typed, pointer);
     assert_eq!(count(&schema), Some(6));
     // Python counts 10,058; the copy, without its `id`, 9,958.
     let members: serde_json::Map<String, Value> = (0..98)
         .map(|index| (format!("x{index}"), json!(index)))
         .collect();
-    let schema = held_under_a_long_name(102_993, &Value::Object(members));
+    let members = Value::Object(members);
+    let schema = held_under_a_long_name(102_993, "#n", &members, pointer);
     let checked = Arc::new(OutputSchema::new(schema)).check_now("t", Some(&json!({})));
     assert_eq!(
         checked.unwrap_err(),
         "Invalid schema for tool t: it is too costly to check (more than 10030 subschema \
          applications)"
     );
+    // Named by the URI only the engine's crawl declares: Python holds no
+    // document there, compiles nothing of it, and counts 0.
+    let schema = held_under_a_long_name(102_993, &r("a"), &members, |_| r("a"));
+    assert_eq!(count(&schema), Some(0));
+    let checked = Arc::new(OutputSchema::new(schema)).check_now("t", Some(&json!({})));
+    assert_eq!(checked, Ok(()));
 }
 
 #[test]
