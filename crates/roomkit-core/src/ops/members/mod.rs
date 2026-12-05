@@ -42,8 +42,8 @@ pub enum MemberError {
     /// Python's `IdentityNotFoundError`.
     #[error("Identity {0} not found")]
     IdentityNotFound(IdentityId),
-    /// The store refused or failed the change.
-    #[error("the store failed: {0:?}")]
+    /// The store refused or failed the change, in its words (RMK-2545).
+    #[error("{}", .0.message)]
     Store(ErrorRecord),
     /// The room's lock could not be taken.
     #[error("the room lock failed: {0:?}")]

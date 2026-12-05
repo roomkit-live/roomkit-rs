@@ -1741,9 +1741,27 @@ mod an_explicit_change_on_a_room_whose_timer_is_due {
 mod a_failed_store_write {
     use super::*;
     use pretty_assertions::assert_eq;
+    use roomkit_core::ops::{DelegationError, MemberError, MutationError};
 
     fn store_down() -> ErrorRecord {
         ErrorRecord::new("StoreUnavailable", "the store is down")
+    }
+
+    /// An operation the store failed reads in the store's words alone, as
+    /// Python propagates the error the store met (RMK-2545): the record's
+    /// message, never `the store failed: ErrorRecord { .. }`.
+    #[test]
+    fn reads_in_the_store_s_words() {
+        assert_eq!(
+            [
+                LifecycleError::Store(store_down()).to_string(),
+                MutationError::Store(store_down()).to_string(),
+                MemberError::Store(store_down()).to_string(),
+                InboundError::Store(store_down()).to_string(),
+                DelegationError::Store(store_down()).to_string(),
+            ],
+            ["the store is down"; 5]
+        );
     }
 
     #[test]

@@ -228,9 +228,9 @@ pub enum RoomKitError {
          all be closed"
     )]
     ShutdownCancelled,
-    /// The store failed, as Python propagates its driver's exception: the
-    /// error it met is the cause.
-    #[error("the store failed")]
+    /// The store failed, as Python propagates its driver's exception: in
+    /// the words of the error it met, which is the cause (RMK-2545).
+    #[error("{0}")]
     Store(#[source] StoreFailure),
     /// A realtime publication failed; retains the original backend error (RFC §8.4).
     #[error("{0}")]
@@ -892,14 +892,20 @@ impl From<StoreError> for RoomKitError {
 }
 
 /// `error`'s message, then each of its causes', joined by `: `: what a log
-/// line or a record shows of an error whose message leaves its cause to its
-/// source, a store that could not be reached among them.
+/// line or a record shows of an error and the chain of its sources. A cause
+/// its holder shows in its own words, a store's or a realtime
+/// publication's, is shown once (RMK-2545).
 pub(crate) fn with_causes(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
+    let mut shown = message.clone();
     let mut cause = error.source();
     while let Some(next) = cause {
-        message.push_str(": ");
-        message.push_str(&next.to_string());
+        let words = next.to_string();
+        if words != shown {
+            message.push_str(": ");
+            message.push_str(&words);
+        }
+        shown = words;
         cause = next.source();
     }
     message
@@ -989,16 +995,19 @@ mod tests {
         );
     }
 
-    /// A store failure the kit meets shows its message alone; its chain
-    /// carries the cause the store met.
+    /// A store failure the kit meets reads in the store's words, as Python
+    /// propagates the store's error itself (RMK-2545); its chain carries the
+    /// cause the store met, its words shown once.
     #[test]
     fn a_kit_error_s_chain_carries_the_store_s_cause() {
         let error = RoomKitError::from(StoreError::unavailable("connection refused"));
+        let cause = std::error::Error::source(&error).map(ToString::to_string);
         assert_eq!(
-            (error.to_string(), with_causes(&error)),
+            (error.to_string(), with_causes(&error), cause),
             (
-                "the store failed".to_owned(),
-                "the store failed: connection refused".to_owned()
+                "connection refused".to_owned(),
+                "connection refused".to_owned(),
+                Some("connection refused".to_owned())
             )
         );
     }

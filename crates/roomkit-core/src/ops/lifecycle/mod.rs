@@ -86,8 +86,8 @@ pub enum LifecycleError {
         /// The room's status, as the transition found it.
         status: RoomStatus,
     },
-    /// The store refused or failed the change.
-    #[error("the store failed: {0:?}")]
+    /// The store refused or failed the change, in its words (RMK-2545).
+    #[error("{}", .0.message)]
     Store(ErrorRecord),
     /// The room's lock could not be taken. A failed release is no error:
     /// what was decided under the lock stands (gap G-025).

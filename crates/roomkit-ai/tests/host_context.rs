@@ -293,7 +293,7 @@ async fn a_host_context_read_propagates_its_store_failure() {
                 assert_eq!(error.to_string(), "room r1 not found");
             } else {
                 assert!(matches!(error, RoomKitError::Store(_)));
-                assert_eq!(error.to_string(), "the store failed");
+                assert_eq!(error.to_string(), "context store unavailable");
                 assert_eq!(
                     std::error::Error::source(&error).unwrap().to_string(),
                     "context store unavailable"

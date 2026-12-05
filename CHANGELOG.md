@@ -558,6 +558,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A store failure reads in the words of the error the store met, as
+  Python propagates that error itself (RMK-2545): `RoomKitError::Store`
+  and `StoreError::Unavailable` showed `the store failed`, the record a
+  failed call or delivery keeps and an `InboundResult`'s `error` read
+  `the store failed: store down`, a tool that raised the failure
+  (`ToolError::raised`) said the same, and roomkit-core's
+  `LifecycleError`, `MutationError`, `MemberError` and `InboundError`
+  showed `the store failed: ErrorRecord { .. }`, where Python's error and
+  its message read `store down`. Each now shows the store's words; the
+  error the store met stays the source, and a message that follows an
+  error with its causes shows those words once.
+
 - A channel data read from JSON whose member holds a value of another
   type (`thread_id: 5`, an `extra` that is no object) is refused naming
   the member, as Python's `ValidationError` names it (RMK-2518): the

@@ -19,7 +19,9 @@ use crate::error;
 /// [`StoreError::Unavailable`]'s source, shows it, and gives it back
 /// ([`into_inner`](Self::into_inner)). It equals only itself: a cause
 /// cannot be compared. It is not an error of its own, so the source chain
-/// goes from the store's error to the cause, with nothing between.
+/// goes from the store's error to the cause, with nothing between; the
+/// store's error reads in the cause's words, as Python propagates the
+/// error the store met itself.
 pub struct StoreFailure(Box<dyn Error + Send + Sync>);
 
 impl StoreFailure {
@@ -175,11 +177,10 @@ pub enum StoreError {
     /// This store does not implement durable reservations for voice injections.
     #[error("voice delivery reservations are not supported by this store")]
     VoiceDeliveryUnsupported,
-    /// The store could not be reached or failed: the error it met is the
-    /// cause ([`std::error::Error::source`]), which the message leaves to
-    /// a reader of the chain, the kit's record of a failed call among
-    /// them.
-    #[error("the store failed")]
+    /// The store could not be reached or failed: in the words of the error
+    /// it met, as Python propagates that error itself (RMK-2545), which is
+    /// the cause ([`std::error::Error::source`]).
+    #[error("{0}")]
     Unavailable(#[source] StoreFailure),
 }
 
@@ -198,7 +199,8 @@ impl StoreError {
     }
 
     /// The error as the core records it, its message followed by each of
-    /// its causes': `the store failed: connection refused`.
+    /// its causes' (`connection refused`), a cause in its holder's words
+    /// shown once.
     pub(crate) fn to_record(&self) -> ErrorRecord {
         let error_type = match self {
             Self::RoomAlreadyExists(_) => "RoomAlreadyExists",
@@ -228,8 +230,8 @@ mod tests {
 
     use super::*;
 
-    /// The cause is the error's source, shown once: in the record the core
-    /// keeps, which reads the whole chain, not in the error's own message.
+    /// The cause is the error's source, and the error reads in its words,
+    /// shown once in the record the core keeps (RMK-2545).
     #[test]
     fn an_unavailable_store_keeps_the_error_it_met_as_its_cause() {
         let met = io::Error::new(io::ErrorKind::ConnectionRefused, "connection refused");
@@ -242,8 +244,8 @@ mod tests {
             (cause, error.to_string(), error.to_record().message),
             (
                 Some(io::ErrorKind::ConnectionRefused),
-                "the store failed".to_owned(),
-                "the store failed: connection refused".to_owned()
+                "connection refused".to_owned(),
+                "connection refused".to_owned()
             )
         );
     }

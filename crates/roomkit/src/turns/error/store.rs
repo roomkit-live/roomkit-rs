@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(crossed.causes[0].attributes["errno"], 28);
         let rebuilt = rebuild_kit_error(&crossed);
         assert!(matches!(rebuilt, RoomKitError::Store(_)));
-        assert_eq!(rebuilt.to_string(), "the store failed");
+        assert_eq!(rebuilt.to_string(), "disk unavailable");
         assert_eq!(rebuilt.source().unwrap().to_string(), "disk unavailable");
         assert_eq!(kit_error(&rebuilt), crossed);
     }

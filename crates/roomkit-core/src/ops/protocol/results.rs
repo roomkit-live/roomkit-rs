@@ -170,8 +170,8 @@ pub enum InboundError {
         /// What failed.
         error: ErrorRecord,
     },
-    /// The store failed before the message was committed.
-    #[error("the store failed: {0:?}")]
+    /// The store failed before the message was committed, in its words (RMK-2545).
+    #[error("{}", .0.message)]
     Store(ErrorRecord),
     /// The room's lock could not be taken. A failed release is no error:
     /// what was decided under the lock stands (gap G-025).

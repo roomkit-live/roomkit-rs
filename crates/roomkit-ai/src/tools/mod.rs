@@ -416,13 +416,20 @@ fn short_type_name<T: ?Sized>() -> &'static str {
     plain.rsplit("::").next().unwrap_or(plain)
 }
 
-/// `error`'s message, then each of its causes', joined by `: `.
+/// `error`'s message, then each of its causes', joined by `: `. A cause
+/// its holder shows in its own words, a store failure's (RMK-2545), is
+/// shown once.
 fn with_causes(error: &dyn Error) -> String {
     let mut message = error.to_string();
+    let mut shown = message.clone();
     let mut cause = error.source();
     while let Some(error) = cause {
-        message.push_str(": ");
-        message.push_str(&error.to_string());
+        let words = error.to_string();
+        if words != shown {
+            message.push_str(": ");
+            message.push_str(&words);
+        }
+        shown = words;
         cause = error.source();
     }
     message
@@ -442,6 +449,21 @@ mod tests {
             ToolError::Raised {
                 kind: "Error".to_owned(),
                 message: "disk full".to_owned()
+            }
+        );
+    }
+
+    /// A store failure a tool raises reads in the store's words, once, as
+    /// Python's `str()` of the error the store met (RMK-2545): its cause is
+    /// those words, which the message does not repeat.
+    #[test]
+    fn a_raised_store_failure_reads_in_the_store_s_words_once() {
+        let error = roomkit::RoomKitError::from(roomkit::StoreError::unavailable("store down"));
+        assert_eq!(
+            ToolError::raised(&error),
+            ToolError::Raised {
+                kind: "RoomKitError".to_owned(),
+                message: "store down".to_owned()
             }
         );
     }
