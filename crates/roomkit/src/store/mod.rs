@@ -56,14 +56,15 @@ use self::rooms::rooms_read_by;
 /// no store keeps (RFC §14.3), and so is any other record holding one
 /// (RMK-2564). Every store of this crate runs them, and a store written
 /// outside it calls them where it writes an event, its delivery results, a
-/// binding or any other record ([`written::record`], [`written::texts`]),
-/// and reads its clock from [`written::now`].
+/// binding or any other record ([`written::record`], [`written::texts`],
+/// [`written::private_state`], [`written::room_metadata`]), and reads its
+/// clock from [`written::now`].
 pub mod written {
     use std::future::Future;
 
     use roomkit_core::model::{
-        ChannelBinding, Identity, Metadata, Observation, Participant, Room, RoomEvent, Task,
-        Timestamp, Verification, VerificationRequest,
+        ChannelBinding, Identity, Metadata, Observation, Participant, Room, RoomEvent, RoomId,
+        Task, Timestamp, Verification, VerificationRequest,
     };
     use roomkit_core::ops::Environment;
     use serde_json::Value;
@@ -155,6 +156,38 @@ pub mod written {
             Some((member, _)) => Err(unkept(&format!("{record}'s {member}"))),
             None => Ok(()),
         }
+    }
+
+    /// A room's private state a store writes under `key`: its room's id
+    /// and its key, and `value` when it is written rather than removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Value`], nothing written, when one holds
+    /// U+0000, as [`record`] refuses one (RMK-2564): `a room's private
+    /// state's key holds the character U+0000, which a store cannot keep`.
+    pub fn private_state(
+        room_id: &RoomId,
+        key: &str,
+        value: Option<&Metadata>,
+    ) -> Result<(), StoreError> {
+        texts(
+            "a room's private state",
+            &[("room_id", room_id.as_str()), ("key", key)],
+        )?;
+        value.map_or(Ok(()), |value| map("a room's private state", value))
+    }
+
+    /// The keys a patch of a room's metadata writes, whether the store
+    /// holds the room or not; the keys it removes are never written, so
+    /// not read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Value`], nothing written, when one of them or
+    /// their values holds U+0000, as [`record`] refuses one (RMK-2564).
+    pub fn room_metadata(patch: &Metadata) -> Result<(), StoreError> {
+        map("a room's metadata", patch)
     }
 
     /// `record`'s members, read as `name`'s (`"a participant"`).
@@ -581,7 +614,7 @@ pub trait ConversationStore: Send + Sync + 'static {
         async move {
             // Refused whether the room is held or not; the keys `unset`
             // removes are never written, so not read (RMK-2564).
-            written::map("a room's metadata", &patch)?;
+            written::room_metadata(&patch)?;
             let Some(mut room) = self.get_room(room_id).await? else {
                 return Ok(None);
             };
@@ -803,13 +836,7 @@ pub trait ConversationStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
             // Refused by its own name, as the workspace's stores refuse it.
-            written::texts(
-                "a room's private state",
-                &[("room_id", room_id.as_str()), ("key", key)],
-            )?;
-            if let Some(value) = &value {
-                written::map("a room's private state", value)?;
-            }
+            written::private_state(room_id, key, value.as_ref())?;
             warn_private_state_in_metadata::<Self>();
             let (patch, unset) = match value {
                 Some(value) => (

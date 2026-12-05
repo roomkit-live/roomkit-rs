@@ -584,7 +584,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   never the value (`a participant's display_name holds the character
   U+0000, which a store cannot keep`), nothing written. A store outside
   this crate checks a record with `store::written::record` and the texts a
-  door takes beside one with `store::written::texts`;
+  door takes beside one with `store::written::texts`, a room's private
+  state with `store::written::private_state` and a room's metadata patch
+  with `store::written::room_metadata`;
   `store::written::binding` refuses one in a binding too. `update_room_if`
   refuses the room before it compares it, and `patch_room_metadata` the
   patch whether the room is held or not, the provided methods included;

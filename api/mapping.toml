@@ -646,6 +646,16 @@ approved = "2026-12-05"
 reason = "language: the texts a door takes beside a record (an address, a read marker's ids, a private state's key), checked at the door by a store outside this crate; Python's stores read them in an internal helper (HITL 93a26090)"
 
 [[exception]]
+rust = "roomkit::store::written::private_state"
+approved = "2026-12-05"
+reason = "language: a store outside this crate writes a room's private state itself, its room id, key and value checked at the door as written::texts checks a door's texts; Python's stores read them in an internal helper (HITL bb319ad2)"
+
+[[exception]]
+rust = "roomkit::store::written::room_metadata"
+approved = "2026-12-05"
+reason = "language: a store outside this crate writes a room's metadata patch itself, checked at the door as written::texts checks a door's texts; Python's stores read it in an internal helper (HITL bb319ad2)"
+
+[[exception]]
 rust = "roomkit::store::written::now"
 approved = "2026-11-26"
 reason = "language: the kit's clock reaches a Python store as the model's default timestamp; a Rust store reads it from the task the kit writes in (HITL 25354d80)"

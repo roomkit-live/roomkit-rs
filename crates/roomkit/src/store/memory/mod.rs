@@ -491,7 +491,7 @@ impl ConversationStore for InMemoryStore {
         patch: Metadata,
         options: PatchRoomMetadataOptions,
     ) -> Result<Option<Room>, StoreError> {
-        super::written::map("a room's metadata", &patch)?;
+        super::written::room_metadata(&patch)?;
         let mut rooms = self.rooms();
         let Some(record) = rooms.get_mut(room_id) else {
             return Ok(None);
@@ -730,13 +730,7 @@ impl ConversationStore for InMemoryStore {
         key: &str,
         value: Option<Metadata>,
     ) -> Result<(), StoreError> {
-        super::written::texts(
-            "a room's private state",
-            &[("room_id", room_id.as_str()), ("key", key)],
-        )?;
-        if let Some(value) = &value {
-            super::written::map("a room's private state", value)?;
-        }
+        super::written::private_state(room_id, key, value.as_ref())?;
         let mut rooms = self.rooms();
         let Some(record) = rooms.get_mut(room_id) else {
             return Ok(());
