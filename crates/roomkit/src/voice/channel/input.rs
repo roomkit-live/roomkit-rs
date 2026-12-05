@@ -210,11 +210,12 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
     fn echo_reference(&self, pending: bool) -> Option<String> {
         let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
         let position = backend.rendered_audio(&self.bound.session);
-        let started = *lock(&self.bound.playback_start);
+        let playing = lock(&self.bound.playing);
+        let started = playing.start;
         if backend.is_playing(&self.bound.session)
             && started.zip(position).is_none_or(|(a, b)| b > a)
         {
-            return Some(lock(&self.bound.words).clone());
+            return Some(playing.words.clone());
         }
         if !pending {
             return None;
@@ -283,8 +284,7 @@ async fn route<S: ConversationStore>(
         let Some(kit) = kit.upgrade() else {
             return Ok(());
         };
-        *lock(&bound.duration) = None;
-        let started = backend.and_then(|b| b.rendered_audio(&bound.session));
+        let turn_start = backend.and_then(|b| b.rendered_audio(&bound.session));
         let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
         let Some(handle) = handle else {
             continue;
@@ -292,6 +292,8 @@ async fn route<S: ConversationStore>(
         let _guard = super::interruption::Active(handle.clone());
         let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
         if cut {
+            let playback = lock(&bound.playing).clone();
+            let position = backend.and_then(|b| b.rendered_audio(&bound.session));
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(b) = backend {
                 b.interrupt(&bound.session);
@@ -299,10 +301,8 @@ async fn route<S: ConversationStore>(
             let (result, _) = turns
                 .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
                 .await?;
-            let heard = started
-                .zip(backend.and_then(|b| b.rendered_audio(&bound.session)))
-                .map(|(a, b)| b.saturating_sub(a));
-            super::interruption::record(&kit, bound, result, heard).await?;
+            super::interruption::record(&kit, bound, result, playback, position, turn_start)
+                .await?;
         }
     }
     Ok(())

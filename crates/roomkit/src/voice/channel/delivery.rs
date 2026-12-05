@@ -1,13 +1,14 @@
 //! Deliver a room response to the active listeners of its binding.
-use super::{Bound, VoiceChannel, lock};
+use super::distribution::distribute;
+use super::{Bound, VoiceChannel, interruption::Playback, lock};
 use crate::{
-    Channel, ChannelError, ConversationStore, DeliveryStream, StreamItem, default_inbound_event,
+    Channel, ChannelError, ConversationStore, DeliveryStream, default_inbound_event,
     model::{
         ChannelBinding, ChannelCapabilities, ChannelId, ChannelMediaType, ChannelOutput,
         ChannelType, EventContent, EventType, InboundMessage, RoomContext, RoomEvent, RoomId,
         Visibility,
     },
-    voice::{AudioChunk, TtsProvider, TtsStreamFilter, VoiceAudio, VoiceBackend, tts::spoken},
+    voice::{AudioChunk, TtsProvider, VoiceAudio, VoiceBackend, tts::spoken},
 };
 use futures_util::{
     StreamExt, TryStreamExt, future,
@@ -82,6 +83,10 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
         if let (Some(tts), Some(backend), EventContent::Text(text)) =
             (&self.0.options.tts, &self.0.options.backend, &event.content)
         {
+            let targets = self.listeners(&event, &binding);
+            if targets.is_empty() {
+                return Ok(ChannelOutput::empty());
+            }
             let voice = self
                 .0
                 .options
@@ -93,18 +98,17 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                 return Ok(ChannelOutput::empty());
             }
             let body = body.as_ref();
-            let calls = self
-                .listeners(&event, &binding)
-                .into_iter()
-                .map(|bound| async move {
-                    playback(
-                        &bound,
-                        backend.as_ref(),
-                        Some(body),
-                        tts.synthesize_stream(body, voice, None),
-                    )
-                    .await
-                });
+            let event = &event;
+            let calls = targets.into_iter().map(|bound| async move {
+                playback(
+                    &bound,
+                    backend.as_ref(),
+                    Some(event),
+                    body,
+                    tts.synthesize_stream(body, voice, None),
+                )
+                .await
+            });
             for result in future::join_all(calls).await {
                 result?;
             }
@@ -136,6 +140,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                     tts.as_ref(),
                     backend.as_ref(),
                     voice,
+                    &event,
                     rx,
                 ));
             }
@@ -167,60 +172,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 }
 
-async fn distribute(
-    mut items: DeliveryStream,
-    mut senders: Vec<mpsc::Sender<String>>,
-    prototype: Option<&dyn TtsStreamFilter>,
-) -> Result<(), ChannelError> {
-    let mut filter = prototype.map(|p| {
-        let mut f = p.clone_filter();
-        f.reset();
-        f
-    });
-    while !senders.is_empty() {
-        let next = tokio::select! {
-            _ = future::join_all(senders.iter().map(mpsc::Sender::closed)) => break,
-            next = items.next() => next.transpose()?,
-        };
-        let finished = next.is_none();
-        if finished && items.cut() {
-            break;
-        }
-        let piece = match (next, filter.as_deref_mut()) {
-            (Some(StreamItem::Text(piece)), None) => piece,
-            (Some(StreamItem::Text(piece)), Some(f)) => f.feed(&piece),
-            (Some(StreamItem::Row(row)), Some(f)) if row.r#type == EventType::ToolCallStart => {
-                f.end_segment()
-            }
-            (None, Some(f)) => f.flush(),
-            (None, None) => break,
-            _ => continue,
-        };
-        if !piece.is_empty() {
-            senders = send_piece(senders, &piece).await;
-        }
-        if finished {
-            break;
-        }
-    }
-    Ok(())
-}
-
-async fn send_piece(senders: Vec<mpsc::Sender<String>>, piece: &str) -> Vec<mpsc::Sender<String>> {
-    let mut live = Vec::with_capacity(senders.len());
-    for tx in senders {
-        if tx.send(piece.to_owned()).await.is_ok() {
-            live.push(tx);
-        }
-    }
-    live
-}
-
 async fn stream_reply(
     bound: Arc<Bound>,
     tts: &dyn TtsProvider,
     backend: &dyn VoiceBackend,
     voice: Option<&str>,
+    event: &RoomEvent,
     rx: mpsc::Receiver<String>,
 ) -> Result<(), ChannelError> {
     let mut stopped = bound.stopped.subscribe();
@@ -235,13 +192,17 @@ async fn stream_reply(
             .chain(stream::unfold(rx, |mut rx| async move {
                 rx.recv().await.map(|text| (Ok(text), rx))
             }))
-            .inspect_ok(|piece: &String| lock(&bound.words).push_str(piece))
+            .inspect_ok(|piece: &String| lock(&bound.playing).words.push_str(piece))
             .boxed();
         playback(
             &bound,
             backend,
-            None,
-            tts.synthesize_stream_input(text, voice, None),
+            Some(event),
+            "",
+            // A provider may consume the ready first word when the stream is constructed.
+            stream::once(async move { tts.synthesize_stream_input(text, voice, None) })
+                .flatten()
+                .boxed(),
         )
         .await
     };
@@ -256,7 +217,8 @@ async fn stream_reply(
 async fn playback(
     bound: &Bound,
     backend: &dyn VoiceBackend,
-    words: Option<&str>,
+    event: Option<&RoomEvent>,
+    words: &str,
     chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
 ) -> Result<(), ChannelError> {
     let mut cut = bound.cut.subscribe();
@@ -266,26 +228,23 @@ async fn playback(
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
         result = bound.session.playback.play(false, || backend.interrupt(&bound.session),
-            send(bound, backend, words, chunks)) => result,
+            send(bound, backend, event, words, chunks)) => result,
     }
 }
 
 pub(super) async fn send(
     bound: &Bound,
     backend: &dyn VoiceBackend,
-    words: Option<&str>,
+    event: Option<&RoomEvent>,
+    words: &str,
     chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
 ) -> Result<(), ChannelError> {
-    *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
-    *lock(&bound.duration) = None;
-    words
-        .unwrap_or_default()
-        .clone_into(&mut lock(&bound.words));
+    *lock(&bound.playing) = Playback::new(event, words, backend.rendered_audio(&bound.session));
     let measured = stream::unfold(
         (chunks, PcmLength::default()),
         |(mut chunks, mut length)| async move {
             let Some(chunk) = chunks.next().await else {
-                *lock(&bound.duration) = length.duration();
+                lock(&bound.playing).duration = length.duration();
                 return None;
             };
             if let Ok(chunk) = &chunk {
@@ -299,7 +258,7 @@ pub(super) async fn send(
         .await?;
     if backend.feeds_aec_reference() {
         *lock(&bound.echo_tail) = Some((
-            lock(&bound.words).clone(),
+            lock(&bound.playing).words.clone(),
             tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         ));
     }

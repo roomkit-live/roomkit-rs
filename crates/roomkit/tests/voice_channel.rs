@@ -72,7 +72,14 @@ impl TtsProvider for Speech {
         _: Option<&'a str>,
         _: Option<&'a TtsContext>,
     ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
-        text.map_ok(|t| AudioChunk::new(t.into())).boxed()
+        use futures_util::FutureExt;
+        // A synthesizer is allowed to consume a ready token before returning its audio stream.
+        let mut text = text;
+        let first = text.next().now_or_never().flatten();
+        futures_util::stream::iter(first)
+            .chain(text)
+            .map_ok(|t| AudioChunk::new(t.into()))
+            .boxed()
     }
 }
 

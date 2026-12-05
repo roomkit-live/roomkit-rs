@@ -1,6 +1,7 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
 mod delivery;
 mod denoise;
+mod distribution;
 mod idle;
 mod input;
 mod interruption;
@@ -105,10 +106,8 @@ struct Bound {
     stopped: watch::Sender<bool>,
     released: watch::Sender<bool>,
     cut: watch::Sender<u64>,
-    playback_start: Mutex<Option<std::time::Duration>>,
+    playing: Mutex<interruption::Playback>,
     echo_tail: Mutex<Option<(String, tokio::time::Instant)>>,
-    duration: Mutex<Option<std::time::Duration>>,
-    words: Mutex<String>,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -246,10 +245,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             stopped: watch::channel(false).0,
             released: watch::channel(false).0,
             cut: watch::channel(0).0,
-            playback_start: Mutex::default(),
+            playing: Mutex::default(),
             echo_tail: Mutex::default(),
-            duration: Mutex::default(),
-            words: Mutex::default(),
             worker: Mutex::default(),
         });
         if let Some(kit) = kit {

@@ -15,6 +15,7 @@ impl TtsStreamFilter for HideBrackets {
         self.inside = false;
     }
     fn feed(&mut self, chunk: &str) -> String {
+        assert_ne!(chunk, "private");
         let mut out = String::new();
         for ch in chunk.chars() {
             match ch {
@@ -77,6 +78,10 @@ async fn say_whole_delivery_and_stream_filter_only_the_spoken_copy() -> Result<(
     voice.say(&session, "[only hidden]", None).await?;
     assert_eq!(backend.sent_audio().len(), 0);
     voice.say(&session, "A[hidden]", None).await?;
+    let mut private = event.clone();
+    private.visibility = roomkit::model::Visibility::Internal;
+    private.content = TextContent::new("private").into();
+    voice.deliver(private, binding.clone(), ctx.clone()).await?;
     voice.deliver(event.clone(), binding, ctx).await?;
     let inbound = InboundMessage::new(id, "listener", TextContent::new("Test."));
     let result = kit

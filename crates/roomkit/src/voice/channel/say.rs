@@ -112,7 +112,7 @@ async fn speak(
                 .await?;
             let audio = tts.synthesize_stream(text, voice, None);
             match bound {
-                Some(bound) => delivery::send(bound, backend, Some(text), audio).await,
+                Some(bound) => delivery::send(bound, backend, None, text, audio).await,
                 None => backend.send_audio(session, VoiceAudio::Stream(audio)).await,
             }
         });

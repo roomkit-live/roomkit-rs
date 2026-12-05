@@ -180,6 +180,25 @@ impl DeliveryStream {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn scripted(items: Vec<Result<StreamItem, ChannelError>>, cut: bool) -> Self {
+        let (send, mut pulls) = mpsc::unbounded_channel::<oneshot::Sender<Pulled>>();
+        tokio::spawn(async move {
+            for item in items {
+                let Some(reply) = pulls.recv().await else {
+                    return;
+                };
+                if reply.send(Some(item)).is_err() {
+                    return;
+                }
+            }
+            if !cut && let Some(reply) = pulls.recv().await {
+                drop(reply.send(None));
+            }
+        });
+        Self::new(send)
+    }
+
     /// Whether the end [`next`](Self::next) read is no end of the response:
     /// its read was stopped from outside, a delivery cancelled, a held task
     /// cut or the kit's close, or `deliver_stream` returned first. What

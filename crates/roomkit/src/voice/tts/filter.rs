@@ -23,9 +23,9 @@ pub trait TtsStreamFilter: Send + Sync + cloning::CloneFilter {
     fn reset(&mut self);
     /// Consume a text delta and return whatever is ready to speak.
     fn feed(&mut self, chunk: &str) -> String;
-    /// Release the final speakable text on normal completion.
+    /// Release the final speakable text when generation finishes or fails.
     fn flush(&mut self) -> String;
-    /// Release decided text at a tool-call boundary, keeping any open span.
+    /// Release decided text at a response segment boundary, keeping any open span.
     fn end_segment(&mut self) -> String {
         String::new()
     }
