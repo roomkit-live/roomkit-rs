@@ -28,7 +28,7 @@ pub(super) async fn frame(
     chunk: &AudioChunk,
 ) -> Result<AudioFrame, ChannelError> {
     let frame = to_frame(chunk)?;
-    if lock(&bound.denoiser).is_none() {
+    if bound.dsp_runtime.is_none() {
         return Ok(frame);
     }
     let bound = Arc::clone(bound);
@@ -37,30 +37,43 @@ pub(super) async fn frame(
 
 fn process(bound: &Bound, frame: AudioFrame) -> AudioFrame {
     let stage = lock(&bound.denoiser);
-    if !*bound.stopped.borrow()
-        && let Some(stage) = stage.as_ref()
-    {
-        match stage.process(&frame, &bound.session.id) {
-            Ok(mut out)
-                if out.sample_rate == frame.sample_rate
-                    && out.channels == frame.channels
-                    && out.sample_width == frame.sample_width
-                    && out.timestamp_ms == frame.timestamp_ms
-                    && out.data.len() == frame.data.len() =>
-            {
-                out.metadata.insert("denoiser".into(), stage.name().into());
-                return out;
-            }
-            Ok(_) => tracing::warn!(
-                provider = stage.name(),
-                "denoiser changed the frame format or length, forwarding input"
-            ),
-            Err(error) => {
-                tracing::warn!(provider=stage.name(), %error, "denoiser failed, forwarding input");
-            }
+    if *bound.stopped.borrow() {
+        return frame;
+    }
+    let out = stage
+        .as_ref()
+        .and_then(|s| filter(s.as_ref(), &bound.session.id, &frame));
+    if let Some(taps) = &bound.taps {
+        lock(taps).record(&frame, out.as_ref().unwrap_or(&frame));
+    }
+    out.unwrap_or(frame)
+}
+
+fn filter(
+    stage: &dyn crate::voice::pipeline::DenoiserProvider,
+    stream: &str,
+    frame: &AudioFrame,
+) -> Option<AudioFrame> {
+    match stage.process(frame, stream) {
+        Ok(mut out)
+            if out.sample_rate == frame.sample_rate
+                && out.channels == frame.channels
+                && out.sample_width == frame.sample_width
+                && out.timestamp_ms == frame.timestamp_ms
+                && out.data.len() == frame.data.len() =>
+        {
+            out.metadata.insert("denoiser".into(), stage.name().into());
+            return Some(out);
+        }
+        Ok(_) => tracing::warn!(
+            provider = stage.name(),
+            "denoiser changed the frame format or length, forwarding input"
+        ),
+        Err(error) => {
+            tracing::warn!(provider=stage.name(), %error, "denoiser failed, forwarding input");
         }
     }
-    frame
+    None
 }
 fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {
     if !matches!(chunk.format.as_str(), "pcm_s16le" | "pcm") {

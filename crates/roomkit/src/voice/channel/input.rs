@@ -126,8 +126,7 @@ async fn continuous<S: ConversationStore>(
             Ok(())
         }
     };
-    let filtered = lock(&bound.denoiser).is_some();
-    if filtered {
+    if bound.dsp_runtime.is_some() {
         let (out, rx) = mpsc::channel(2);
         tokio::try_join!(super::denoise::relay(bound, audio, out), listen(rx))?;
         Ok(())

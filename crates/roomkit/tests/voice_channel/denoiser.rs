@@ -61,6 +61,7 @@ async fn denoised_samples_trigger_the_vad_and_reach_batch_stt() -> Result<(), Ch
             silence_threshold_ms: Some(100),
             ..Default::default()
         }),
+        ..Default::default()
     };
     let silence = vec![0u8; 3200];
     let frames = vec![1i16.to_le_bytes().repeat(1600), silence.clone()];
@@ -175,3 +176,6 @@ async fn disconnect_reserves_only_the_session_being_drained() -> Result<(), Chan
     kit.close().await?;
     Ok(())
 }
+
+#[path = "debug_taps.rs"]
+mod debug_taps;

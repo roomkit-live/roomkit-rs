@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice pipeline debug taps can save synchronized microphone WAV files before and after denoising.
+
 - Voice channels can denoise microphone frames before local VAD or continuous STT through a per-stream `DenoiserProvider`.
 
 - A voice channel can use a local energy VAD to detect utterances and send them to streaming or whole-utterance STT.

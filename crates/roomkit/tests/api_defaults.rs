@@ -2104,3 +2104,17 @@ fn voice_pipeline_denoising_is_opt_in() {
     // roomkit.voice.AudioPipelineConfig.__init__(denoiser) = None
     assert!(pipeline.denoiser.is_none());
 }
+
+#[test]
+fn pipeline_debug_wav_defaults() {
+    let config = roomkit::voice::pipeline::AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(debug_taps) = None
+    assert!(config.debug_taps.is_none());
+    let taps = roomkit::voice::pipeline::PipelineDebugTaps::default();
+    // roomkit.voice.pipeline.PipelineDebugTaps.__init__(output_dir) = ''
+    assert!(taps.output_dir.is_empty());
+    // roomkit.voice.pipeline.PipelineDebugTaps.__init__(stages) = <factory>
+    assert_eq!(taps.stages, ["all"]);
+    // roomkit.voice.pipeline.PipelineDebugTaps.__init__(session_scoped) = True
+    assert!(taps.session_scoped);
+}

@@ -2445,6 +2445,6 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "turn_detector", "turn_incomplete_wait_ms", "backchannel_detector", "recorder", "recording_config", "interruption", "resampler", "contract", "debug_taps", "telemetry", "inbound_dsp_threads"]
+params = ["diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "turn_detector", "turn_incomplete_wait_ms", "backchannel_detector", "recorder", "recording_config", "interruption", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
 scope = "media"
 reason = "The local voice pipeline supports denoising and VAD. Other processing stages and pipeline policies are separate media features."

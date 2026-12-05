@@ -11,7 +11,7 @@ pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
 
-use super::pipeline::{AudioPipelineConfig, DenoiserProvider, VadProvider};
+use super::pipeline::{AudioPipelineConfig, DebugTapSession, DenoiserProvider, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
@@ -93,6 +93,7 @@ struct State {
 struct Bound {
     denoiser: Mutex<Option<Arc<dyn DenoiserProvider>>>,
     dsp_runtime: Option<tokio::runtime::Handle>,
+    taps: Option<Mutex<DebugTapSession>>,
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
     binding: Mutex<ChannelBinding>,
@@ -112,6 +113,9 @@ impl Bound {
     fn release_stages(&self) {
         if let Some(d) = lock(&self.denoiser).take() {
             d.reset(&self.session.id);
+        }
+        if let Some(taps) = &self.taps {
+            lock(taps).close();
         }
         if let Some(vad) = lock(&self.vad).take() {
             vad.reset(&self.session.id);
@@ -141,6 +145,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
     pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Result<Self, ChannelError> {
         let pipeline = options.pipeline.as_ref();
         let vad = pipeline.and_then(|p| p.vad.as_ref());
+        if let Some(taps) = options
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.debug_taps.as_ref())
+        {
+            taps.validate()?;
+        }
         if let Some(stt) = &options.stt {
             if stt.supports_diarization() {
                 return Err("voice channel does not support diarizing STT".into());
@@ -198,7 +209,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .pipeline
             .as_ref()
             .and_then(|p| p.denoiser.clone());
-        let active = self.0.options.stt.is_some() || vad.is_some() || denoiser.is_some();
+        let taps = self
+            .0
+            .options
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.debug_taps.as_ref())
+            .and_then(|t| t.session(&session.id));
+        let dsp = denoiser.is_some() || taps.is_some();
+        let active = self.0.options.stt.is_some() || vad.is_some() || dsp;
         let kit = if active {
             Some(self.0.kit.get().ok_or(
                 "register the voice channel with framework_aware before binding voice input",
@@ -214,7 +233,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let bound = Arc::new(Bound {
             vad: Mutex::new(vad),
-            dsp_runtime: denoiser.as_ref().map(|_| tokio::runtime::Handle::current()),
+            taps: taps.map(Mutex::new),
+            dsp_runtime: dsp.then(tokio::runtime::Handle::current),
             denoiser: Mutex::new(denoiser),
             session,
             binding: Mutex::new(binding),
