@@ -214,7 +214,7 @@ impl<S: ConversationStore> RoomKit<S> {
         // end first, within the last unwind, as Python's resource leases
         // (RFC §12.10.4 RK-12.10.4-031); the kit is sealed with no await
         // after that wait, so that no read is granted once it ended.
-        let reads = tasks.leases.seal_once_over(unwound).await;
+        let reads = tasks.resource_leases.seal_once_over(unwound).await;
         if !reads.is_empty() {
             tracing::warn!(
                 target: "roomkit::kit",

@@ -41,11 +41,11 @@ pub(crate) mod handback;
 mod held;
 mod hosted;
 pub(crate) mod json;
-mod leases;
 pub(crate) mod lines;
 mod marks;
 mod progress;
 mod record;
+mod resource_leases;
 pub(crate) mod result_tool;
 mod runner;
 pub(crate) mod text;
@@ -67,11 +67,11 @@ pub(crate) use self::delegated::{
 };
 pub(crate) use self::held::{Claim, HeldTasks, spawn_apart, until_ended};
 pub(crate) use self::hosted::HostTasks;
-pub(crate) use self::leases::Leases;
 pub use self::lines::room_tasks;
 #[cfg(test)]
 pub(crate) use self::record::ENDED_ROOM_TASKS_KEPT;
 pub(crate) use self::record::{AGENT_REACH, RoomTaskRecord, TaskCancel, TaskCancels, TaskReach};
+pub(crate) use self::resource_leases::ResourceLeases;
 pub(crate) use self::result_tool::ResultTool;
 pub use self::runner::{InMemoryTaskRunner, OnCompleteCallback, SubmitOptions, TaskRunner};
 // For roomkit-ai's `TaskStatusTool` and `CancelTaskTool` alone, which
@@ -187,7 +187,7 @@ pub(crate) struct Tasks {
     pub(crate) observer_starts: StartOrder,
     /// The store reads the kit makes of its own accord in flight, which
     /// the close waits for before it seals the kit (RFC §12.10.4).
-    pub(crate) leases: Leases,
+    pub(crate) resource_leases: Arc<ResourceLeases>,
 }
 
 impl Default for Tasks {
@@ -199,7 +199,7 @@ impl Default for Tasks {
             cut_at: Mutex::new(None),
             task_cuts: Arc::default(),
             observer_starts: StartOrder::default(),
-            leases: Leases::default(),
+            resource_leases: Arc::default(),
         }
     }
 }

@@ -706,6 +706,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is sealed is refused with `RoomKitError::KitClosed`. A close that finds
   such a read takes up to its last unwind's second more.
 
+- A call that resumes once its own work closed the kit, whose store the
+  kit owns, is refused with the close's error, not the released store's,
+  as in Python (RMK-2534; RFC §12.10.4 RK-12.10.4-033; the conformance
+  scenarios
+  kit-close/a-send-whose-hook-closed-the-kit-is-refused-with-kit-closed-not-the-released-store-s-error
+  and
+  kit-close/an-inbound-message-whose-hook-closed-the-kit-is-cut-not-failed-by-the-released-store
+  read it): a run's store read once the kit is sealed is refused, so
+  `send_event` fails `RoomKitError::KitClosed` and `process_inbound`
+  returns blocked `kit_closed`, where both failed with the store's error.
+  The close also waits for a run's store read in flight, within its last
+  unwind, as for a delegation's announcement.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario

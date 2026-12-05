@@ -2,7 +2,7 @@
 //! for before it releases the store (RFC §12.10.4 RK-12.10.4-031).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -14,7 +14,7 @@ use tokio::time::Instant;
 /// before it seals the kit and releases the store; once sealed, a read
 /// asked is refused.
 #[derive(Debug, Default)]
-pub(crate) struct Leases {
+pub(crate) struct ResourceLeases {
     state: Mutex<State>,
     released: Notify,
 }
@@ -29,15 +29,15 @@ struct State {
 
 /// A read in flight, ended when dropped.
 #[derive(Debug)]
-pub(crate) struct Lease<'leases> {
-    leases: &'leases Leases,
+pub(crate) struct ResourceLease {
+    leases: Arc<ResourceLeases>,
     key: u64,
 }
 
-impl Leases {
+impl ResourceLeases {
     /// A lease for the read `what`, which the close waits for; `None` once
     /// the kit is sealed, the read refused.
-    pub(crate) fn take(&self, what: impl FnOnce() -> String) -> Option<Lease<'_>> {
+    pub(crate) fn take(self: &Arc<Self>, what: impl FnOnce() -> String) -> Option<ResourceLease> {
         let mut state = self.state();
         if state.sealed {
             return None;
@@ -45,7 +45,10 @@ impl Leases {
         let key = state.next;
         state.next += 1;
         state.held.insert(key, what());
-        Some(Lease { leases: self, key })
+        Some(ResourceLease {
+            leases: Arc::clone(self),
+            key,
+        })
     }
 
     /// Waits until no read is in flight, or until `until`, then seals: a
@@ -77,7 +80,7 @@ impl Leases {
     }
 }
 
-impl Drop for Lease<'_> {
+impl Drop for ResourceLease {
     fn drop(&mut self) {
         self.leases.state().held.remove(&self.key);
         self.leases.released.notify_waiters();

@@ -539,7 +539,7 @@ impl<S: ConversationStore> Inner<S> {
             // context lease (RFC §12.10.4).
             let room_id = &event.room_id;
             let what = || format!("room context read for room {room_id}");
-            let Some(_read) = self.tasks.leases.take(what) else {
+            let Some(_read) = self.tasks.resource_leases.take(what) else {
                 return Err(RoomKitError::KitClosed);
             };
             driver::load_context(&*self.store, room_id, recent_events).await?

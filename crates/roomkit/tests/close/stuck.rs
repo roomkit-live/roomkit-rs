@@ -8,20 +8,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
+use roomkit::model::TextContent;
 use roomkit::model::hook::AllowOptions;
 use roomkit::model::{HookResult, RoomEvent};
 use roomkit::testing::EventTap;
-use roomkit::{HookOptions, HookTrigger, RoomKit, RoomKitOptions};
+use roomkit::{HookOptions, HookTrigger, RoomKit, RoomKitOptions, SendEventOptions};
 use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
 use roomkit_ai::{AiTool, ToolResult, Tools};
 use serde_json::json;
 use tokio::time::Instant;
 
-use crate::held::{Holding, into, kit_of, kit_with_options, said};
+use crate::held::{Holding, into, kit_of, kit_with_options, room, said};
 use crate::store::StuckStore;
 use crate::support::{
-    AT_ONCE, BOUND, Closer, Door, Witness, attach_agent, ended, kit_with, ok, open, room_id,
-    spawn_message, stored,
+    AT_ONCE, BOUND, Closer, Door, Witness, attach_agent, channel, ended, kit_with, ok, open,
+    room_id, spawn_message, stored,
 };
 use crate::warnings::Warnings;
 use roomkit_core::rules::transcoding::text_of;
@@ -359,5 +360,69 @@ async fn a_message_behind_a_spared_admission_ticket_is_cut_at_once() {
             Some(ok(Some("kit_closed"), None)),
             Vec::<String>::new()
         )
+    );
+}
+
+/// RFC §12.10.4 RK-12.10.4-033: a SYNC hook closes the kit, which owns its
+/// store: the close spares the call the hook runs in, seals the kit and
+/// releases the store, and the call resumes. Its next read of the store is
+/// refused with the close's error, never the released store's own, as
+/// Python's resource lease: a send fails `KitClosed`, a message is cut
+/// before its commit, blocked `kit_closed` (RK-12.10.4-065). The scenarios
+/// kit-close/a-send-whose-hook-closed-the-kit-is-refused-with-kit-closed-not-the-released-store-s-error
+/// and kit-close/an-inbound-message-whose-hook-closed-the-kit-is-cut-not-failed-by-the-released-store.
+/// Before RMK-2534 the read met the released store, which failed it.
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_hook_closed_the_kit_reads_nothing_of_the_released_store() {
+    let mut ends = Vec::new();
+    for door in ["send_event", "process_inbound"] {
+        let kit = kit_of(StuckStore::refusing_once_closed(), &[], &["r"]).await;
+        let weak = kit.downgrade();
+        let options = HookOptions {
+            name: "quit".to_owned(),
+            ..HookOptions::default()
+        };
+        kit.hook(
+            HookTrigger::BeforeBroadcast,
+            move |_event: RoomEvent, _context| {
+                let weak = weak.clone();
+                async move {
+                    if let Some(kit) = weak.upgrade() {
+                        drop(kit.close().await);
+                    }
+                    Ok(HookResult::allow(AllowOptions::default()))
+                }
+            },
+            options,
+        )
+        .unwrap();
+        let ended = if door == "send_event" {
+            let sent = kit
+                .send_event(
+                    &room("r"),
+                    &channel("sms"),
+                    TextContent::new("Bye."),
+                    SendEventOptions::default(),
+                )
+                .await;
+            format!("{:?}", sent.map(drop))
+        } else {
+            let said = kit.process_inbound(said("Bye."), into("r")).await;
+            let cut =
+                said.map(|result| (result.blocked, result.reason, result.cancellation_reason));
+            format!("{cut:?}")
+        };
+        ends.push((door, ended));
+    }
+
+    assert_eq!(
+        ends,
+        vec![
+            ("send_event", "Err(KitClosed)".to_owned()),
+            (
+                "process_inbound",
+                r#"Ok((true, Some("kit_closed"), Some("kit_closed")))"#.to_owned()
+            ),
+        ]
     );
 }

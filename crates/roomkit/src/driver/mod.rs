@@ -1241,8 +1241,19 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                 self.spawn(id, work, deadline, None, writing);
             }
             Request::Store(request) => {
+                // A read the kit's close waits for in flight, within its
+                // last unwind, and refuses once it sealed the kit: a run
+                // that resumes then, its close called from its own work,
+                // reads nothing of the store the close released and is
+                // refused with the close's error, as Python's resource
+                // lease (RFC §12.10.4).
+                let leases = &inner.tasks.resource_leases;
+                let Some(read) = leases.take(|| "a run's store read".to_owned()) else {
+                    return Some((id, Outcome::Failed(cut_by_close())));
+                };
                 let held = Arc::clone(&self.discussion_rooms);
                 self.spawn(id, work, deadline, None, async move {
+                    let _read = read;
                     calls::store_followed(&inner, request, &held).await
                 });
             }
