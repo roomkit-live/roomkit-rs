@@ -517,7 +517,8 @@ impl<S: ConversationStore> Inner<S> {
     /// Python's `_announce_task` builds it, its recent events only for a
     /// hook: a read that fails, or finds the room gone, is the caller's
     /// error, no hook fired, and so is [`RoomKitError::KitClosed`] once the
-    /// kit is sealed, the read never made.
+    /// kit is sealed, the read never made. The kit's close waits for the
+    /// read in flight, within its last unwind.
     ///
     /// [`observe_event`]: Self::observe_event
     pub(super) async fn announce_event(
@@ -525,19 +526,24 @@ impl<S: ConversationStore> Inner<S> {
         trigger: HookTrigger,
         event: RoomEvent,
     ) -> Result<(), RoomKitError> {
-        if self.tasks.is_sealed() {
-            // Work that resumes once the close sealed the kit is refused
-            // with its error, never run against the store it released, as
-            // Python's room context lease (RFC §12.10.4).
-            return Err(RoomKitError::KitClosed);
-        }
         let observers = self.event_observers(trigger, &event);
         let recent_events = if observers.is_empty() {
             self.config().recent_events()
         } else {
             self.config().recent_events().read_by_the_caller()
         };
-        let context = driver::load_context(&*self.store, &event.room_id, recent_events).await?;
+        let context = {
+            // The close waits for this read in flight, within its last
+            // unwind, and once it sealed the kit refuses it with its error,
+            // never run against the store it released, as Python's room
+            // context lease (RFC §12.10.4).
+            let room_id = &event.room_id;
+            let what = || format!("room context read for room {room_id}");
+            let Some(_read) = self.tasks.leases.take(what) else {
+                return Err(RoomKitError::KitClosed);
+            };
+            driver::load_context(&*self.store, room_id, recent_events).await?
+        };
         let Some(context) = context else {
             return Err(RoomKitError::RoomNotFound(event.room_id));
         };

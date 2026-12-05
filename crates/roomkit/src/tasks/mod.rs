@@ -41,6 +41,7 @@ pub(crate) mod handback;
 mod held;
 mod hosted;
 pub(crate) mod json;
+mod leases;
 pub(crate) mod lines;
 mod marks;
 mod progress;
@@ -66,6 +67,7 @@ pub(crate) use self::delegated::{
 };
 pub(crate) use self::held::{Claim, HeldTasks, spawn_apart, until_ended};
 pub(crate) use self::hosted::HostTasks;
+pub(crate) use self::leases::Leases;
 pub use self::lines::room_tasks;
 #[cfg(test)]
 pub(crate) use self::record::ENDED_ROOM_TASKS_KEPT;
@@ -183,6 +185,9 @@ pub(crate) struct Tasks {
     /// fired: a change's `ON_EVENT_DELETED` hooks in the order of
     /// the ids it returned (RFC §10.3), on any runtime.
     pub(crate) observer_starts: StartOrder,
+    /// The store reads the kit makes of its own accord in flight, which
+    /// the close waits for before it seals the kit (RFC §12.10.4).
+    pub(crate) leases: Leases,
 }
 
 impl Default for Tasks {
@@ -194,6 +199,7 @@ impl Default for Tasks {
             cut_at: Mutex::new(None),
             task_cuts: Arc::default(),
             observer_starts: StartOrder::default(),
+            leases: Leases::default(),
         }
     }
 }

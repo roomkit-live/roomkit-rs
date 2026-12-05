@@ -634,8 +634,10 @@ impl roomkit::Channel for Counted {
 // Python: tests/test_kit_close_doors.py::test_a_task_announced_as_the_kit_closes_ends_cancelled[inline], [background]
 // The kit's close lands between the task's announcement, whose observers'
 // context is read from the store, and its run: the task ends cancelled
-// there, the kit spawning nothing more, and its worker never runs.
-#[tokio::test]
+// there, the kit spawning nothing more, and its worker never runs. The
+// close waits for that read, in flight, until its last unwind ran out
+// (RK-12.10.4-031): on the paused clock, which that second advances.
+#[tokio::test(start_paused = true)]
 async fn a_task_announced_as_the_kit_closes_ends_cancelled() {
     for wait in [true, false] {
         let worker = Counted::default();

@@ -697,6 +697,15 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   announced, and its child room marked failed, as a preparation that
   fails, where the store still takes the write.
 
+- The kit's close waits for a delegation's announcement reading its parent
+  room's context, in flight as the close goes to release the store, until
+  its last unwind ran out, as Python's resource lease (RMK-2528; RFC
+  §12.10.4 RK-12.10.4-031): it released the store under the read, which a
+  SQL store then failed. A read still in flight once the unwind ran out is
+  named in a warning, the store released under it; one asked once the kit
+  is sealed is refused with `RoomKitError::KitClosed`. A close that finds
+  such a read takes up to its last unwind's second more.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario

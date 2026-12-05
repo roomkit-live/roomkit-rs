@@ -59,15 +59,19 @@ impl<S: ConversationStore> RoomKit<S> {
     /// ([`Channel::close`](crate::Channel::close)), one after the other,
     /// once, a channel whose close panics noted and the next one closed
     /// all the same; what their closes started is cut and given a second,
-    /// and the kit is sealed; last, its store is closed
+    /// within which the store reads the kit made of its own accord still in
+    /// flight, a delegation's announcement reading its parent room's
+    /// context, are waited for (RFC §12.10.4 RK-12.10.4-031), and the kit
+    /// is sealed; last, its store is closed
     /// ([`ConversationStore::close`]), as Python's close releases it, and a
     /// read of the kit the store then fails answers
     /// [`RoomKitError::KitClosed`]. The close takes the grace, plus the turn
     /// backend's second for its turns, plus the channels' closes, plus the
     /// store's close, plus at
-    /// most a second twice, which only work that ignores its cut spends, a
-    /// task blocked in synchronous code, which an abort reaches once it
-    /// yields; such work still running then is named in one warning.
+    /// most a second twice, which only work that ignores its cut and a read
+    /// still in flight spend, a task blocked in synchronous code, which an
+    /// abort reaches once it yields; such work still running then, and such
+    /// reads, are named in a warning.
     ///
     /// The kit has one shutdown: the first `close` starts it in a task of
     /// its own, and every `close`, concurrent or later, waits for that one,
@@ -204,6 +208,18 @@ impl<S: ConversationStore> RoomKit<S> {
                 target: "roomkit::kit",
                 left = ?left,
                 "closing with work still running after its cut: it is abandoned"
+            );
+        }
+        // The store reads the kit made of its own accord still in flight
+        // end first, within the last unwind, as Python's resource leases
+        // (RFC §12.10.4 RK-12.10.4-031); the kit is sealed with no await
+        // after that wait, so that no read is granted once it ended.
+        let reads = tasks.leases.seal_once_over(unwound).await;
+        if !reads.is_empty() {
+            tracing::warn!(
+                target: "roomkit::kit",
+                reads = ?reads,
+                "closing with store reads still in flight: the store is released under them"
             );
         }
         tasks.seal();
