@@ -236,12 +236,13 @@ pub enum RoomKitError {
     #[error("{0}")]
     Realtime(#[source] crate::RealtimeFailure),
     /// The room's lock could not be taken, as Python propagates the lock
-    /// manager's exception.
-    #[error("the room lock failed: {}", .0.message)]
+    /// manager's exception: in its words (RMK-2552).
+    #[error("{}", .0.message)]
     Lock(ErrorRecord),
     /// A channel failed what the call asked of it, as Python propagates the
-    /// channel's exception: a parse of the message, for instance.
-    #[error("channel {channel_id} failed: {}", .error.message)]
+    /// channel's exception: a parse of the message, for instance, in its
+    /// words (RMK-2552).
+    #[error("{}", .error.message)]
     Channel {
         /// The channel.
         channel_id: ChannelId,
@@ -249,12 +250,13 @@ pub enum RoomKitError {
         error: ErrorRecord,
     },
     /// The kit's router failed to route the message (RFC §10.4), as Python
-    /// propagates the router's exception.
-    #[error("the router failed: {}", .0.message)]
+    /// propagates the router's exception: in its words (RMK-2552).
+    #[error("{}", .0.message)]
     Router(ErrorRecord),
     /// The kit's identity resolver failed (RFC §11.1), as Python propagates
-    /// the resolver's exception. Nothing was written.
-    #[error("the identity resolver failed: {}", .0.message)]
+    /// the resolver's exception: in its words (RMK-2552). Nothing was
+    /// written.
+    #[error("{}", .0.message)]
     Identity(ErrorRecord),
     /// Python's `RemoteTurnError(message, *, kind, bases=())`: an error
     /// raised across the turn backend (RFC §10.6.8), by a turn's host verb
@@ -512,22 +514,51 @@ pub(crate) fn transition_name(transition: Transition) -> String {
         .unwrap_or_else(|| format!("{transition:?}"))
 }
 
-/// An error the core recorded, a store's, as a store failure's cause.
+/// An error the core recorded, a store's, as a store failure's cause: in
+/// its record's words, the record's causes its own sources, nearest first,
+/// as Python chains an exception's `__cause__` (RMK-2552).
 #[derive(Debug)]
-struct Recorded(ErrorRecord);
+struct Recorded {
+    record: ErrorRecord,
+    source: Option<Box<Self>>,
+}
 
-impl fmt::Display for Recorded {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0.message)
+impl Recorded {
+    /// `record` as an error, its causes its sources.
+    fn new(record: ErrorRecord) -> Self {
+        let source = record.causes.iter().rev().fold(None, |next, cause| {
+            Some(Box::new(Self {
+                record: ErrorRecord {
+                    causes: Vec::new(),
+                    ..cause.clone()
+                },
+                source: next,
+            }))
+        });
+        Self { record, source }
     }
 }
 
-impl std::error::Error for Recorded {}
+impl fmt::Display for Recorded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.record.message)
+    }
+}
+
+impl std::error::Error for Recorded {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| -> &(dyn std::error::Error + 'static) { source })
+    }
+}
 
 pub(crate) fn stored_record<'a>(
     error: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a ErrorRecord> {
-    error.downcast_ref::<Recorded>().map(|recorded| &recorded.0)
+    error
+        .downcast_ref::<Recorded>()
+        .map(|recorded| &recorded.record)
 }
 
 /// A store failure the core recorded: a store's `ValueError` as itself, as
@@ -546,7 +577,7 @@ fn store_failure(record: ErrorRecord) -> RoomKitError {
     if let Some(event_id) = missing_event(&record) {
         return RoomKitError::EventNotFound(event_id);
     }
-    RoomKitError::Store(StoreFailure::new(Recorded(record)))
+    RoomKitError::Store(StoreFailure::new(Recorded::new(record)))
 }
 
 /// The event a store's [`StoreError::EventNotFound`] the core recorded
@@ -604,7 +635,7 @@ impl RoomKitError {
         let cause: &(dyn std::error::Error + Send + Sync + 'static) = &**failure;
         cause
             .downcast_ref::<Recorded>()
-            .map(|recorded| recorded.0.error_type.as_str())
+            .map(|recorded| recorded.record.error_type.as_str())
     }
 }
 
@@ -1009,6 +1040,45 @@ mod tests {
                 "connection refused".to_owned(),
                 Some("connection refused".to_owned())
             )
+        );
+    }
+
+    /// A failure Python propagates as the exception it met reads in that
+    /// exception's words alone, as its `str()` (RMK-2552): the room lock's,
+    /// a channel's, the router's and the identity resolver's, recorded by
+    /// the core, and the store's with the error it met behind it, its own
+    /// cause after it.
+    #[test]
+    fn a_failure_python_propagates_reads_in_the_words_of_what_it_met() {
+        let record = |words: &str| ErrorRecord::new("RuntimeError", words);
+        let channel_id = ChannelId::new("sms").unwrap();
+        let store = RoomKitError::from(InboundError::Store(ErrorRecord {
+            causes: vec![ErrorRecord::new("Error", "connection refused")],
+            ..ErrorRecord::new("StoreUnavailable", "pool timed out")
+        }));
+        assert_eq!(
+            [
+                RoomKitError::from(InboundError::Lock(record("lock down"))).to_string(),
+                RoomKitError::from(InboundError::Ticket(record("ticket down"))).to_string(),
+                RoomKitError::from(InboundError::Routing(record("route down"))).to_string(),
+                RoomKitError::from(InboundError::Identity(record("resolver down"))).to_string(),
+                RoomKitError::from(InboundError::ChannelFailed {
+                    channel_id,
+                    error: record("parse down"),
+                })
+                .to_string(),
+                store.to_string(),
+                with_causes(&store),
+            ],
+            [
+                "lock down",
+                "ticket down",
+                "route down",
+                "resolver down",
+                "parse down",
+                "pool timed out",
+                "pool timed out: connection refused",
+            ]
         );
     }
 

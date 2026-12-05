@@ -608,6 +608,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error the store met stays the source, and a message that follows an
   error with its causes shows those words once.
 
+- A failure of the room lock, its admission ticket, a channel, the router
+  or the identity resolver reads in the words of the error it met, as
+  Python propagates that exception (RMK-2552): `RoomKitError::Lock`,
+  `Channel`, `Router` and `Identity` read `the room lock failed: …`,
+  `channel sms failed: …`, `the router failed: …` and `the identity
+  resolver failed: …`, and roomkit-core's errors showed the record's
+  `{:?}` after the same prefixes. The record the core keeps of a store
+  failure holds the error the store met as Python's `error_record` does:
+  its words alone, that error's sources among its `causes`, where its
+  message followed them; crossing the turn backend, they follow it as
+  causes of their own, as those of a failure the kit met directly do.
+
 - A channel data read from JSON whose member holds a value of another
   type (`thread_id: 5`, an `extra` that is no object) is refused naming
   the member, as Python's `ValidationError` names it (RMK-2518): the

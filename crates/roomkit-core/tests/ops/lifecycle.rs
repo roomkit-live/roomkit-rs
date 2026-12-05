@@ -1764,6 +1764,38 @@ mod a_failed_store_write {
         );
     }
 
+    /// A failure of the room lock, its admission ticket, the router, the
+    /// identity resolver or a channel reads in the words of what it met, as
+    /// Python propagates that exception (RMK-2552): the record's message,
+    /// never a prefix and `ErrorRecord { .. }`.
+    #[test]
+    fn a_lock_router_resolver_or_channel_failure_reads_in_its_own_words() {
+        let down = || ErrorRecord::new("RuntimeError", "down");
+        let channel_id = channel("sms");
+        assert_eq!(
+            [
+                LifecycleError::Lock(down()).to_string(),
+                LifecycleError::ChannelFailed {
+                    channel_id: channel_id.clone(),
+                    error: down(),
+                }
+                .to_string(),
+                MutationError::Lock(down()).to_string(),
+                MemberError::Lock(down()).to_string(),
+                InboundError::Lock(down()).to_string(),
+                InboundError::Ticket(down()).to_string(),
+                InboundError::Routing(down()).to_string(),
+                InboundError::Identity(down()).to_string(),
+                InboundError::ChannelFailed {
+                    channel_id,
+                    error: down(),
+                }
+                .to_string(),
+            ],
+            ["down"; 9]
+        );
+    }
+
     #[test]
     fn in_the_gate_fails_the_timer_check() {
         let mut sim = timed_room();

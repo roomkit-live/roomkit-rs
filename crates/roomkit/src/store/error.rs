@@ -9,8 +9,6 @@ use roomkit_core::model::{
 };
 use thiserror::Error;
 
-use crate::error;
-
 /// What a store that could not be reached or failed reports as its cause:
 /// a database driver's error, an I/O error, or a message (`"connection
 /// refused".into()`).
@@ -198,9 +196,10 @@ impl StoreError {
         Self::Unavailable(StoreFailure::new(cause))
     }
 
-    /// The error as the core records it, its message followed by each of
-    /// its causes' (`connection refused`), a cause in its holder's words
-    /// shown once.
+    /// The error as the core records it, as Python's `error_record` reads
+    /// the exception a store raised (RMK-2552): its message alone
+    /// (`connection refused`), the sources of the error it met its causes,
+    /// nearest first.
     pub(crate) fn to_record(&self) -> ErrorRecord {
         let error_type = match self {
             Self::RoomAlreadyExists(_) => "RoomAlreadyExists",
@@ -217,7 +216,16 @@ impl StoreError {
             Self::VoiceDeliveryUnsupported => "NotImplementedError",
             Self::Unavailable(_) => "StoreUnavailable",
         };
-        ErrorRecord::new(error_type, error::with_causes(self))
+        // The error a store met is the record; its own sources, its causes.
+        let causes = if let Self::Unavailable(failure) = self {
+            crate::turns::cause_records(&**failure)
+        } else {
+            Vec::new()
+        };
+        ErrorRecord {
+            causes,
+            ..ErrorRecord::new(error_type, self.to_string())
+        }
     }
 }
 
@@ -247,6 +255,30 @@ mod tests {
                 "connection refused".to_owned(),
                 "connection refused".to_owned()
             )
+        );
+    }
+
+    /// The error a store met, its own cause behind it.
+    #[derive(Debug, thiserror::Error)]
+    #[error("pool timed out")]
+    struct Met(#[source] io::Error);
+
+    /// The record the core keeps of a store failure is the error the store
+    /// met as Python's `error_record` gives it (RMK-2552): its words alone,
+    /// its own sources its causes, nearest first. Its words were followed
+    /// by its causes'.
+    #[test]
+    fn a_store_failure_s_record_holds_its_causes_apart() {
+        let met = Met(io::Error::other("connection refused"));
+        let record = StoreError::unavailable(met).to_record();
+        let causes: Vec<_> = record
+            .causes
+            .iter()
+            .map(|cause| cause.message.as_str())
+            .collect();
+        assert_eq!(
+            (record.message.as_str(), causes),
+            ("pool timed out", vec!["connection refused"])
         );
     }
 

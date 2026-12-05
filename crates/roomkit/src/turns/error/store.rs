@@ -25,12 +25,17 @@ impl Error for Cause {
     }
 }
 
+/// `error` alone as a record: its sources are walked apart, a record the
+/// core kept among them (RMK-2552).
 fn record(error: &(dyn Error + 'static)) -> ErrorRecord {
     if let Some(cause) = error.downcast_ref::<Cause>() {
         return cause.record.clone();
     }
     if let Some(record) = crate::error::stored_record(error) {
-        return record.clone();
+        return ErrorRecord {
+            causes: Vec::new(),
+            ..record.clone()
+        };
     }
     let classed = error.downcast_ref::<ClassedError>();
     ErrorRecord {
@@ -136,6 +141,38 @@ mod tests {
         assert_eq!(rebuilt.to_string(), "disk unavailable");
         assert_eq!(rebuilt.source().unwrap().to_string(), "disk unavailable");
         assert_eq!(kit_error(&rebuilt), crossed);
+    }
+
+    /// The error a store met, its own cause behind it.
+    #[derive(Debug, thiserror::Error)]
+    #[error("pool timed out")]
+    struct Met(#[source] std::io::Error);
+
+    /// RMK-2552: a store failure the core recorded crosses as one met
+    /// directly does, the error the store met its first cause and that
+    /// error's own cause the next, each in its own words. The record's
+    /// words were followed by its cause's, in one cause.
+    #[test]
+    fn a_recorded_store_failure_crosses_its_causes_apart() {
+        let met = || Met(std::io::Error::other("connection refused"));
+        let causes = |error: RoomKitError| -> Vec<String> {
+            kit_error(&error)
+                .causes
+                .iter()
+                .map(|cause| cause.message.clone())
+                .collect()
+        };
+        let recorded = RoomKitError::from(roomkit_core::ops::InboundError::Store(
+            crate::StoreError::unavailable(met()).to_record(),
+        ));
+        let direct = RoomKitError::from(crate::StoreError::unavailable(met()));
+        assert_eq!(
+            [causes(recorded), causes(direct)],
+            [
+                vec!["pool timed out".to_owned(), "connection refused".to_owned()],
+                vec!["pool timed out".to_owned(), "connection refused".to_owned()]
+            ]
+        );
     }
 
     #[test]

@@ -1671,7 +1671,7 @@ async fn a_channel_answering_a_content_its_model_refuses_fails_its_call() {
         (
             Some(DeliveryResultStatus::Failed),
             0,
-            Err(format!("channel hook failed: {JAVASCRIPT_REFUSED}")),
+            Err(JAVASCRIPT_REFUSED.to_owned()),
             stored
         )
     );

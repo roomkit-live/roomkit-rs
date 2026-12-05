@@ -69,9 +69,10 @@ pub enum MutationError {
     /// The store refused or failed the change, in its words (RMK-2545).
     #[error("{}", .0.message)]
     Store(ErrorRecord),
-    /// The room's lock could not be taken. A failed release is no error:
-    /// what was decided under the lock stands (gap G-025).
-    #[error("the room lock failed: {0:?}")]
+    /// The room's lock could not be taken, in the lock manager's words
+    /// (RMK-2552). A failed release is no error: what was decided under the
+    /// lock stands (gap G-025).
+    #[error("{}", .0.message)]
     Lock(ErrorRecord),
     /// An update or a delete made from the body of an ASYNC hook a cascade
     /// fires once an event's delivery set has run is past the hook calls of

@@ -139,9 +139,9 @@ pub enum InboundError {
         /// channels only.
         reached_elsewhere: bool,
     },
-    /// The kit's router failed to route the message (RFC §10.4). Nothing was
-    /// written.
-    #[error("the router failed: {0:?}")]
+    /// The kit's router failed to route the message (RFC §10.4), in its
+    /// words (RMK-2552). Nothing was written.
+    #[error("{}", .0.message)]
     Routing(ErrorRecord),
     /// `standalone` belongs to instructions only (RFC §10.1.1 rule 7).
     #[error("only an instruction may stand alone")]
@@ -162,8 +162,9 @@ pub enum InboundError {
         reason: String,
     },
     /// The channel's `handle_inbound()` failed, or the channel refused the
-    /// attach the message made (RFC §6.1 `on_room_attached`).
-    #[error("channel {channel_id} failed on the message: {error:?}")]
+    /// attach the message made (RFC §6.1 `on_room_attached`), in the
+    /// channel's words (RMK-2552).
+    #[error("{}", .error.message)]
     ChannelFailed {
         /// The channel.
         channel_id: ChannelId,
@@ -173,17 +174,19 @@ pub enum InboundError {
     /// The store failed before the message was committed, in its words (RMK-2545).
     #[error("{}", .0.message)]
     Store(ErrorRecord),
-    /// The room's lock could not be taken. A failed release is no error:
-    /// what was decided under the lock stands (gap G-025).
-    #[error("the room lock failed: {0:?}")]
+    /// The room's lock could not be taken, in the lock manager's words
+    /// (RMK-2552). A failed release is no error: what was decided under the
+    /// lock stands (gap G-025).
+    #[error("{}", .0.message)]
     Lock(ErrorRecord),
     /// The room's admission ticket could not be taken or waited for (RFC
-    /// §9.5.1). Nothing was written. A failed release is no error: what the
-    /// call decided stands.
-    #[error("the room's admission ticket failed: {0:?}")]
+    /// §9.5.1), in its manager's words (RMK-2552). Nothing was written. A
+    /// failed release is no error: what the call decided stands.
+    #[error("{}", .0.message)]
     Ticket(ErrorRecord),
     /// The kit's identity resolver failed (RFC §11.1), as the Python
-    /// implementation propagates what it raised. Nothing was written.
-    #[error("the identity resolver failed: {0:?}")]
+    /// implementation propagates what it raised, in its words (RMK-2552).
+    /// Nothing was written.
+    #[error("{}", .0.message)]
     Identity(ErrorRecord),
 }

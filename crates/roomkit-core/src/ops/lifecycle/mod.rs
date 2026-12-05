@@ -89,14 +89,15 @@ pub enum LifecycleError {
     /// The store refused or failed the change, in its words (RMK-2545).
     #[error("{}", .0.message)]
     Store(ErrorRecord),
-    /// The room's lock could not be taken. A failed release is no error:
-    /// what was decided under the lock stands (gap G-025).
-    #[error("the room lock failed: {0:?}")]
+    /// The room's lock could not be taken, in the lock manager's words
+    /// (RMK-2552). A failed release is no error: what was decided under the
+    /// lock stands (gap G-025).
+    #[error("{}", .0.message)]
     Lock(ErrorRecord),
     /// The channel raised on its room's attach, which is undone, or on its
     /// detach, which stands, announced (RFC §6.1 `on_room_attached`,
-    /// `on_room_detached`).
-    #[error("channel {channel_id} failed: {error:?}")]
+    /// `on_room_detached`), in the channel's words (RMK-2552).
+    #[error("{}", .error.message)]
     ChannelFailed {
         /// The channel.
         channel_id: ChannelId,

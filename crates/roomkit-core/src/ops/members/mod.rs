@@ -45,8 +45,9 @@ pub enum MemberError {
     /// The store refused or failed the change, in its words (RMK-2545).
     #[error("{}", .0.message)]
     Store(ErrorRecord),
-    /// The room's lock could not be taken.
-    #[error("the room lock failed: {0:?}")]
+    /// The room's lock could not be taken, in the lock manager's words
+    /// (RMK-2552).
+    #[error("{}", .0.message)]
     Lock(ErrorRecord),
 }
 
