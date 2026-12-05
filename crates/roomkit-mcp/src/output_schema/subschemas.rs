@@ -1,6 +1,8 @@
 //! Where each dialect writes subschemas, as the reference implementation's
 //! `referencing` specifications list them, `dependencies` read in every
-//! dialect whatever the kind of its first value (its `_subschemas`).
+//! dialect whatever the kind of its first value (its `_subschemas`), or
+//! only in drafts 4 to 7, where an identifier declares something
+//! ([`Keywords::declaring`]).
 
 use jsonschema::Draft;
 use serde_json::{Map, Value};
@@ -17,6 +19,8 @@ pub(super) struct Keywords {
     in_values: &'static [&'static str],
     /// Whether `items` holds a subschema or an array of them.
     either_items: bool,
+    /// Whether `dependencies` holds subschemas.
+    dependencies: bool,
     pub(super) references: &'static [&'static str],
 }
 
@@ -37,6 +41,7 @@ impl Keywords {
                 in_array: ARRAYS,
                 in_values: LEGACY_VALUES,
                 either_items: true,
+                dependencies: true,
                 references: &["$ref"],
             },
             Draft::Draft6 => Self {
@@ -50,6 +55,7 @@ impl Keywords {
                 in_array: ARRAYS,
                 in_values: LEGACY_VALUES,
                 either_items: true,
+                dependencies: true,
                 references: &["$ref"],
             },
             Draft::Draft7 => Self {
@@ -66,6 +72,7 @@ impl Keywords {
                 in_array: ARRAYS,
                 in_values: LEGACY_VALUES,
                 either_items: true,
+                dependencies: true,
                 references: &["$ref"],
             },
             Draft::Draft201909 => Self {
@@ -85,6 +92,7 @@ impl Keywords {
                 in_array: ARRAYS,
                 in_values: VALUES,
                 either_items: true,
+                dependencies: true,
                 references: &["$ref", "$recursiveRef"],
             },
             // 2020-12, and any dialect read as it.
@@ -105,8 +113,20 @@ impl Keywords {
                 in_array: &["allOf", "anyOf", "oneOf", "prefixItems"],
                 in_values: VALUES,
                 either_items: false,
+                dependencies: true,
                 references: &["$ref", "$dynamicRef"],
             },
+        }
+    }
+
+    /// Where `draft` writes subschemas, as `referencing` crawls a schema:
+    /// where an identifier or an anchor declares something, `dependencies`
+    /// in drafts 4 to 7 only (Python's `DECLARING`).
+    pub(super) fn declaring(draft: Draft) -> Self {
+        let legacy = matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
+        Self {
+            dependencies: legacy,
+            ..Self::of(draft)
         }
     }
 
@@ -137,18 +157,20 @@ impl Keywords {
                 "properties",
             ],
             either_items: true,
+            dependencies: true,
             references: &["$ref", "$dynamicRef", "$recursiveRef"],
         }
     }
 
     /// How `key` holds subschemas in this dialect, if it does: the values
-    /// of `dependencies` in every dialect, whatever the kind of the first.
-    fn holding(&self, key: &str) -> Option<Holding> {
+    /// of `dependencies`, whatever the kind of the first, where it holds
+    /// some.
+    pub(super) fn holding(&self, key: &str) -> Option<Holding> {
         if self.in_value.contains(&key) {
             Some(Holding::Value)
         } else if self.in_array.contains(&key) {
             Some(Holding::Items)
-        } else if self.in_values.contains(&key) || key == "dependencies" {
+        } else if self.in_values.contains(&key) || (self.dependencies && key == "dependencies") {
             Some(Holding::Values)
         } else if self.either_items && key == "items" {
             Some(Holding::Either)
@@ -181,7 +203,7 @@ impl Keywords {
 
 /// How a member holds subschemas.
 #[derive(Clone, Copy)]
-enum Holding {
+pub(super) enum Holding {
     /// As its value.
     Value,
     /// As its items.

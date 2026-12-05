@@ -4,9 +4,12 @@
 //! references reach checked, what reading it costs ([`super::cost`]), the
 //! copy the engine is given ([`super::adapted`]), and how deep the engine
 //! goes ([`super::depth`]); the validator is built later, on a thread of
-//! its own ([`Ready::built`]). A schema too costly to check is refused for
-//! its meta-schema, or a reference naming nothing, first, as the reference
-//! implementation checks those before the cost.
+//! its own ([`Ready::built`]). A schema two engines would resolve apart is
+//! refused ([`declarations`]), and one too costly to check, for its
+//! meta-schema first, then for a reference naming nothing, as the reference
+//! implementation checks them in that order; the engine is given a copy
+//! declaring nothing where the reference implementation's crawl declares
+//! nothing.
 
 use std::collections::HashSet;
 
@@ -20,8 +23,8 @@ use super::metered::Metered;
 use super::reach::{Reach, Reached};
 use super::subschemas::Keywords;
 use super::{
-    DIALECTS, DRAFT_3, NoKeyword, TOO_DEEP, adapted, bounded, budget, cost, cycle, is_draft_3,
-    shown, unresolvable, written,
+    DIALECTS, DRAFT_3, NoKeyword, TOO_DEEP, adapted, bounded, budget, cost, cycle, declarations,
+    is_draft_3, shown, unresolvable, written,
 };
 
 /// An output schema made ready for the engine, or why it is invalid.
@@ -43,10 +46,16 @@ pub(super) struct Ready {
     /// Each reference that names nothing, by the words the engine says of
     /// it, and the reference as written.
     failures: Vec<(String, String)>,
-    /// Why the schema is invalid when it is too costly to check: nothing
-    /// is built, the schema only checked against its dialect's meta-schema
-    /// first ([`Ready::built`]).
+    /// Why the schema is invalid when it is read so before it is built:
+    /// nothing is built, the schema only checked against its dialect's
+    /// meta-schema first ([`Ready::built`]).
     refused: Option<String>,
+    /// Whether the engine is given a copy declaring nothing where the
+    /// reference implementation's crawl declares nothing
+    /// ([`declarations::undeclared`]): the schema as listed is checked
+    /// against its dialect's meta-schema first, as that implementation
+    /// checks it.
+    undeclared: bool,
 }
 
 /// `schema`, the output schema the tool `name` was listed with, made ready.
@@ -64,33 +73,74 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
     if let Err(why) = written::check(written, keywords.references) {
         return Plan::Invalid(why);
     }
-    if let Some(why) = cost::too_costly(draft, schema, &reach) {
-        return too_costly(draft, schema, &reach, &keywords, why);
+    if let Some(why) = apart(draft, schema, &reach, &keywords) {
+        return refused(draft, &reach, &keywords, why);
+    }
+    match declarations::undeclared(draft, schema, &reach) {
+        Some(copy) => ready(draft, &copy, &Reach::of(draft, &copy), &keywords, true),
+        None => ready(draft, schema, &reach, &keywords, false),
+    }
+}
+
+/// `schema`, read in `draft`, its references resolved in `reach`, made
+/// ready for the engine; `copied` where it is a copy of the schema as
+/// listed, which the engine is given.
+fn ready(
+    draft: Draft,
+    schema: &Value,
+    reach: &Reach<'_>,
+    keywords: &Keywords,
+    copied: bool,
+) -> Plan {
+    if let Some(why) = cost::too_costly(draft, schema, reach) {
+        return too_costly(draft, schema, reach, keywords, why);
     }
     let secret = unresolvable::secret();
-    let given = adapt(draft, schema, &reach, &subschemas, &secret);
-    let depth = match &given {
-        Some(given) => depth_of(&Reach::of(draft, given), &keywords),
-        None => depth_of(&reach, &keywords),
+    let adapted = adapt(draft, schema, reach, &reach.subschemas(keywords), &secret);
+    let depth = match &adapted {
+        Some(given) => depth_of(&Reach::of(draft, given), keywords),
+        None => depth_of(reach, keywords),
     };
     if depth.build_stack().is_none() {
         return Plan::Invalid(TOO_DEEP.to_owned());
     }
     Plan::Ready(Ready {
         draft,
-        given,
+        given: adapted.or_else(|| copied.then(|| schema.clone())),
         secret,
         depth,
         failures: reach.failures(),
         refused: None,
+        undeclared: copied,
     })
+}
+
+/// Why two engines would resolve the references of `schema`, read in
+/// `draft`, apart, if they would: one anchor name two subschemas of one
+/// resource declare, then a reference the engine compiles whose JSON
+/// pointer reaches an identifier outside the subschemas ([`declarations`]).
+fn apart(draft: Draft, schema: &Value, reach: &Reach<'_>, keywords: &Keywords) -> Option<String> {
+    if let Some(anchor) = declarations::declared_twice(draft, schema) {
+        return Some(format!(
+            "an anchor is declared twice in one resource ({})",
+            shown(&anchor)
+        ));
+    }
+    let compiled = cost::compiled(draft, schema, reach);
+    reach
+        .outside_among(&compiled, keywords.references)
+        .map(|written| {
+            format!(
+                "a reference reaches an identifier outside the subschemas ({})",
+                shown(written)
+            )
+        })
 }
 
 /// `schema`, read in `draft`, too costly to check (`why`), made ready to
 /// say why it is invalid in the reference implementation's order: by its
 /// dialect's meta-schema, then by a reference naming nothing where the
-/// engine compiles it, then by its cost. The meta-schema is checked by
-/// recursion, on the build's thread ([`Ready::built`]); nothing is built.
+/// engine compiles it, then by its cost.
 fn too_costly(
     draft: Draft,
     schema: &Value,
@@ -98,23 +148,32 @@ fn too_costly(
     keywords: &Keywords,
     why: String,
 ) -> Plan {
-    let depth = depth_of(reach, keywords);
-    if depth.build_stack().is_none() {
-        return Plan::Invalid(TOO_DEEP.to_owned());
-    }
     let compiled = cost::compiled(draft, schema, reach);
-    let refused = reach
+    let why = reach
         .failure_among(&compiled, keywords.references)
         .map_or(why, |failure| {
             unresolved(&failure.error, Some(&failure.written))
         });
+    refused(draft, reach, keywords, why)
+}
+
+/// The schema `reach` holds, read in `draft`, invalid for `why`, made ready
+/// to say so after its dialect's meta-schema, which the reference
+/// implementation checks first: by recursion, on the build's thread
+/// ([`Ready::built`]); nothing is built.
+fn refused(draft: Draft, reach: &Reach<'_>, keywords: &Keywords, why: String) -> Plan {
+    let depth = depth_of(reach, keywords);
+    if depth.build_stack().is_none() {
+        return Plan::Invalid(TOO_DEEP.to_owned());
+    }
     Plan::Ready(Ready {
         draft,
         given: None,
         secret: String::new(),
         depth,
         failures: Vec::new(),
-        refused: Some(refused),
+        refused: Some(why),
+        undeclared: false,
     })
 }
 
@@ -165,16 +224,22 @@ impl Ready {
     /// unchecked, each document not held a placeholder, the members the
     /// reference implementation reads as annotations no keyword
     /// ([`ANNOTATIONS`]), the copy the engine is given where it reads the
-    /// schema otherwise than the rule. A schema too costly to check is not
-    /// built: checked against its dialect's meta-schema, which a build
-    /// does first, and refused.
+    /// schema otherwise than the rule. A schema refused before it is built
+    /// ([`refused`](Self::refused)) is only checked against its dialect's
+    /// meta-schema, which a build does first.
     ///
     /// # Errors
     ///
     /// Why the schema is invalid, in words naming what made it so.
     pub(super) fn built(&self, schema: &Value) -> Result<Validator<Metered>, String> {
+        if self.refused.is_some() || self.undeclared {
+            // The schema as listed, as the reference implementation checks it.
+            if let Some(why) = meta_schema_check(self.draft, schema) {
+                return Err(why);
+            }
+        }
         if let Some(refused) = &self.refused {
-            return Err(meta_schema_check(self.draft, schema).unwrap_or_else(|| refused.clone()));
+            return Err(refused.clone());
         }
         let schema = self.given.as_ref().unwrap_or(schema);
         let (placeholders, markers, meters) = (

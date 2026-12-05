@@ -835,6 +835,272 @@ fn a_meta_schema_is_none_of_the_subschemas_read() {
     );
 }
 
+/// Each schema whose references two engines would resolve apart, and why it
+/// is invalid: an identifier written where the dialect writes no subschema,
+/// which a reference reaches or crosses; one anchor declared twice in one
+/// resource. Python's `_APART`.
+fn apart() -> Vec<(&'static str, Value, String)> {
+    let outside = "a reference reaches an identifier outside the subschemas";
+    let twice = "an anchor is declared twice in one resource ('x')";
+    vec![
+        (
+            "an-identifier-under-an-unknown-keyword",
+            json!({
+                "x-lib": {"a": {"$id": r("a"), "allOf": [{"$ref": "#/$defs/g"}]}},
+                "$defs": {"g": {"allOf": [{"$ref": "#/$defs/g"}]}},
+                "properties": {"p": {"$ref": "#/x-lib/a", "unevaluatedProperties": false}},
+            }),
+            format!("{outside} ('#/x-lib/a')"),
+        ),
+        (
+            "an-identifier-named-from-the-document",
+            json!({
+                "$id": r("root"),
+                "x-lib": {"a": {"$id": "a"}},
+                "properties": {"p": {"$ref": format!("{}#/x-lib/a", r("root"))}},
+            }),
+            format!("{outside} ('https://schemas.invalid/root#/x-lib/a')"),
+        ),
+        (
+            "a-draft-4-id-under-defs",
+            json!({
+                "$schema": D4,
+                "$defs": {"a": {"id": r("a"), "type": "string"}},
+                "properties": {"p": {"$ref": "#/$defs/a"}},
+            }),
+            format!("{outside} ('#/$defs/a')"),
+        ),
+        (
+            "an-anchor-twice",
+            json!({
+                "$id": r("root"),
+                "$defs": {
+                    "a": {"$anchor": "x", "allOf": [{"$ref": "#/$defs/a"}]},
+                    "b": {"$anchor": "x"},
+                },
+                "properties": {"p": {"$ref": "#x", "unevaluatedProperties": false}},
+            }),
+            twice.to_owned(),
+        ),
+        (
+            "an-anchor-and-a-dynamic-anchor",
+            json!({"$defs": {"a": {"$anchor": "x"}, "b": {"$dynamicAnchor": "x"}}}),
+            twice.to_owned(),
+        ),
+        (
+            "a-draft-7-fragment-id-twice",
+            json!({"$schema": D7, "definitions": {"a": {"$id": "#x"}, "b": {"$id": "#x"}}}),
+            twice.to_owned(),
+        ),
+        (
+            "a-draft-4-fragment-id-twice",
+            json!({"$schema": D4, "definitions": {"a": {"id": "#x"}, "b": {"id": "#x"}}}),
+            twice.to_owned(),
+        ),
+    ]
+}
+
+#[test]
+fn a_schema_two_engines_would_resolve_apart_is_invalid() {
+    let mut wrong = Vec::new();
+    for (name, schema, invalid) in apart() {
+        let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({})));
+        let expected = Err(format!("Invalid schema for tool count: {invalid}"));
+        if checked != expected {
+            wrong.push(format!("{name}: {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Each schema both engines resolve alike. Python's `_ALIKE`.
+fn alike() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "an-identifier-where-the-dialect-writes-subschemas",
+            json!({
+                "$defs": {"a": {"$id": r("a"), "type": "string"}},
+                "properties": {"p": {"$ref": "#/$defs/a"}},
+            }),
+        ),
+        // Below an identifier outside the subschemas, one without: resolved
+        // where the reference is written, as both engines do.
+        (
+            "an-identifier-in-data-on-the-way",
+            json!({
+                "$defs": {"d": {"const": {"$id": r("c"), "k": {"type": "string"}}}},
+                "properties": {"p": {"$ref": "#/$defs/d/const/k"}},
+            }),
+        ),
+        (
+            "no-identifier-under-an-unknown-keyword",
+            json!({
+                "x-lib": {"a": {"type": "string"}},
+                "properties": {"p": {"$ref": "#/x-lib/a"}},
+            }),
+        ),
+        (
+            "an-identifier-outside-no-reference-reaches",
+            json!({"x-lib": {"a": {"$id": r("a")}}}),
+        ),
+        (
+            "one-name-in-two-resources",
+            json!({
+                "$defs": {
+                    "a": {"$id": r("a"), "$anchor": "x"},
+                    "b": {"$id": r("b"), "$anchor": "x"},
+                },
+            }),
+        ),
+        (
+            "an-anchor-and-a-dynamic-anchor-on-one-subschema",
+            json!({"$defs": {"a": {"$anchor": "x", "$dynamicAnchor": "x"}}}),
+        ),
+    ]
+}
+
+#[test]
+fn a_schema_both_engines_resolve_alike_is_read() {
+    let mut wrong = Vec::new();
+    for (name, schema) in alike() {
+        let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({})));
+        if checked.is_err() {
+            wrong.push(format!("{name}: {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// How a call fails, if it does: as an invalid schema, a reference naming
+/// nothing, or an invalid result.
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Passes,
+    Invalid,
+    NamesNothing,
+    Broken,
+}
+
+impl Outcome {
+    fn of(checked: Result<(), String>) -> Self {
+        match checked {
+            Ok(()) => Self::Passes,
+            Err(error)
+                if error.starts_with("Invalid schema for tool t: a reference names nothing") =>
+            {
+                Self::NamesNothing
+            }
+            Err(error) if error.starts_with("Invalid schema for tool t: ") => Self::Invalid,
+            Err(_) => Self::Broken,
+        }
+    }
+}
+
+/// Each schema naming, by an identifier or an anchor, an object where
+/// referencing-rs crawls a schema and Python's `referencing` does not,
+/// and how a call fails with a result reaching the reference and with one
+/// that does not, as Python's reading checks them: a document named by its
+/// URI alone is not held, an anchor or a pointer into such a document names
+/// nothing. Where both crawl, the object is found.
+fn named_outside() -> Vec<(&'static str, Value, Outcome, Outcome)> {
+    use Outcome::{Broken, Invalid, NamesNothing, Passes};
+    let typed = json!({"type": "string"});
+    let declaring = |dialect: &str, at: Value, named: &str| {
+        let mut schema = with(&json!({"$schema": dialect}), &at);
+        schema["properties"] = json!({"p": {"$ref": named}});
+        schema
+    };
+    let id = |keyword: &str, id: &str| with(&typed, &json!({keyword: id}));
+    vec![
+        (
+            "a-draft-4-id-under-defs-by-its-uri",
+            declaring(D4, json!({"$defs": {"a": id("id", &r("a"))}}), &r("a")),
+            Invalid,
+            Passes,
+        ),
+        (
+            "a-draft-4-id-under-defs-by-a-pointer-into-it",
+            declaring(
+                D4,
+                json!({"$defs": {"a": {"id": r("a"), "definitions": {"s": typed}}}}),
+                &format!("{}#/definitions/s", r("a")),
+            ),
+            NamesNothing,
+            NamesNothing,
+        ),
+        (
+            "a-draft-4-id-under-defs-by-its-anchor",
+            declaring(D4, json!({"$defs": {"a": id("id", "#x")}}), "#x"),
+            NamesNothing,
+            NamesNothing,
+        ),
+        (
+            "a-draft-4-id-under-if-by-its-anchor",
+            declaring(D4, json!({"if": id("id", "#x")}), "#x"),
+            NamesNothing,
+            NamesNothing,
+        ),
+        (
+            "a-draft-4-id-under-if-by-its-uri",
+            declaring(D4, json!({"if": id("id", &r("a"))}), &r("a")),
+            Invalid,
+            Passes,
+        ),
+        (
+            "a-draft-4-id-under-definitions-by-its-anchor",
+            declaring(D4, json!({"definitions": {"a": id("id", "#x")}}), "#x"),
+            Broken,
+            Passes,
+        ),
+        (
+            "a-draft-4-id-under-definitions-by-its-uri",
+            declaring(
+                D4,
+                json!({"definitions": {"a": id("id", &r("a"))}}),
+                &r("a"),
+            ),
+            Broken,
+            Passes,
+        ),
+        (
+            "a-2019-09-id-under-dependencies-by-its-uri",
+            declaring(
+                D2019,
+                json!({"dependencies": {"k": id("$id", &r("a"))}}),
+                &r("a"),
+            ),
+            Invalid,
+            Passes,
+        ),
+        (
+            "a-2019-09-anchor-under-dependencies",
+            declaring(
+                D2019,
+                json!({"dependencies": {"k": id("$anchor", "x")}}),
+                "#x",
+            ),
+            NamesNothing,
+            NamesNothing,
+        ),
+    ]
+}
+
+#[test]
+fn an_identifier_or_an_anchor_declares_only_where_python_crawls() {
+    let mut wrong = Vec::new();
+    for (name, schema, reaching, unreached) in named_outside() {
+        let read = Arc::new(OutputSchema::new(schema));
+        let outcomes = (
+            Outcome::of(read.check_now("t", Some(&json!({"p": 5})))),
+            Outcome::of(read.check_now("t", Some(&json!({})))),
+        );
+        if outcomes != (reaching, unreached) {
+            wrong.push(format!("{name}: {outcomes:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn resources_compiled_once_per_scope_fail_the_call_past_the_bound() {
     // 12 levels: the engine compiles 16,382 times, no subschema gathering.
@@ -877,7 +1143,7 @@ fn read() -> Vec<(&'static str, Value, u64)> {
             "a-landing",
             json!({
                 "$dynamicAnchor": "n",
-                "$defs": {"t": {"$dynamicAnchor": "n"}},
+                "$defs": {"t": {"$id": "t", "$dynamicAnchor": "n"}},
                 "properties": {"d": {"$dynamicRef": "#n"}},
             }),
             6,

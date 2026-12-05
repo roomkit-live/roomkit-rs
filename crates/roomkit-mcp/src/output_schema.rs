@@ -59,6 +59,7 @@ mod adapted;
 mod budget;
 mod cost;
 mod cycle;
+mod declarations;
 mod depth;
 mod metered;
 mod plan;
