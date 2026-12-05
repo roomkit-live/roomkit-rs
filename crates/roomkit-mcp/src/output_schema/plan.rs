@@ -9,7 +9,7 @@
 //! meta-schema first, then for a reference naming nothing, as the reference
 //! implementation checks them in that order; the engine is given a copy
 //! declaring nothing where the reference implementation's crawl declares
-//! nothing.
+//! nothing, and what reading costs is counted on the schema as listed.
 
 use std::collections::HashSet;
 
@@ -76,26 +76,31 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
     if let Some(why) = apart(draft, schema, &reach, &keywords) {
         return refused(draft, &reach, &keywords, why);
     }
+    // What reading costs is counted on the schema as listed: the copy is
+    // the engine's.
+    let costly = cost::too_costly(draft, schema, &reach);
     match declarations::undeclared(draft, schema, &reach) {
         Some(copy) => {
             let copied = Reach::of(draft, &copy).written_as(&reach);
-            ready(draft, &copy, &copied, &keywords, true)
+            ready(draft, &copy, &copied, &keywords, costly, true)
         }
-        None => ready(draft, schema, &reach, &keywords, false),
+        None => ready(draft, schema, &reach, &keywords, costly, false),
     }
 }
 
 /// `schema`, read in `draft`, its references resolved in `reach`, made
-/// ready for the engine; `copied` where it is a copy of the schema as
+/// ready for the engine, or to say why it is invalid where reading it is
+/// too costly (`costly`); `copied` where it is a copy of the schema as
 /// listed, which the engine is given.
 fn ready(
     draft: Draft,
     schema: &Value,
     reach: &Reach<'_>,
     keywords: &Keywords,
+    costly: Option<String>,
     copied: bool,
 ) -> Plan {
-    if let Some(why) = cost::too_costly(draft, schema, reach) {
+    if let Some(why) = costly {
         return too_costly(draft, schema, reach, keywords, why);
     }
     let secret = unresolvable::secret();
