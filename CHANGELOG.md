@@ -716,27 +716,30 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error is `ModelError::InvalidChannelDataMember`, as when such an event
   is written, where it was serde's words, which named no member and
   repeated the value.
-- A tool's output schema or result too costly to check fails the call, as
-  in Python (RMK-2336; the conformance scenario
-  mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): a
-  schema whose `unevaluatedProperties` and `unevaluatedItems` reach more
-  subschemas in place, path by path, than 10,000 plus 10 per subschema
-  read, or reach a cycle, is refused as it is read (`Invalid schema for
-  tool X: it is too costly to check (more than N subschema
-  applications)`), and so is one the engine would compile too many times,
-  counted as it compiles: a reference's target once for each dynamic
-  scope reaching it and each way the schema names it (resources
-  referencing one another two by two over twelve levels compiled 16,382
-  times, with no gathering; related resources referencing one another, as
-  customers, their orders and the orders' products, compile each once).
-  The bound keeps the engine's build under about 0.3 s while ordinary
-  schemas stay 25 times under it; the check of a result counts its own work and stops
-  at once past 50,000 steps plus 100 per value the result holds, never
-  past 5,000,000 (`Invalid schema for tool X: checking this result is too
-  costly (more than N validation steps)`), where a server's schema could
-  keep the check running for seconds, doubling with each level it nests.
-  The engine no longer keeps the result of a subschema applied to a value:
-  one applied again is checked, and counted, again, as in Python.
+- An output schema too costly to read fails the call, as in Python
+  (RMK-2336; the conformance scenario
+  mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): the
+  reading counts the subschemas `unevaluatedProperties` and
+  `unevaluatedItems` reach in place, path by path, and the compiles the
+  engine repeats: a reference's target once for each dynamic scope
+  reaching it and each way the schema names it, each compile weighing what
+  the subschema holds, and a meta-schema at each compile. Past 10,000 plus
+  10 per subschema read, or on a cycle in place, the call fails with
+  `Invalid schema for tool X: it is too costly to check (more than N
+  subschema applications)`; a schema also invalid otherwise says why it is
+  invalid, as in Python. Resources referencing one another two by two over
+  twelve levels compiled 16,382 times; related resources referencing one
+  another, as customers, their orders and the orders' products, compile
+  each once.
+
+- A result too costly to check fails the call, as in Python (RMK-2336):
+  the check counts its own work and fails past 50,000 steps plus 100 per
+  value the result holds, never past 5,000,000 (`Invalid schema for tool
+  X: checking this result is too costly (more than N validation steps)`),
+  where a server's schema could keep it running for seconds, doubling with
+  each level it nests. The engine no longer keeps the result of a
+  subschema applied to a value: one applied again is checked, and counted,
+  again, as in Python.
 
 - A turn's request, frames and controls, a channel or room call and its
   answer, and an executor's declaration that give a key twice in an
