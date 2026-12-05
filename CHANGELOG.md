@@ -558,6 +558,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The in-memory store refuses a rewrite of an event onto an index or an
+  idempotency key another event of its room holds, as an insert is
+  refused and as Python's stores refuse it (RMK-2555): `update_event`, a
+  change's commit writing its target and `write_change_target` wrote it,
+  two events then at one index or under one key. Each now fails with
+  `StoreError::EventIndexTaken` or `StoreError::IdempotencyKeyTaken`,
+  nothing written, a change's commit failing whole. A change whose own key
+  is the one its commit gives its target is refused the same way. An index
+  a change's target or a target written alone moves to now keeps the
+  room's next index past it, as `update_event` already did.
+  `roomkit::testing::check_conversation_store` checks the four rows on any
+  store.
+
 - A room whose `ON_ROOM_CREATED` hook closes the kit is refused once its
   hooks return, as Python's `create_room` (RMK-2535; RFC §12.10.4
   RK-12.10.4-033; the conformance scenarios

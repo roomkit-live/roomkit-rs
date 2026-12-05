@@ -1,0 +1,189 @@
+//! The rewrites of a stored event's row: `update_event`, the target a
+//! change's commit writes, and a target written alone (RFC §8.1, §13.4,
+//! §14.1, §14.3). Python: `tests/test_store_binding_contract.py`
+//! (RMK-2540, RMK-2553).
+
+use crate::model::{RoomEvent, TextContent};
+use crate::{ConversationStore, StoreError};
+
+use super::{Held, Open, channel, commit, edit_of, event, event_id, room_id, with_events};
+
+/// A way a stored event's row is rewritten.
+#[derive(Clone, Copy, Debug)]
+enum Door {
+    /// `update_event`.
+    Update,
+    /// The commit of `evt_9`, an edit of `evt_0`, writing its target.
+    ChangeTarget,
+    /// `write_change_target`.
+    Alone,
+}
+
+const DOORS: [Door; 3] = [Door::Update, Door::ChangeTarget, Door::Alone];
+
+/// Rewrites `evt_0` as `target` through `door`.
+async fn rewrite<T: Held>(store: &T, door: Door, target: RoomEvent) -> Result<(), StoreError> {
+    match door {
+        Door::Update => store.update_event(target).await.map(drop),
+        Door::ChangeTarget => commit(store, edit_of(9, 0), Some(target)).await.map(drop),
+        Door::Alone => store.write_change_target(&room_id(), target).await,
+    }
+}
+
+/// `event` under the idempotency key `key`.
+fn keyed(mut event: RoomEvent, key: &str) -> RoomEvent {
+    event.idempotency_key = Some(key.to_owned());
+    event
+}
+
+/// `evt_0`, its text `v2`, at `index`.
+fn rewritten(index: u64) -> RoomEvent {
+    RoomEvent {
+        index,
+        content: TextContent::new("v2").into(),
+        ..event(0)
+    }
+}
+
+/// The index the room gives its next commit.
+async fn next_index<T: Held>(store: &T) -> Result<u64, StoreError> {
+    commit(store, event(5), None).await.map(|event| event.index)
+}
+
+/// Python: `test_a_rewrite_onto_an_index_another_event_holds_is_refused`:
+/// an index another event holds in the room is refused to a rewrite as to
+/// an insert, nothing of it written: a change's commit fails whole and
+/// takes no index.
+async fn a_rewrite_onto_an_index_another_event_holds_is_refused<T: Held>(open: Open<'_, T>) {
+    for door in DOORS {
+        let store = with_events(open, vec![event(0), event(1)]).await;
+        let refused = rewrite(&store, door, rewritten(1)).await;
+        let stored = store.get_event(&event_id("evt_0")).await.unwrap().unwrap();
+        let change = store.get_event(&event_id("evt_9")).await.unwrap();
+        assert_eq!(
+            (
+                refused,
+                stored.index,
+                stored.content,
+                change,
+                next_index(&store).await
+            ),
+            (
+                Err(StoreError::EventIndexTaken {
+                    room_id: room_id(),
+                    index: 1
+                }),
+                0,
+                TextContent::new("hi").into(),
+                None,
+                Ok(2)
+            ),
+            "{door:?}"
+        );
+    }
+}
+
+/// Python: `test_a_rewrite_onto_a_key_another_event_holds_is_refused`: a
+/// key its channel holds in the room for another event is refused to a
+/// rewrite as to an insert, one event per key, nothing of the rewrite
+/// written: a change's commit fails whole.
+async fn a_rewrite_onto_a_key_another_event_holds_is_refused<T: Held>(open: Open<'_, T>) {
+    for door in DOORS {
+        let held = vec![keyed(event(0), "k2"), keyed(event(1), "k1")];
+        let store = with_events(open, held).await;
+        let refused = rewrite(&store, door, keyed(rewritten(0), "k1")).await;
+        let stored = store.get_event(&event_id("evt_0")).await.unwrap().unwrap();
+        let holder = store
+            .get_event_by_idempotency_key(&room_id(), "k1", Some(&channel("sms")))
+            .await
+            .unwrap()
+            .map(|event| event.id);
+        assert_eq!(
+            (
+                refused,
+                stored.idempotency_key.as_deref(),
+                stored.content,
+                holder,
+                next_index(&store).await
+            ),
+            (
+                Err(StoreError::IdempotencyKeyTaken {
+                    room_id: room_id(),
+                    channel_id: channel("sms"),
+                    key: "k1".to_owned(),
+                }),
+                Some("k2"),
+                TextContent::new("hi").into(),
+                Some(event_id("evt_1")),
+                Ok(2)
+            ),
+            "{door:?}"
+        );
+    }
+}
+
+/// Python: `test_a_change_under_the_key_its_target_takes_is_refused`: a
+/// change whose own key, under its channel, is the one its commit gives its
+/// target would leave two events under one key: the whole commit is
+/// refused, nothing of it written.
+async fn a_change_under_the_key_its_target_takes_is_refused<T: Held>(open: Open<'_, T>) {
+    let store = with_events(open, vec![keyed(event(0), "k1")]).await;
+    let change = keyed(edit_of(9, 0), "k2");
+    let refused = commit(&store, change, Some(keyed(rewritten(0), "k2"))).await;
+    let stored = store.get_event(&event_id("evt_0")).await.unwrap().unwrap();
+    let under_k2 = store
+        .get_event_by_idempotency_key(&room_id(), "k2", Some(&channel("sms")))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            refused.map(drop),
+            stored.idempotency_key.as_deref(),
+            stored.content,
+            under_k2,
+            next_index(&store).await
+        ),
+        (
+            Err(StoreError::IdempotencyKeyTaken {
+                room_id: room_id(),
+                channel_id: channel("sms"),
+                key: "k2".to_owned(),
+            }),
+            Some("k1"),
+            TextContent::new("hi").into(),
+            None,
+            Ok(1)
+        )
+    );
+}
+
+/// Python: `test_a_rewrite_writes_the_whole_record`, its later commit: an
+/// index a rewrite moves its event to is held like any other (RFC §8.1),
+/// the room's next index past it; a change's own index is reserved after
+/// its target's rewrite.
+async fn a_rewrite_that_moves_its_event_s_index_keeps_the_next_index_past_it<T: Held>(
+    open: Open<'_, T>,
+) {
+    for door in DOORS {
+        let store = with_events(open, vec![event(0)]).await;
+        rewrite(&store, door, rewritten(7)).await.unwrap();
+        let change = store
+            .get_event(&event_id("evt_9"))
+            .await
+            .unwrap()
+            .map(|change| change.index);
+        let expected = match door {
+            Door::ChangeTarget => (Some(8), Ok(9)),
+            Door::Update | Door::Alone => (None, Ok(8)),
+        };
+        assert_eq!((change, next_index(&store).await), expected, "{door:?}");
+    }
+}
+
+/// This module's checks, in order.
+pub(super) async fn check<T: Held>(open: Open<'_, T>) {
+    a_rewrite_onto_an_index_another_event_holds_is_refused(open).await;
+    a_rewrite_onto_a_key_another_event_holds_is_refused(open).await;
+    a_change_under_the_key_its_target_takes_is_refused(open).await;
+    a_rewrite_that_moves_its_event_s_index_keeps_the_next_index_past_it(open).await;
+}

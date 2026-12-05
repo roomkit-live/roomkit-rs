@@ -12,6 +12,7 @@
 mod events;
 mod identities;
 mod members;
+mod rewrites;
 mod rooms;
 mod routing;
 mod timeline;
@@ -48,8 +49,8 @@ where
 /// Checks that the store `open` opens keeps the contract of
 /// [`ConversationStore`] (RFC §14): its rooms, their events and timeline,
 /// their members, its identities and its routing lookups are read as they
-/// were written, and its commits and changes refuse what the contract
-/// refuses. `open` opens an empty store at each call, and gives the store
+/// were written, and its commits, changes and rewrites refuse what the
+/// contract refuses. `open` opens an empty store at each call, and gives the store
 /// or what holds it while a check runs (a `Box` of an in-memory store, a
 /// store on a file of its own removed with it): each check opens its own,
 /// and drops it when it is done.
@@ -68,6 +69,7 @@ where
     let open: Open<'_, T> = &open;
     Box::pin(rooms::check(open)).await;
     Box::pin(events::check(open)).await;
+    Box::pin(rewrites::check(open)).await;
     Box::pin(timeline::check(open)).await;
     Box::pin(members::check(open)).await;
     Box::pin(identities::check(open)).await;

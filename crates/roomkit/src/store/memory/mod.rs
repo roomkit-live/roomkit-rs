@@ -90,6 +90,36 @@ impl Record {
         self.events.push(event);
     }
 
+    /// Writes `event` whole over the room's stored copy of it, as each
+    /// rewrite of an event's row does (`update_event`, a change's target, a
+    /// target written alone), Python's `_rewrite`: refused before anything
+    /// is written at a key its channel holds in the room for another event
+    /// (RFC §13.4) or at an index another event holds (RFC §8.1), as an
+    /// insert is; its stored `delivery_results` kept (RFC §14.3); the
+    /// room's next index kept past the index it moves to. The event as
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::EventNotFound`] for an event the room does not hold,
+    /// [`StoreError::IdempotencyKeyTaken`] and
+    /// [`StoreError::EventIndexTaken`].
+    fn rewrite(&mut self, mut event: RoomEvent) -> Result<RoomEvent, StoreError> {
+        if !self.events.iter().any(|stored| stored.id == event.id) {
+            return Err(StoreError::EventNotFound(event.id));
+        }
+        if let Some(refused) = taken_key(&self.events, &event).or_else(|| held_index(self, &event))
+        {
+            return Err(refused);
+        }
+        if let Some(stored) = self.events.iter_mut().find(|stored| stored.id == event.id) {
+            event.delivery_results = mem::take(&mut stored.delivery_results);
+            stored.clone_from(&event);
+        }
+        self.next_index = self.next_index.max(event.index.saturating_add(1));
+        Ok(event)
+    }
+
     /// Moves `channel_id`'s read marker to `index` when that is higher.
     fn raise_marker(&mut self, channel_id: &ChannelId, index: u64) {
         let marker = self.read_markers.entry(channel_id.clone()).or_insert(index);
@@ -188,8 +218,8 @@ fn window(rooms: Vec<Room>, offset: u64, limit: u64) -> Vec<Room> {
     rooms.into_iter().skip(offset).take(limit).collect()
 }
 
-/// The refusal of `event`'s commit when `events`, its room's timeline,
-/// holds another event of the same source channel with the same
+/// The refusal of `event`'s commit or rewrite when `events`, its room's
+/// timeline, holds another event of the same source channel with the same
 /// idempotency key (RFC §14.3); `None` for an event that carries no key, a
 /// blank one read as none already (RFC §13.4).
 fn taken_key(events: &[RoomEvent], event: &RoomEvent) -> Option<StoreError> {
@@ -207,8 +237,8 @@ fn taken_key(events: &[RoomEvent], event: &RoomEvent) -> Option<StoreError> {
     })
 }
 
-/// The refusal of `event`'s add when `record`, its room's, holds another
-/// event at the index it carries (RFC §8.1, §14.3). Every index the room
+/// The refusal of `event`'s add or rewrite when `record`, its room's,
+/// holds another event at the index it carries (RFC §8.1, §14.3). Every index the room
 /// holds is below its next index, so an event at or past it meets none and
 /// is never compared.
 fn held_index(record: &Record, event: &RoomEvent) -> Option<StoreError> {
@@ -245,29 +275,20 @@ fn advance(cursor: &mut i64, index: u64, force: bool) -> bool {
     moves
 }
 
-/// Writes `target` whole on its stored copy among `events`, keeping the
-/// stored `delivery_results` (RFC §14.3), and marks its edits deleted when
-/// `event` deletes it (RFC §10.3).
-///
-/// # Errors
-///
-/// [`StoreError::EventNotFound`] for a target `events` no longer holds.
-fn write_target(
-    events: &mut [RoomEvent],
-    event: &RoomEvent,
-    mut target: RoomEvent,
-) -> Result<(), StoreError> {
-    let stored = events
-        .iter_mut()
-        .find(|stored| stored.id == target.id)
-        .ok_or_else(|| StoreError::EventNotFound(target.id.clone()))?;
-    target.delivery_results = mem::take(&mut stored.delivery_results);
-    *stored = target;
-    let target_id = stored.id.clone();
-    if events::deletes(event, &target_id) {
-        events::mark_edits_deleted(events, &target_id);
-    }
-    Ok(())
+/// The refusal of `change` when its key, under its channel, is the one its
+/// commit gives `target` (RFC §13.4), as Python's store refuses it: the two
+/// would hold one key, which the stored events, read before the target's
+/// rewrite, do not show yet.
+fn key_its_target_takes(change: &RoomEvent, target: &RoomEvent) -> Option<StoreError> {
+    let key = change.idempotency_key.as_deref()?;
+    let takes = target.id != change.id
+        && target.idempotency_key.as_deref() == Some(key)
+        && target.source.channel_id == change.source.channel_id;
+    takes.then(|| StoreError::IdempotencyKeyTaken {
+        room_id: change.room_id.clone(),
+        channel_id: change.source.channel_id.clone(),
+        key: key.to_owned(),
+    })
 }
 
 impl InMemoryStore {
@@ -947,7 +968,13 @@ impl ConversationStore for InMemoryStore {
                 return Err(taken);
             }
             if let Some(target) = target {
-                write_target(&mut record.events, &event, target)?;
+                if let Some(taken) = key_its_target_takes(&event, &target) {
+                    return Err(taken);
+                }
+                let target = record.rewrite(target)?;
+                if events::deletes(&event, &target.id) {
+                    events::mark_edits_deleted(&mut record.events, &target.id);
+                }
             }
             // The room's next index: a hard-deleted index is never given
             // again (gap G-064), nor one an added event carried.
@@ -1011,20 +1038,12 @@ impl ConversationStore for InMemoryStore {
     async fn update_event(&self, mut event: RoomEvent) -> Result<RoomEvent, StoreError> {
         super::written::event(&mut event)?;
         let mut rooms = self.rooms();
-        let gone = || StoreError::EventNotFound(event.id.clone());
-        let record = rooms.get_mut(&event.room_id).ok_or_else(gone)?;
-        let stored = record
-            .events
-            .iter_mut()
-            .find(|stored| stored.id == event.id)
-            .ok_or_else(gone)?;
-        event.delivery_results = mem::take(&mut stored.delivery_results);
-        stored.clone_from(&event);
-        // A rewrite that moves the event's index keeps the room's next
-        // index past it, as Python's in-memory store does: every index held
-        // stays below it (`held_index`).
-        record.next_index = record.next_index.max(event.index.saturating_add(1));
-        Ok(event)
+        // The event is rewritten in the room that holds it: one naming
+        // another room is not that room's (RFC §14.3).
+        let Some(record) = rooms.get_mut(&event.room_id) else {
+            return Err(StoreError::EventNotFound(event.id));
+        };
+        record.rewrite(event)
     }
 
     async fn record_delivery_results(
@@ -1049,20 +1068,12 @@ impl ConversationStore for InMemoryStore {
     ) -> Result<(), StoreError> {
         super::written::event(&mut target)?;
         let mut rooms = self.rooms();
-        let events = rooms
-            .get_mut(room_id)
-            .map(|record| &mut record.events)
-            .ok_or_else(|| StoreError::EventNotFound(target.id.clone()))?;
-        let stored = events
-            .iter_mut()
-            .find(|stored| stored.id == target.id)
-            .ok_or_else(|| StoreError::EventNotFound(target.id.clone()))?;
-        target.delivery_results = mem::take(&mut stored.delivery_results);
-        let deleted = edits::is_deleted(&target);
-        let target_id = target.id.clone();
-        *stored = target;
-        if deleted {
-            events::mark_edits_deleted(events, &target_id);
+        let Some(record) = rooms.get_mut(room_id) else {
+            return Err(StoreError::EventNotFound(target.id));
+        };
+        let target = record.rewrite(target)?;
+        if edits::is_deleted(&target) {
+            events::mark_edits_deleted(&mut record.events, &target.id);
         }
         Ok(())
     }
