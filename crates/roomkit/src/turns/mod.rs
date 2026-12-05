@@ -791,8 +791,8 @@ pub(crate) fn closed() -> ErrorRecord {
 /// A request that cannot cross.
 fn uncarried(why: &str) -> ErrorRecord {
     ErrorRecord::new(
-        CHANNEL_ERROR,
-        format!("the turn's request cannot cross the turn backend: {why}"),
+        "TypeError",
+        format!("The turn's request cannot cross the turn backend: {why}"),
     )
 }
 

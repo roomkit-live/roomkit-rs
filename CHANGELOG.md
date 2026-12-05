@@ -560,6 +560,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A channel's parse or answer holding what its model refuses fails in
+  Python's class, as Python's pipeline refuses it (RMK-2531): the event a
+  channel's `handle_inbound()` built with a content its constructor refuses
+  or a channel data member of another type than it takes, past its model's
+  check, made `process_inbound` fail as `RoomKitError::Channel`, its record
+  `ChannelError`; it is now `RoomKitError::Value`, Python's `ValueError`, in
+  the model's words, refused by the core before any resolver or hook reads
+  it (`InboundError::ParseRefused`). A response such a channel's `on_event()`
+  or `deliver()` returned failed that channel's delivery as `ChannelError`;
+  it is now `ValueError`. A turn's frame that cannot cross the turn backend
+  failed the turn as `ChannelError` "the turn's …"; it is now Python's
+  `TypeError` "The turn's … cannot cross the turn backend: …", and so is
+  a turn's request.
+
 - The in-memory store refuses a rewrite of an event onto an index or an
   idempotency key another event of its room holds, as an insert is
   refused and as Python's stores refuse it (RMK-2555): `update_event`, a

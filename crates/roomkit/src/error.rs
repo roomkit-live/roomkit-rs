@@ -681,6 +681,7 @@ impl From<InboundError> for RoomKitError {
             InboundError::ChannelFailed { channel_id, error } => {
                 Self::Channel { channel_id, error }
             }
+            InboundError::ParseRefused(refusal) => Self::Value(refusal),
             InboundError::Store(error) => store_failure(error),
             InboundError::Lock(error) => lock_failure(error),
             InboundError::Ticket(error) => Self::Lock(error),

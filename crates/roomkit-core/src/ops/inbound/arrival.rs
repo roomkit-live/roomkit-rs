@@ -740,12 +740,18 @@ impl Arrival {
         context: Box<RoomContext>,
         outcome: Outcome,
     ) -> Result<Arrived, Stopped> {
-        let parsed = outcome.into_parsed().map_err(|error| {
+        let mut parsed = outcome.into_parsed().map_err(|error| {
             Stopped::Failed(InboundError::ChannelFailed {
                 channel_id: self.message.channel_id.clone(),
                 error,
             })
         })?;
+        // What the parse built is refused as its model refuses it, before
+        // any resolver or hook reads it (RFC §5.3, §5.4), and the content it
+        // keeps is written as its constructor writes it.
+        parsed
+            .check()
+            .map_err(|refusal| Stopped::Failed(InboundError::ParseRefused(refusal.to_string())))?;
         let mut event = stamp::stamp_trigger(*parsed, &self.message, id);
         // The runtime's own text, which the delivery path publishes (a
         // background result handed back): its runtime record, stamped once

@@ -161,6 +161,14 @@ pub enum InboundError {
         /// Why.
         reason: String,
     },
+    /// The event the channel's `handle_inbound()` built holds what its
+    /// model refuses, set past the model's check: a content its constructor
+    /// refuses, or a channel data member of another type than it takes. It
+    /// is refused right after the parse, before any resolver or hook reads
+    /// it, in the model's words, as Python's pipeline raises its
+    /// `ValueError` there (RFC §5.3, §5.4).
+    #[error("{0}")]
+    ParseRefused(String),
     /// The channel's `handle_inbound()` failed, or the channel refused the
     /// attach the message made (RFC §6.1 `on_room_attached`), in the
     /// channel's words (RMK-2552).

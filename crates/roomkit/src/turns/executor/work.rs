@@ -22,7 +22,7 @@ use crate::discussion_turn::IssuedMark;
 use crate::stream::{ResponseItem, ResponseStream, UsageMarker};
 use crate::turn::TurnHost;
 use crate::turns::codec::{encode_loop_end, encode_output};
-use crate::turns::error::{CHANNEL_ERROR, one, stream_failure};
+use crate::turns::error::{one, stream_failure};
 use crate::turns::pipe::Uncarried;
 use crate::turns::pulls::PullGate;
 use crate::turns::wire::{Frame, Item, TurnRequest};
@@ -359,8 +359,8 @@ fn refuse_or_send(sender: &FrameSender, frame: &Frame) {
 fn refuse(sender: &FrameSender, what: &str, why: &Uncarried) {
     tracing::warn!(target: "roomkit::turns", what, why = %why.0, "a turn's frame cannot cross the turn backend");
     let error = one(
-        CHANNEL_ERROR,
-        format!("the turn's {what} cannot cross the turn backend: {}", why.0),
+        "TypeError",
+        format!("The turn's {what} cannot cross the turn backend: {}", why.0),
     );
     drop(sender.send(&Frame::Error { error }));
 }

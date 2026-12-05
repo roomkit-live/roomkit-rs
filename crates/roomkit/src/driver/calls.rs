@@ -621,17 +621,15 @@ pub(super) async fn channel<S: ConversationStore>(
             };
             let room_id = context.room.id.clone();
             match channel.handle_inbound(message, *context).await {
-                Ok(mut event) => match event.check() {
-                    Ok(()) => {
-                        // The pipeline's own (RFC §8.1, §10.1 step 4): the id
-                        // the core gives and the room. The instant is the
-                        // parse's, as a channel may read it off its wire.
-                        event.id = id;
-                        event.room_id = room_id;
-                        ChannelOutcome::Parsed(Box::new(event)).into()
-                    }
-                    Err(refusal) => refused_content(&refusal),
-                },
+                Ok(mut event) => {
+                    // The pipeline's own (RFC §8.1, §10.1 step 4): the id the
+                    // core gives and the room. The instant is the parse's, as
+                    // a channel may read it off its wire. The core refuses
+                    // what its model refuses.
+                    event.id = id;
+                    event.room_id = room_id;
+                    ChannelOutcome::Parsed(Box::new(event)).into()
+                }
                 Err(error) => Outcome::Failed(
                     crate::text_errors::text_record(&*error)
                         .unwrap_or_else(|| crate::raised::record(&*error, "ChannelError")),
@@ -1655,9 +1653,10 @@ fn checked_output(mut output: Box<ChannelOutput>) -> Outcome {
     }
 }
 
-/// A channel's call that produced a content its model refuses.
+/// A channel's answer that produced what its model refuses: Python's
+/// `ValueError`, in the model's words.
 fn refused_content(refusal: &ModelError) -> Outcome {
-    Outcome::Failed(ErrorRecord::new("ChannelError", refusal.to_string()))
+    Outcome::Failed(ErrorRecord::new("ValueError", refusal.to_string()))
 }
 
 /// A channel the kit no longer holds, asked to parse a message.
