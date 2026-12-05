@@ -15,6 +15,7 @@
 use super::super::cascade::entry_result;
 use super::super::commit::{self, Committing, Write};
 use super::super::delivery::Placement;
+use super::super::edits::Rewrite;
 use super::super::greeting;
 use super::super::queues::Lineage;
 use super::super::stamp;
@@ -42,7 +43,7 @@ pub(super) struct Unrecorded {
     event: RoomEvent,
     plan: DeliveryPlan,
     context: Box<RoomContext>,
-    written: Option<RoomEvent>,
+    written: Option<Rewrite>,
 }
 
 impl CommitPass {

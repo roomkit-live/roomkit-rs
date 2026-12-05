@@ -401,6 +401,7 @@ fn kept_change(original: &EventContent, modified: EventContent) -> EventContent 
                 target_event_id: original.target_event_id.clone(),
                 delete_type: original.delete_type,
                 reason: modified.reason,
+                target_provider_message_ids: original.target_provider_message_ids.clone(),
             })
         }
         (EventContent::Edit(original), modified) => edit_with(original, Box::new(modified)),
@@ -422,6 +423,7 @@ fn edit_with(original: &EditContent, new_content: Box<EventContent>) -> EventCon
         target_event_id: original.target_event_id.clone(),
         new_content,
         edit_source: original.edit_source,
+        target_provider_message_ids: original.target_provider_message_ids.clone(),
     })
 }
 
@@ -827,6 +829,7 @@ mod tests {
             target_event_id: EventId::new(target).unwrap(),
             new_content: Box::new(TextContent::new(text).into()),
             edit_source: Some(crate::model::EditSource::Sender),
+            target_provider_message_ids: None,
         });
         edit
     }
@@ -862,6 +865,7 @@ mod tests {
                 target_event_id: EventId::new(target).unwrap(),
                 delete_type,
                 reason: reason.map(str::to_owned),
+                target_provider_message_ids: None,
             });
             event
         };
@@ -894,6 +898,7 @@ mod tests {
             target_event_id: EventId::new("evt_3").unwrap(),
             delete_type: crate::model::DeleteType::Sender,
             reason: None,
+            target_provider_message_ids: None,
         });
         let smuggling = EventContent::Composite(
             crate::model::CompositeContent::new(vec![
@@ -925,6 +930,7 @@ mod tests {
                 target_event_id: EventId::new("evt_9").unwrap(),
                 delete_type: crate::model::DeleteType::Sender,
                 reason: None,
+                target_provider_message_ids: None,
             });
         }
         let kept = keep_identity(&edit_of("evt_3", "x"), nested, &[]);

@@ -466,6 +466,7 @@ mod tests {
             target_event_id: EventId::new("evt_1").unwrap(),
             new_content: Box::new(TextContent::new(new_body).into()),
             edit_source: None,
+            target_provider_message_ids: None,
         })
     }
 
@@ -474,6 +475,7 @@ mod tests {
             target_event_id: EventId::new("evt_1").unwrap(),
             delete_type: DeleteType::Sender,
             reason: None,
+            target_provider_message_ids: None,
         })
     }
 
@@ -652,6 +654,7 @@ mod tests {
             target_event_id: EventId::new("evt_1").unwrap(),
             new_content: Box::new(new_content),
             edit_source: None,
+            target_provider_message_ids: None,
         });
         let capabilities = carrying(&[ChannelMediaType::Text, ChannelMediaType::Media]);
         assert_eq!(

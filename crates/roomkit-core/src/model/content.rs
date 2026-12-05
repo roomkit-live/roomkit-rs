@@ -690,6 +690,11 @@ pub struct EditContent {
     /// Who made the edit.
     #[serde(default)]
     pub edit_source: Option<EditSource>,
+    /// Set by the framework on the edit a channel that changes a platform's
+    /// message by the platform's id is handed: the ids its delivery of the
+    /// target recorded (RFC §6.6). `None` anywhere else.
+    #[serde(default)]
+    pub target_provider_message_ids: Option<Vec<String>>,
 }
 
 impl EditContent {
@@ -700,6 +705,7 @@ impl EditContent {
             target_event_id,
             new_content: Box::new(new_content.into()),
             edit_source: None,
+            target_provider_message_ids: None,
         }
     }
 }
@@ -729,6 +735,10 @@ pub struct DeleteContent {
     /// Why.
     #[serde(default)]
     pub reason: Option<String>,
+    /// Set as on [`EditContent`]: every message the target's delivery to
+    /// the channel left on the platform.
+    #[serde(default)]
+    pub target_provider_message_ids: Option<Vec<String>>,
 }
 
 impl DeleteContent {
@@ -739,6 +749,7 @@ impl DeleteContent {
             target_event_id,
             delete_type: DeleteType::default(),
             reason: None,
+            target_provider_message_ids: None,
         }
     }
 }
@@ -919,11 +930,13 @@ mod tests {
                 target_event_id: id.clone(),
                 new_content: Box::new(TextContent::new("fixed").into()),
                 edit_source: None,
+                target_provider_message_ids: None,
             }),
             EventContent::Delete(DeleteContent {
                 target_event_id: id,
                 delete_type: DeleteType::Sender,
                 reason: None,
+                target_provider_message_ids: None,
             }),
             EventContent::ToolCall(ToolCallContent {
                 tool_name: "lookup".to_owned(),
@@ -995,6 +1008,7 @@ mod tests {
             target_event_id: EventId::new("evt_1").unwrap(),
             new_content: Box::new(composite_of_depth(5)),
             edit_source: Some(EditSource::Sender),
+            target_provider_message_ids: None,
         });
         assert!(matches!(
             CompositeContent::new(vec![edit]),

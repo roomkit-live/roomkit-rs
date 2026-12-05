@@ -10,6 +10,7 @@
 //! stored but an edit's or a delete's target, written alone, and the room's
 //! register of authors its author record extends.
 
+use super::edits::Rewrite;
 use super::pass::{Changed, PassResult};
 use crate::model::{
     EventStatus, EventType, Metadata, RoomContext, RoomEvent, Timestamp, Visibility,
@@ -57,7 +58,7 @@ pub(super) fn delivered(
     mut event: RoomEvent,
     plan: DeliveryPlan,
     mut context: Box<RoomContext>,
-    written: Option<RoomEvent>,
+    written: Option<Rewrite>,
     register: Option<Metadata>,
     policy_aware: bool,
 ) -> Committing {
@@ -81,11 +82,12 @@ pub(super) fn delivered(
     let now = cx.env.now();
     resume(&mut context, now);
     let (target, changed) = match written {
-        Some(changed) => {
-            rewrite_target(&mut context, &changed);
-            let target = Box::new(changed.clone());
+        Some(Rewrite { read, written }) => {
+            rewrite_target(&mut context, &written);
+            let target = Box::new(written.clone());
             let changed = Changed {
-                target: changed,
+                target: written,
+                read,
                 context: committed(&context, &event, now),
             };
             (Some(target), Some(Box::new(changed)))
@@ -127,24 +129,27 @@ fn unstored(
     event: RoomEvent,
     plan: DeliveryPlan,
     mut context: Box<RoomContext>,
-    written: Option<RoomEvent>,
+    written: Option<Rewrite>,
     register: Option<Metadata>,
 ) -> Committing {
-    if let Some(changed) = &written {
-        rewrite_target(&mut context, changed);
+    if let Some(rewrite) = &written {
+        rewrite_target(&mut context, &rewrite.written);
     }
     let write = (written.is_some() || register.is_some()).then(|| {
         let request = StoreRequest::WriteUnstored {
             room_id: event.room_id.clone(),
-            target: written.clone().map(Box::new),
+            target: written
+                .as_ref()
+                .map(|rewrite| Box::new(rewrite.written.clone())),
             author_register: register,
         };
         Write::Unstored(cx.io.issue_locked(request, event.room_id.clone()))
     });
     join_newest(&mut context, &event);
-    let changed = written.map(|target| {
+    let changed = written.map(|Rewrite { read, written }| {
         Box::new(Changed {
-            target,
+            target: written,
+            read,
             context: (*context).clone(),
         })
     });

@@ -19,6 +19,16 @@ pub(super) struct Accepted {
     target: Box<RoomEvent>,
 }
 
+/// An accepted change's target, as its commit read it and as it writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Rewrite {
+    /// The target as read under the room lock, before the change: what a
+    /// channel that changes by the platform's id was sent (RFC §6.6).
+    pub(super) read: RoomEvent,
+    /// The target as the commit leaves it, which the commit writes whole.
+    pub(super) written: RoomEvent,
+}
+
 /// The event step 8a reads for `event`: the target of an edit or a delete,
 /// `None` for an event that changes none.
 ///
@@ -74,19 +84,20 @@ impl Accepted {
     }
 
     /// The target as the commit of `event` leaves it (RFC §10.3 state
-    /// updates), which the commit writes whole. The edit's new content is
-    /// the one the hooks left. `None` for an event that no longer changes
-    /// its target, which the hooks' kept content rules out (gap G-062): the
-    /// pass then refuses it rather than commit a change without its
-    /// target's update.
-    pub(super) fn write(self, event: &RoomEvent) -> Option<RoomEvent> {
+    /// updates), which the commit writes whole, beside the target as read.
+    /// The edit's new content is the one the hooks left. `None` for an
+    /// event that no longer changes its target, which the hooks' kept
+    /// content rules out (gap G-062): the pass then refuses it rather than
+    /// commit a change without its target's update.
+    pub(super) fn write(self, event: &RoomEvent) -> Option<Rewrite> {
         let mutation = edits::mutation(event).ok().flatten()?;
         if mutation.target_event_id() != &self.target.id {
             return None;
         }
-        let mut changed = *self.target;
-        edits::target_updates(&mutation, &changed).apply(&mut changed);
-        Some(changed)
+        let read = *self.target;
+        let mut written = read.clone();
+        edits::target_updates(&mutation, &written).apply(&mut written);
+        Some(Rewrite { read, written })
     }
 }
 

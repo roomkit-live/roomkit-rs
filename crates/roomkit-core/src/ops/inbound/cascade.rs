@@ -282,7 +282,8 @@ impl Machine {
             budget,
             lineage,
         )
-        .with_hook_effects(tasks, observations);
+        .with_hook_effects(tasks, observations)
+        .reading_its_target(changed.map(|changed| changed.read));
         // A failure met taking the set's place is its cascade's error (RFC
         // §13.5, §10.1.1 rule 5): the set's own, reported when it is over;
         // a response's or an injected event's set reports none, so it is

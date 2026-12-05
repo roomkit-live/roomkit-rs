@@ -53,6 +53,7 @@ pub mod idempotency;
 pub mod instructions;
 pub mod lifecycle;
 mod lookalike;
+pub(crate) mod native_changes;
 #[doc(hidden)]
 pub use lookalike::{person_name, reads_as};
 pub mod organizations;

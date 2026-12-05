@@ -14,6 +14,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `VoiceChannel` binds a continuous recognizer, a speech synthesizer and a voice transport to a room. It delivers each completed utterance once, streams model text to synthesis, and keeps listening during playback for interruptions.
 
+- A channel whose capabilities set `changes_by_provider_message_id` keeps the
+  platform's ids of its deliveries, a success included, and receives an edit
+  or a delete natively with them in `target_provider_message_ids`, or its
+  text form when they are missing, as Python does (RMK-2456).
+
 - Cascaded voice sessions can keep listening through playback. On the next turn, the assistant sees where the listener interrupted its answer.
 
 - A speech recognizer can mark the end of an utterance on `TranscriptionResult.is_speech_end`, independently of whether a transcript segment is final.

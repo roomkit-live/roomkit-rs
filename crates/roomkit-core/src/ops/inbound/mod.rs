@@ -88,6 +88,7 @@ mod named_room;
 mod off_lock;
 mod pass;
 mod persist;
+mod provider_ids;
 mod queues;
 mod record;
 mod regenerate;

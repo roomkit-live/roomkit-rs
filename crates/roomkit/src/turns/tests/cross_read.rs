@@ -166,9 +166,11 @@ fn every_current_message_python_carried_rewrites_with_nothing_lost_or_added() {
 /// RFC §1.4 (RK-1.4-006), §10.6.3: every message an older Python carried
 /// for the turn is read, and writing it back loses none of its members.
 /// 0.112.0 predates the optional history boundary, host-call records, the
-/// caption limit and the channel's rows: their absence reads as unknown,
-/// written as null, and as no rows, written empty. Only those members may
-/// be added; the original Python messages remain unchanged.
+/// caption limit, the flag of a channel that changes by the platform's id
+/// and the channel's rows: their absence reads as unknown, written as null,
+/// as a channel that does not, written false, and as no rows, written
+/// empty. Only those members may be added; the original Python messages
+/// remain unchanged.
 #[test]
 fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
     let (mut lost, mut added) = (Vec::new(), BTreeSet::new());
@@ -181,6 +183,7 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
                 Some(&Value::Null)
             );
             assert_eq!(caption_limits(&after), [&Value::Null; 3]);
+            assert_eq!(changes_by_ids(&after), [&Value::Bool(false); 3]);
             assert_eq!(after["channel_rows"], serde_json::json!([]));
         }
         for pointer in [
@@ -214,8 +217,10 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
             BTreeSet::new(),
             BTreeSet::from([
                 "binding.capabilities.caption_max_length".to_owned(),
+                "binding.capabilities.changes_by_provider_message_id".to_owned(),
                 "channel_rows".to_owned(),
                 "context.bindings[].capabilities.caption_max_length".to_owned(),
+                "context.bindings[].capabilities.changes_by_provider_message_id".to_owned(),
                 "context.history_start_index".to_owned(),
                 "message.context.response_metadata".to_owned(),
                 "message.record_changes".to_owned(),
@@ -227,18 +232,31 @@ fn every_message_python_carried_reads_and_rewrites_with_nothing_lost() {
 /// The caption limit a rewritten request writes for its binding, then for
 /// each binding of its context.
 fn caption_limits(request: &Value) -> Vec<&Value> {
+    capability(request, "caption_max_length")
+}
+
+/// Whether each binding of a rewritten request changes a message by the
+/// platform's id, as `caption_limits` reads them.
+fn changes_by_ids(request: &Value) -> Vec<&Value> {
+    capability(request, "changes_by_provider_message_id")
+}
+
+/// The capability `name` a rewritten request writes for its binding, then
+/// for each binding of its context.
+fn capability<'a>(request: &'a Value, name: &str) -> Vec<&'a Value> {
     let bindings = request["context"]["bindings"].as_array().unwrap();
     std::iter::once(&request["binding"])
         .chain(bindings)
-        .map(|binding| &binding["capabilities"]["caption_max_length"])
+        .map(|binding| &binding["capabilities"][name])
         .collect()
 }
 
 // Python: tests/test_context_history_boundary.py::test_the_optional_boundary_survives_serialization_and_rejects_negative_indices
 /// An explicitly supplied boundary survives the same request codec; this
 /// extends 0.112.0's request, not its claim of Python provenance. The
-/// request predates the caption limit, which the rewrite adds as null, and
-/// the channel's rows, which it adds empty.
+/// request predates the caption limit, which the rewrite adds as null, the
+/// flag of a channel that changes by the platform's id, which it adds
+/// false, and the channel's rows, which it adds empty.
 #[test]
 fn an_explicit_history_boundary_survives_the_request_codec() {
     let (_, request) = lines(PYTHON_0_112)
@@ -259,8 +277,11 @@ fn an_explicit_history_boundary_survives_the_request_codec() {
                 Vec::new(),
                 BTreeSet::from([
                     "request.binding.capabilities.caption_max_length".to_owned(),
+                    "request.binding.capabilities.changes_by_provider_message_id".to_owned(),
                     "request.channel_rows".to_owned(),
                     "request.context.bindings[].capabilities.caption_max_length".to_owned(),
+                    "request.context.bindings[].capabilities.changes_by_provider_message_id"
+                        .to_owned(),
                 ])
             )
         );

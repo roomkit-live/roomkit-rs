@@ -219,6 +219,9 @@ impl PassResult {
 pub(super) struct Changed {
     /// The target, as the commit left it: the trigger's payload.
     pub(super) target: RoomEvent,
+    /// The target as the commit read it, before the change: what a channel
+    /// that changes by the platform's id was sent (RFC §6.6).
+    pub(super) read: RoomEvent,
     /// The room as the commit left it: its counters past the change, the
     /// target rewritten, the events committed ahead of the change during
     /// its hooks, and the change itself, the newest event of its history.

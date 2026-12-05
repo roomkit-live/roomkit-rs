@@ -437,6 +437,7 @@ mod tests {
             target_event_id: EventId::new("evt_3").unwrap(),
             new_content: Box::new(TextContent::new("I need 50000$").into()),
             edit_source: source,
+            target_provider_message_ids: None,
         })
     }
 
@@ -445,6 +446,7 @@ mod tests {
             target_event_id: EventId::new("evt_3").unwrap(),
             delete_type,
             reason: None,
+            target_provider_message_ids: None,
         })
     }
 
@@ -574,6 +576,7 @@ mod tests {
                     target_event_id: EventId::new("evt_3").unwrap(),
                     new_content: Box::new(delete_content(DeleteType::Sender)),
                     edit_source: Some(EditSource::Sender),
+                    target_provider_message_ids: None,
                 }),
                 Some(ALICE),
             );

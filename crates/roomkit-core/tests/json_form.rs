@@ -492,6 +492,7 @@ fn channel_binding() {
                 "supports_reactions": false,
                 "supports_edit": true,
                 "supports_delete": false,
+                "changes_by_provider_message_id": false,
                 "custom": {},
             },
             "rate_limit": null,

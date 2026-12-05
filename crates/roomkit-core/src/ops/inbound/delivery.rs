@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::delivery_record::DeliveryRecord;
 use super::persist::{SetEffects, Written};
+use super::provider_ids::{self, Answered, ProviderIds};
 use super::queues::Lineage;
 use super::{reply_record, report, stamp};
 use crate::model::{
@@ -209,6 +210,9 @@ pub(super) struct DeliverySet {
     /// The record of its deliveries under way, once they are over and any
     /// failed (RFC §14.3).
     record: Option<DeliveryRecord>,
+    /// The platform ids it reads for a change, and keeps of its deliveries,
+    /// for a channel that changes a message by them (RFC §5.13, §6.6).
+    ids: ProviderIds,
     /// Whom the event reaches, asked or not, for the set's span.
     reached: usize,
     /// The targets that failed and that its outcome does not report, an
@@ -233,6 +237,7 @@ impl DeliverySet {
         lineage: Lineage,
     ) -> Self {
         let targets = targets_of(&plan, &event, &context);
+        let ids = ProviderIds::new(&event, targets.iter().map(|target| &target.binding));
         let deferred = plan.deferred.iter().map(|d| d.channel_id.clone()).collect();
         let reached = plan.reached;
         let outcome = SetOutcome {
@@ -257,6 +262,7 @@ impl DeliverySet {
             lineage,
             turns_cut: false,
             record: None,
+            ids,
             reached,
             unreported: BTreeSet::new(),
             effects: SetEffects::default(),
@@ -282,6 +288,14 @@ impl DeliverySet {
         observations: Vec<Observation>,
     ) -> Self {
         self.effects = SetEffects::of_hooks(tasks, observations);
+        self
+    }
+
+    /// The same set, of a change whose target its commit read as `read`
+    /// (RFC §6.6).
+    #[must_use]
+    pub(super) fn reading_its_target(mut self, read: Option<RoomEvent>) -> Self {
+        self.ids.reading(read);
         self
     }
 
@@ -337,6 +351,9 @@ impl DeliverySet {
 
     /// Whether the set waits for `effect`.
     pub(super) fn awaits(&self, effect: EffectId) -> bool {
+        if self.ids.awaits(effect) {
+            return true;
+        }
         if self.effects.writing() {
             return self.effects.awaits(effect);
         }
@@ -465,6 +482,9 @@ impl DeliverySet {
     /// Calls every registered target's `on_event()` at once; a target
     /// whose channel is not registered is not called (gap G-048).
     fn deliver(&mut self, cx: &mut Cx<'_>) -> Progress<SetOutcome> {
+        if self.ids.read(cx, &self.event) {
+            return Progress::Waiting;
+        }
         let entry = match self.lineage {
             Lineage::Call => None,
             Lineage::Entry(entry) => Some(entry),
@@ -510,6 +530,9 @@ impl DeliverySet {
         effect: EffectId,
         outcome: Outcome,
     ) -> Progress<SetOutcome> {
+        if self.ids.awaits(effect) {
+            return self.on_ids(cx, outcome);
+        }
         if self.effects.writing() {
             return self.on_written(cx, effect, outcome);
         }
@@ -792,10 +815,48 @@ impl DeliverySet {
         self.finish(cx)
     }
 
-    /// Once every target answered, the set leaves its place in the room's
-    /// lane, if it holds one, and is over.
+    /// Takes the answer to the read of its change's target, then delivers,
+    /// or to the write of its ids, then goes on.
+    fn on_ids(&mut self, cx: &mut Cx<'_>, outcome: Outcome) -> Progress<SetOutcome> {
+        match self.ids.accept(&self.event, outcome) {
+            Answered::Read(recorded) => {
+                for target in &mut self.targets {
+                    if let Some(content) =
+                        self.ids
+                            .content_for(&self.event, &target.binding, &recorded)
+                    {
+                        target.event = stamp::for_target(&self.event, content);
+                    }
+                }
+                self.deliver(cx)
+            }
+            Answered::Written => self.progress(cx),
+        }
+    }
+
+    /// Keeps the platform ids of its deliveries before it leaves its place
+    /// (RFC §5.13): `true` once the write is asked. A rerun keeps its first
+    /// delivery's, and a set that delivered nothing has none.
+    fn keeps_ids(&mut self, cx: &mut Cx<'_>) -> bool {
+        if self.ids.waiting() {
+            return true;
+        }
+        if self.kind == SetKind::Rerun || self.outcome.cancelled.is_some() || self.outcome.refused {
+            self.ids.keep_none();
+            return false;
+        }
+        let targets = self.targets.iter().map(|target| &target.binding);
+        self.ids
+            .write(cx, &self.event, &self.outcome.delivery_results, targets)
+    }
+
+    /// Once every target answered, the set keeps its ids, leaves its place
+    /// in the room's lane, if it holds one, and is over.
     fn progress(&mut self, cx: &mut Cx<'_>) -> Progress<SetOutcome> {
         if !self.calls.is_empty() {
+            return Progress::Waiting;
+        }
+        if self.keeps_ids(cx) {
             return Progress::Waiting;
         }
         self.tell_its_span(cx);
@@ -1265,9 +1326,13 @@ fn targets_of(plan: &DeliveryPlan, event: &RoomEvent, context: &RoomContext) -> 
     transports
         .chain(agents)
         .map(|(binding, role)| Target {
+            // A change to a channel that changes by the platform's id is its
+            // text form until its target's ids are read (RFC §6.6).
             event: stamp::for_target(
                 event,
-                transcoding::transcode(&event.content, &binding.capabilities),
+                provider_ids::content_for(event, None, binding, &Metadata::new()).unwrap_or_else(
+                    || transcoding::transcode(&event.content, &binding.capabilities),
+                ),
             ),
             context: Box::new(permissions::context_for(binding, context)),
             binding: binding.clone(),

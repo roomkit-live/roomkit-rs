@@ -323,6 +323,12 @@ pub struct ChannelCapabilities {
     pub supports_edit: bool,
     /// Native deletes (RFC §10.3).
     pub supports_delete: bool,
+    /// Whether the channel changes a platform's message by the id the
+    /// platform gave it, rather than by the event's id (RFC §6.6): its
+    /// deliveries are recorded, a success included, and an edit or a delete
+    /// reaches it natively only for a message whose ids were recorded, else
+    /// as its text form.
+    pub changes_by_provider_message_id: bool,
     /// Extensible capabilities.
     pub custom: Metadata,
 }
@@ -386,6 +392,7 @@ impl Default for ChannelCapabilities {
             supports_reactions: false,
             supports_edit: false,
             supports_delete: false,
+            changes_by_provider_message_id: false,
             custom: Metadata::new(),
         }
     }

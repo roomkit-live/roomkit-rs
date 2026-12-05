@@ -863,6 +863,7 @@ mod tests {
                 target_event_id: id("evt_1"),
                 new_content: Box::new(TextContent::new(text).into()),
                 edit_source: Some(EditSource::Sender),
+                target_provider_message_ids: None,
             });
             event
         }
@@ -877,6 +878,7 @@ mod tests {
                 target_event_id: id("evt_1"),
                 delete_type: DeleteType::Sender,
                 reason: Some("typo".to_owned()),
+                target_provider_message_ids: None,
             });
             event
         }
@@ -1148,6 +1150,7 @@ mod tests {
                 target_event_id: EventId::new("evt_1").unwrap(),
                 new_content: Box::new(TextContent::new("corrected").into()),
                 edit_source: Some(EditSource::Sender),
+                target_provider_message_ids: None,
             });
             assert_eq!(
                 known(transport("ws"), &[sms], vec![refused, edit]),
