@@ -31,8 +31,10 @@
 //!   a subschema beyond its first adds what the subschema holds weighs
 //!   (one, its boolean subschemas, one per [`PER_VALUE`] other values, a
 //!   string or a name counting one more per [`PER_CHARACTERS`] characters) and
-//!   what its gatherings count; each compile of a meta-schema a reference
-//!   reaches adds the objects it reaches there, the first too.
+//!   what its gatherings count; each compile, the first too, adds what
+//!   building its locations weighs ([`located`]); each compile of a
+//!   meta-schema a reference reaches adds its dialect's weight, the first
+//!   too.
 //!
 //! The schema is too costly to check when that count passes [`BASE`] plus
 //! [`PER`] for each subschema read, or when a subschema writing either
@@ -65,6 +67,10 @@ const PER_VALUE: u64 = 8;
 /// one more value: the engine copies them at each compile, about 1 KB in the
 /// time of a subschema's compile.
 const PER_CHARACTERS: u64 = 128;
+
+/// How many characters of a subschema's locations weigh as much as
+/// compiling it.
+const PER_LOCATED: u64 = PER_VALUE * PER_CHARACTERS;
 
 /// The keywords that gather what was evaluated.
 const GATHERING: [&str; 2] = ["unevaluatedProperties", "unevaluatedItems"];
@@ -255,6 +261,16 @@ fn weight(contents: &Map<String, Value>) -> u64 {
         .saturating_add(values / PER_VALUE)
 }
 
+/// What building the locations of `contents`, at a JSON pointer of
+/// `pointer_length` characters from its document's root, weighs, at each
+/// compile, the first too: jsonschema-rs writes its JSON pointer for it and
+/// for each keyword it writes. One for each [`PER_LOCATED`] characters,
+/// once for it and once for each member it writes.
+fn located(contents: &Map<String, Value>, pointer_length: u64) -> u64 {
+    let members = u64::try_from(contents.len()).unwrap_or(u64::MAX);
+    members.saturating_add(1).saturating_mul(pointer_length) / PER_LOCATED
+}
+
 /// The boolean subschemas a keyword of `shape` holds in `value`, and the
 /// other values it writes outside its subschemas: its array or object
 /// holding them, and whatever is no subschema, each value inside counted.
@@ -325,14 +341,15 @@ struct Node {
     /// What compiling it weighs, what it applies aside: one, one for each
     /// boolean subschema it holds, and one for each [`PER_VALUE`] other
     /// values it writes outside its subschemas, a string, and a member's
-    /// name, counting one more for each [`PER_CHARACTERS`] characters.
+    /// name, counting one more for each [`PER_CHARACTERS`] characters; and
+    /// what building its locations weighs ([`located`]).
     weight: u64,
     /// Whether it stands for where a dynamic reference may land, no
     /// subschema.
     landings: bool,
     /// Whether it is a subschema of a document other than the schema, one
     /// the engine holds (a dialect's meta-schemas): no subschema read, it
-    /// weighs the objects it reaches there, at each compile, the first too.
+    /// weighs its dialect's weight, at each compile, the first too.
     held: bool,
     /// The node of the reach it reads; none for landings and a meta-schema.
     at: Option<usize>,
@@ -501,13 +518,15 @@ impl<'r, 's> Reading<'r, 's> {
                 self.keywords.shape(keyword).is_some() && contents.contains_key(**keyword)
             })
             .count();
+        let located = located(contents, self.reach.pointer_length(at));
         if let Some(filled) = self.nodes.get_mut(node) {
             filled.groups = filling.groups;
             filled.gathers = u64::try_from(gathers).unwrap_or(u64::MAX);
-            filled.weight = weight(contents);
+            filled.weight = weight(contents).saturating_add(located);
         }
         if let Some(subschema) = self.compiled.subschemas.get_mut(node) {
             subschema.steps = filling.steps;
+            subschema.located = located;
         }
     }
 

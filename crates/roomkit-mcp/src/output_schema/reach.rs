@@ -9,9 +9,8 @@
 //! and what its references reach ([`Reach::levels`]).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
-use jsonschema::{Draft, ReferencingError, Registry, Uri};
+use jsonschema::{Draft, ReferencingError, Registry};
 use serde_json::Value;
 
 use super::depth::Components;
@@ -23,6 +22,18 @@ const REFERENCES: [&str; 3] = ["$ref", "$dynamicRef", "$recursiveRef"];
 
 /// The base URI the engine reads a schema naming none at.
 const DEFAULT_BASE: &str = "json-schema:///";
+
+/// What each compile of a subschema of a dialect's meta-schemas weighs,
+/// whatever the subschema, by the URI its document starts with: the
+/// objects the dialect's meta-schema reaches, its vocabularies included,
+/// each once, as jsonschema-rs holds them.
+const META_WEIGHTS: [(&str, u64); 5] = [
+    ("https://json-schema.org/draft/2020-12/", 123),
+    ("https://json-schema.org/draft/2019-09/", 114),
+    ("http://json-schema.org/draft-07/", 71),
+    ("http://json-schema.org/draft-06/", 68),
+    ("http://json-schema.org/draft-04/", 68),
+];
 
 /// A schema's objects and arrays, each a node: where it is, what it holds,
 /// and what its references reach.
@@ -58,7 +69,7 @@ pub(super) struct Failure {
 /// schema reaches: the engine compiles it in each scope the reference is
 /// compiled in.
 pub(super) struct Held {
-    /// The objects it reaches there ([`Reach::held_weight`]).
+    /// What each compile of it weighs: its dialect's [`META_WEIGHTS`].
     pub(super) weight: u64,
     /// The resource it is in: its meta-schema's, numbered past the schema's
     /// nodes.
@@ -84,6 +95,16 @@ struct Node<'s> {
     /// The node starting the resource it is in: the root, or the innermost
     /// object holding it whose `$id` gives it another base URI.
     resource: usize,
+    /// The length of its JSON pointer from the schema's root, as the engine
+    /// writes it: in characters, `~` and `/` escaped.
+    pointer_length: u64,
+}
+
+/// What `segment` adds to a JSON pointer: its `/`, then itself, `~` and `/`
+/// escaped, in characters.
+fn escaped(segment: &str) -> u64 {
+    let escapes = segment.matches(['~', '/']).count();
+    u64::try_from(1 + segment.chars().count() + escapes).unwrap_or(u64::MAX)
 }
 
 /// The document `uri` names: `uri` without its fragment.
@@ -124,6 +145,7 @@ impl<'s> Reach<'s> {
             references: Vec::new(),
             resource_root: None,
             resource: 0,
+            pointer_length: 0,
         }];
         let mut pending = vec![0_usize];
         while let Some(node) = pending.pop() {
@@ -139,11 +161,13 @@ impl<'s> Reach<'s> {
                     .collect(),
                 _ => Vec::new(),
             };
+            let above = nodes.get(node).map_or(0, |node| node.pointer_length);
             for (segment, value) in members {
                 if !(value.is_object() || value.is_array()) {
                     continue;
                 }
                 let child = nodes.len();
+                let pointer_length = above.saturating_add(escaped(&segment));
                 nodes.push(Node {
                     value,
                     parent: Some((node, segment)),
@@ -151,6 +175,7 @@ impl<'s> Reach<'s> {
                     references: Vec::new(),
                     resource_root: None,
                     resource: 0,
+                    pointer_length,
                 });
                 if let Some(holder) = nodes.get_mut(node) {
                     holder.children.push(child);
@@ -228,7 +253,7 @@ impl<'s> Reach<'s> {
                 let reached = match resolver.lookup(reference) {
                     Ok(target) => {
                         let base = target.resolver().base_uri();
-                        self.reached(&registry, target.contents(), &base, &secret)
+                        self.reached(target.contents(), base.as_str(), &secret)
                     }
                     Err(error) => {
                         self.failures.push(Failure {
@@ -267,36 +292,24 @@ impl<'s> Reach<'s> {
         }
     }
 
-    /// What a reference whose lookup found `contents`, at `base` in
-    /// `registry`, reaches: the node of the schema holding them, a
-    /// subschema of a meta-schema the engine holds, or a document
-    /// elsewhere: one not held, whose placeholder carries `secret`, or what
-    /// is no object of a meta-schema.
-    fn reached<'r>(
-        &mut self,
-        registry: &'r Registry<'_>,
-        contents: &'r Value,
-        base: &Arc<Uri<String>>,
-        secret: &str,
-    ) -> Reached {
+    /// What a reference whose lookup found `contents`, at `base`, reaches:
+    /// the node of the schema holding them, a subschema of a meta-schema
+    /// the engine holds, or a document elsewhere: one not held, whose
+    /// placeholder carries `secret`, or what is no object of a meta-schema.
+    fn reached(&mut self, contents: &Value, base: &str, secret: &str) -> Reached {
         if let Some(node) = self.node_of(contents) {
             return Reached::Node(node);
         }
         if !contents.is_object() || is_placeholder(secret, contents) {
             return Reached::Elsewhere;
         }
-        Reached::Held(self.held_target(registry, contents, base))
+        Reached::Held(self.held_target(contents, base))
     }
 
-    /// The subschema of a meta-schema `contents`, at `base` in `registry`,
-    /// as [`Reach::held`] numbers it: one per object, whatever the
-    /// references to it.
-    fn held_target<'r>(
-        &mut self,
-        registry: &'r Registry<'_>,
-        contents: &'r Value,
-        base: &Arc<Uri<String>>,
-    ) -> usize {
+    /// The subschema of a meta-schema `contents`, at `base`, as
+    /// [`Reach::held`] numbers it: one per object, whatever the references
+    /// to it.
+    fn held_target(&mut self, contents: &Value, base: &str) -> usize {
         let object = std::ptr::from_ref(contents);
         if let Some(held) = self.held_index.get(&object) {
             return *held;
@@ -304,11 +317,16 @@ impl<'s> Reach<'s> {
         let documents = self.held_documents.len();
         let document = *self
             .held_documents
-            .entry(document(base.as_str()).to_owned())
+            .entry(document(base).to_owned())
             .or_insert(documents);
         let held = self.held.len();
+        // Any other document weighs as 2020-12's, as in Python's reading.
+        let weight = META_WEIGHTS
+            .iter()
+            .find(|(prefix, _)| base.starts_with(prefix))
+            .map_or(123, |(_, weight)| *weight);
         self.held.push(Held {
-            weight: self.held_weight(registry, contents, base),
+            weight,
             resource: self.nodes.len().saturating_add(document),
             dynamic_anchor: contents
                 .get("$dynamicAnchor")
@@ -318,52 +336,6 @@ impl<'s> Reach<'s> {
         });
         self.held_index.insert(object, held);
         held
-    }
-
-    /// The objects a meta-schema reaches from `contents`, at `base` in
-    /// `registry`: each it holds, and each its references reach with
-    /// theirs, once; none of the schema's. The meta-schemas the engine
-    /// holds embed no other resource: each resolves where its root does.
-    fn held_weight<'r>(
-        &self,
-        registry: &'r Registry<'_>,
-        contents: &'r Value,
-        base: &Arc<Uri<String>>,
-    ) -> u64 {
-        let mut seen = HashSet::new();
-        let mut pending = vec![(contents, Arc::clone(base))];
-        while let Some((each, at)) = pending.pop() {
-            let members = match each {
-                Value::Array(items) => {
-                    pending.extend(items.iter().map(|item| (item, Arc::clone(&at))));
-                    continue;
-                }
-                Value::Object(members) => members,
-                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => continue,
-            };
-            let object = std::ptr::from_ref(each);
-            if self.index.contains_key(&object) || !seen.insert(object) {
-                continue;
-            }
-            for (keyword, value) in members {
-                let Some(reference) = value
-                    .as_str()
-                    .filter(|_| REFERENCES.contains(&keyword.as_str()))
-                else {
-                    pending.push((value, Arc::clone(&at)));
-                    continue;
-                };
-                let named = if keyword == "$recursiveRef" {
-                    "#"
-                } else {
-                    reference
-                };
-                if let Ok(found) = registry.resolver((*at).clone()).lookup(named) {
-                    pending.push((found.contents(), found.resolver().base_uri()));
-                }
-            }
-        }
-        u64::try_from(seen.len()).unwrap_or(u64::MAX)
     }
 
     /// The node holding `value`, a member of the schema.
@@ -464,6 +436,12 @@ impl<'s> Reach<'s> {
     /// The value of the node `node`.
     pub(super) fn value(&self, node: usize) -> Option<&'s Value> {
         self.nodes.get(node).map(|node| node.value)
+    }
+
+    /// The length of the JSON pointer of the node `node` in the schema, as
+    /// the engine writes it.
+    pub(super) fn pointer_length(&self, node: usize) -> u64 {
+        self.nodes.get(node).map_or(0, |node| node.pointer_length)
     }
 
     /// The JSON pointer of the node `node` in the schema.

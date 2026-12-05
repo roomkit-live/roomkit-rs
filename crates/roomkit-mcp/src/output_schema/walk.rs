@@ -29,13 +29,14 @@
 //!
 //! Each compile of a subschema beyond its first adds its weight: what
 //! compiling it weighs (`cost`'s node weight), plus what its gatherings
-//! count. A subschema of a document other than the schema adds its weight
-//! at each compile, the first too. A schema declaring dynamic anchors also
-//! adds, for each scope the walk makes, the anchor names it binds; for each
-//! dynamic resolution, the resources it searches; and for each landing in
-//! another resource, the names the reference's own declares: the work of
-//! comparing and resolving them, which keeps the walk's own work within the
-//! count.
+//! count; its first compile adds what building its locations weighs
+//! ([`Subschema::located`]). A subschema of a document other than the
+//! schema adds its weight at each compile, the first too. A schema
+//! declaring dynamic anchors also adds, for each scope the walk makes, the
+//! anchor names it binds; for each dynamic resolution, the resources it
+//! searches; and for each landing in another resource, the names the
+//! reference's own declares: the work of comparing and resolving them,
+//! which keeps the walk's own work within the count.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -88,6 +89,9 @@ pub(super) struct Subschema {
     /// jsonschema-rs holds (a dialect's meta-schemas): it weighs at each
     /// compile, the first too.
     pub(super) held: bool,
+    /// What building its locations weighs (`cost`'s `located`), which its
+    /// first compile adds too.
+    pub(super) located: u64,
 }
 
 /// What a walk compiles: each node's subschema, the root first, and where
@@ -233,10 +237,16 @@ impl<'a> Walk<'a> {
     }
 
     fn visit(&mut self, node: usize) {
-        if !self.seen.insert(node) {
-            let weight = self.weights.get(node).copied().unwrap_or(1);
-            self.count = self.count.saturating_add(weight);
-        }
+        let weight = if self.seen.insert(node) {
+            // Its locations weigh at its first compile too.
+            self.compiled
+                .subschemas
+                .get(node)
+                .map_or(0, |subschema| subschema.located)
+        } else {
+            self.weights.get(node).copied().unwrap_or(1)
+        };
+        self.count = self.count.saturating_add(weight);
     }
 
     /// Whether `target` compiles in `scope`: not compiled there yet, nor

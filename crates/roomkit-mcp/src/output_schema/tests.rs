@@ -1184,10 +1184,13 @@ fn a_check_going_round_a_branching_cycle_stops_at_its_first_turn() {
 }
 
 /// The same cycle again at each of a hundred levels of the result is past
-/// the bound: the schema nests too deep for that result, never read.
+/// the bound: the schema nests too deep for that result, never read. One
+/// level fewer than [`NESTED`], which the locations of its subschemas make
+/// too costly to read, as in Python's reading.
 #[test]
 fn a_cycle_of_nested_targets_again_at_each_level_of_the_result_is_too_deep() {
-    let schema = nested_targets(NESTED, Some(json!({"properties": {"x": {"$ref": "#a1"}}})));
+    let extra = json!({"properties": {"x": {"$ref": "#a1"}}});
+    let schema = nested_targets(NESTED - 1, Some(extra));
     assert_eq!(
         read(schema).check_now("count", Some(&xs(100))),
         Err("Invalid schema for tool count: it nests too deep to be read".to_owned())

@@ -14,6 +14,8 @@ use super::metered::Metered;
 use super::reach::Reach;
 use super::{NoKeyword, OutputSchema};
 
+const D4: &str = "http://json-schema.org/draft-04/schema#";
+const D6: &str = "http://json-schema.org/draft-06/schema#";
 const D7: &str = "http://json-schema.org/draft-07/schema#";
 const D2019: &str = "https://json-schema.org/draft/2019-09/schema";
 const D2020: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -738,25 +740,56 @@ fn a_reading_counts_each_compile_beyond_a_subschemas_first() {
 }
 
 #[test]
-fn a_ref_to_a_meta_schema_weighs_the_objects_it_reaches() {
-    // The engine's meta-schemas, and each one's vocabularies, as Python's
-    // reading counts them; but Draft 7, whose copy the engine holds
-    // declares `writeOnly`, which Python's does not: 70 there.
+fn a_reference_into_a_meta_schema_weighs_its_dialects_table() {
+    // Whatever the pointer or the vocabulary it names: the objects the
+    // dialect's meta-schema reaches, the same count in every implementation.
     let weights = [
-        (D2020, 123),
-        (D2019, 114),
-        (D7, 71),
-        ("http://json-schema.org/draft-06/schema#", 68),
-        ("http://json-schema.org/draft-04/schema#", 68),
+        (D2020.to_owned(), 123),
+        (D2019.to_owned(), 114),
+        (D7.to_owned(), 71),
+        (format!("{D7}/definitions/nonNegativeInteger"), 71),
+        (D6.to_owned(), 68),
+        (D4.to_owned(), 68),
+        (
+            "https://json-schema.org/draft/2020-12/meta/applicator".to_owned(),
+            123,
+        ),
     ];
     let mut wrong = Vec::new();
-    for (dialect, weight) in weights {
-        let count = count(&json!({"$ref": dialect}));
+    for (named, weight) in weights {
+        let count = count(&json!({"properties": {"p": {"$ref": named}}}));
         if count != Some(weight) {
-            wrong.push(format!("{dialect}: {count:?}, not {weight}"));
+            wrong.push(format!("{named}: {count:?}, not {weight}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A long name copied into the location of each subschema below it, at
+/// each compile: the property weighs (1 + 1) x 10,252 characters, each of
+/// its four entries (1 + 1) x 10,260, one per 1,024: 20 + 4 x 20. Python's
+/// `_LOCATED`.
+fn located() -> Value {
+    let entries = vec![json!({"type": "string"}); 4];
+    json!({"properties": {"x".repeat(10_240): {"anyOf": entries}}})
+}
+
+#[test]
+fn a_compile_weighs_the_locations_the_engine_builds() {
+    assert_eq!(count(&located()), Some(100));
+}
+
+#[test]
+fn a_long_name_above_many_subschemas_fails_the_call() {
+    // 180 KB, compiled once: about 800 MB of locations in jsonschema-rs.
+    let entries = vec![json!({"type": "string"}); 4000];
+    let schema = json!({"properties": {"x".repeat(100_000): {"anyOf": entries}}});
+    let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({})));
+    assert_eq!(
+        checked.unwrap_err(),
+        "Invalid schema for tool count: it is too costly to check (more than 50020 subschema \
+         applications)"
+    );
 }
 
 #[test]
