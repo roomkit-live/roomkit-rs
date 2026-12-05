@@ -3,7 +3,7 @@
 
 use crate::model::{
     ChannelId, CompositeContent, DeleteContent, EditContent, EventContent, EventStatus, EventType,
-    MediaContent, Room, RoomEvent, RoomId, TextContent, Timestamp,
+    MediaContent, Room, RoomEvent, RoomId, TextContent, Timestamp, ToolCallContent,
 };
 use crate::store::{DeleteEventOptions, GetConversationOptions, ListEventsOptions};
 use crate::{ConversationStore, EventFilter, StoreError};
@@ -317,17 +317,21 @@ fn nul_refused(member: &str) -> StoreError {
     ))
 }
 
+/// `text` with U+0000 after it.
+fn nul(text: &str) -> String {
+    format!("{text}\0")
+}
+
 /// Python: `tests/test_store_binding_contract.py::test_a_text_a_store_cannot_keep_is_never_written`
-/// and `test_a_delivery_record_holding_a_text_a_store_cannot_keep_is_never_written`
-/// (RMK-2543, HITL ba05cb9d): an event holding U+0000 in one of its texts,
-/// a key of one of its maps included, is refused by every write that would
-/// store it, and so are delivery results holding one, nothing written and
-/// no index taken. Postgres keeps no U+0000, in a text column or a JSON
-/// document; the in-memory store and SQLite kept it. The refusal names the
-/// event's member, never the value.
+/// (RMK-2543, HITL ba05cb9d): an event holding U+0000 in one of its texts
+/// (a text's body, metadata's values and keys, a tool call's arguments,
+/// the source's channel id and raw payload, channel data's `extra` and its
+/// own keys, the idempotency key) is refused by every write that would
+/// store it, nothing written and no index taken. Postgres keeps no U+0000,
+/// in a text column or a JSON document; the in-memory store and SQLite kept
+/// it. The refusal names the event's member, never the value.
 async fn a_text_holding_u_0000_is_never_written<T: Held>(open: Open<'_, T>) {
     let store = with_events(open, vec![event(0)]).await;
-    let nul = |text: &str| format!("{text}\0");
     let with_body = |base: RoomEvent| RoomEvent {
         content: TextContent::new(nul("a")).into(),
         ..base
@@ -342,21 +346,29 @@ async fn a_text_holding_u_0000_is_never_written<T: Held>(open: Open<'_, T>) {
         idempotency_key: Some(nul("k")),
         ..event(1)
     };
+    let mut call = ToolCallContent::new("lookup", "call_1");
+    call.arguments.insert("q".to_owned(), json!([nul("")]));
+    let tool_call = RoomEvent {
+        content: call.into(),
+        ..event(1)
+    };
+    let mut channel_id = event(1);
+    channel_id.source.channel_id = ChannelId::new(nul("sms")).unwrap();
     let mut extra = event(0);
     extra
         .channel_data
         .extra
         .insert("e".to_owned(), json!(nul("")));
+    let mut own_key = event(0);
+    own_key
+        .channel_data
+        .extra_data
+        .insert("note".to_owned(), json!(nul("")));
     let mut raw_payload = event(0);
     raw_payload
         .source
         .raw_payload
         .insert("x".to_owned(), json!(nul("")));
-    let results_value = serde_json::Map::from_iter([(
-        "sms".to_owned(),
-        json!({"status": "failed", "error": nul("down")}),
-    )]);
-    let results_key = serde_json::Map::from_iter([(nul("sms"), json!({}))]);
     let refused = [
         store
             .add_event(RoomEvent {
@@ -371,17 +383,14 @@ async fn a_text_holding_u_0000_is_never_written<T: Held>(open: Open<'_, T>) {
             .map(drop),
         commit(&store, metadata_key, None).await.map(drop),
         commit(&store, keyed, None).await.map(drop),
+        commit(&store, tool_call, None).await.map(drop),
+        commit(&store, channel_id, None).await.map(drop),
         commit(&store, edit_of(1, 0), Some(with_body(event(0))))
             .await
             .map(drop),
         store.update_event(extra).await.map(drop),
+        store.update_event(own_key).await.map(drop),
         store.write_change_target(&room_id(), raw_payload).await,
-        store
-            .record_delivery_results(&room_id(), &event_id("evt_0"), results_value)
-            .await,
-        store
-            .record_delivery_results(&room_id(), &event_id("evt_0"), results_key)
-            .await,
     ];
     assert_eq!(
         (
@@ -397,10 +406,11 @@ async fn a_text_holding_u_0000_is_never_written<T: Held>(open: Open<'_, T>) {
                 Err(nul_refused("metadata")),
                 Err(nul_refused("idempotency_key")),
                 Err(nul_refused("content")),
+                Err(nul_refused("source")),
+                Err(nul_refused("content")),
+                Err(nul_refused("channel_data")),
                 Err(nul_refused("channel_data")),
                 Err(nul_refused("source")),
-                Err(nul_refused("delivery_results")),
-                Err(nul_refused("delivery_results")),
             ],
             Ok(vec![event(0)])
         )
@@ -408,6 +418,43 @@ async fn a_text_holding_u_0000_is_never_written<T: Held>(open: Open<'_, T>) {
     // No refusal took an index: the room's next is still the one after 0.
     let next = store.add_event_auto_index(&room_id(), event(1)).await;
     assert_eq!(next.map(|added| added.index), Ok(1));
+}
+
+/// Python: `tests/test_store_binding_contract.py::test_a_delivery_record_holding_a_text_a_store_cannot_keep_is_never_written`
+/// (RMK-2543): delivery results holding U+0000 in a text or a key are
+/// refused by `record_delivery_results` as an event holding one is, nothing
+/// written: the event keeps the results it had.
+async fn a_delivery_record_holding_u_0000_is_never_written<T: Held>(open: Open<'_, T>) {
+    let store = with_events(open, vec![event(0)]).await;
+    let kept = serde_json::Map::from_iter([("sms".to_owned(), json!({"ok": true}))]);
+    store
+        .record_delivery_results(&room_id(), &event_id("evt_0"), kept.clone())
+        .await
+        .unwrap();
+    let in_a_value = serde_json::Map::from_iter([(
+        "sms".to_owned(),
+        json!({"status": "failed", "error": nul("down")}),
+    )]);
+    let in_a_key = serde_json::Map::from_iter([(nul("sms"), json!({}))]);
+    let refused = [
+        store
+            .record_delivery_results(&room_id(), &event_id("evt_0"), in_a_value)
+            .await,
+        store
+            .record_delivery_results(&room_id(), &event_id("evt_0"), in_a_key)
+            .await,
+    ];
+    let stored = store.get_event(&event_id("evt_0")).await;
+    assert_eq!(
+        (refused, stored.map(|e| e.map(|e| e.delivery_results))),
+        (
+            [
+                Err(nul_refused("delivery_results")),
+                Err(nul_refused("delivery_results")),
+            ],
+            Ok(Some(kept))
+        )
+    );
 }
 
 async fn a_commit_to_a_missing_room_is_refused<T: Held>(open: Open<'_, T>) {
@@ -1028,6 +1075,7 @@ pub(super) async fn check<T: Held>(open: Open<'_, T>) {
     a_content_its_model_refuses_is_never_written(open).await;
     a_channel_data_member_its_model_refuses_is_never_written(open).await;
     a_text_holding_u_0000_is_never_written(open).await;
+    a_delivery_record_holding_u_0000_is_never_written(open).await;
     a_commit_to_a_missing_room_is_refused(open).await;
     an_event_added_to_a_missing_room_is_refused(open).await;
     a_conversation_holds_the_latest_messages_only(open).await;
