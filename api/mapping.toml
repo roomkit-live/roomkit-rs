@@ -2361,6 +2361,11 @@ approved = "2026-12-03"
 reason = "language: The SELF context level is the Rust variant SelfOnly."
 
 [[exception]]
+rust = "roomkit::voice::TtsStreamFilter::apply"
+approved = "2026-12-05"
+reason = "language: apply calls the streaming filter on a whole text, Python's __call__."
+
+[[exception]]
 rust = "roomkit::voice::TtsProvider::synthesize"
 params = ["voice"]
 approved = "2026-12-03"
@@ -2393,7 +2398,7 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "barge_in_threshold_ms", "interruption", "batch_mode", "max_audio_frames_per_second", "tts_filter", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "pipeline_speakers"]
+params = ["streaming", "barge_in_threshold_ms", "interruption", "batch_mode", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "pipeline_speakers"]
 scope = "media"
 reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
 

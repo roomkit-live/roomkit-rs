@@ -19,6 +19,7 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit::voice::VoiceBackend::rendered_audio` | `VoiceBackend.on_audio_played` | A transport may report its cumulative rendered duration. A barge-in then records the audio its listener actually heard. |
 | `roomkit::voice::TtsContextLevel::SelfOnly` | `TTSContextLevel.SELF` | Rust reserves `Self`. Both forms serialize as `"self"`. |
 | `TtsProvider::synthesize`, `TtsProvider::synthesize_stream`, `TtsProvider::synthesize_stream_input` | `TTSProvider.synthesize`, `TTSProvider.synthesize_stream`, `TTSProvider.synthesize_stream_input` | Pass `None` to use the configured voice. The two streaming methods also take `None` when there is no context. |
+| `VoiceChannelOptions::tts_filter`, `TtsStreamFilter` | `VoiceChannel(tts_filter=...)`, `TTSStreamFilter` | A cloneable streaming filter is shared as an `Arc` prototype. Each reply gets its own reset clone. `apply` filters a whole text. |
 | `TtsProvider::list_voices`, `roomkit::voice::filter_voices` | `TTSProvider.list_voices`, `filter_voices` | Pass `None` to omit any of the language, gender or query filters. |
 | `roomkit::voice::SttProvider::transcribe`, `roomkit::voice::SttProvider::transcribe_stream` | `STTProvider.transcribe`, `STTProvider.transcribe_stream` | Pass `None` to use the configured language, as when Python omits `language`. |
 | `roomkit::voice::SttAudio` | `STTProvider.transcribe(audio)` | `Content`, `Chunk` and `Frame` carry the three accepted audio types. |

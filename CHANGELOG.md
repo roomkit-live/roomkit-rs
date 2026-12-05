@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A voice channel can apply a stateful `tts_filter` to a spoken reply, including streamed text and direct speech.
+
 - Voice pipeline debug taps can save synchronized microphone WAV files before and after denoising.
 
 - Voice channels can denoise microphone frames before local VAD or continuous STT through a per-stream `DenoiserProvider`.

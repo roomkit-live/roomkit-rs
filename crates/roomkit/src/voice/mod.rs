@@ -40,7 +40,8 @@ mod tts;
 pub use session_span::RecoveredToolSpan;
 pub use stt::{SpeakerSegment, SttAudio, SttProvider, TranscriptionResult};
 pub use tts::{
-    ConversationTurn, DialogueTurn, TtsContext, TtsContextLevel, TtsProvider, filter_voices,
+    ConversationTurn, DialogueTurn, TtsContext, TtsContextLevel, TtsProvider, TtsStreamFilter,
+    filter_voices,
 };
 #[doc(hidden)]
 pub mod transcription;

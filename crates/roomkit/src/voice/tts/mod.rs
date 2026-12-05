@@ -25,8 +25,11 @@ pub(super) fn refusal(class: &'static str, message: impl Into<String>) -> Channe
 
 mod context;
 mod dialogue;
+mod filter;
 pub use context::{ConversationTurn, TtsContext, TtsContextLevel};
 pub use dialogue::DialogueTurn;
+pub use filter::TtsStreamFilter;
+pub(crate) use filter::spoken;
 
 /// A synthesizer usable independently of a voice channel.
 pub trait TtsProvider: Send + Sync + catalog::Catalog {

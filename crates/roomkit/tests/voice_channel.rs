@@ -280,3 +280,6 @@ mod say;
 
 #[path = "voice_channel/vad.rs"]
 mod vad;
+
+#[path = "voice_channel/text_filter.rs"]
+mod text_filter;

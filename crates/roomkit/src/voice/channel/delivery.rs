@@ -7,7 +7,7 @@ use crate::{
         ChannelType, EventContent, EventType, InboundMessage, RoomContext, RoomEvent, RoomId,
         Visibility,
     },
-    voice::{AudioChunk, TtsProvider, VoiceAudio, VoiceBackend},
+    voice::{AudioChunk, TtsProvider, TtsStreamFilter, VoiceAudio, VoiceBackend, tts::spoken},
 };
 use futures_util::{
     StreamExt, TryStreamExt, future,
@@ -88,6 +88,11 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                 .voice_map
                 .get(event.source.channel_id.as_str())
                 .map(String::as_str);
+            let body = spoken(self.0.options.tts_filter.as_deref(), &text.body);
+            if self.0.options.tts_filter.is_some() && body.is_empty() {
+                return Ok(ChannelOutput::empty());
+            }
+            let body = body.as_ref();
             let calls = self
                 .listeners(&event, &binding)
                 .into_iter()
@@ -95,8 +100,8 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                     playback(
                         &bound,
                         backend.as_ref(),
-                        Some(&text.body),
-                        tts.synthesize_stream(&text.body, voice, None),
+                        Some(body),
+                        tts.synthesize_stream(body, voice, None),
                     )
                     .await
                 });
@@ -134,8 +139,10 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                     rx,
                 ));
             }
-            let (distributed, results) =
-                tokio::join!(distribute(stream, senders), future::join_all(plays));
+            let (distributed, results) = tokio::join!(
+                distribute(stream, senders, self.0.options.tts_filter.as_deref()),
+                future::join_all(plays)
+            );
             distributed?;
             for result in results {
                 result?;
@@ -163,28 +170,50 @@ impl<S: ConversationStore> VoiceChannel<S> {
 async fn distribute(
     mut items: DeliveryStream,
     mut senders: Vec<mpsc::Sender<String>>,
+    prototype: Option<&dyn TtsStreamFilter>,
 ) -> Result<(), ChannelError> {
+    let mut filter = prototype.map(|p| {
+        let mut f = p.clone_filter();
+        f.reset();
+        f
+    });
     while !senders.is_empty() {
         let next = tokio::select! {
             _ = future::join_all(senders.iter().map(mpsc::Sender::closed)) => break,
             next = items.next() => next.transpose()?,
         };
-        let Some(item) = next else {
+        let finished = next.is_none();
+        if finished && items.cut() {
             break;
-        };
-        if let StreamItem::Text(piece) = item
-            && !piece.is_empty()
-        {
-            let mut live = Vec::with_capacity(senders.len());
-            for tx in senders {
-                if tx.send(piece.clone()).await.is_ok() {
-                    live.push(tx);
-                }
+        }
+        let piece = match (next, filter.as_deref_mut()) {
+            (Some(StreamItem::Text(piece)), None) => piece,
+            (Some(StreamItem::Text(piece)), Some(f)) => f.feed(&piece),
+            (Some(StreamItem::Row(row)), Some(f)) if row.r#type == EventType::ToolCallStart => {
+                f.end_segment()
             }
-            senders = live;
+            (None, Some(f)) => f.flush(),
+            (None, None) => break,
+            _ => continue,
+        };
+        if !piece.is_empty() {
+            senders = send_piece(senders, &piece).await;
+        }
+        if finished {
+            break;
         }
     }
     Ok(())
+}
+
+async fn send_piece(senders: Vec<mpsc::Sender<String>>, piece: &str) -> Vec<mpsc::Sender<String>> {
+    let mut live = Vec::with_capacity(senders.len());
+    for tx in senders {
+        if tx.send(piece.to_owned()).await.is_ok() {
+            live.push(tx);
+        }
+    }
+    live
 }
 
 async fn stream_reply(

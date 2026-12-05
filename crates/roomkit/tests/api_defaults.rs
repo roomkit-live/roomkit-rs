@@ -2068,6 +2068,8 @@ fn continuous_voice_channel_defaults() {
     assert!(options.pipeline.is_none());
     // roomkit.VoiceChannel.__init__(backend) = None
     assert!(options.backend.is_none());
+    // roomkit.VoiceChannel.__init__(tts_filter) = None
+    assert!(options.tts_filter.is_none());
     // roomkit.VoiceChannel.__init__(stt) = None
     assert!(options.stt.is_none());
     // roomkit.VoiceChannel.__init__(tts) = None

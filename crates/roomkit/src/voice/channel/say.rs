@@ -50,6 +50,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
             }
             text = result.payload.0;
         }
+        if let Some(filter) = &self.0.options.tts_filter {
+            text = filter.apply(&text);
+            if text.is_empty() {
+                return Ok(());
+            }
+        }
         if let Err(error) = speak(session, bound.as_deref(), tts, backend, &text, voice).await {
             tracing::warn!(session = %session.id, provider = tts.name(), %error, "voice synthesis failed");
             if let Some(hooks) = &hooks {

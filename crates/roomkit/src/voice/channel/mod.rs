@@ -32,6 +32,8 @@ pub struct VoiceChannelOptions {
     pub stt: Option<Arc<dyn SttProvider>>,
     /// Speak text delivered by the room.
     pub tts: Option<Arc<dyn TtsProvider>>,
+    /// Optional filter applied to the spoken copy of each reply (RFC §12.2).
+    pub tts_filter: Option<Arc<dyn super::TtsStreamFilter>>,
     /// Transport for microphone input and speaker output.
     pub backend: Option<Arc<dyn VoiceBackend>>,
     /// Optional inbound audio processing (RFC §12.3). A VAD supplies local speech boundaries.
@@ -49,6 +51,7 @@ impl Default for VoiceChannelOptions {
         Self {
             stt: None,
             tts: None,
+            tts_filter: None,
             backend: None,
             pipeline: None,
             enable_barge_in: true,
