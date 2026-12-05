@@ -131,6 +131,31 @@ async fn a_sweep_passes_a_failed_or_deleted_room_and_checks_the_rest() {
     }
 }
 
+// Python: tests/test_resilience.py::TestRoomTimers::test_check_all_timers_goes_on_past_a_room_id_holding_nul
+#[tokio::test]
+async fn a_sweep_goes_on_past_a_room_id_holding_nul() {
+    let (warnings, _capture) = warnings::Warnings::capture();
+    let kit = RoomKit::new(RoomKitOptions::with_store(TimerStore::default()));
+    room(&kit, "good", false).await;
+    kit.store().list_nul.store(true, Ordering::SeqCst);
+    let changed = kit
+        .check_all_timers(CheckAllTimersOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, id("good"));
+    // In the lock's words, beside the class of what it met, as Python's
+    // line reads `ValueError: …` (RMK-2552).
+    assert_eq!(
+        (
+            warnings.containing("NUL").len(),
+            warnings.containing("error_type=ValueError").len()
+        ),
+        (1, 1)
+    );
+    kit.close().await.unwrap();
+}
+
 // Python: tests/test_resilience.py::TestRoomTimers::test_the_kit_s_close_stops_a_sweep
 #[tokio::test]
 async fn the_kit_s_close_stops_a_sweep_already_listing_its_rooms() {

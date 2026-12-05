@@ -3,7 +3,7 @@
 #[path = "forward.rs"]
 mod forward;
 
-use roomkit::model::{Room, RoomId, RoomStatus, Timestamp};
+use roomkit::model::{Room, RoomId, RoomStatus, RoomTimers, Timestamp};
 use roomkit::{ConversationStore, InMemoryStore, StoreError, store};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,6 +17,10 @@ pub(super) struct TimerStore {
     pub(super) after_write: AtomicBool,
     pub(super) after_listing: AtomicBool,
     pub(super) delete_listed: AtomicBool,
+    /// The next listing holds, first, a room whose id holds NUL, its pause
+    /// due: no store writes one (RMK-2564), but one written before may list
+    /// it.
+    pub(super) list_nul: AtomicBool,
     pub(super) fail_room: Mutex<Option<RoomId>>,
     pub(super) reached: Notify,
     pub(super) release: Notify,
@@ -40,7 +44,18 @@ impl TimerStore {
     }
 
     async fn find(&self, options: store::FindRoomsOptions) -> Result<Vec<Room>, StoreError> {
-        let rooms = self.store.find_rooms(options).await?;
+        let mut rooms = self.store.find_rooms(options).await?;
+        if self.list_nul.swap(false, Ordering::SeqCst) {
+            let nul = RoomId::new("\0__delivery__:r1")
+                .map_err(|error| StoreError::Value(error.to_string()))?;
+            let mut listed = Room::new(nul);
+            listed.timers = RoomTimers {
+                inactive_after_seconds: Some(60),
+                last_activity_at: Some(Timestamp::UNIX_EPOCH),
+                ..RoomTimers::default()
+            };
+            rooms.insert(0, listed);
+        }
         if self.delete_listed.swap(false, Ordering::SeqCst) {
             self.store.delete_room(&rooms.first().unwrap().id).await?;
         }

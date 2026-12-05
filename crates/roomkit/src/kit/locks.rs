@@ -38,18 +38,13 @@ mod tests {
     use std::pin::Pin;
     use std::sync::Mutex;
 
-    use roomkit_core::model::{
-        ChannelBinding, ChannelId, ChannelType, EventId, IdentityId, ParticipantId, Room, RoomId,
-        TextContent,
-    };
+    use roomkit_core::model::{ChannelId, ChannelType, EventId, IdentityId, ParticipantId, RoomId};
 
     use crate::lock_manager::{InMemoryLockManager, RoomLock, RoomLockManager};
-    use crate::store::ConversationStore;
     use crate::testing::{RecordingTransport, RecordingTransportOptions};
     use crate::{
         AddMemberOptions, AttachChannelOptions, CreateRoomOptions, RequestVerificationOptions,
-        RoomKit, RoomKitError, RoomKitOptions, SendEventOptions, UpdateEventOptions,
-        UpdateRoomMetadataOptions,
+        RoomKit, RoomKitError, RoomKitOptions, UpdateEventOptions, UpdateRoomMetadataOptions,
     };
 
     // Python: tests/test_lock_release.py::TestTheKitsHold::test_the_kit_s_lock_manager_is_the_one_given
@@ -207,14 +202,16 @@ mod tests {
         kit.close().await.unwrap();
     }
 
-    /// A room no `create_room` made, written to the store straight, whose id
-    /// holds a NUL character: in a shared manager its lock would be another
-    /// lock's key, `\0__delivery__:r1` r1's delivery claim (security review
-    /// of RMK-1281, HITL 5c17ea1c). Every path reports Python's `ValueError`
-    /// as `RoomKitError::Value`, the driver's as the kit's own.
-    // Python: tests/test_lanes_multiworker.py::test_a_stored_room_whose_id_holds_nul_takes_no_room_lock
+    /// A room id holding a NUL character takes no room lock: in a shared
+    /// manager its lock would be another lock's key, `\0__delivery__:r1`
+    /// r1's delivery claim (security review of RMK-1281, HITL 5c17ea1c). No
+    /// store holds such a room since every store refuses to write one
+    /// (RMK-2564), so the doors that lock before they read meet the id
+    /// alone. Every path reports Python's `ValueError` as
+    /// `RoomKitError::Value`.
+    // Python: tests/test_lanes_multiworker.py::test_a_room_id_holding_nul_takes_no_room_lock
     #[tokio::test]
-    async fn a_stored_room_whose_id_holds_nul_takes_no_room_lock() {
+    async fn a_room_id_holding_nul_takes_no_room_lock() {
         let locks = Arc::new(Recording::default());
         let asked = Arc::clone(&locks.asked);
         let kit = RoomKit::new(RoomKitOptions {
@@ -229,24 +226,8 @@ mod tests {
         ))
         .unwrap();
         let nul_room = RoomId::new("\0__delivery__:r1").unwrap();
-        kit.store()
-            .create_room(Room::new(nul_room.clone()))
-            .await
-            .unwrap();
         let refused = kit
             .attach_channel(&nul_room, &src, AttachChannelOptions::default())
-            .await
-            .unwrap_err();
-        assert_refused(&refused);
-        let binding = ChannelBinding::new(src.clone(), nul_room.clone(), ChannelType::SMS);
-        kit.store().add_binding(binding).await.unwrap();
-        let refused = kit
-            .send_event(
-                &nul_room,
-                &src,
-                TextContent::new("hi"),
-                SendEventOptions::default(),
-            )
             .await
             .unwrap_err();
         assert_refused(&refused);
