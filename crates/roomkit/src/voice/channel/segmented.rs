@@ -5,8 +5,7 @@ use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
     model::ChannelType,
     voice::{
-        AudioChunk, AudioFrame, AudioFrameOptions, SttProvider, VadAudioLevelEvent,
-        VadSilenceEvent,
+        AudioChunk, AudioFrame, SttProvider, VadAudioLevelEvent, VadSilenceEvent,
         pipeline::{Recognition, VadEvent, VadEventType},
     },
 };
@@ -39,7 +38,7 @@ impl Speaking {
 pub(super) async fn listen<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: Option<&dyn SttProvider>,
-    bound: &Bound,
+    bound: &std::sync::Arc<Bound>,
     audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
 ) -> Result<(), ChannelError> {
@@ -87,7 +86,7 @@ async fn recognize<S: ConversationStore>(
 
 struct Capture<'a, S: ConversationStore> {
     kit: &'a WeakRoomKit<S>,
-    bound: &'a Bound,
+    bound: &'a std::sync::Arc<Bound>,
     stt: Option<&'a dyn SttProvider>,
     tx: &'a mpsc::Sender<Recognition>,
     utterances: mpsc::Sender<Utterance>,
@@ -96,11 +95,12 @@ struct Capture<'a, S: ConversationStore> {
 impl<S: ConversationStore> Capture<'_, S> {
     async fn run(mut self, mut audio: mpsc::Receiver<AudioChunk>) -> Result<(), ChannelError> {
         let mut format = None;
-        while let Some(chunk) = audio.recv().await {
+        while let Some(mut chunk) = audio.recv().await {
             if chunk.data.is_empty() {
                 continue;
             }
-            let frame = to_frame(&chunk)?;
+            let frame = super::denoise::frame(self.bound, &chunk).await?;
+            chunk.data = frame.data.clone();
             let current = (frame.sample_rate, frame.channels);
             if *format.get_or_insert(current) != current {
                 return Err(
@@ -203,25 +203,6 @@ async fn start(
     };
     speaking.feed(first);
     Ok(speaking)
-}
-
-fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {
-    if !matches!(chunk.format.as_str(), "pcm_s16le" | "pcm") {
-        return Err("local voice detection expects PCM16 audio".into());
-    }
-    Ok(AudioFrame::new(
-        chunk.data.clone(),
-        AudioFrameOptions {
-            sample_rate: chunk.sample_rate,
-            channels: chunk.channels,
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "audio timestamps in milliseconds fit the frame clock"
-            )]
-            timestamp_ms: chunk.timestamp_ms.map(|ts| ts as f64),
-            ..Default::default()
-        },
-    )?)
 }
 
 async fn observation<S: ConversationStore>(kit: &WeakRoomKit<S>, bound: &Bound, e: &VadEvent) {

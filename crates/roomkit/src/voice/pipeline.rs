@@ -8,7 +8,21 @@ mod duplex;
 pub use duplex::DuplexTurns;
 pub(crate) use duplex::{Recognition, TurnObserver, complete};
 
+mod denoiser;
 mod energy;
 mod vad;
+pub use denoiser::DenoiserProvider;
 pub use energy::{EnergyVadProvider, EnergyVadProviderOptions};
-pub use vad::{AudioPipelineConfig, VadConfig, VadEvent, VadEventType, VadProvider};
+use std::sync::Arc;
+pub use vad::{VadConfig, VadEvent, VadEventType, VadProvider};
+
+/// Local processing stages on a voice channel’s inbound audio.
+#[derive(Clone, Debug, Default)]
+pub struct AudioPipelineConfig {
+    /// Reduce noise before local detection or continuous recognition.
+    pub denoiser: Option<Arc<dyn DenoiserProvider>>,
+    /// Optional local speech detector. Without one, streaming STT defines its turns.
+    pub vad: Option<Arc<dyn VadProvider>>,
+    /// Overrides applied to the detector before any session starts.
+    pub vad_config: Option<VadConfig>,
+}

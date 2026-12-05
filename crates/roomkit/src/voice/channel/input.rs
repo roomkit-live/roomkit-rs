@@ -78,18 +78,14 @@ pub(super) fn start<S: ConversationStore>(
         let mut stopped = bound.stopped.subscribe();
         let (tx, rx) = mpsc::channel(32);
         let work = async {
-            tokio::try_join!(
-                async {
-                    if local {
-                        super::segmented::listen(&kit, stt.as_deref(), &bound, audio, tx).await
-                    } else if let Some(stt) = stt.as_deref() {
-                        recognize(&kit, stt, &bound, audio, tx).await
-                    } else {
-                        Ok(())
-                    }
-                },
-                route(&kit, &bound, rx, barge_in, backend.as_deref())
-            )?;
+            let input = async {
+                if local {
+                    super::segmented::listen(&kit, stt.as_deref(), &bound, audio, tx).await
+                } else {
+                    continuous(&kit, stt.as_deref(), &bound, audio, tx).await
+                }
+            };
+            tokio::try_join!(input, route(&kit, &bound, rx, barge_in, backend.as_deref()))?;
             Ok::<_, ChannelError>(())
         };
         let outcome = tokio::select! {
@@ -115,6 +111,30 @@ pub(super) fn start<S: ConversationStore>(
     })
 }
 
+async fn continuous<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    stt: Option<&dyn SttProvider>,
+    bound: &Arc<Bound>,
+    audio: mpsc::Receiver<AudioChunk>,
+    tx: mpsc::Sender<Recognition>,
+) -> Result<(), ChannelError> {
+    let listen = |mut input: mpsc::Receiver<AudioChunk>| async move {
+        if let Some(stt) = stt {
+            recognize(kit, stt, bound, input, tx).await
+        } else {
+            while input.recv().await.is_some() {}
+            Ok(())
+        }
+    };
+    let filtered = lock(&bound.denoiser).is_some();
+    if filtered {
+        let (out, rx) = mpsc::channel(2);
+        tokio::try_join!(super::denoise::relay(bound, audio, out), listen(rx))?;
+        Ok(())
+    } else {
+        listen(audio).await
+    }
+}
 async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: &dyn SttProvider,

@@ -2097,3 +2097,10 @@ fn local_energy_detector_defaults() {
         60000_f64.to_bits()
     );
 }
+
+#[test]
+fn voice_pipeline_denoising_is_opt_in() {
+    let pipeline = roomkit::voice::pipeline::AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(denoiser) = None
+    assert!(pipeline.denoiser.is_none());
+}

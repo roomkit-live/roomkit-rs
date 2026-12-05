@@ -1,5 +1,6 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
 mod delivery;
+mod denoise;
 mod idle;
 mod input;
 mod interruption;
@@ -10,7 +11,7 @@ pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
 
-use super::pipeline::{AudioPipelineConfig, VadProvider};
+use super::pipeline::{AudioPipelineConfig, DenoiserProvider, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
@@ -90,12 +91,15 @@ struct State {
 }
 
 struct Bound {
+    denoiser: Mutex<Option<Arc<dyn DenoiserProvider>>>,
+    dsp_runtime: Option<tokio::runtime::Handle>,
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
     binding: Mutex<ChannelBinding>,
     audio: Mutex<Option<mpsc::Sender<super::AudioChunk>>>,
     finished: watch::Sender<Option<Result<(), String>>>,
     stopped: watch::Sender<bool>,
+    released: watch::Sender<bool>,
     cut: watch::Sender<u64>,
     playback_start: Mutex<Option<std::time::Duration>>,
     echo_tail: Mutex<Option<(String, tokio::time::Instant)>>,
@@ -105,7 +109,10 @@ struct Bound {
 }
 
 impl Bound {
-    fn release_vad(&self) {
+    fn release_stages(&self) {
+        if let Some(d) = lock(&self.denoiser).take() {
+            d.reset(&self.session.id);
+        }
         if let Some(vad) = lock(&self.vad).take() {
             vad.reset(&self.session.id);
         }
@@ -185,7 +192,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let (audio, rx) = mpsc::channel(128);
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
-        let active = self.0.options.stt.is_some() || vad.is_some();
+        let denoiser = self
+            .0
+            .options
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.denoiser.clone());
+        let active = self.0.options.stt.is_some() || vad.is_some() || denoiser.is_some();
         let kit = if active {
             Some(self.0.kit.get().ok_or(
                 "register the voice channel with framework_aware before binding voice input",
@@ -193,16 +206,22 @@ impl<S: ConversationStore> VoiceChannel<S> {
         } else {
             None
         };
+        if let Some(d) = &denoiser {
+            d.reset(&session.id);
+        }
         if let Some(v) = &vad {
             v.reset(&session.id);
         }
         let bound = Arc::new(Bound {
             vad: Mutex::new(vad),
+            dsp_runtime: denoiser.as_ref().map(|_| tokio::runtime::Handle::current()),
+            denoiser: Mutex::new(denoiser),
             session,
             binding: Mutex::new(binding),
             audio: Mutex::new(Some(audio)),
             finished: watch::channel(None).0,
             stopped: watch::channel(false).0,
+            released: watch::channel(false).0,
             cut: watch::channel(0).0,
             playback_start: Mutex::default(),
             echo_tail: Mutex::default(),
@@ -223,27 +242,22 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 
     /// Unbind only this session and cancel its input and playback.
+    /// Its id stays reserved until its audio stages release their stream state.
     pub fn unbind_session(&self, session: &VoiceSession) {
-        let bound = {
-            let mut state = lock(&self.0.state);
-            let Some(bound) = state
-                .sessions
-                .get(&session.id)
-                .filter(|b| std::ptr::eq(b.session.as_ref(), session))
-            else {
-                return;
-            };
-            bound.release_vad();
-            state.sessions.remove(&session.id)
-        };
+        let bound = lock(&self.0.state)
+            .sessions
+            .get(&session.id)
+            .filter(|b| std::ptr::eq(b.session.as_ref(), session))
+            .cloned();
         if let Some(bound) = bound {
             self.stop(&bound);
         }
     }
 
-    fn stop(&self, bound: &Bound) {
-        bound.release_vad();
-        bound.stopped.send_replace(true);
+    fn stop(&self, bound: &Arc<Bound>) {
+        if bound.stopped.send_replace(true) {
+            return;
+        }
         lock(&bound.audio).take();
         bound.cut.send_modify(|v| *v = v.wrapping_add(1));
         if let Some(backend) = &self.0.options.backend {
@@ -252,6 +266,21 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(tts) = &self.0.options.tts {
             tts.release_context(&bound.session.id);
         }
+        // Native inference can outlive cancellation. Allow other microphones to
+        // run on a single-thread executor while this id remains reserved.
+        if let Some(runtime) = &bound.dsp_runtime {
+            let channel = self.clone();
+            let bound = Arc::clone(bound);
+            runtime.spawn_blocking(move || channel.release(&bound));
+        } else {
+            self.release(bound);
+        }
+    }
+
+    fn release(&self, bound: &Bound) {
+        bound.release_stages();
+        lock(&self.0.state).sessions.remove(&bound.session.id);
+        bound.released.send_replace(true);
     }
 
     fn sessions(&self, room: &RoomId) -> Vec<Arc<Bound>> {
@@ -282,6 +311,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
             self.stop(bound);
         }
         for bound in sessions.into_values() {
+            drop(
+                bound
+                    .released
+                    .subscribe()
+                    .wait_for(|released| *released)
+                    .await,
+            );
             let worker = lock(&bound.worker).take();
             if let Some(worker) = worker
                 && tokio::task::try_id() != Some(worker.id())
@@ -301,6 +337,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             {
                 tracing::warn!(%error, "closing voice TTS");
             }
+        }
+        if let Some(d) = o.pipeline.as_ref().and_then(|p| p.denoiser.as_ref()) {
+            d.close();
         }
         if let Some(vad) = o.pipeline.as_ref().and_then(|p| p.vad.as_ref()) {
             vad.close();

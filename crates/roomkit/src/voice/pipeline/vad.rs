@@ -1,16 +1,6 @@
 //! Pluggable speech detection (RFC §12.3.8).
 use crate::{ChannelError, voice::AudioFrame};
 use bytes::Bytes;
-use std::sync::Arc;
-
-/// The first configurable inbound audio stage of a voice channel.
-#[derive(Clone, Debug, Default)]
-pub struct AudioPipelineConfig {
-    /// Optional local speech detector. Without one, streaming STT defines its turns.
-    pub vad: Option<Arc<dyn VadProvider>>,
-    /// Overrides applied to the detector before any session starts.
-    pub vad_config: Option<VadConfig>,
-}
 
 /// VAD tuning. Unspecified fields keep the provider's settings (RFC §12.3.1).
 #[derive(Clone, Debug, Default)]

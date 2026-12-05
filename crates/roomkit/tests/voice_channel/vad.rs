@@ -79,6 +79,7 @@ async fn segmentation(streaming: bool, fail_stream: bool) -> Result<(), ChannelE
             speech_pad_ms: Some(200),
             ..Default::default()
         }),
+        ..Default::default()
     };
     // Each block is 100 ms. The leading quiet block, onset and trailing
     // silence must reach both recognition paths once and in capture order.
@@ -283,6 +284,7 @@ async fn shared_local_speech_edges_and_pipeline_configuration() -> Result<(), Ch
                     )?,
                     ..Default::default()
                 }),
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -344,3 +346,6 @@ async fn shared_local_speech_edges_and_pipeline_configuration() -> Result<(), Ch
     kit.close().await?;
     Ok(())
 }
+
+#[path = "denoiser.rs"]
+mod denoiser;

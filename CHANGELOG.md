@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice channels can denoise microphone frames before local VAD or continuous STT through a per-stream `DenoiserProvider`.
+
 - A voice channel can use a local energy VAD to detect utterances and send them to streaming or whole-utterance STT.
 
 - Speak directly to one voice session with `VoiceChannel::say`, optionally overriding the TTS voice for that utterance.

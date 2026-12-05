@@ -60,7 +60,7 @@ roomkit_ai = ["roomkit.providers.ai", "roomkit", "roomkit.tools", "roomkit.skill
 roomkit_mcp = ["roomkit.tools"]
 roomkit_acp = ["roomkit"]
 "roomkit::voice" = ["roomkit.voice", "roomkit", "roomkit.voice.events"]
-"roomkit::voice::pipeline" = ["roomkit.voice.pipeline", "roomkit.voice.pipeline.vad", "roomkit.voice"]
+"roomkit::voice::pipeline" = ["roomkit.voice.pipeline", "roomkit.voice.pipeline.vad", "roomkit.voice.pipeline.denoiser", "roomkit.voice"]
 roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
@@ -2445,6 +2445,6 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["denoiser", "diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "turn_detector", "turn_incomplete_wait_ms", "backchannel_detector", "recorder", "recording_config", "interruption", "resampler", "contract", "debug_taps", "telemetry", "inbound_dsp_threads"]
+params = ["diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "turn_detector", "turn_incomplete_wait_ms", "backchannel_detector", "recorder", "recording_config", "interruption", "resampler", "contract", "debug_taps", "telemetry", "inbound_dsp_threads"]
 scope = "media"
-reason = "The first local voice pipeline stage is VAD. Other processing stages and pipeline policies are separate media features."
+reason = "The local voice pipeline supports denoising and VAD. Other processing stages and pipeline policies are separate media features."
