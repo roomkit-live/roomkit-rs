@@ -139,16 +139,18 @@ async fn each_window_is_read_in_ascending_index_order<T: Held>(open: Open<'_, T>
     }
 }
 
-/// A cursor as high as an index can be bounds the page as any other: no
-/// index is above it, and every one below.
+/// A cursor past every index the room holds bounds the page as any other:
+/// no index is above it, and every one below. Its value is one every store
+/// takes: a SQL store refuses a cursor past its database's integer, as
+/// Python's SQL stores do (RMK-2578).
 async fn a_cursor_past_every_index_bounds_the_page<T: Held>(open: Open<'_, T>) {
     let store = with_events(open, (0..6).map(event).collect()).await;
     let after = ListEventsOptions {
-        after_index: Some(u64::MAX),
+        after_index: Some(1_000),
         ..ListEventsOptions::default()
     };
     let before = ListEventsOptions {
-        before_index: Some(u64::MAX),
+        before_index: Some(1_000),
         limit: 2,
         ..ListEventsOptions::default()
     };

@@ -1045,10 +1045,12 @@ async fn a_delete_s_commit_marks_its_target_s_edits_deleted<T: Held>(open: Open<
     assert_eq!(marks, [Some(json!(true)), Some(json!(true)), None, None]);
 }
 
-/// Every row of a room's timeline, the refused ones included.
+/// Every row of a room's timeline, the refused ones included, its limit the
+/// largest a SQL store takes: one past its database's 64-bit integer is
+/// refused, as Python's SQL stores refuse it (RMK-2578).
 fn every_row() -> ListEventsOptions {
     ListEventsOptions {
-        limit: u64::MAX,
+        limit: i64::MAX.unsigned_abs(),
         event_filter: Some(EventFilter {
             include_blocked: true,
             ..EventFilter::default()
@@ -1057,10 +1059,11 @@ fn every_row() -> ListEventsOptions {
     }
 }
 
-/// Every event of a room's timeline the room received.
+/// Every event of a room's timeline the room received, its limit
+/// [`every_row`]'s.
 fn received() -> ListEventsOptions {
     ListEventsOptions {
-        limit: u64::MAX,
+        limit: i64::MAX.unsigned_abs(),
         ..ListEventsOptions::default()
     }
 }
