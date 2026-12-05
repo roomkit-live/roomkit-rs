@@ -1,11 +1,22 @@
-//! Store and realtime causes cross as bounded records, never reconstructed driver objects.
+//! Store and realtime failures cross as bounded records, never
+//! reconstructed driver objects: the error the store or the backend met, as
+//! Python's `error_record` gives the exception it propagates, its own sources
+//! its causes, and its variant (`Store`, `Realtime`) among its attributes,
+//! which a Rust receiver alone reads to rebuild the kit's failure (RMK-2552,
+//! HITL bdb03ba5). The kit envelope an earlier version sent, that error its
+//! first cause, is still read.
 
 use std::error::Error;
 use std::fmt;
 
 use roomkit_core::model::ErrorRecord;
 
-use super::{CAUSES_KEPT, CHANNEL_ERROR, ClassedError, RoomKitError, WireError, from_record};
+use serde_json::Value;
+
+use super::{
+    CAUSES_KEPT, CHANNEL_ERROR, ClassedError, KIT_ERROR, RoomKitError, VARIANT, WireError,
+    from_record,
+};
 
 #[derive(Debug)]
 struct Cause {
@@ -52,9 +63,56 @@ fn record(error: &(dyn Error + 'static)) -> ErrorRecord {
     }
 }
 
-pub(super) fn causes(error: &(dyn Error + 'static)) -> Vec<WireError> {
+/// `error`, the one a store or a realtime backend met, as it crosses: its
+/// class, its words and its attributes, its own sources its causes, and
+/// `variant` among its attributes.
+pub(super) fn crossed(error: &(dyn Error + 'static), variant: &str) -> WireError {
+    let mut crossed = from_record(&record(error));
+    crossed.causes = causes(error.source());
+    crossed
+        .attributes
+        .insert(VARIANT.to_owned(), Value::from(variant));
+    crossed
+}
+
+/// The variant of a crossed error that is the one a store or a realtime
+/// backend met ([`crossed`]): `Store` or `Realtime`, on a record that is no
+/// kit envelope.
+pub(super) fn met_variant(error: &WireError) -> Option<&str> {
+    if matches!(
+        error.kind.as_str(),
+        KIT_ERROR | "roomkit.core.exceptions:RoomKitError"
+    ) {
+        return None;
+    }
+    match error.attributes.get(VARIANT).and_then(Value::as_str) {
+        Some(variant @ ("Store" | "Realtime")) => Some(variant),
+        _ => None,
+    }
+}
+
+/// The kit's failure a crossed error a store or a realtime backend met
+/// stands for, whatever its kind: the error, then its causes, as the chain
+/// of its sources.
+pub(super) fn rebuild_met(error: &WireError) -> Option<RoomKitError> {
+    let variant = met_variant(error)?;
+    let mut record = super::to_record(error);
+    record.causes = Vec::new();
+    let met = Cause {
+        record,
+        next: rebuild_cause(error),
+    };
+    Some(if variant == "Store" {
+        RoomKitError::Store(crate::store::StoreFailure::new(met))
+    } else {
+        realtime(met)
+    })
+}
+
+/// `first` and the errors it comes from, nearest first, as records.
+fn causes(first: Option<&(dyn Error + 'static)>) -> Vec<WireError> {
     let mut causes = Vec::new();
-    let mut next = Some(error);
+    let mut next = first;
     while let Some(error) = next {
         if causes.len() == CAUSES_KEPT {
             break;
@@ -85,11 +143,15 @@ pub(super) fn rebuild(error: &WireError) -> Option<RoomKitError> {
 }
 
 pub(super) fn rebuild_realtime(error: &WireError) -> Option<RoomKitError> {
-    let cause = *rebuild_cause(error)?;
+    Some(realtime(*rebuild_cause(error)?))
+}
+
+/// A realtime failure whose backend met `cause`, under its class.
+fn realtime(cause: Cause) -> RoomKitError {
     let kind = cause.record.error_type.clone();
     let attributes = (*cause.record.attributes).clone();
     let cause = ClassedError::new(kind, cause).with_attributes(attributes);
-    Some(RoomKitError::Realtime(crate::RealtimeFailure::new(cause)))
+    RoomKitError::Realtime(crate::RealtimeFailure::new(cause))
 }
 
 #[cfg(test)]
@@ -98,8 +160,24 @@ mod tests {
     use crate::turns::error::{kit_error, one, rebuild_kit_error};
     use serde_json::json;
 
+    /// A crossed error's kind, its words and its causes' kinds and words.
+    fn shape(crossed: &WireError) -> (String, String, Vec<(String, String)>) {
+        let causes = crossed
+            .causes
+            .iter()
+            .map(|cause| (cause.kind.clone(), cause.message.clone()))
+            .collect();
+        (crossed.kind.clone(), crossed.message.clone(), causes)
+    }
+
+    /// RMK-2552 (HITL bdb03ba5, A): a realtime failure crosses as the error
+    /// its backend met, as Python's `error_record` gives the exception it
+    /// propagates: its class, its words and its attributes, its own sources
+    /// its causes, with the variant only a Rust receiver reads, which
+    /// rebuilds the realtime failure. It crossed in a kit envelope, that
+    /// error its first cause.
     #[test]
-    fn a_realtime_failure_roundtrips_its_class_message_attributes_and_cause() {
+    fn a_realtime_failure_crosses_as_the_error_its_backend_met() {
         let cause = Cause {
             record: ErrorRecord::new("ConnectionError", "realtime down"),
             next: Some(Box::new(Cause {
@@ -110,8 +188,21 @@ mod tests {
         let error = ClassedError::new("ConnectionError", cause)
             .with_attributes(json!({"retryable": true}).as_object().unwrap().clone());
         let original = RoomKitError::Realtime(crate::RealtimeFailure::new(error));
-        assert_eq!(original.class_name(), "ConnectionError");
         let crossed = kit_error(&original);
+        assert_eq!(
+            (shape(&crossed), crossed.attributes.clone()),
+            (
+                (
+                    "ConnectionError".to_owned(),
+                    "realtime down".to_owned(),
+                    vec![("OSError".to_owned(), "transport unavailable".to_owned())]
+                ),
+                json!({"retryable": true, "variant": "Realtime"})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            )
+        );
         let rebuilt = rebuild_kit_error(&crossed);
         assert!(matches!(rebuilt, RoomKitError::Realtime(_)));
         assert_eq!(rebuilt.to_string(), "realtime down");
@@ -122,25 +213,38 @@ mod tests {
             "transport unavailable"
         );
         assert_eq!(kit_error(&rebuilt), crossed);
-        assert_eq!(crossed.causes[0].attributes["retryable"], true);
-        assert_eq!(crossed.causes[1].kind, "OSError");
     }
 
+    /// RMK-2552 (HITL bdb03ba5, A): a store failure crosses as the error the
+    /// store met, its class, its words and its attributes, its own sources
+    /// its causes, with the variant only a Rust receiver reads, which
+    /// rebuilds the store failure; a core record of it keeps no variant. It
+    /// crossed in a kit envelope, that error its first cause.
     #[test]
-    fn a_store_cause_roundtrips_its_class_message_and_attributes() {
+    fn a_store_failure_crosses_as_the_error_the_store_met() {
         let cause = ClassedError::new("OSError", std::io::Error::other("disk unavailable"))
             .with_attributes(json!({"errno": 28}).as_object().unwrap().clone());
         let original = RoomKitError::Store(crate::store::StoreFailure::new(cause));
         let crossed = kit_error(&original);
-        assert_eq!(crossed.causes.len(), 1);
-        assert_eq!(crossed.causes[0].kind, "OSError");
-        assert_eq!(crossed.causes[0].message, "disk unavailable");
-        assert_eq!(crossed.causes[0].attributes["errno"], 28);
+        assert_eq!(
+            (shape(&crossed), crossed.attributes.clone()),
+            (
+                ("OSError".to_owned(), "disk unavailable".to_owned(), vec![]),
+                json!({"errno": 28, "variant": "Store"})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            )
+        );
         let rebuilt = rebuild_kit_error(&crossed);
         assert!(matches!(rebuilt, RoomKitError::Store(_)));
         assert_eq!(rebuilt.to_string(), "disk unavailable");
         assert_eq!(rebuilt.source().unwrap().to_string(), "disk unavailable");
         assert_eq!(kit_error(&rebuilt), crossed);
+        assert_eq!(
+            *crate::turns::to_record(&crossed).attributes,
+            json!({"errno": 28}).as_object().unwrap().clone()
+        );
     }
 
     /// The error a store met, its own cause behind it.
@@ -149,29 +253,31 @@ mod tests {
     struct Met(#[source] std::io::Error);
 
     /// RMK-2552: a store failure the core recorded crosses as one met
-    /// directly does, the error the store met its first cause and that
-    /// error's own cause the next, each in its own words. The record's
-    /// words were followed by its cause's, in one cause.
+    /// directly does, the error the store met in its own words and that
+    /// error's own cause its cause.
     #[test]
     fn a_recorded_store_failure_crosses_its_causes_apart() {
         let met = || Met(std::io::Error::other("connection refused"));
-        let causes = |error: RoomKitError| -> Vec<String> {
-            kit_error(&error)
+        let words = |error: RoomKitError| -> (String, Vec<String>) {
+            let crossed = kit_error(&error);
+            let causes = crossed
                 .causes
                 .iter()
                 .map(|cause| cause.message.clone())
-                .collect()
+                .collect();
+            (crossed.message, causes)
         };
         let recorded = RoomKitError::from(roomkit_core::ops::InboundError::Store(
             crate::StoreError::unavailable(met()).to_record(),
         ));
         let direct = RoomKitError::from(crate::StoreError::unavailable(met()));
+        let expected = (
+            "pool timed out".to_owned(),
+            vec!["connection refused".to_owned()],
+        );
         assert_eq!(
-            [causes(recorded), causes(direct)],
-            [
-                vec!["pool timed out".to_owned(), "connection refused".to_owned()],
-                vec!["pool timed out".to_owned(), "connection refused".to_owned()]
-            ]
+            [words(recorded), words(direct)],
+            [expected.clone(), expected]
         );
     }
 
@@ -192,7 +298,14 @@ mod tests {
             .map(|index| one("OSError", format!("cause {index}")))
             .collect();
         let rebuilt = rebuild_kit_error(&crossed);
-        assert_eq!(kit_error(&rebuilt).causes, crossed.causes[..CAUSES_KEPT]);
+        assert!(matches!(rebuilt, RoomKitError::Store(_)));
+        // An earlier version's envelope crosses again as the error it held.
+        let again = kit_error(&rebuilt);
+        assert_eq!(
+            (again.kind.as_str(), again.message.as_str()),
+            ("OSError", "cause 0")
+        );
+        assert_eq!(again.causes, crossed.causes[1..CAUSES_KEPT]);
         let mut count = 0;
         let mut cause = rebuilt.source();
         while let Some(next) = cause {

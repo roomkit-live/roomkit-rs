@@ -336,8 +336,16 @@ if __name__ == "__main__":
             ValueError,
             RuntimeError,
             TaskTurnFailedError,
+            OSError,
+            ConnectionError,
         ]
-        wrapper = errors[-1]
+        # A store's and a realtime backend's failure read as the error each
+        # met, in its words, its own cause behind it (RMK-2552).
+        disk, realtime = errors[4], errors[5]
+        assert (str(disk), disk.__cause__) == ("disk unavailable", None)
+        assert str(realtime) == "realtime down"
+        assert str(realtime.__cause__) == "transport unavailable"
+        wrapper = errors[3]
         assert isinstance(wrapper, TaskTurnFailedError)
         assert (wrapper.reason, wrapper.narration) == ("interrupted", "working")
         assert type(wrapper.__cause__) is ToolTimeoutError

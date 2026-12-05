@@ -627,6 +627,27 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error the store met stays the source, and a message that follows an
   error with its causes shows those words once.
 
+- A store's or a realtime backend's failure crosses the turn backend as
+  the error it met, as Python's `error_record` gives the exception it
+  propagates (RMK-2552, HITL bdb03ba5): its class, its words and its
+  attributes, its own sources its causes, and a `variant` attribute
+  (`Store`, `Realtime`) only a Rust receiver reads. It crossed in a
+  `RoomKitError` envelope with that error as its first cause, which a
+  Python receiver rebuilt as a `RoomKitError` caused by the error; it now
+  rebuilds the error itself (an `OSError` in its words). A Rust receiver,
+  local or remote, still rebuilds `RoomKitError::Store` or `Realtime`,
+  whatever the kind, and an envelope an earlier version sends is still
+  read. What this shape carries with it, as the decision accepted:
+  - a Python receiver keeps `variant` on the exception it rebuilds
+    (`exc.variant`) and writes it back into the records it sends on:
+    executor results, host results, a turn's exceptions;
+  - during a rolling upgrade, an earlier Rust receiver reads the new
+    records as `RoomKitError::RemoteTurn { kind }`, not `Store` or
+    `Realtime`, and keeps `variant` in its core records;
+  - `variant` is honoured whatever the kind: a foreign error carrying its
+    own `variant` attribute of `Store` or `Realtime` is read as the kit's
+    store or realtime failure.
+
 - A failure of the room lock, its admission ticket, a channel, the router
   or the identity resolver reads in the words of the error it met, as
   Python propagates that exception (RMK-2552): `RoomKitError::Lock`,

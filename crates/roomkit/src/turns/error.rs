@@ -415,6 +415,10 @@ pub(crate) fn to_record(error: &WireError) -> ErrorRecord {
     if error.kind == KIT_ERROR {
         // The outer kit envelope uses attributes to encode its private variant.
         record.attributes.clear();
+    } else if store::met_variant(error).is_some() {
+        // A store's or a realtime failure's variant is for a Rust receiver
+        // alone (RMK-2552).
+        record.attributes.shift_remove(VARIANT);
     }
     record.causes = error
         .causes
@@ -448,17 +452,22 @@ pub(crate) fn kit_error(error: &RoomKitError) -> WireError {
         record.bases.clone_from(bases);
         return record;
     }
+    // A store's or a realtime backend's failure crosses as the error it
+    // met, as Python's `error_record` gives the exception it propagates,
+    // its variant among its attributes for a Rust receiver alone
+    // (RMK-2552, HITL bdb03ba5).
+    if let RoomKitError::Store(failure) = error {
+        return store::crossed(&**failure, "Store");
+    }
+    if let RoomKitError::Realtime(failure) = error {
+        return store::crossed(&**failure, "Realtime");
+    }
     let mut record = one(KIT_ERROR, error.to_string());
     let (variant, fields) = variant_of(error);
     record
         .attributes
         .insert(VARIANT.to_owned(), Value::from(variant));
     record.attributes.extend(fields);
-    if let RoomKitError::Store(failure) = error {
-        record.causes = store::causes(&**failure);
-    } else if let RoomKitError::Realtime(failure) = error {
-        record.causes = store::causes(&**failure);
-    }
     record
 }
 
@@ -467,6 +476,9 @@ pub(crate) fn kit_error(error: &RoomKitError) -> WireError {
 /// `TurnLinkError`; any other as its `RemoteTurnError`, keeping its kind,
 /// its message and its bases.
 pub(crate) fn rebuild_kit_error(error: &WireError) -> RoomKitError {
+    if let Some(rebuilt) = store::rebuild_met(error) {
+        return rebuilt;
+    }
     if matches!(
         error.kind.as_str(),
         KIT_ERROR | "roomkit.core.exceptions:RoomKitError"

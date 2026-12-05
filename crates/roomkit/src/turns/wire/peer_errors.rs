@@ -264,6 +264,11 @@ mod tests {
         assert_eq!(peer_error_payload(meta.clone()).unwrap(), meta);
     }
 
+    /// A realtime backend's failure, a transport's behind it.
+    #[derive(Debug, thiserror::Error)]
+    #[error("realtime down")]
+    struct RealtimeDown(#[source] std::io::Error);
+
     #[test]
     fn python_reads_the_actual_errors_issued_by_the_rust_sdk() {
         let wrapper = TaskTurnFailedError::new(
@@ -271,11 +276,22 @@ mod tests {
             "interrupted",
             Some("working".to_owned()),
         );
+        // A store's and a realtime backend's failure cross as the error
+        // each met, which Python rebuilds as itself (RMK-2552).
+        let disk = ClassedError::new("OSError", std::io::Error::other("disk unavailable"));
+        let realtime = ClassedError::new(
+            "ConnectionError",
+            RealtimeDown(std::io::Error::other("transport unavailable")),
+        );
         let native = [
             kit_error(&RoomKitError::Type("bad type".into())),
             kit_error(&RoomKitError::Value("bad value".into())),
             kit_error(&RoomKitError::Runtime("unavailable".into())),
             channel_error(&wrapper),
+            kit_error(&RoomKitError::Store(crate::store::StoreFailure::new(disk))),
+            kit_error(&RoomKitError::Realtime(crate::RealtimeFailure::new(
+                realtime,
+            ))),
         ];
         let mut lines = String::new();
         for (index, error) in native.into_iter().enumerate() {
@@ -310,6 +326,13 @@ mod tests {
                 serde_json::from_str(&peer_error_payload(response).unwrap()).unwrap();
             assert_eq!(formatted["error"]["kind"], kind);
         }
+        // A store's failure Rust sent, its kind qualified on the way, is the
+        // kit's again (RMK-2552).
+        let mut met: WireError = serde_json::from_value(record("builtins:OSError")).unwrap();
+        met.attributes.insert("variant".into(), json!("Store"));
+        assert!(
+            matches!(rebuild_kit_error(&met), RoomKitError::Store(failure) if failure.to_string() == "offline")
+        );
         let foreign: WireError =
             serde_json::from_value(record("company.gateway:RuntimeError")).unwrap();
         let rebuilt = rebuild_kit_error(&foreign);
