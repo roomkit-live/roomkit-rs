@@ -553,6 +553,8 @@ pub trait ConversationStore: Send + Sync + 'static {
         last_activity_at: Option<Timestamp>,
     ) -> impl Future<Output = Result<Option<Room>, StoreError>> + Send {
         async move {
+            // Refused before the compare, as the workspace's stores refuse it.
+            written::record(&room)?;
             let Some(stored) = self.get_room(&room.id).await? else {
                 return Ok(None);
             };
@@ -577,6 +579,9 @@ pub trait ConversationStore: Send + Sync + 'static {
         options: PatchRoomMetadataOptions,
     ) -> impl Future<Output = Result<Option<Room>, StoreError>> + Send {
         async move {
+            // Refused whether the room is held or not; the keys `unset`
+            // removes are never written, so not read (RMK-2564).
+            written::map("a room's metadata", &patch)?;
             let Some(mut room) = self.get_room(room_id).await? else {
                 return Ok(None);
             };
@@ -797,6 +802,14 @@ pub trait ConversationStore: Send + Sync + 'static {
         value: Option<Metadata>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
+            // Refused by its own name, as the workspace's stores refuse it.
+            written::texts(
+                "a room's private state",
+                &[("room_id", room_id.as_str()), ("key", key)],
+            )?;
+            if let Some(value) = &value {
+                written::map("a room's private state", value)?;
+            }
             warn_private_state_in_metadata::<Self>();
             let (patch, unset) = match value {
                 Some(value) => (

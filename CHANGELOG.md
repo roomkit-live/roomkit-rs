@@ -585,7 +585,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   U+0000, which a store cannot keep`), nothing written. A store outside
   this crate checks a record with `store::written::record` and the texts a
   door takes beside one with `store::written::texts`;
-  `store::written::binding` refuses one in a binding too.
+  `store::written::binding` refuses one in a binding too. `update_room_if`
+  refuses the room before it compares it, and `patch_room_metadata` the
+  patch whether the room is held or not, the provided methods included;
+  the keys a patch's `unset` removes are never written, so not read.
 
 - Every store refuses an event holding the character U+0000 in one of its
   texts, a key of one of its maps included, as Python's stores refuse it
