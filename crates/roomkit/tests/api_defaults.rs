@@ -2112,7 +2112,7 @@ fn pipeline_debug_wav_defaults() {
     assert!(config.debug_taps.is_none());
     let taps = roomkit::voice::pipeline::PipelineDebugTaps::default();
     // roomkit.voice.pipeline.PipelineDebugTaps.__init__(output_dir) = ''
-    assert!(taps.output_dir.is_empty());
+    assert_eq!(taps.output_dir, "");
     // roomkit.voice.pipeline.PipelineDebugTaps.__init__(stages) = <factory>
     assert_eq!(taps.stages, ["all"]);
     // roomkit.voice.pipeline.PipelineDebugTaps.__init__(session_scoped) = True
