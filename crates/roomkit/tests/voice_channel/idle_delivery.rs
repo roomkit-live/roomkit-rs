@@ -10,6 +10,7 @@ use roomkit::{
     },
     voice::{VoiceAudio, VoiceBackend},
 };
+use std::{future::Future, pin::Pin};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
@@ -17,6 +18,11 @@ const PROMPT: &str = "One moment please.";
 const REMINDER: &str = "Your order shipped.";
 const BUFFER: Duration = Duration::from_millis(25);
 const LIMIT: Duration = Duration::from_millis(100);
+
+// The clock is paused. A delivery that never reaches the speaker fails the test.
+fn with_deadline<F: Future>(future: F) -> tokio::time::Timeout<Pin<Box<F>>> {
+    tokio::time::timeout(Duration::from_secs(1), Box::pin(future))
+}
 
 struct Speaker {
     // All text is synthesized and submitted before the playback gate opens.
@@ -192,7 +198,7 @@ async fn the_reminder_is_spoken_after_its_rooms_playback_and_buffer() -> Result<
         assert_eq!(started.elapsed(), BUFFER * 2);
         Ok::<_, ChannelError>(())
     };
-    tokio::try_join!(call.play(), deliveries)?;
+    with_deadline(async { tokio::try_join!(call.play(), deliveries) }).await??;
     assert_eq!(*call.speaker.heard.lock().unwrap(), [PROMPT, REMINDER]);
     call.kit.close().await?;
     Ok(())
@@ -235,7 +241,7 @@ async fn queued_publishes_the_batch_once_after_timeout_and_buffer() -> Result<()
         call.speaker.drain.add_permits(1);
         Ok::<_, ChannelError>(())
     };
-    tokio::try_join!(call.play(), deliveries)?;
+    with_deadline(async { tokio::try_join!(call.play(), deliveries) }).await??;
     call.kit.close().await?;
     Ok(())
 }
@@ -255,7 +261,7 @@ async fn playback_wait_tracks_all_present_listeners_and_wakes_on_cancellation()
         .bind_session(bob, &call.room.id, call.binding.clone())?;
     let mut play = Box::pin(call.play());
     tokio::select! {
-        got = call.speaker.started.acquire_many(2) => got?.forget(),
+        got = with_deadline(call.speaker.started.acquire_many(2)) => got??.forget(),
         ended = &mut play => panic!("playback returned before either speaker drained: {ended:?}"),
     }
     let began = Instant::now();
@@ -266,7 +272,7 @@ async fn playback_wait_tracks_all_present_listeners_and_wakes_on_cancellation()
     assert!(wait.as_mut().now_or_never().is_none());
     call.speaker.drain.add_permits(1);
     tokio::select! {
-        () = call.speaker.finished.notified() => {},
+        finished = with_deadline(call.speaker.finished.notified()) => finished?,
         ended = &mut play => panic!("both speakers returned with one drain permit: {ended:?}"),
     }
     assert!(wait.as_mut().now_or_never().is_none());
@@ -323,11 +329,7 @@ async fn wait_for_idle_publishes_at_timeout_during_a_streamed_reply() -> Result<
         call.speaker.drain.add_permits(1);
         Ok::<_, ChannelError>(())
     };
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        Box::pin(async { tokio::try_join!(speaking, deliver) }),
-    )
-    .await??;
+    with_deadline(async { tokio::try_join!(speaking, deliver) }).await??;
     assert_eq!(*call.speaker.heard.lock().unwrap(), [PROMPT]);
     call.kit.close().await?;
     Ok(())
