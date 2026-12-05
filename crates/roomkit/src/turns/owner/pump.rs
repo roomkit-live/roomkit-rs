@@ -23,9 +23,9 @@ use crate::turns::client::publications::Publications;
 use crate::turns::codec::decode_end;
 use crate::turns::context::TurnContext;
 use crate::turns::error::{TurnError, one};
-use crate::turns::pipe::PipeReceiver;
+use crate::turns::pipe::{PipeReceiver, Uncarried};
 use crate::turns::timeouts::Beat;
-use crate::turns::wire::{CallContext, Control, Frame, Item};
+use crate::turns::wire::{CallContext, Control, Frame, Item, WireError};
 use crate::turns::{InputTurn, Turns, lock};
 
 /// How the pump's watch of a turn ended.
@@ -555,20 +555,25 @@ fn answer(state: &OwnerState, call_id: String, answered: call_context::HostAnswe
         record_changes: answered.record_changes,
     };
     if let Err(uncarried) = state.turn.controls.put(&control) {
-        let refused = one(
-            "TypeError",
-            format!(
-                "the result of a call cannot cross the turn backend: {}",
-                uncarried.0
-            ),
-        );
         drop(state.turn.controls.put(&Control::HostResult {
             call_id,
             result: Value::Null,
-            error: Some(refused),
+            error: Some(uncarried_result(&uncarried)),
             record_changes: None,
         }));
     }
+}
+
+/// A call's result that cannot cross: Python's `TypeError`, in its words,
+/// the one answer of a tool's result and a verb's.
+fn uncarried_result(uncarried: &Uncarried) -> WireError {
+    one(
+        "TypeError",
+        format!(
+            "The result of a call cannot cross the turn backend: {}",
+            uncarried.0
+        ),
+    )
 }
 
 /// Answers the tool call `call_id` with what its handler made, while the
@@ -607,14 +612,24 @@ fn answer_tool(state: &OwnerState, call_id: String, answered: call_context::Tool
         }
     };
     let control = Control::ToolResult {
-        call_id,
+        call_id: call_id.clone(),
         outcome,
         result,
         error: answered.error.or(error),
         structured_content: answered.structured_content,
         record_changes: answered.record_changes,
     };
-    drop(state.turn.controls.put(&control));
+    // One that cannot cross fails the call, as a verb's result does.
+    if let Err(uncarried) = state.turn.controls.put(&control) {
+        drop(state.turn.controls.put(&Control::ToolResult {
+            call_id,
+            outcome: ToolOutcome::Failed,
+            result: None,
+            error: Some(uncarried_result(&uncarried)),
+            structured_content: None,
+            record_changes: None,
+        }));
+    }
 }
 
 /// Returns at `deadline`, never without one.

@@ -401,12 +401,13 @@ impl HostLink {
             arguments,
             context,
         };
-        if let Err(Uncarried(why)) = self.sender.send(&frame) {
+        // Python's words: the arguments are named, not why they cannot cross.
+        if let Err(Uncarried(_)) = self.sender.send(&frame) {
             self.withdraw(&call_id, false);
             return OwnerToolAnswer::Failed {
                 kind: "TypeError".to_owned(),
                 message: format!(
-                    "the arguments of tool {} cannot cross the turn backend: {why}",
+                    "The arguments of tool {} cannot cross the turn backend",
                     repr(name)
                 ),
             };
@@ -479,12 +480,13 @@ impl HostLink {
             arguments,
             context,
         };
-        if let Err(Uncarried(why)) = self.sender.send(&frame) {
+        // Python's words: the arguments are named, not why they cannot cross.
+        if let Err(Uncarried(_)) = self.sender.send(&frame) {
             self.withdraw(&call_id, false);
             return Err(TurnError::new(
                 "TypeError",
                 format!(
-                    "the arguments of verb {} cannot cross the turn backend: {why}",
+                    "The arguments of verb {} cannot cross the turn backend",
                     repr(verb)
                 ),
             )

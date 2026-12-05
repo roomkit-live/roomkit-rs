@@ -627,7 +627,7 @@ impl TurnHost {
             return Err(TurnError::new(
                 "TypeError",
                 format!(
-                    "the arguments of verb {} cannot cross the turn backend",
+                    "The arguments of verb {} cannot cross the turn backend",
                     repr(verb)
                 ),
             )

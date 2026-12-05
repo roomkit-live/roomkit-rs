@@ -4,15 +4,20 @@
 mod support;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use roomkit_core::model::Metadata;
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
 
 use self::support::{call, kit, serve};
-use super::support::says;
+use super::support::{fault, room_id, says};
 use crate::turn::OwnerToolAnswer;
-use crate::{current_tool_call_scope, current_turn_host, current_turn_record};
+use crate::turns::observe::{Carried, Fate};
+use crate::{
+    RoomKit, UpdateRoomMetadataOptions, current_tool_call_scope, current_turn_host,
+    current_turn_record,
+};
 
 #[tokio::test]
 async fn an_owner_tool_reads_the_context_its_executor_carried() {
@@ -168,7 +173,7 @@ async fn parallel_owner_tools_merge_only_changes_to_independent_copies() {
             OwnerToolAnswer::Served(json!(name))
         })
     });
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), says(&kit, "go"))
+    let result = tokio::time::timeout(Duration::from_secs(5), says(&kit, "go"))
         .await
         .unwrap()
         .unwrap();
@@ -300,4 +305,155 @@ async fn a_structured_copy_returns_to_the_executor_only_after_a_served_call() {
             served.then(|| serde_json::from_value(json!({"rows": 2})).unwrap())
         );
     }
+}
+
+// -- A call's arguments or result that cannot cross ---------------------------
+//
+// Python's class and words (RFC §10.6.5): `turns/_executor_calls.py` (`The
+// arguments of {what} cannot cross the turn backend`) and
+// `turns/_owner_calls.py` (`The result of a call cannot cross the turn
+// backend: …`), one answer for a tool's result and a verb's.
+
+/// What the link answers a message the fault refuses.
+const REFUSED: &str = "past the link's bound";
+
+/// A mark a call's arguments or result carries.
+const MARK: &str = "uncarried-mark";
+
+fn refused() -> Fate {
+    Fate {
+        refused: Some(REFUSED),
+        ..Default::default()
+    }
+}
+
+/// Runs the turn, bounded: a call left unanswered fails the test, never
+/// hangs it.
+async fn run(kit: &RoomKit) {
+    tokio::time::timeout(Duration::from_secs(10), says(kit, "go"))
+        .await
+        .expect("the turn ends")
+        .unwrap();
+}
+
+/// A kit whose turn calls the owner tool `probe`; what it answered.
+async fn calling_a_tool() -> (RoomKit, Arc<Mutex<Option<OwnerToolAnswer>>>) {
+    let seen = Arc::new(Mutex::new(None));
+    let executor = Arc::clone(&seen);
+    let kit = kit(
+        Arc::new(move || {
+            let seen = Arc::clone(&executor);
+            Box::pin(async move {
+                let mut arguments = Metadata::new();
+                arguments.insert("q".to_owned(), json!(MARK));
+                *seen.lock().unwrap() = Some(call(arguments).await);
+            })
+        }),
+        Metadata::new(),
+    )
+    .await;
+    (kit, seen)
+}
+
+/// A kit whose turn sends the verb `update_room_metadata`; what it got.
+async fn sending_a_verb() -> (RoomKit, Arc<Mutex<Option<String>>>) {
+    let seen = Arc::new(Mutex::new(None));
+    let executor = Arc::clone(&seen);
+    let kit = kit(
+        Arc::new(move || {
+            let seen = Arc::clone(&executor);
+            Box::pin(async move {
+                let mut metadata = Metadata::new();
+                metadata.insert("mark".to_owned(), json!(MARK));
+                let sent = current_turn_host()
+                    .unwrap()
+                    .update_room_metadata(
+                        &room_id(),
+                        metadata,
+                        UpdateRoomMetadataOptions::default(),
+                    )
+                    .await;
+                *seen.lock().unwrap() = Some(match sent {
+                    Ok(_) => "sent".to_owned(),
+                    Err(error) => format!("{}: {error}", error.class_name()),
+                });
+            })
+        }),
+        Metadata::new(),
+    )
+    .await;
+    (kit, seen)
+}
+
+#[tokio::test]
+async fn a_tool_call_whose_arguments_cannot_cross_fails_in_python_s_words() {
+    let (kit, seen) = calling_a_tool().await;
+    serve(&kit, |_| {
+        Box::pin(async { OwnerToolAnswer::Served(Value::Null) })
+    });
+    fault(&kit, Carried::Frame, MARK, refused());
+
+    run(&kit).await;
+
+    kit.close().await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().take(),
+        Some(OwnerToolAnswer::Failed {
+            kind: "TypeError".to_owned(),
+            message: "The arguments of tool 'probe' cannot cross the turn backend".to_owned(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_tool_result_that_cannot_cross_fails_the_call_in_python_s_words() {
+    let (kit, seen) = calling_a_tool().await;
+    serve(&kit, |_| {
+        Box::pin(async { OwnerToolAnswer::Served(json!(MARK)) })
+    });
+    fault(&kit, Carried::Control, MARK, refused());
+
+    run(&kit).await;
+
+    kit.close().await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().take(),
+        Some(OwnerToolAnswer::Failed {
+            kind: "TypeError".to_owned(),
+            message: format!("The result of a call cannot cross the turn backend: {REFUSED}"),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_verb_whose_arguments_cannot_cross_fails_in_python_s_words() {
+    let (kit, seen) = sending_a_verb().await;
+    fault(&kit, Carried::Frame, MARK, refused());
+
+    run(&kit).await;
+
+    kit.close().await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().take().as_deref(),
+        Some(
+            "TypeError: The arguments of verb 'update_room_metadata' cannot cross the turn \
+             backend"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_verb_result_that_cannot_cross_fails_the_call_in_python_s_words() {
+    let (kit, seen) = sending_a_verb().await;
+    fault(&kit, Carried::Control, MARK, refused());
+
+    run(&kit).await;
+
+    kit.close().await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().take(),
+        Some(format!(
+            "TypeError: The result of a call cannot cross the turn backend: {REFUSED}"
+        ))
+    );
 }

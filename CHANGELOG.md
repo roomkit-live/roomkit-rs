@@ -572,7 +572,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it is now `ValueError`. A turn's frame that cannot cross the turn backend
   failed the turn as `ChannelError` "the turn's …"; it is now Python's
   `TypeError` "The turn's … cannot cross the turn backend: …", and so is
-  a turn's request.
+  a turn's request. A call's arguments that cannot cross read Python's
+  "The arguments of tool 'x' cannot cross the turn backend" (or "verb"),
+  without the reason, and its result "The result of a call cannot cross
+  the turn backend: …", capitalized; an owner tool's result that cannot
+  cross fails the call that way, where it was dropped and the call never
+  answered.
 
 - The in-memory store refuses a rewrite of an event onto an index or an
   idempotency key another event of its room holds, as an insert is
