@@ -558,6 +558,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A detach whose channel's `on_room_detached` closes the kit is refused
+  once that callback returns, as Python's `detach_channel` (RMK-2535;
+  RFC §12.10.4 RK-12.10.4-033; the conformance scenarios
+  kit-close/a-detach-whose-channel-closes-the-kit-is-refused-with-kit-closed,
+  kit-close/a-detach-whose-channel-closes-the-kit-and-its-store-is-refused-with-kit-closed
+  and
+  kit-close/a-detach-whose-channel-closes-the-kit-then-raises-fails-with-the-channel-s-error
+  read it): the close spares the detach and runs to its end, and the
+  detach then answered `Ok(true)`. It now answers `RoomKitError::KitClosed`,
+  or the channel's own error when the callback raised too. Its binding is
+  removed and its revocation recorded, as before. It neither reads the
+  room again nor announces the detach: no `ON_CHANNEL_DETACHED`, no
+  `room_channel_detached`.
+
 - A store failure reads in the words of the error the store met, as
   Python propagates that error itself (RMK-2545): `RoomKitError::Store`
   and `StoreError::Unavailable` showed `the store failed`, the record a

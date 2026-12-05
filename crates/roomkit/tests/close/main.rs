@@ -46,6 +46,7 @@ mod cut;
 mod cut_results;
 mod delegation;
 mod delegation_end;
+mod detach;
 mod doors;
 mod external_turn;
 mod handback;
