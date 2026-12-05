@@ -324,3 +324,29 @@ async fn an_agent_s_answer_holding_a_mistyped_member_fails_its_turn_naming_it() 
         )
     );
 }
+
+/// Python: `test_a_delivery_s_refused_answer_never_opens_its_channel_s_breaker`:
+/// the channel delivered each event before its answer was refused, so its
+/// circuit breaker counts the deliveries: the next ones go on failing with
+/// the refusal, never with `circuit_breaker_open`.
+#[tokio::test]
+async fn a_delivery_s_refused_answer_never_opens_its_channel_s_breaker() {
+    let channels = [
+        Mistyping::new("sms1", ChannelCategory::Transport, Door::None),
+        Mistyping::new("ws1", ChannelCategory::Transport, Door::Deliver),
+    ];
+    let (kit, _) = room(&channels).await;
+
+    let mut failures = Vec::new();
+    for _ in 0..7 {
+        let result = process(&kit).await.unwrap();
+        let error = result.delivery_results[&id("ws1")].error.clone().unwrap();
+        failures.push((error.code, error.message));
+    }
+
+    kit.close().await.unwrap();
+    assert_eq!(
+        failures,
+        vec![("ValueError".to_owned(), REFUSAL.to_owned()); 7]
+    );
+}
