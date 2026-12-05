@@ -191,7 +191,7 @@ mod tests {
             room.clone(),
             ParticipantId::new("user")?,
             ChannelId::new("voice")?,
-            Default::default(),
+            crate::voice::VoiceSessionOptions::default(),
         );
         let mut row = RoomEvent::new(
             room,
