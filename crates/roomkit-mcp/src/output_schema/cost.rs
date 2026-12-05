@@ -28,7 +28,10 @@
 //! - the engine compiles a reference's target once for each dynamic scope
 //!   reaching it, and each way the schema names it: the reading walks the
 //!   schema as the engine compiles it ([`recompiles`]), and each compile of
-//!   a subschema beyond its first adds one and what its gatherings count.
+//!   a subschema beyond its first adds what the subschema holds weighs
+//!   (one, its boolean subschemas, one per [`PER_VALUE`] other values) and
+//!   what its gatherings count; each compile of a meta-schema a reference
+//!   reaches adds the objects it reaches there, the first too.
 //!
 //! The schema is too costly to check when that count passes [`BASE`] plus
 //! [`PER`] for each subschema read, or when a subschema writing either
@@ -36,7 +39,7 @@
 //! landings of one anchor once for every reference to it; the walk stops
 //! past the bound, and counts its own work on dynamic anchors.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jsonschema::Draft;
 use serde_json::{Map, Value};
@@ -50,6 +53,12 @@ pub(super) const BASE: u64 = 10_000;
 
 /// What each subschema read adds to the bound.
 pub(super) const PER: u64 = 10;
+
+/// How many values written outside its subschemas weigh as much as
+/// compiling a subschema: the engine compiles eight names of a `required`,
+/// or values of an `enum`, in about the time it compiles a subschema; a
+/// boolean subschema, in about that time too.
+const PER_VALUE: u64 = 8;
 
 /// The keywords that gather what was evaluated.
 const GATHERING: [&str; 2] = ["unevaluatedProperties", "unevaluatedItems"];
@@ -82,8 +91,46 @@ pub(super) fn too_costly(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Opt
 /// The bound of a reading of `nodes`: [`BASE`] plus [`PER`] for each
 /// subschema read.
 fn bound(nodes: &[Node]) -> u64 {
-    let read = nodes.iter().filter(|node| !node.landings).count();
-    BASE.saturating_add(PER.saturating_mul(u64::try_from(read).unwrap_or(u64::MAX)))
+    BASE.saturating_add(PER.saturating_mul(read(nodes)))
+}
+
+/// How many of `nodes` are subschemas read: neither landings nor
+/// subschemas of a meta-schema.
+fn read(nodes: &[Node]) -> u64 {
+    let read = nodes
+        .iter()
+        .filter(|node| !(node.landings || node.held))
+        .count();
+    u64::try_from(read).unwrap_or(u64::MAX)
+}
+
+/// The nodes of `reach` the engine compiles with the root of `schema`,
+/// read in `draft`: what the root applies, in its dialect, and the targets
+/// of the references, a `$ref`'s siblings left out in drafts 4 to 7.
+pub(super) fn compiled(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashSet<usize> {
+    let Some((nodes, compiled)) = Reading::of(draft, schema, reach) else {
+        return HashSet::new();
+    };
+    let mut seen = HashSet::from([0_usize]);
+    let mut pending = vec![0_usize];
+    while let Some(node) = pending.pop() {
+        let steps = compiled
+            .subschemas
+            .get(node)
+            .map_or(&[][..], |subschema| &subschema.steps);
+        for step in steps {
+            let next = match step {
+                Step::Child(child) => *child,
+                Step::Reference(reference) => reference.target,
+            };
+            if seen.insert(next) {
+                pending.push(next);
+            }
+        }
+    }
+    seen.into_iter()
+        .filter_map(|node| nodes.get(node).and_then(|node| node.at))
+        .collect()
 }
 
 /// Where a keyword holds its subschemas.
@@ -188,17 +235,92 @@ fn held(shape: Shape, value: &Value) -> impl Iterator<Item = &Value> {
     many.filter(|each| each.is_object() || each.is_boolean())
 }
 
+/// What compiling `contents` weighs, what it applies aside
+/// ([`Node::weight`]).
+fn weight(contents: &Map<String, Value>) -> u64 {
+    let (mut booleans, mut values) = (0_u64, 0_u64);
+    for (keyword, value) in contents {
+        let (written_booleans, written) = outside(Keywords::Written.shape(keyword), value);
+        booleans = booleans.saturating_add(written_booleans);
+        values = values.saturating_add(written);
+    }
+    1_u64
+        .saturating_add(booleans)
+        .saturating_add(values / PER_VALUE)
+}
+
+/// The boolean subschemas a keyword of `shape` holds in `value`, and the
+/// other values it writes outside its subschemas: its array or object
+/// holding them, and whatever is no subschema, each value inside counted.
+fn outside(shape: Option<Shape>, value: &Value) -> (u64, u64) {
+    let (held, container): (Box<dyn Iterator<Item = &Value>>, u64) = match (shape, value) {
+        (Some(Shape::One), _) => (Box::new(std::iter::once(value)), 0),
+        (Some(Shape::Either), _) if !value.is_array() => (Box::new(std::iter::once(value)), 0),
+        (Some(Shape::Named), Value::Object(members)) => (Box::new(members.values()), 1),
+        (Some(Shape::Each | Shape::Either), Value::Array(items)) => (Box::new(items.iter()), 1),
+        _ => return (0, values(value)),
+    };
+    let (mut booleans, mut written) = (0_u64, container);
+    for each in held {
+        match each {
+            Value::Bool(_) => booleans = booleans.saturating_add(1),
+            Value::Object(_) => {}
+            other @ (Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_)) => {
+                written = written.saturating_add(values(other));
+            }
+        }
+    }
+    (booleans, written)
+}
+
+/// The JSON values `value` holds, itself included.
+fn values(value: &Value) -> u64 {
+    let (mut total, mut pending) = (0_u64, vec![value]);
+    while let Some(each) = pending.pop() {
+        total = total.saturating_add(1);
+        match each {
+            Value::Object(members) => pending.extend(members.values()),
+            Value::Array(items) => pending.extend(items),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+    total
+}
+
 /// A subschema read, or the subschemas a dynamic reference may land on:
 /// the groups of targets it reaches in place, each counting its costliest,
 /// `None` a target that reaches nothing further (a boolean, a document
 /// other than the schema, a reference that resolves nowhere).
-#[derive(Default)]
 struct Node {
     groups: Vec<Vec<Option<usize>>>,
     /// How many of `unevaluatedProperties` and `unevaluatedItems` it writes.
     gathers: u64,
-    /// Whether it stands for where a dynamic reference may land.
+    /// What compiling it weighs, what it applies aside: one, one for each
+    /// boolean subschema it holds, and one for each [`PER_VALUE`] other
+    /// values it writes outside its subschemas.
+    weight: u64,
+    /// Whether it stands for where a dynamic reference may land, no
+    /// subschema.
     landings: bool,
+    /// Whether it is a subschema of a document other than the schema, one
+    /// the engine holds (a dialect's meta-schemas): no subschema read, it
+    /// weighs the objects it reaches there, at each compile, the first too.
+    held: bool,
+    /// The node of the reach it reads; none for landings and a meta-schema.
+    at: Option<usize>,
+}
+
+impl Default for Node {
+    fn default() -> Self {
+        Self {
+            groups: Vec::new(),
+            gathers: 0,
+            weight: 1,
+            landings: false,
+            held: false,
+            at: None,
+        }
+    }
 }
 
 impl Node {
@@ -234,6 +356,9 @@ struct Reading<'r, 's> {
     recursive: Vec<usize>,
     /// The landing node of each anchor, `None` for `$recursiveAnchor`.
     landings: HashMap<Option<&'s str>, usize>,
+    /// The node of each subschema of a meta-schema a reference reaches, by
+    /// the reach's number of it.
+    held: HashMap<usize, usize>,
 }
 
 impl<'r, 's> Reading<'r, 's> {
@@ -259,6 +384,7 @@ impl<'r, 's> Reading<'r, 's> {
             dynamic: HashMap::new(),
             recursive: Vec::new(),
             landings: HashMap::new(),
+            held: HashMap::new(),
         };
         reading.find_anchors(schema);
         reading.target(reach.node_of(schema));
@@ -277,27 +403,48 @@ impl<'r, 's> Reading<'r, 's> {
             return Some(*node);
         }
         let node = self.nodes.len();
-        self.nodes.push(Node::default());
+        self.nodes.push(Node {
+            at: Some(at),
+            ..Node::default()
+        });
         self.compiled.subschemas.push(Subschema {
             resource: self.reach.resource(at),
-            steps: Vec::new(),
+            ..Subschema::default()
         });
         self.index.insert(at, node);
         self.pending.push((node, at));
         Some(node)
     }
 
-    /// The node of the reach the reference `keyword` of the node `at`
-    /// reaches: `#` for `$recursiveRef`, the root of its resource.
-    fn place(&self, keyword: &str, at: usize) -> Option<usize> {
-        let reached = if keyword == "$recursiveRef" {
+    /// The node of the subschema of a meta-schema the reach numbers `held`,
+    /// read the first time.
+    fn held_target(&mut self, held: usize) -> Option<usize> {
+        if let Some(node) = self.held.get(&held) {
+            return Some(*node);
+        }
+        let reached = self.reach.held(held)?;
+        let node = self.nodes.len();
+        self.nodes.push(Node {
+            weight: reached.weight,
+            held: true,
+            ..Node::default()
+        });
+        self.compiled.subschemas.push(Subschema {
+            resource: reached.resource,
+            held: true,
+            ..Subschema::default()
+        });
+        self.held.insert(held, node);
+        Some(node)
+    }
+
+    /// What the reference `keyword` of the node `at` reaches: `#` for
+    /// `$recursiveRef`, the root of its resource.
+    fn reached(&self, keyword: &str, at: usize) -> Option<Reached> {
+        if keyword == "$recursiveRef" {
             self.reach.resource_root(at)
         } else {
             self.reach.reference(at, keyword)
-        };
-        match reached? {
-            Reached::Node(place) => Some(place),
-            Reached::Elsewhere | Reached::Nothing => None,
         }
     }
 
@@ -329,6 +476,7 @@ impl<'r, 's> Reading<'r, 's> {
         if let Some(filled) = self.nodes.get_mut(node) {
             filled.groups = filling.groups;
             filled.gathers = u64::try_from(gathers).unwrap_or(u64::MAX);
+            filled.weight = weight(contents);
         }
         if let Some(subschema) = self.compiled.subschemas.get_mut(node) {
             subschema.steps = filling.steps;
@@ -377,10 +525,21 @@ impl<'r, 's> Reading<'r, 's> {
         reference: &'s str,
         at: usize,
     ) -> (Vec<Option<usize>>, Option<Reference>) {
-        let place = self.place(keyword, at);
+        let reached = self.reached(keyword, at);
+        let place = match reached {
+            Some(Reached::Node(place)) => Some(place),
+            _ => None,
+        };
         let target = self.target(place);
         let group = self.reference(keyword, reference, target);
-        let step = place.and_then(|place| self.step(keyword, reference, at, place));
+        // A gathering counts a meta-schema one; the engine compiles it.
+        let compiled = match reached {
+            Some(Reached::Held(held)) => self.held_target(held),
+            _ => target,
+        };
+        let step = reached
+            .zip(compiled)
+            .and_then(|(reached, compiled)| self.step(keyword, reference, at, reached, compiled));
         (group, step)
     }
 
@@ -413,29 +572,37 @@ impl<'r, 's> Reading<'r, 's> {
     }
 
     /// The reference `keyword`, written `reference` in the node of the
-    /// reach `at` and reaching its node `place`, as jsonschema-rs compiles
-    /// it; `None` where it compiles nothing: empty, naming the subschema
-    /// writing it, or reaching nothing the schema holds.
-    fn step(&self, keyword: &str, reference: &str, at: usize, place: usize) -> Option<Reference> {
+    /// reach `at`, reaching `reached`, the node `target`, as jsonschema-rs
+    /// compiles it; `None` where it compiles nothing: empty, or a `$ref` or
+    /// `$dynamicRef` naming the subschema writing it. A `$recursiveRef`
+    /// naming it is a target of its own, compiled again where a JSON
+    /// pointer named the subschema.
+    fn step(
+        &self,
+        keyword: &str,
+        reference: &str,
+        at: usize,
+        reached: Reached,
+        target: usize,
+    ) -> Option<Reference> {
         let named = if keyword == "$recursiveRef" {
             "#"
         } else {
             reference
         };
-        let target = self.index.get(&place).copied();
-        let target = target.filter(|_| !named.is_empty() && place != at)?;
+        let itself = matches!(reached, Reached::Node(place) if place == at);
+        if named.is_empty() || (itself && keyword != "$recursiveRef") {
+            return None;
+        }
         let (document, fragment) = named.split_once('#').unwrap_or((named, ""));
         let pointer = fragment.starts_with('/').then(|| fragment.to_owned());
-        let contents = self.reach.value(place);
         let anchor = match keyword {
-            "$recursiveRef" => (contents.and_then(|contents| contents.get("$recursiveAnchor"))
-                == Some(&Value::Bool(true)))
-            .then(|| RECURSIVE.to_owned()),
+            "$recursiveRef" => self
+                .reach
+                .recursive_anchor(reached)
+                .then(|| RECURSIVE.to_owned()),
             "$dynamicRef" if !fragment.is_empty() && pointer.is_none() => {
-                let declared = contents
-                    .and_then(|contents| contents.get("$dynamicAnchor"))
-                    .and_then(Value::as_str);
-                (declared == Some(fragment)).then(|| fragment.to_owned())
+                (self.reach.dynamic_anchor(reached) == Some(fragment)).then(|| fragment.to_owned())
             }
             _ => None,
         };
@@ -462,7 +629,7 @@ impl<'r, 's> Reading<'r, 's> {
         });
         self.compiled.subschemas.push(Subschema {
             resource: usize::MAX,
-            steps: Vec::new(),
+            ..Subschema::default()
         });
         self.landings.insert(anchor, node);
         let declared = match anchor {
@@ -555,7 +722,7 @@ fn total(nodes: &[Node], compiled: &Compiled, limit: u64) -> Option<u64> {
         .map(|(node, count)| {
             node.gathers
                 .saturating_mul(count.unwrap_or(0))
-                .saturating_add(1)
+                .saturating_add(node.weight)
         })
         .collect();
     let recompiled = recompiles(compiled, &weights, limit.saturating_sub(gathered));
@@ -626,9 +793,5 @@ fn count(nodes: &[Node], node: usize, counts: &[Option<u64>], limit: u64) -> Opt
 pub(super) fn counted(draft: Draft, schema: &Value) -> (Option<u64>, u64) {
     let reach = Reach::of(draft, schema);
     let (nodes, compiled) = Reading::of(draft, schema, &reach).unwrap_or_default();
-    let read = nodes.iter().filter(|node| !node.landings).count();
-    (
-        total(&nodes, &compiled, 1 << 62),
-        u64::try_from(read).unwrap_or(u64::MAX),
-    )
+    (total(&nodes, &compiled, 1 << 62), read(&nodes))
 }

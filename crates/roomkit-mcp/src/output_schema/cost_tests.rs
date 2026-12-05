@@ -105,10 +105,12 @@ fn counts() -> Vec<(&'static str, Value, Option<u64>)> {
             json!({"$defs": {"x": {"allOf": [{}]}}, "$ref": "#/$defs/x", "unevaluatedProperties": false}),
             Some(3),
         ),
+        // The gathering counts the meta-schema one; compiling it weighs the
+        // 123 objects it and its vocabularies hold.
         (
             "a-document-held-one",
             json!({"$ref": D2020, "unevaluatedProperties": false}),
-            Some(2),
+            Some(2 + 123),
         ),
         // #n resolves to the root, which declares n, or lands on t, a
         // document of its own declaring it too: the costlier, t (2 for the
@@ -302,11 +304,135 @@ fn related(pairs: &[(&str, &str)]) -> Value {
     json!({"$id": r("root"), "$ref": names.first(), "$defs": defs})
 }
 
+/// Two levels of resources two by two, a2 and b2 each writing `written`:
+/// each compiled twice. Python's `_holding`.
+fn holding(written: &Value) -> Value {
+    let mut schema = resources(2, None);
+    for side in ["a", "b"] {
+        if let (Some(resource), Some(written)) = (
+            schema["$defs"][format!("{side}2")].as_object_mut(),
+            written.as_object(),
+        ) {
+            resource.extend(written.clone());
+        }
+    }
+    schema
+}
+
+/// A `$ref` naming o's `$dynamicAnchor`, written in m, which the root
+/// reaches straight and through x, x declaring that anchor too; the root's
+/// property `first` written first. o applies a two-level diamond of
+/// resources. Python's `_anchored`.
+fn anchored(first: &str) -> Value {
+    let mut defs = resources(1, None)["$defs"].clone();
+    defs["x"] = json!({"$id": r("x"), "$dynamicAnchor": "n", "properties": {"c": {"$ref": "m"}}});
+    defs["m"] = json!({"$id": r("m"), "properties": {"d": {"$ref": "o#n"}}});
+    defs["o"] = json!({
+        "$id": r("o"),
+        "$dynamicAnchor": "n",
+        "allOf": [{"$ref": "a0"}, {"$ref": "b0"}],
+    });
+    let (straight, through) = (json!({"$ref": "m"}), json!({"$ref": "x"}));
+    let properties = if first == "m" {
+        json!({"m": straight, "x": through})
+    } else {
+        json!({"x": through, "m": straight})
+    };
+    json!({"$id": r("root"), "$defs": defs, "properties": properties})
+}
+
+/// A resource h declaring `names` dynamic anchors, a0 first, and writing
+/// `references` `$dynamicRef: "#a0"`, each landing on the root, which
+/// declares a0 too. Python's `_compared`.
+fn compared(names: usize, references: usize) -> Value {
+    let defs: serde_json::Map<String, Value> = (0..names)
+        .map(|at| {
+            (
+                format!("d{at}"),
+                json!({"$dynamicAnchor": format!("a{at}")}),
+            )
+        })
+        .collect();
+    let properties: serde_json::Map<String, Value> = (0..references)
+        .map(|at| (format!("p{at}"), json!({"$dynamicRef": "#a0"})))
+        .collect();
+    json!({
+        "$id": r("root"),
+        "$dynamicAnchor": "a0",
+        "$defs": {"h": {"$id": "h", "$defs": defs, "properties": properties}},
+        "properties": {"h": {"$ref": "h"}},
+    })
+}
+
+/// `resources` resources, each referencing the 2020-12 meta-schema, the
+/// root referencing each. Python's `_meta`.
+fn meta(resources: usize) -> Value {
+    let defs: serde_json::Map<String, Value> = (0..resources)
+        .map(|at| {
+            (
+                format!("r{at}"),
+                json!({"$id": r(&format!("r{at}")), "$ref": D2020}),
+            )
+        })
+        .collect();
+    let properties: serde_json::Map<String, Value> = (0..resources)
+        .map(|at| (format!("p{at}"), json!({"$ref": format!("r{at}")})))
+        .collect();
+    json!({"$id": r("root"), "$defs": defs, "properties": properties})
+}
+
+/// The resource `x`, referenced from a and from b: compiled in two scopes;
+/// `others` beside it. Python's `_twice`.
+fn twice(x: &Value, others: &Value, dialect: &str) -> Value {
+    let mut defs = json!({
+        "a": {"$id": "a", "properties": {"x": {"$ref": "x"}}},
+        "b": {"$id": "b", "properties": {"x": {"$ref": "x"}}},
+        "x": x,
+    });
+    if let (Some(defs), Some(others)) = (defs.as_object_mut(), others.as_object()) {
+        defs.extend(others.clone());
+    }
+    let mut schema = json!({
+        "$schema": dialect,
+        "$id": r("root"),
+        "properties": {"p": {"$ref": "a"}, "r": {"$ref": "b"}},
+    });
+    schema[if dialect == D7 {
+        "definitions"
+    } else {
+        "$defs"
+    }] = defs;
+    schema
+}
+
+/// A resource a applying `x`, and naming it again through the root's
+/// document; t, a resource of its own. Python's `_named_through_the_root`.
+fn named_through_the_root(x: &Value) -> Value {
+    let resource = json!({
+        "$id": "a",
+        "properties": {"x": x, "y": {"$ref": format!("{}#/$defs/a/properties/x", r("root"))}},
+    });
+    let t = json!({"$id": "t", "properties": {"q": {"type": "string"}}});
+    json!({"$id": r("root"), "$ref": "a", "$defs": {"a": resource, "t": t}})
+}
+
+/// A resource r whose root writes `$recursiveRef: "#"`, the root naming r
+/// as `named` says. Python's `_recursive`.
+fn recursive(named: &str) -> Value {
+    json!({
+        "$schema": D2019,
+        "$id": r("root"),
+        "$defs": {"r": {"$id": "r", "$recursiveRef": "#", "properties": {"q": {"type": "string"}}}},
+        "properties": {"p": {"$ref": named}},
+    })
+}
+
 /// Each schema, and what compiling its subschemas more than once costs, as
 /// the engine does: each compile beyond a subschema's first, and what its
 /// gathering counts. Without dynamic anchors, the count is the engine's own
 /// number of compiles less one for each subschema it compiles. Python's
 /// `_COMPILES`.
+#[expect(clippy::too_many_lines, reason = "a table of cases")]
 fn recompiled() -> Vec<(&'static str, Value, u64)> {
     let wxyz = ["w", "x", "y", "z"];
     let each_other: Vec<(&str, &str)> = wxyz
@@ -361,11 +487,26 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
             3,
         ),
         // The gatherings' 25, then a2 and b2 compiled twice, each weighing
-        // 1 and its gathering's 1: 25 + 2 x 2.
+        // 1, its boolean subschema's 1 and its gathering's 1: 25 + 2 x 3.
         (
             "a-gathering-resource-in-two-scopes",
             resources(2, Some("unevaluatedProperties")),
-            29,
+            31,
+        ),
+        // a2 and b2 compiled twice, each weighing 1 and its 20 booleans.
+        (
+            "booleans-compiled-again-weigh-one-each",
+            holding(&json!({"properties": (0..20)
+                .map(|at| (format!("p{at}"), json!(true)))
+                .collect::<serde_json::Map<String, Value>>()})),
+            42,
+        ),
+        // Each weighing 1, and 1 for each 8 of its 41 values, the array
+        // included: 6.
+        (
+            "values-compiled-again-weigh-one-per-eight",
+            holding(&json!({"required": (0..40).map(|at| format!("p{at}")).collect::<Vec<_>>()})),
+            12,
         ),
         // e, applied in place by the root, then referenced by it: e and up
         // twice.
@@ -378,8 +519,161 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
             }),
             2,
         ),
-        // The specification's: the gathering's 4, then the anchor name the
-        // root's scope binds. The engine compiles nothing twice.
+        // A $ref lands where it names, o, however the reading first reaches
+        // m: the engine compiles 17 beyond the first, o's diamond in each
+        // scope, and the anchor names bound and searched add 8.
+        (
+            "a-ref-to-a-dynamic-anchor-reached-m-first",
+            anchored("m"),
+            25,
+        ),
+        (
+            "a-ref-to-a-dynamic-anchor-reached-x-first",
+            anchored("x"),
+            25,
+        ),
+        // The engine compiles 5 beyond the first. Each of the four landings
+        // outside h compares h's three names with the scope's: 12; the
+        // scopes' names bound and the resources searched add 19.
+        ("the-names-a-landing-compares-count", compared(3, 2), 36),
+        // The 2020-12 meta-schema, compiled in each resource's scope: each
+        // compile, the first too, weighs the 123 objects it and its
+        // vocabularies hold.
+        ("the-meta-schema-in-1-scopes", meta(1), 123),
+        ("the-meta-schema-in-3-scopes", meta(3), 123 * 3),
+        // A $recursiveRef naming the resource it is written at: another
+        // target than the pointer naming r, so r and q compile twice; none
+        // where the root named r by its $id.
+        (
+            "a-recursive-ref-to-its-resource-named-by-a-pointer",
+            recursive("#/$defs/r"),
+            2,
+        ),
+        (
+            "a-recursive-ref-to-its-resource-named-by-its-id",
+            recursive("r"),
+            0,
+        ),
+        // b binds m: a, reached again from b while it compiles, compiles
+        // again, then b from a; then a closes the cycle. a, n, b, k and back
+        // again: 5, and the name each of the three scopes binding m binds:
+        // 3.
+        (
+            "a-target-reached-again-binding-a-new-name-compiles-again",
+            json!({
+                "$id": r("root"),
+                "$ref": "a",
+                "$defs": {
+                    "a": {"$id": "a", "properties": {"n": {"$ref": "b"}}},
+                    "b": {
+                        "$id": "b",
+                        "$dynamicAnchor": "m",
+                        "properties": {"k": {"type": "string"}, "back": {"$ref": "a"}},
+                    },
+                },
+            }),
+            8,
+        ),
+        // x, from a then from b: x, its if, then and else again.
+        (
+            "then-and-else-compile-with-their-if",
+            twice(
+                &json!({
+                    "$id": "x",
+                    "if": {"type": "object"},
+                    "then": {"required": ["k"]},
+                    "else": {},
+                }),
+                &json!({}),
+                D2020,
+            ),
+            4,
+        ),
+        // Draft 7: x, the subschema holding the $ref, t and q again; k,
+        // beside the $ref, never compiled.
+        (
+            "a-draft-7-ref-compiles-without-its-siblings",
+            twice(
+                &json!({
+                    "$id": "x",
+                    "allOf": [{"$ref": "t", "properties": {"k": {"type": "string"}}}],
+                }),
+                &json!({"t": {"$id": "t", "properties": {"q": {"type": "string"}}}}),
+                D7,
+            ),
+            4,
+        ),
+        // y names x by the root's document and a pointer, a target of its
+        // own, in a scope a heads. e, which x applies, starts a resource: a,
+        // heading the scope already, is not added again, so t, which e
+        // references, is compiled in that scope already. x and e again: 2.
+        (
+            "a-resource-heading-the-scope-is-not-added-again",
+            named_through_the_root(&json!({"allOf": [{"$id": "e", "$ref": "t"}]})),
+            2,
+        ),
+        // y names x by the root's document: a joins the scope, though x is
+        // in a, and t compiles in another scope. x, t and q again: 3.
+        (
+            "a-ref-naming-another-document-adds-its-resource",
+            named_through_the_root(&json!({"$ref": "t"})),
+            3,
+        ),
+        // x declares $recursiveAnchor below its resource's root, which
+        // counts for nothing: q's $recursiveRef lands on a, compiling.
+        // Nothing again; the resource searched adds 1.
+        (
+            "a-recursive-anchor-below-a-resource-root-is-none",
+            json!({
+                "$schema": D2019,
+                "$id": r("root"),
+                "allOf": [{"$ref": "#/$defs/x"}],
+                "properties": {"p": {"$ref": "a"}},
+                "$defs": {
+                    "x": {"$recursiveAnchor": true, "properties": {"k": {"type": "string"}}},
+                    "a": {
+                        "$id": "a",
+                        "$recursiveAnchor": true,
+                        "properties": {"q": {"$recursiveRef": "#"}},
+                    },
+                },
+            }),
+            1,
+        ),
+        // b's $dynamicRef lands on the outermost declarer of n in the scope,
+        // dc in c, not da in a; the root compiled both by a pointer first.
+        // dc and k again: 2; the resources searched and the names bound add
+        // 6.
+        (
+            "a-dynamic-ref-lands-on-the-outermost-declarer",
+            json!({
+                "$id": r("root"),
+                "allOf": [{"$ref": "c#/$defs/dc"}, {"$ref": "a#/$defs/da"}],
+                "properties": {"p": {"$ref": "c"}},
+                "$defs": {
+                    "c": {
+                        "$id": "c",
+                        "properties": {"q": {"$ref": "a"}},
+                        "$defs": {"dc": {"$dynamicAnchor": "n", "properties": {"k": {}}}},
+                    },
+                    "a": {
+                        "$id": "a",
+                        "properties": {"r": {"$ref": "b"}},
+                        "$defs": {
+                            "da": {
+                                "$dynamicAnchor": "n",
+                                "properties": {"k": {}, "l": {}, "m": {}},
+                            },
+                        },
+                    },
+                    "b": {"$id": "b", "properties": {"s": {"$dynamicRef": "a#n"}}},
+                },
+            }),
+            8,
+        ),
+        // The specification's: the gathering's 4, the anchor name the root's
+        // scope binds, and the one tree's landing on the root compares. The
+        // engine compiles nothing twice.
         (
             "the-strict-tree",
             json!({
@@ -399,7 +693,7 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
                     },
                 },
             }),
-            5,
+            6,
         ),
     ]
 }
@@ -414,6 +708,59 @@ fn a_reading_counts_each_compile_beyond_a_subschemas_first() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_ref_to_a_meta_schema_weighs_the_objects_it_reaches() {
+    // The engine's meta-schemas, and each one's vocabularies, as Python's
+    // reading counts them; but Draft 7, whose copy the engine holds
+    // declares `writeOnly`, which Python's does not: 70 there.
+    let weights = [
+        (D2020, 123),
+        (D2019, 114),
+        (D7, 71),
+        ("http://json-schema.org/draft-06/schema#", 68),
+        ("http://json-schema.org/draft-04/schema#", 68),
+    ];
+    let mut wrong = Vec::new();
+    for (dialect, weight) in weights {
+        let count = count(&json!({"$ref": dialect}));
+        if count != Some(weight) {
+            wrong.push(format!("{dialect}: {count:?}, not {weight}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_schema_invalid_besides_too_costly_says_why_it_is_invalid() {
+    // A gatherer reaching a cycle: too costly to check. Python checks the
+    // meta-schema, then the references, and only then the cost: beside
+    // the costly part, a schema says what it says alone.
+    let costly = json!({
+        "$defs": {"a": {"allOf": [{"$ref": "#/$defs/a"}]}},
+        "properties": {"p": {"$ref": "#/$defs/a", "unevaluatedProperties": false}},
+    });
+    let said = |schema: Value| {
+        Arc::new(OutputSchema::new(schema))
+            .check_now("t", Some(&json!({})))
+            .unwrap_err()
+    };
+    assert!(said(costly.clone()).contains("too costly"));
+    let invalid = [
+        json!({"type": 5}),
+        json!({"allOf": [{"$ref": "#/$defs/nope"}]}),
+        json!({"minLength": -1}),
+    ];
+    for written in invalid {
+        let alone = said(written.clone());
+        assert!(!alone.contains("too costly"), "{alone}");
+        assert_eq!(said(with(&costly, &written)), alone, "{written}");
+    }
+    assert_eq!(
+        said(with(&costly, &json!({"minLength": -1}))),
+        "Invalid schema for tool t: -1 is less than the minimum of 0"
+    );
 }
 
 #[test]

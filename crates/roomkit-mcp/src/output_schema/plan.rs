@@ -4,7 +4,9 @@
 //! references reach checked, what reading it costs ([`super::cost`]), the
 //! copy the engine is given ([`super::adapted`]), and how deep the engine
 //! goes ([`super::depth`]); the validator is built later, on a thread of
-//! its own ([`Ready::built`]).
+//! its own ([`Ready::built`]). A schema too costly to check is refused for
+//! its meta-schema, or a reference naming nothing, first, as the reference
+//! implementation checks those before the cost.
 
 use std::collections::HashSet;
 
@@ -41,6 +43,10 @@ pub(super) struct Ready {
     /// Each reference that names nothing, by the words the engine says of
     /// it, and the reference as written.
     failures: Vec<(String, String)>,
+    /// Why the schema is invalid when it is too costly to check: nothing
+    /// is built, the schema only checked against its dialect's meta-schema
+    /// first ([`Ready::built`]).
+    refused: Option<String>,
 }
 
 /// `schema`, the output schema the tool `name` was listed with, made ready.
@@ -59,7 +65,7 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
         return Plan::Invalid(why);
     }
     if let Some(why) = cost::too_costly(draft, schema, &reach) {
-        return Plan::Invalid(why);
+        return too_costly(draft, schema, &reach, &keywords, why);
     }
     let secret = unresolvable::secret();
     let given = adapt(draft, schema, &reach, &subschemas, &secret);
@@ -76,6 +82,39 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
         secret,
         depth,
         failures: reach.failures(),
+        refused: None,
+    })
+}
+
+/// `schema`, read in `draft`, too costly to check (`why`), made ready to
+/// say why it is invalid in the reference implementation's order: by its
+/// dialect's meta-schema, then by a reference naming nothing where the
+/// engine compiles it, then by its cost. The meta-schema is checked by
+/// recursion, on the build's thread ([`Ready::built`]); nothing is built.
+fn too_costly(
+    draft: Draft,
+    schema: &Value,
+    reach: &Reach<'_>,
+    keywords: &Keywords,
+    why: String,
+) -> Plan {
+    let depth = depth_of(reach, keywords);
+    if depth.build_stack().is_none() {
+        return Plan::Invalid(TOO_DEEP.to_owned());
+    }
+    let compiled = cost::compiled(draft, schema, reach);
+    let refused = reach
+        .failure_among(&compiled, keywords.references)
+        .map_or(why, |failure| {
+            unresolved(&failure.error, Some(&failure.written))
+        });
+    Plan::Ready(Ready {
+        draft,
+        given: None,
+        secret: String::new(),
+        depth,
+        failures: Vec::new(),
+        refused: Some(refused),
     })
 }
 
@@ -126,12 +165,17 @@ impl Ready {
     /// unchecked, each document not held a placeholder, the members the
     /// reference implementation reads as annotations no keyword
     /// ([`ANNOTATIONS`]), the copy the engine is given where it reads the
-    /// schema otherwise than the rule.
+    /// schema otherwise than the rule. A schema too costly to check is not
+    /// built: checked against its dialect's meta-schema, which a build
+    /// does first, and refused.
     ///
     /// # Errors
     ///
     /// Why the schema is invalid, in words naming what made it so.
     pub(super) fn built(&self, schema: &Value) -> Result<Validator<Metered>, String> {
+        if let Some(refused) = &self.refused {
+            return Err(meta_schema_check(self.draft, schema).unwrap_or_else(|| refused.clone()));
+        }
         let schema = self.given.as_ref().unwrap_or(schema);
         let (placeholders, markers, meters) = (
             self.secret.clone(),
@@ -257,6 +301,23 @@ const ANNOTATIONS: [(&str, &[Draft]); 3] = [
     ("contentEncoding", &[Draft::Draft7]),
 ];
 
+/// Why `schema` breaks the meta-schema of `draft`, in the words the
+/// engine's build gives, which checks it first; `None` where it does not.
+fn meta_schema_check(draft: Draft, schema: &Value) -> Option<String> {
+    let validator = match draft {
+        Draft::Draft4 => jsonschema::draft4::meta::validator(),
+        Draft::Draft6 => jsonschema::draft6::meta::validator(),
+        Draft::Draft7 => jsonschema::draft7::meta::validator(),
+        Draft::Draft201909 => jsonschema::draft201909::meta::validator(),
+        // 2020-12, and any dialect read as it.
+        Draft::Draft202012 | Draft::Unknown | _ => jsonschema::draft202012::meta::validator(),
+    };
+    validator
+        .validate(schema)
+        .err()
+        .map(|error| bounded(&error.to_string()))
+}
+
 /// Why the engine refused a schema, in the reference implementation's
 /// words where it names a reference, the reference as written when the
 /// reach met its failure (`failures`), bounded.
@@ -269,6 +330,13 @@ fn invalid(error: &ValidationError<'_>, failures: &[(String, String)]) -> String
         .iter()
         .find(|(failure, _)| *failure == words)
         .map(|(_, reference)| reference.as_str());
+    unresolved(error, written)
+}
+
+/// Why a reference the engine could not resolve (`error`) makes a schema
+/// invalid, in the reference implementation's words, naming the reference
+/// as `written` where it is known, bounded.
+fn unresolved(error: &ReferencingError, written: Option<&str>) -> String {
     let named = |fallback: String| shown(written.map_or(&fallback, |reference| reference));
     match error {
         ReferencingError::Unretrievable { uri, .. } if is_draft_3(uri) => {

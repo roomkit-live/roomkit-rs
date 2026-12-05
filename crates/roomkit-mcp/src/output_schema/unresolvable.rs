@@ -70,15 +70,28 @@ impl Retrieve for Placeholder {
 /// is `secret`: the mark of the document not held its placeholder stands
 /// for, or no keyword when a schema wrote it.
 pub(super) fn keyword(secret: &str, value: &Value) -> Box<dyn for<'i> Keyword<'i, Metered>> {
-    let placeholder = value
-        .as_array()
-        .filter(|pair| pair.len() == 2 && pair.first().and_then(Value::as_str) == Some(secret))
-        .and_then(|pair| pair.get(1))
-        .and_then(Value::as_str);
-    match placeholder {
+    match not_held(secret, value) {
         Some(document) => Box::new(NotHeld(document.to_owned())),
         None => Box::new(super::NoKeyword),
     }
+}
+
+/// Whether `contents` is the placeholder of a document not held, in a
+/// reading whose secret is `secret`.
+pub(super) fn is_placeholder(secret: &str, contents: &Value) -> bool {
+    contents
+        .get(KEYWORD)
+        .is_some_and(|value| not_held(secret, value).is_some())
+}
+
+/// The document not held [`KEYWORD`] holding `value` stands for, in a
+/// reading whose secret is `secret`; `None` where a schema wrote it.
+fn not_held<'v>(secret: &str, value: &'v Value) -> Option<&'v str> {
+    value
+        .as_array()
+        .filter(|pair| pair.len() == 2 && pair.first().and_then(Value::as_str) == Some(secret))
+        .and_then(|pair| pair.get(1))
+        .and_then(Value::as_str)
 }
 
 /// The placeholder of a document not held, which a result visits.

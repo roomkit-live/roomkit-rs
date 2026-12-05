@@ -7,10 +7,11 @@
 //! the scopes at each level, with no gathering anywhere. So the reading
 //! walks the schema as jsonschema-rs compiles it, and counts:
 //!
-//! - a compile is of a reference's target, named by its subschema and, for
-//!   a JSON pointer, that pointer: one target named two ways compiles
-//!   twice. It compiles the subschemas the target applies, in the order the
-//!   schema writes them, each reference as it comes;
+//! - a compile is of a reference's target, resolved where the reference is
+//!   written, named by its subschema and, for a JSON pointer, that pointer
+//!   as written: one target named two ways compiles twice. It compiles the
+//!   subschemas the target applies, in the order the schema writes them,
+//!   each reference as it comes;
 //! - a reference adds the resource it is written in to the scope when it
 //!   lands in another resource or names another document, or when the scope
 //!   is empty; a subschema starting another resource adds the one applying
@@ -23,13 +24,18 @@
 //!   outermost declarer in its resource and the scope, and adds its resource
 //!   to the scope only when it lands in another one and declares a name the
 //!   scope does not; a `$recursiveRef` to a `$recursiveAnchor: true` lands
-//!   on the outermost resource in the scope whose root declares it.
+//!   on the outermost resource in the scope whose root declares it, or on
+//!   its target where none does.
 //!
-//! Each compile of a subschema beyond its first adds its weight: one, plus
-//! what its gatherings count. A schema declaring dynamic anchors also adds,
-//! for each scope the walk makes, the anchor names it binds, and for each
-//! dynamic resolution, the resources it searches: the work of comparing and
-//! resolving them, which keeps the walk's own work within the count.
+//! Each compile of a subschema beyond its first adds its weight: what
+//! compiling it weighs (`cost`'s node weight), plus what its gatherings
+//! count. A subschema of a document other than the schema adds its weight
+//! at each compile, the first too. A schema declaring dynamic anchors also
+//! adds, for each scope the walk makes, the anchor names it binds; for each
+//! dynamic resolution, the resources it searches; and for each landing in
+//! another resource, the names the reference's own declares: the work of
+//! comparing and resolving them, which keeps the walk's own work within the
+//! count.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -78,6 +84,10 @@ pub(super) struct Anchors {
 pub(super) struct Subschema {
     pub(super) resource: usize,
     pub(super) steps: Vec<Step>,
+    /// Whether it is a subschema of a document other than the schema, one
+    /// jsonschema-rs holds (a dialect's meta-schemas): it weighs at each
+    /// compile, the first too.
+    pub(super) held: bool,
 }
 
 /// What a walk compiles: each node's subschema, the root first, and where
@@ -137,7 +147,14 @@ impl<'a> Walk<'a> {
             interned: HashMap::new(),
             done: HashSet::new(),
             compiling: HashMap::new(),
-            seen: HashSet::new(),
+            // A subschema of a document other than the schema weighs at
+            // each compile, the first too.
+            seen: compiled
+                .subschemas
+                .iter()
+                .enumerate()
+                .filter_map(|(at, subschema)| subschema.held.then_some(at))
+                .collect(),
         }
     }
 
@@ -278,26 +295,23 @@ impl<'a> Walk<'a> {
             return ((landing, None), self.moved(scope, here, leaves));
         }
         let landed = found.unwrap_or_else(|| self.resource(reference.target));
-        let adds = self.binds_more(scope, here);
-        (
-            (landing, None),
-            self.moved(scope, here, landed != here && adds),
-        )
+        let leaves = landed != here && self.binds_more(scope, here);
+        ((landing, None), self.moved(scope, here, leaves))
     }
 
     /// Whether `resource` declares a dynamic anchor name `scope` does not
-    /// bind.
-    fn binds_more(&self, scope: usize, resource: usize) -> bool {
+    /// bind; each name it declares counted, as compared.
+    fn binds_more(&mut self, scope: usize, resource: usize) -> bool {
+        let compiled = self.compiled;
+        let Some(declared) = compiled.anchors.declared.get(&resource) else {
+            return false;
+        };
+        let compared = u64::try_from(declared.len()).unwrap_or(u64::MAX);
+        self.count = self.count.saturating_add(compared);
         let bound = self.bound(scope);
-        self.compiled
-            .anchors
-            .declared
-            .get(&resource)
-            .is_some_and(|names| {
-                names
-                    .iter()
-                    .any(|name| !bound.is_some_and(|bound| bound.contains(name.as_str())))
-            })
+        declared
+            .iter()
+            .any(|name| !bound.is_some_and(|bound| bound.contains(name.as_str())))
     }
 
     fn moved(&mut self, scope: usize, here: usize, leaves: bool) -> usize {
