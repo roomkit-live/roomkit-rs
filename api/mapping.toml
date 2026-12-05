@@ -450,6 +450,12 @@ reason = "Python's class attribute ConversationStore.is_process_local, which the
 
 [[exception]]
 rust = "roomkit::ConversationStore"
+members = ["records_delivery_results_alone"]
+approved = "2026-12-05"
+reason = "Python's class attribute ConversationStore.records_delivery_results_alone, which the snapshot does not record: a trait method, false by default, for a store whose record writes the map alone to say so (HITL 6923699b, R1, RMK-2456)"
+
+[[exception]]
+rust = "roomkit::ConversationStore"
 members = ["set_telemetry"]
 approved = "2026-11-04"
 reason = "Python's private attribute store._telemetry, which the kit sets: a trait method, empty by default, the store being in another crate than the kit (HITL 70079f74, RMK-1383)"
@@ -465,6 +471,12 @@ rust = "roomkit::store::ConversationStore"
 members = ["is_process_local"]
 approved = "2026-11-04"
 reason = "the same trait under its module's path: see roomkit::ConversationStore (HITL da7a6e4b, RMK-1291)"
+
+[[exception]]
+rust = "roomkit::store::ConversationStore"
+members = ["records_delivery_results_alone"]
+approved = "2026-12-05"
+reason = "the same trait under its module's path: see roomkit::ConversationStore (HITL 6923699b, RMK-2456)"
 
 [[exception]]
 rust = "roomkit::StoreError"

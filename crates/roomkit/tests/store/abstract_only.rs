@@ -6,16 +6,23 @@
 
 use crate::abstract_only_store::AbstractOnly;
 use pretty_assertions::assert_eq;
+use std::future::{Future, ready};
+use std::sync::Arc;
+
+use crate::abstract_only_store::RewriteHold;
 use roomkit::model::{
-    ChannelId, ChannelType, IdentityId, InboundMessage, ParticipantId, Room, RoomEvent, RoomId,
-    TextContent, Timestamp, Verification, VerificationRequest,
+    ChannelCapabilities, ChannelId, ChannelType, EditContent, EventType, IdentityId,
+    InboundMessage, ParticipantId, ProviderResult, Room, RoomEvent, RoomId, TextContent, Timestamp,
+    Verification, VerificationRequest,
 };
+use roomkit::providers::telegram::TelegramProvider;
 use roomkit::testing::{
     EchoAgent, EchoAgentOptions, RecordingTransport, RecordingTransportOptions,
 };
 use roomkit::{
-    AttachChannelOptions, ConversationStore, CreateRoomOptions, ProcessInboundOptions, RoomKit,
-    RoomKitOptions, SendEventOptions, StoreError, store,
+    AttachChannelOptions, ChannelError, ConversationStore, CreateRoomOptions,
+    ProcessInboundOptions, RoomKit, RoomKitOptions, SendEventOptions, StoreError, TransportChannel,
+    TransportChannelOptions, TransportProvider, store,
 };
 
 fn channel(id: &str) -> ChannelId {
@@ -348,9 +355,9 @@ async fn the_default_target_write_keeps_the_recorded_results() {
 #[tokio::test]
 async fn the_default_target_write_marks_a_deleted_target_s_edits() {
     let (store, target) = with_said("v1").await;
-    let edit_content = roomkit::model::EditContent::new(target.id.clone(), TextContent::new("v2"));
+    let edit_content = EditContent::new(target.id.clone(), TextContent::new("v2"));
     let mut edit = said("edit");
-    edit.r#type = roomkit::model::EventType::Edit;
+    edit.r#type = EventType::Edit;
     edit.content = edit_content.clone().into();
     let mut untyped = said("untyped");
     untyped.content = edit_content.into();
@@ -476,4 +483,110 @@ async fn a_kit_whose_store_keeps_no_verification_still_starts() {
         None
     );
     kit.close().await.unwrap();
+}
+
+/// A Telegram stand-in whose every send leaves the platform message `m1`.
+struct Platform;
+
+impl TelegramProvider for Platform {
+    fn send<'a>(
+        &'a self,
+        _event: &'a RoomEvent,
+        _to: &'a str,
+    ) -> impl Future<Output = Result<ProviderResult, ChannelError>> + Send + 'a {
+        let mut result = ProviderResult::new(true);
+        result.provider_message_id = Some("m1".to_owned());
+        ready(Ok(result))
+    }
+}
+
+// Python: tests/test_native_changes.py::test_a_store_whose_record_rewrites_
+// the_event_loses_no_edit_meanwhile[default-record] (RMK-2456, RFC §5.13). A
+// store on the provided record reads the event and writes it back whole, and
+// says it does not write the map alone: the ids a set keeps are written under
+// the room lock once the set has left its place, so an edit committed
+// meanwhile is never written over. Written under the claim, it was.
+#[tokio::test]
+async fn a_store_on_the_provided_record_loses_no_edit_committed_meanwhile() {
+    let hold = Arc::new(RewriteHold::default());
+    let store = AbstractOnly {
+        writes_the_row_as_given: true,
+        hold: Some(Arc::clone(&hold)),
+        ..AbstractOnly::default()
+    };
+    let kit = RoomKit::new(RoomKitOptions::with_store(store));
+    let source = RecordingTransport::new(
+        channel("in"),
+        ChannelType::WEBSOCKET,
+        RecordingTransportOptions::default(),
+    );
+    kit.register_channel(source).unwrap();
+    let capabilities = ChannelCapabilities {
+        supports_edit: true,
+        supports_delete: true,
+        changes_by_provider_message_id: true,
+        ..ChannelCapabilities::default()
+    };
+    let platform = TransportChannel::new(
+        channel("tg"),
+        ChannelType::TELEGRAM,
+        TransportChannelOptions {
+            provider: Some(TransportProvider::telegram(Platform)),
+            capabilities: Some(capabilities),
+            ..TransportChannelOptions::default()
+        },
+    );
+    kit.register_channel(platform).unwrap();
+    let create = CreateRoomOptions {
+        room_id: Some(room_id()),
+        ..CreateRoomOptions::default()
+    };
+    kit.create_room(create).await.unwrap();
+    kit.attach_channel(&room_id(), &channel("in"), AttachChannelOptions::default())
+        .await
+        .unwrap();
+    let mut metadata = roomkit::model::Metadata::new();
+    metadata.insert("telegram_chat_id".to_owned(), "9".into());
+    let attach = AttachChannelOptions {
+        metadata,
+        ..AttachChannelOptions::default()
+    };
+    kit.attach_channel(&room_id(), &channel("tg"), attach)
+        .await
+        .unwrap();
+    let as_u1 = |event_type| SendEventOptions {
+        event_type,
+        participant_id: Some(ParticipantId::new("u1").unwrap()),
+        ..SendEventOptions::default()
+    };
+
+    let hello = tokio::spawn({
+        let kit = kit.clone();
+        async move {
+            kit.send_event(
+                &room_id(),
+                &channel("in"),
+                TextContent::new("Hello"),
+                as_u1(EventType::Message),
+            )
+            .await
+        }
+    });
+    hold.recording.notified().await;
+    let events = kit
+        .store()
+        .list_events(&room_id(), store::ListEventsOptions::default())
+        .await
+        .unwrap();
+    let target = events.into_iter().find(|e| e.r#type == EventType::Message);
+    let target = target.unwrap();
+    let edit = EditContent::new(target.id.clone(), TextContent::new("Hi"));
+    kit.send_event(&room_id(), &channel("in"), edit, as_u1(EventType::Edit))
+        .await
+        .unwrap();
+    hello.await.unwrap().unwrap();
+    let stored = kit.store().get_event(&target.id).await.unwrap().unwrap();
+    kit.close().await.unwrap();
+
+    assert_eq!(stored.content, TextContent::new("Hi").into());
 }

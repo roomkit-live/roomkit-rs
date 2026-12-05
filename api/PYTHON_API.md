@@ -188,9 +188,11 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit::ConversationStore::connection`, `roomkit::store::ConversationStore::connection` | `roomkit.ConversationStore.connection` | `work`: a borrowed async body passed as a future; acquisition precedes its first poll. Default backends run the body directly. PostgreSQL retains one connection through nested calls and cancellation cleanup (approved 2026-11-17). |
 | — in this crate; `roomkit_providers_postgres::PostgresStore`, `PostgresAdvisoryLockManager`, `PostgresKnowledgeSource` and their options (`PostgresCancelQuery` among them) in the roomkit-providers repository | `roomkit.store.PostgresStore`, `roomkit.store.PostgresAdvisoryLockManager`, `roomkit.knowledge.PostgresKnowledgeSource` | The Postgres store, lock and knowledge source left this workspace with every vendor's code (RMK-2011), with the options and the behaviour they had here; the store passes `roomkit::testing::check_conversation_store`. |
 | `roomkit::ConversationStore` | — | `is_process_local` |
+| `roomkit::ConversationStore` | — | `records_delivery_results_alone` |
 | `roomkit::ConversationStore` | — | `set_telemetry` |
 | `roomkit::store::ConversationStore` | — | `set_telemetry` |
 | `roomkit::store::ConversationStore` | — | `is_process_local` |
+| `roomkit::store::ConversationStore` | — | `records_delivery_results_alone` |
 | `roomkit::StoreError` | — | `Unavailable`, `unavailable` |
 | `roomkit::model::ResponseMetadata` | — | `get`, `contains_key`, `len`, `is_empty`, `insert`, `pop`, `setdefault`, `update`, `clear`, `with_value`, `to_metadata` |
 | — | `roomkit.ChannelOutput.__init__` | `response_stream` |

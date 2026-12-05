@@ -431,6 +431,10 @@ impl ConversationStore for InMemoryStore {
         true
     }
 
+    fn records_delivery_results_alone(&self) -> bool {
+        true
+    }
+
     async fn create_room(&self, room: Room) -> Result<Room, StoreError> {
         let mut rooms = self.rooms();
         if rooms.contains_key(&room.id) {

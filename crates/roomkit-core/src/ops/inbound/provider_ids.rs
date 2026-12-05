@@ -142,6 +142,11 @@ impl ProviderIds {
             State::Writing(_) => return true,
             State::Unread | State::Reading(_) | State::Done => return false,
         }
+        if !cx.config.records_delivery_results_alone {
+            // Written under the room lock once the set has left its place
+            // ([`Self::under_the_lock`]).
+            return false;
+        }
         let ids = native_changes::ids_to_record(event, results, targets);
         if ids.is_empty() {
             self.state = State::Done;
@@ -154,6 +159,24 @@ impl ProviderIds {
         };
         self.state = State::Writing(cx.io.issue(request));
         true
+    }
+
+    /// The outcomes of `event`'s deliveries `results` to `targets` to keep
+    /// under the room lock, once the set has left its place in the lane: on
+    /// a store whose record does not write the map alone, which reads the
+    /// event and writes it back whole (RFC §5.13). None once they were
+    /// written under the claim, or for a set that keeps none.
+    pub(super) fn under_the_lock<'a>(
+        &mut self,
+        event: &RoomEvent,
+        results: &BTreeMap<ChannelId, DeliveryResult>,
+        targets: impl IntoIterator<Item = &'a ChannelBinding>,
+    ) -> Metadata {
+        if self.state != State::Unwritten {
+            return Metadata::new();
+        }
+        self.state = State::Done;
+        native_changes::ids_to_record(event, results, targets)
     }
 
     /// Keeps nothing: a set that delivered nothing, or a rerun's, which

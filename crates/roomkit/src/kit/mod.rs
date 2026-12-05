@@ -440,6 +440,7 @@ impl<S: ConversationStore> RoomKit<S> {
         });
         config.verification.clone_from(&verification_policy);
         config.persistence_policy = persistence_policy;
+        config.records_delivery_results_alone = store.records_delivery_results_alone();
         let inner = Arc::new_cyclic(|kit: &Weak<Inner<S>>| Inner {
             turn_wiring: RwLock::new(crate::turns::TurnWiring::for_kit(Weak::clone(kit))),
             config: RwLock::new(Arc::new(config)),

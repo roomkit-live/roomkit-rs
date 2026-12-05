@@ -298,6 +298,20 @@ pub trait ConversationStore: Send + Sync + 'static {
         false
     }
 
+    /// Python `records_delivery_results_alone`: whether
+    /// [`record_delivery_results`](Self::record_delivery_results) writes the
+    /// map alone, in one write no change of the event can come between (RFC
+    /// §5.13): the kit then records the platform ids a delivery set keeps
+    /// under the set's claim, before the set leaves its place in the room's
+    /// lane. False by default, as the provided record reads the event and
+    /// writes it back whole: the ids are then recorded under the room lock
+    /// once the set has left its place, and a change right behind the
+    /// message takes its text form. A store whose record writes the map
+    /// alone says so.
+    fn records_delivery_results_alone(&self) -> bool {
+        false
+    }
+
     /// The kit's telemetry, given as the kit is built on this store: Python's
     /// attribute `store._telemetry`, which the kit sets. `record_sensitive_data` is
     /// [`TelemetryConfig::record_sensitive_data`](crate::telemetry::TelemetryConfig):

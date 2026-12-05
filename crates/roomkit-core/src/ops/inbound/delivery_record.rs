@@ -20,6 +20,11 @@
 //! changes nothing the set delivered. Past the close's grace the lock is
 //! refused: a set the close cut leaves no record, its caller reading what
 //! it delivered (RFC §12.10.4, Python's `_report_cut`).
+//!
+//! The same record, with the platform ids a set keeps (RFC §5.13), is
+//! written for a set in which nothing failed on a store whose record does not
+//! write the map alone: under the room's lock, once the set has left its
+//! place, as Python's `_record_ids_under_room_lock`.
 
 use std::collections::BTreeMap;
 
@@ -66,16 +71,23 @@ impl DeliveryRecord {
             .iter()
             .filter_map(|(id, result)| Some((id.to_string(), serde_json::to_value(result).ok()?)))
             .collect();
+        Some(Self::of(cx, event, results))
+    }
+
+    /// Takes the room's lock to record `results`, already in the serialized
+    /// form, on `event`: the platform ids a set keeps on a store whose
+    /// record does not write the map alone (RFC §5.13).
+    pub(super) fn of(cx: &mut Cx<'_>, event: &RoomEvent, results: Metadata) -> Self {
         let room_id = event.room_id.clone();
         let request = HoldRequest::AcquireLockForRecord {
             room_id: room_id.clone(),
         };
-        Some(Self {
+        Self {
             state: State::Locking(cx.io.issue_unnested(request)),
             room_id,
             event_id: event.id.clone(),
             results,
-        })
+        }
     }
 
     /// Whether the record waits for `effect`.

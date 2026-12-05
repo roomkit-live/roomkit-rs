@@ -17,7 +17,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A channel whose capabilities set `changes_by_provider_message_id` keeps the
   platform's ids of its deliveries, a success included, and receives an edit
   or a delete natively with them in `target_provider_message_ids`, or its
-  text form when they are missing, as Python does (RMK-2456).
+  text form when they are missing, as Python does (RMK-2456). The ids are
+  recorded before the room's next delivery set on a store whose
+  `records_delivery_results_alone` is true, as `InMemoryStore`'s; on any
+  other store, false by default, under the room lock once the set is over.
 
 - Cascaded voice sessions can keep listening through playback. On the next turn, the assistant sees where the listener interrupted its answer.
 

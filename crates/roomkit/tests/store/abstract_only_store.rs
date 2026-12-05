@@ -3,11 +3,26 @@
 //! methods serve it, as Python's base class serves a store that overrides
 //! none of them (RFC §14.1). A test binary includes it by path.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use roomkit::model::{
-    ChannelBinding, ChannelId, ChannelType, EventId, Identity, IdentityId, Observation,
+    ChannelBinding, ChannelId, ChannelType, EventId, EventType, Identity, IdentityId, Observation,
     Participant, ParticipantId, Room, RoomEvent, RoomId, Task,
 };
 use roomkit::{ConversationStore, InMemoryStore, StoreError, store};
+use tokio::sync::Notify;
+
+/// Holds a row written as given with delivery results, the provided
+/// record's write, until an edit is committed or 50 ms have passed: the
+/// record then reads its event before the edit and writes it after, unless
+/// the room's lock keeps the edit out (Python's `_NaiveStore`).
+#[derive(Debug, Default)]
+pub(crate) struct RewriteHold {
+    /// Told once a record's write waits.
+    pub(crate) recording: Notify,
+    edit_committed: Notify,
+}
 
 /// The in-memory store, behind the methods Python's ABC makes abstract.
 #[derive(Debug, Default)]
@@ -17,6 +32,8 @@ pub(crate) struct AbstractOnly {
     /// included, as a custom store may (Python's `_WritesTheRowAsGiven`);
     /// otherwise it keeps the stored results, as the trait says.
     pub(crate) writes_the_row_as_given: bool,
+    /// With `writes_the_row_as_given`, the hold of a record's write.
+    pub(crate) hold: Option<Arc<RewriteHold>>,
 }
 
 impl ConversationStore for AbstractOnly {
@@ -160,7 +177,12 @@ impl ConversationStore for AbstractOnly {
         event: RoomEvent,
         options: store::CommitEventOptions,
     ) -> Result<RoomEvent, StoreError> {
-        self.store.commit_event(room_id, event, options).await
+        let edit = event.r#type == EventType::Edit;
+        let committed = self.store.commit_event(room_id, event, options).await?;
+        if let Some(hold) = self.hold.as_ref().filter(|_| edit) {
+            hold.edit_committed.notify_one();
+        }
+        Ok(committed)
     }
 
     async fn get_event(&self, event_id: &EventId) -> Result<Option<RoomEvent>, StoreError> {
@@ -168,6 +190,16 @@ impl ConversationStore for AbstractOnly {
     }
 
     async fn update_event(&self, event: RoomEvent) -> Result<RoomEvent, StoreError> {
+        if let Some(hold) = self
+            .hold
+            .as_ref()
+            .filter(|_| !event.delivery_results.is_empty())
+        {
+            // The record's write, once its read: an edit may commit now.
+            hold.recording.notify_one();
+            let _ = tokio::time::timeout(Duration::from_millis(50), hold.edit_committed.notified())
+                .await;
+        }
         let results = event.delivery_results.clone();
         let updated = self.store.update_event(event).await?;
         if self.writes_the_row_as_given {

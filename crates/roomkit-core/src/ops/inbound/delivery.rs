@@ -208,7 +208,8 @@ pub(super) struct DeliverySet {
     /// are given up on (RFC §10.1 "Explicit delivery cancellation").
     turns_cut: bool,
     /// The record of its deliveries under way, once they are over and any
-    /// failed (RFC §14.3).
+    /// failed (RFC §14.3), or of the ids it keeps on a store whose record
+    /// does not write the map alone (RFC §5.13).
     record: Option<DeliveryRecord>,
     /// The platform ids it reads for a change, and keeps of its deliveries,
     /// for a channel that changes a message by them (RFC §5.13, §6.6).
@@ -808,9 +809,19 @@ impl DeliverySet {
         if root && self.outcome.cancelled.is_none() {
             report::root_deliveries(cx, &self.event, &self.outcome);
             self.record = DeliveryRecord::start(cx, &self.event, &self.outcome.delivery_results);
-            if self.record.is_some() {
-                return Progress::Waiting;
-            }
+        }
+        // On a store whose record does not write the map alone, the ids the
+        // set keeps, under the room lock now that it has left its place
+        // (RFC §5.13); a failure record writes them within its whole map.
+        let targets = self.targets.iter().map(|target| &target.binding);
+        let ids = self
+            .ids
+            .under_the_lock(&self.event, &self.outcome.delivery_results, targets);
+        if self.record.is_none() && !ids.is_empty() {
+            self.record = Some(DeliveryRecord::of(cx, &self.event, ids));
+        }
+        if self.record.is_some() {
+            return Progress::Waiting;
         }
         self.finish(cx)
     }

@@ -374,6 +374,10 @@ impl<S: ConversationStore> ConversationStore for FaultingStore<S> {
         self.inner.is_process_local()
     }
 
+    fn records_delivery_results_alone(&self) -> bool {
+        self.inner.records_delivery_results_alone()
+    }
+
     fn set_telemetry(&self, provider: Arc<dyn TelemetryProvider>, record_sensitive_data: bool) {
         self.cursor_spans.set_provider(Arc::clone(&provider));
         self.inner.set_telemetry(provider, record_sensitive_data);

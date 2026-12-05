@@ -212,6 +212,12 @@ pub struct KitConfig {
     /// a type it keeps out is delivered and not stored, consuming no index.
     /// `None`, the default, stores every type.
     pub persistence_policy: Option<PersistencePolicy>,
+    /// Whether the kit's store records a delivery set's outcomes alone,
+    /// as its `records_delivery_results_alone` says (RFC §5.13): the
+    /// platform ids a set keeps are then recorded under its claim, before
+    /// it leaves its place in the room's lane; otherwise under the room
+    /// lock, once it has left it. False, the default, as a store's.
+    pub records_delivery_results_alone: bool,
 }
 
 /// How a kit resolves its senders' identities (RFC §11.4, §11.5).
@@ -237,6 +243,7 @@ impl KitConfig {
             identity: None,
             verification: None,
             persistence_policy: None,
+            records_delivery_results_alone: false,
         }
     }
 
