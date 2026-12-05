@@ -78,18 +78,19 @@ async fn collect(
         if words.text.trim().is_empty() {
             continue;
         }
-        if words.is_final || words.is_speech_end {
+        let stable_words = words.is_final || words.is_speech_end;
+        words.is_speech_start = false;
+        words.is_speech_end = false;
+        let observation = if stable_words {
+            words.is_final = true;
             stable.push(words.clone());
             partial = None;
+            Recognition::StableEvidence(words)
         } else {
             partial = Some(words.clone());
-        }
-        // A remote boundary cannot commit a local turn. Only actual interim
-        // hypotheses fire the partial-transcription hook.
-        if !words.is_final && !words.is_speech_end {
-            words.is_speech_start = false;
-            tx.send(Recognition::Words(words)).await.ok()?;
-        }
+            Recognition::Words(words)
+        };
+        tx.send(observation).await.ok()?;
     }
     drop(results);
     if !audio.is_closed() || !audio.is_empty() {

@@ -18,6 +18,8 @@ pub struct DuplexTurns<'a> {
 
 pub(crate) enum Recognition {
     Words(TranscriptionResult),
+    // Stable words can confirm an interruption before the local utterance ends.
+    StableEvidence(TranscriptionResult),
     StreamEnded,
 }
 
@@ -144,13 +146,16 @@ impl<'a> DuplexTurns<'a> {
             }
             return Ok(false);
         };
-        let Recognition::Words(result) = result else {
-            // Speaker labels, provisional words and echo verdicts belong to one STT stream.
-            self.pending_echo = false;
-            self.echo_segments.clear();
-            self.segments.clear();
-            self.tail = None;
-            return Ok(false);
+        let (result, evidence_only) = match result {
+            Recognition::Words(words) => (words, false),
+            Recognition::StableEvidence(words) => (words, true),
+            Recognition::StreamEnded => {
+                self.pending_echo = false;
+                self.echo_segments.clear();
+                self.segments.clear();
+                self.tail = None;
+                return Ok(false);
+            }
         };
         let reference = self
             .observer
@@ -163,10 +168,11 @@ impl<'a> DuplexTurns<'a> {
         let human = self.accept(
             &result,
             reference.as_deref().or_else(|| playing.filter(|_| guard())),
+            evidence_only,
         )?;
         if human && let Some(observer) = &self.observer {
             observer.caller_spoke();
-            if !result.is_speech_end && !result.text.trim().is_empty() {
+            if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
                 observer.partial(&result).await;
             }
         }
@@ -177,6 +183,7 @@ impl<'a> DuplexTurns<'a> {
         &mut self,
         result: &TranscriptionResult,
         playing: Option<&str>,
+        evidence_only: bool,
     ) -> Result<bool, ChannelError> {
         let text = result.text.trim();
         if result.is_speech_start {
@@ -198,7 +205,7 @@ impl<'a> DuplexTurns<'a> {
             (!text.is_empty() && !echoed) || (result.is_speech_start && reference.is_none());
         if echoed {
             self.pending_echo = true;
-            if result.is_final || result.is_speech_end {
+            if !evidence_only && (result.is_final || result.is_speech_end) {
                 self.echo_segments.push(result.clone());
             }
         } else if speech {
@@ -207,7 +214,7 @@ impl<'a> DuplexTurns<'a> {
             self.segments.append(&mut self.echo_segments);
             self.pending_echo = false;
             self.tail = None;
-            if !text.is_empty() && (result.is_final || result.is_speech_end) {
+            if !evidence_only && !text.is_empty() && (result.is_final || result.is_speech_end) {
                 self.segments.push(result.clone());
             }
         }
@@ -347,7 +354,7 @@ mod tests {
         ]);
         assert!(
             !turns
-                .accept(&result("deja", false, false, false), Some("Déjà là"))
+                .accept(&result("deja", false, false, false), Some("Déjà là"), false)
                 .unwrap()
         );
         // Drain before the endpointed recognition of that last block arrives.
@@ -405,7 +412,7 @@ mod tests {
         let mut turns = DuplexTurns::from_stream(events.boxed());
         turns.observe(Echo);
         turns
-            .accept(&result("hello", false, false, false), Some("hello"))
+            .accept(&result("hello", false, false, false), Some("hello"), false)
             .unwrap();
         assert_eq!(turns.next_turn().await.unwrap().as_deref(), Some("hello"));
     }
@@ -414,6 +421,36 @@ mod tests {
     fn a_single_stop_differs_from_stopped_even_in_an_interim() {
         assert!(!echoes("stop", "it stopped", true));
         assert!(echoes("it stop", "it stopped", true));
+    }
+
+    #[tokio::test]
+    async fn local_stable_words_can_cut_playback_before_the_full_turn() {
+        let events = stream::iter([
+            Ok(Recognition::StableEvidence(result(
+                "the answer",
+                true,
+                false,
+                false,
+            ))),
+            Ok(Recognition::StableEvidence(result(
+                "stop", true, false, false,
+            ))),
+            Ok(Recognition::Words(result("stop please", true, false, true))),
+        ]);
+        let mut turns = DuplexTurns::from_stream(events.boxed());
+        assert!(!turns.receive(Some("the answer"), || true).await.unwrap());
+        assert!(
+            turns
+                .during_playback("the answer", || true, std::future::pending())
+                .await
+                .unwrap()
+        );
+        assert!(turns.ready.is_empty());
+        assert_eq!(
+            turns.next_turn().await.unwrap().as_deref(),
+            Some("stop please")
+        );
+        assert!(turns.next_turn().await.unwrap().is_none());
     }
 
     #[tokio::test]
