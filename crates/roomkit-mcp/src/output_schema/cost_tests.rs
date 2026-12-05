@@ -972,12 +972,14 @@ fn a_schema_both_engines_resolve_alike_is_read() {
 }
 
 /// How a call fails, if it does: as an invalid schema, a reference naming
-/// nothing, or an invalid result.
+/// nothing, a reference reaching an identifier outside the subschemas, or
+/// an invalid result.
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Passes,
     Invalid,
     NamesNothing,
+    Outside,
     Broken,
 }
 
@@ -989,6 +991,13 @@ impl Outcome {
                 if error.starts_with("Invalid schema for tool t: a reference names nothing") =>
             {
                 Self::NamesNothing
+            }
+            Err(error)
+                if error.starts_with(
+                    "Invalid schema for tool t: a reference reaches an identifier outside",
+                ) =>
+            {
+                Self::Outside
             }
             Err(error) if error.starts_with("Invalid schema for tool t: ") => Self::Invalid,
             Err(_) => Self::Broken,
@@ -1099,6 +1108,137 @@ fn an_identifier_or_an_anchor_declares_only_where_python_crawls() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A root at `http://x.invalid/root`, in `dialect` whose identifier keyword
+/// is `id`, defining in `definitions` `z`, a string at its own URI, and
+/// `s`, a string, and referencing `a`, held in `holder`, which applies
+/// `applied` in place.
+fn applying(dialect: &str, id: &str, definitions: &str, holder: &str, applied: &Value) -> Value {
+    json!({
+        "$schema": dialect,
+        id: "http://x.invalid/root",
+        definitions: {
+            "z": {id: "http://x.invalid/z", "type": "string"},
+            "s": {"type": "string"},
+        },
+        holder: {"a": {"allOf": [applied]}},
+        "allOf": [{"$ref": format!("#/{holder}/a")}],
+    })
+}
+
+/// Each schema applying in place a subschema whose identifier Python's
+/// `referencing` does not declare, and how a call fails with `{"p": "s"}`
+/// and with `{"p": 1}`, as Python checks them: the subschema's references
+/// resolve from that identifier, whose document is not held.
+fn applied_in_place() -> Vec<(&'static str, Value, Outcome, Outcome)> {
+    use Outcome::{Broken, Invalid, NamesNothing, Outside, Passes};
+    const ELSEWHERE: &str = "http://other.invalid/y";
+    const BESIDE: &str = "http://x.invalid/y";
+    let d4 = |applied: Value| applying(D4, "id", "definitions", "$defs", &applied);
+    let from = |id: &str, reference: &str| {
+        json!({
+            "id": id,
+            "definitions": {"s": {"type": "integer"}},
+            "properties": {"p": {"$ref": reference}},
+        })
+    };
+    let under_if = json!({
+        "$schema": D4,
+        "id": "http://x.invalid/root",
+        "definitions": {"z": {"id": "http://x.invalid/z", "type": "string"}},
+        "if": {"id": ELSEWHERE, "properties": {"p": {"$ref": "z"}}},
+        "allOf": [{"$ref": "#/if"}],
+    });
+    let dependencies = applying(
+        D2019,
+        "$id",
+        "$defs",
+        "dependencies",
+        &json!({"$id": ELSEWHERE, "properties": {"p": {"$ref": "z"}}}),
+    );
+    vec![
+        (
+            "a-draft-4-id-in-another-directory-under-defs",
+            d4(from(ELSEWHERE, "z")),
+            Invalid,
+            Invalid,
+        ),
+        (
+            "a-draft-4-id-in-the-same-directory-under-defs",
+            d4(from(BESIDE, "z")),
+            Passes,
+            Broken,
+        ),
+        (
+            "no-id-under-draft-4-defs",
+            d4(json!({"properties": {"p": {"$ref": "z"}}})),
+            Passes,
+            Broken,
+        ),
+        (
+            "a-draft-4-id-in-another-directory-under-if",
+            under_if,
+            Outside,
+            Outside,
+        ),
+        (
+            "a-2019-09-id-in-another-directory-under-dependencies",
+            dependencies,
+            Invalid,
+            Invalid,
+        ),
+        (
+            "a-pointer-from-a-draft-4-id-in-another-directory",
+            d4(from(ELSEWHERE, "#/definitions/s")),
+            NamesNothing,
+            NamesNothing,
+        ),
+        (
+            "a-pointer-from-a-draft-4-id-in-the-same-directory",
+            d4(from(BESIDE, "#/definitions/s")),
+            NamesNothing,
+            NamesNothing,
+        ),
+        (
+            "the-document-of-a-draft-4-id-in-another-directory",
+            d4(from(ELSEWHERE, "#")),
+            Invalid,
+            Invalid,
+        ),
+    ]
+}
+
+#[test]
+fn an_identifier_python_does_not_declare_moves_the_base_in_place() {
+    let mut wrong = Vec::new();
+    for (name, schema, string, number) in applied_in_place() {
+        let read = Arc::new(OutputSchema::new(schema));
+        let outcomes = (
+            Outcome::of(read.check_now("t", Some(&json!({"p": "s"})))),
+            Outcome::of(read.check_now("t", Some(&json!({"p": 1})))),
+        );
+        if outcomes != (string, number) {
+            wrong.push(format!("{name}: {outcomes:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The reference is named as the schema writes it, as in Python.
+    let pointer = applying(
+        D4,
+        "id",
+        "definitions",
+        "$defs",
+        &json!({
+            "id": "http://other.invalid/y",
+            "properties": {"p": {"$ref": "#/definitions/s"}},
+        }),
+    );
+    let read = Arc::new(OutputSchema::new(pointer));
+    assert_eq!(
+        read.check_now("t", Some(&json!({"p": "s"}))),
+        Err("Invalid schema for tool t: a reference names nothing ('#/definitions/s')".to_owned())
+    );
 }
 
 #[test]

@@ -77,7 +77,10 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
         return refused(draft, &reach, &keywords, why);
     }
     match declarations::undeclared(draft, schema, &reach) {
-        Some(copy) => ready(draft, &copy, &Reach::of(draft, &copy), &keywords, true),
+        Some(copy) => {
+            let copied = Reach::of(draft, &copy).written_as(&reach);
+            ready(draft, &copy, &copied, &keywords, true)
+        }
         None => ready(draft, schema, &reach, &keywords, false),
     }
 }

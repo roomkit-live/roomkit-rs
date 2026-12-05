@@ -645,6 +645,22 @@ impl<'s> Reach<'s> {
             .collect()
     }
 
+    /// `self`, the reach of a copy of the schema `listed` holds, nodes for
+    /// nodes, each reference that names nothing as the schema writes it:
+    /// the copy may name it by another URI ([`declarations::undeclared`]).
+    pub(super) fn written_as(mut self, listed: &Reach<'_>) -> Self {
+        for failure in &mut self.failures {
+            let written = listed
+                .value(failure.node)
+                .and_then(|value| value.get(failure.keyword))
+                .and_then(Value::as_str);
+            if let Some(written) = written {
+                failure.written = written.to_owned();
+            }
+        }
+        self
+    }
+
     /// The first reference that names nothing among those of `keywords`
     /// the nodes `among` write, in the order they were resolved.
     pub(super) fn failure_among(

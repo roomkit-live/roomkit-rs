@@ -17,7 +17,10 @@
 //! jsonschema-rs crawls a schema in more places than `referencing` (Draft
 //! 4's `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`): the copy
 //! it is given declares nothing there ([`undeclared`]), so a lookup by an
-//! identifier or an anchor finds what `referencing` finds, or nothing.
+//! identifier or an anchor finds what `referencing` finds, or nothing. A
+//! subschema applied in place still resolves its references from the
+//! identifier it writes there, as in Python: the copy names, for each, the
+//! URI it names in the schema.
 
 use std::collections::{HashMap, HashSet};
 
@@ -178,8 +181,42 @@ fn step(at: At, holding: Option<Holding>, reached: &Value) -> At {
 /// `schema`, read in `draft` and indexed by `reach`, as jsonschema-rs is
 /// given it: each object jsonschema-rs's crawl reads as a subschema where
 /// `referencing`'s does not declares nothing there, its identifier and
-/// anchors left out; `None` where none declares anything.
+/// anchors left out, and each `$ref` resolving from an identifier left out
+/// names what it names in `schema` ([`rebased`]); `None` where none
+/// declares anything.
 pub(super) fn undeclared(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<Value> {
+    let mut copy = stripped(draft, schema, reach)?;
+    for (pointer, named) in rebased(draft, &copy, reach) {
+        if let Some(members) = copy.pointer_mut(&pointer).and_then(Value::as_object_mut) {
+            members.insert("$ref".to_owned(), Value::String(named));
+        }
+    }
+    Some(copy)
+}
+
+/// Each `$ref` of a subschema `reach` reads that names another URI in
+/// `copy`, read in `draft`, by the JSON pointer of the subschema, and the
+/// URI it names in the schema `reach` holds. Both engines compile a
+/// subschema from the base URI its identifier gives, wherever it sits: a
+/// reference there resolves against the identifier `copy` leaves out.
+fn rebased(draft: Draft, copy: &Value, reach: &Reach<'_>) -> Vec<(String, String)> {
+    let left_out = Reach::of(draft, copy);
+    reach
+        .subschemas(&Keywords::of(draft))
+        .into_iter()
+        .filter_map(|node| {
+            let named = reach.named(node, "$ref")?;
+            (left_out.named(node, "$ref") != Some(named))
+                .then(|| (reach.pointer(node), named.to_owned()))
+        })
+        .collect()
+}
+
+/// `schema`, read in `draft` and indexed by `reach`, each object
+/// jsonschema-rs's crawl reads as a subschema where `referencing`'s does
+/// not, without its identifier and anchors; `None` where none declares
+/// anything.
+fn stripped(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<Value> {
     let declared: HashSet<*const Value> = declarations(draft, schema)
         .iter()
         .map(|declared| std::ptr::from_ref(declared.contents))
