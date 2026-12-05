@@ -631,6 +631,21 @@ approved = "2026-12-05"
 reason = "language: a store outside this crate writes an event's delivery results itself, and checks them at the door as written::event checks an event; Python's stores read them in an internal helper (HITL 25354d80, HITL 7b86c58c)"
 
 [[exception]]
+rust = "roomkit::store::written::record"
+approved = "2026-12-05"
+reason = "language: a store outside this crate writes a room, a participant, a binding, an identity, a verification and its request, a task, an observation or a voice delivery itself, and checks it at the door as written::event checks an event; Python's stores read them in an internal helper (HITL 25354d80, HITL 93a26090)"
+
+[[exception]]
+rust = "roomkit::store::written::Record"
+approved = "2026-12-05"
+reason = "language: the sealed trait of the records written::record checks, each naming itself in a refusal (HITL 93a26090)"
+
+[[exception]]
+rust = "roomkit::store::written::texts"
+approved = "2026-12-05"
+reason = "language: the texts a door takes beside a record (an address, a read marker's ids, a private state's key), checked at the door by a store outside this crate; Python's stores read them in an internal helper (HITL 93a26090)"
+
+[[exception]]
 rust = "roomkit::store::written::now"
 approved = "2026-11-26"
 reason = "language: the kit's clock reaches a Python store as the model's default timestamp; a Rust store reads it from the task the kit writes in (HITL 25354d80)"

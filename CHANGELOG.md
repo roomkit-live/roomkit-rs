@@ -575,6 +575,18 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The in-memory store refuses every record holding the character U+0000 in
+  one of its texts, as Python's stores refuse it (RMK-2564): a room, its
+  metadata and its private state, a participant, a binding, an identity
+  and its address, a verification and its request, a task, an
+  observation, a read marker and a voice delivery were kept. Each write
+  now fails with `StoreError::Value` naming the record and its member,
+  never the value (`a participant's display_name holds the character
+  U+0000, which a store cannot keep`), nothing written. A store outside
+  this crate checks a record with `store::written::record` and the texts a
+  door takes beside one with `store::written::texts`;
+  `store::written::binding` refuses one in a binding too.
+
 - Every store refuses an event holding the character U+0000 in one of its
   texts, a key of one of its maps included, as Python's stores refuse it
   (RMK-2543): Postgres keeps no U+0000 in a text column or a JSON

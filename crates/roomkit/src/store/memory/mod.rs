@@ -436,6 +436,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn create_room(&self, room: Room) -> Result<Room, StoreError> {
+        super::written::record(&room)?;
         let mut rooms = self.rooms();
         if rooms.contains_key(&room.id) {
             return Err(StoreError::RoomAlreadyExists(room.id));
@@ -453,6 +454,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn update_room(&self, mut room: Room) -> Result<Room, StoreError> {
+        super::written::record(&room)?;
         let room_id = room.id.clone();
         self.write(&room_id, |record| {
             write_room(record, &mut room);
@@ -469,6 +471,7 @@ impl ConversationStore for InMemoryStore {
         paused_at: Option<Timestamp>,
         last_activity_at: Option<Timestamp>,
     ) -> Result<Option<Room>, StoreError> {
+        super::written::record(&room)?;
         let mut rooms = self.rooms();
         let Some(record) = rooms.get_mut(&room.id) else {
             return Ok(None);
@@ -488,6 +491,7 @@ impl ConversationStore for InMemoryStore {
         patch: Metadata,
         options: PatchRoomMetadataOptions,
     ) -> Result<Option<Room>, StoreError> {
+        super::written::map("a room's metadata", &patch)?;
         let mut rooms = self.rooms();
         let Some(record) = rooms.get_mut(room_id) else {
             return Ok(None);
@@ -516,6 +520,7 @@ impl ConversationStore for InMemoryStore {
         &self,
         record: crate::VoiceDeliveryRecord,
     ) -> Result<crate::VoiceDeliveryRecord, StoreError> {
+        super::written::record(&record)?;
         if record.outcome.is_some() {
             return Err(StoreError::Value("A new claim must have no outcome".into()));
         }
@@ -540,6 +545,11 @@ impl ConversationStore for InMemoryStore {
         if record.outcome.is_none() {
             return Err(StoreError::Value("Completion requires an outcome".into()));
         }
+        // Its outcome alone is written.
+        super::written::named(
+            "a voice delivery",
+            &serde_json::json!({ "outcome": record.outcome }),
+        )?;
         let mut rooms = self.rooms();
         let current = rooms
             .get_mut(&record.room_id)
@@ -720,6 +730,13 @@ impl ConversationStore for InMemoryStore {
         key: &str,
         value: Option<Metadata>,
     ) -> Result<(), StoreError> {
+        super::written::texts(
+            "a room's private state",
+            &[("room_id", room_id.as_str()), ("key", key)],
+        )?;
+        if let Some(value) = &value {
+            super::written::map("a room's private state", value)?;
+        }
         let mut rooms = self.rooms();
         let Some(record) = rooms.get_mut(room_id) else {
             return Ok(());
@@ -783,6 +800,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn add_participant(&self, participant: Participant) -> Result<Participant, StoreError> {
+        super::written::record(&participant)?;
         let room_id = participant.room_id.clone();
         self.write(&room_id, |record| {
             if record
@@ -820,6 +838,7 @@ impl ConversationStore for InMemoryStore {
         &self,
         participant: Participant,
     ) -> Result<Participant, StoreError> {
+        super::written::record(&participant)?;
         let mut rooms = self.rooms();
         let stored = rooms.get_mut(&participant.room_id).and_then(|record| {
             record
@@ -857,6 +876,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn create_identity(&self, identity: Identity) -> Result<Identity, StoreError> {
+        super::written::record(&identity)?;
         self.identities().create(identity.clone())?;
         Ok(identity)
     }
@@ -883,6 +903,19 @@ impl ConversationStore for InMemoryStore {
         address: &str,
         options: LinkAddressOptions,
     ) -> Result<(), StoreError> {
+        let channel_type_text = channel_type.to_string();
+        super::written::texts(
+            "an identity",
+            &[
+                ("identity_id", identity_id.as_str()),
+                ("channel_type", channel_type_text.as_str()),
+                ("address", address),
+                (
+                    "organization_id",
+                    options.organization_id.as_deref().unwrap_or_default(),
+                ),
+            ],
+        )?;
         self.identities().link(
             identity_id,
             channel_type.clone(),
@@ -920,6 +953,7 @@ impl ConversationStore for InMemoryStore {
         &self,
         verification: Verification,
     ) -> Result<Verification, StoreError> {
+        super::written::record(&verification)?;
         self.verifications().put(verification.clone());
         Ok(verification)
     }
@@ -932,6 +966,7 @@ impl ConversationStore for InMemoryStore {
         &self,
         request: VerificationRequest,
     ) -> Result<VerificationRequest, StoreError> {
+        super::written::record(&request)?;
         self.verifications().save_request(request.clone());
         Ok(request)
     }
@@ -947,6 +982,7 @@ impl ConversationStore for InMemoryStore {
         &self,
         request: VerificationRequest,
     ) -> Result<VerificationRequest, StoreError> {
+        super::written::record(&request)?;
         self.verifications().save_request(request.clone());
         Ok(request)
     }
@@ -1188,6 +1224,14 @@ impl ConversationStore for InMemoryStore {
         channel_id: &ChannelId,
         event_id: &EventId,
     ) -> Result<(), StoreError> {
+        super::written::texts(
+            "a read marker",
+            &[
+                ("room_id", room_id.as_str()),
+                ("channel_id", channel_id.as_str()),
+                ("event_id", event_id.as_str()),
+            ],
+        )?;
         if let Some(record) = self.rooms().get_mut(room_id) {
             let read = record.events.iter().find(|event| &event.id == event_id);
             if let Some(index) = read.map(|event| event.index) {
@@ -1202,6 +1246,13 @@ impl ConversationStore for InMemoryStore {
         room_id: &RoomId,
         channel_id: &ChannelId,
     ) -> Result<(), StoreError> {
+        super::written::texts(
+            "a read marker",
+            &[
+                ("room_id", room_id.as_str()),
+                ("channel_id", channel_id.as_str()),
+            ],
+        )?;
         if let Some(record) = self.rooms().get_mut(room_id) {
             let highest = record.events.iter().map(|event| event.index).max();
             if let Some(index) = highest {
@@ -1237,6 +1288,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn add_task(&self, task: Task) -> Result<Task, StoreError> {
+        super::written::record(&task)?;
         let room_id = task.room_id.clone();
         self.write(&room_id, |record| {
             record.tasks.push(task.clone());
@@ -1245,6 +1297,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn add_observation(&self, observation: Observation) -> Result<Observation, StoreError> {
+        super::written::record(&observation)?;
         let room_id = observation.room_id.clone();
         self.write(&room_id, |record| {
             record.observations.push(observation.clone());
@@ -1263,6 +1316,7 @@ impl ConversationStore for InMemoryStore {
     }
 
     async fn update_task(&self, task: Task) -> Result<Task, StoreError> {
+        super::written::record(&task)?;
         let mut rooms = self.rooms();
         let stored = rooms
             .values_mut()

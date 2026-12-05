@@ -11,6 +11,7 @@
 
 mod events;
 mod identities;
+mod kept_texts;
 mod members;
 mod rewrites;
 mod rooms;
@@ -74,6 +75,7 @@ where
     Box::pin(members::check(open)).await;
     Box::pin(identities::check(open)).await;
     Box::pin(routing::check(open)).await;
+    Box::pin(kept_texts::check(open)).await;
 }
 
 fn room_id() -> RoomId {

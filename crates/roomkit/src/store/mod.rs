@@ -53,14 +53,18 @@ use self::rooms::rooms_read_by;
 /// take). The Python implementation refuses such a value when its model is
 /// built; Rust refuses it at each door that writes it. So is an event, or
 /// the delivery results a store records, holding U+0000 in a text, which
-/// no store keeps (RFC §14.3). Every store of this crate runs them, and a
-/// store written outside it calls them where it writes an event, its
-/// delivery results or a binding, and reads its clock from
-/// [`written::now`].
+/// no store keeps (RFC §14.3), and so is any other record holding one
+/// (RMK-2564). Every store of this crate runs them, and a store written
+/// outside it calls them where it writes an event, its delivery results, a
+/// binding or any other record ([`written::record`], [`written::texts`]),
+/// and reads its clock from [`written::now`].
 pub mod written {
     use std::future::Future;
 
-    use roomkit_core::model::{ChannelBinding, Metadata, RoomEvent, Timestamp};
+    use roomkit_core::model::{
+        ChannelBinding, Identity, Metadata, Observation, Participant, Room, RoomEvent, Task,
+        Timestamp, Verification, VerificationRequest,
+    };
     use roomkit_core::ops::Environment;
     use serde_json::Value;
 
@@ -87,15 +91,99 @@ pub mod written {
     /// the Python implementation refuses alike.
     pub fn event(event: &mut RoomEvent) -> Result<(), StoreError> {
         event.check()?;
+        named("an event", &*event)
+    }
+
+    /// A record a store writes other than an event, as a refusal of it
+    /// names it: the records RoomKit defines, which [`record`] checks.
+    pub trait Record: serde::Serialize + sealed::Sealed {
+        /// The record as a refusal names it: `"a participant"`.
+        const NAME: &'static str;
+    }
+
+    mod sealed {
+        pub trait Sealed {}
+    }
+
+    macro_rules! records {
+        ($($record:ty => $name:literal),* $(,)?) => {
+            $(
+                impl sealed::Sealed for $record {}
+                impl Record for $record {
+                    const NAME: &'static str = $name;
+                }
+            )*
+        };
+    }
+
+    records!(
+        Room => "a room",
+        Participant => "a participant",
+        ChannelBinding => "a binding",
+        Identity => "an identity",
+        Verification => "a verification",
+        VerificationRequest => "a verification request",
+        Task => "a task",
+        Observation => "an observation",
+        crate::VoiceDeliveryRecord => "a voice delivery",
+    );
+
+    /// A record a store writes other than an event (RMK-2564).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Value`], nothing written, when one of its
+    /// members holds U+0000 in one of its texts or its maps' keys, which no
+    /// store keeps (RFC §14.3), as [`event`] refuses one: the record and
+    /// its first such member, in the model's order, never the value
+    /// (`a participant's display_name holds the character U+0000, which a
+    /// store cannot keep`).
+    pub fn record<R: Record>(record: &R) -> Result<(), StoreError> {
+        named(R::NAME, record)
+    }
+
+    /// The texts a door takes beside a record, which it writes (an
+    /// address, a read marker's ids, a private state's key), by the
+    /// member each is of `record` (`"a read marker"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Value`], nothing written, when one holds
+    /// U+0000, as [`record`] refuses one (RMK-2564).
+    pub fn texts(record: &str, members: &[(&str, &str)]) -> Result<(), StoreError> {
+        match members.iter().find(|(_, text)| text.contains('\0')) {
+            Some((member, _)) => Err(unkept(&format!("{record}'s {member}"))),
+            None => Ok(()),
+        }
+    }
+
+    /// `record`'s members, read as `name`'s (`"a participant"`).
+    pub(crate) fn named<T: serde::Serialize + ?Sized>(
+        name: &str,
+        record: &T,
+    ) -> Result<(), StoreError> {
         let members =
-            serde_json::to_value(&*event).map_err(|error| StoreError::Value(error.to_string()))?;
+            serde_json::to_value(record).map_err(|error| StoreError::Value(error.to_string()))?;
         let Value::Object(members) = members else {
             return Ok(());
         };
         match members.iter().find(|(_, value)| holds_nul(value)) {
-            Some((member, _)) => Err(unkept(member)),
+            Some((member, _)) => Err(unkept(&format!("{name}'s {member}"))),
             None => Ok(()),
         }
+    }
+
+    /// The refusal of `map`, which `name` names (`"a room's private
+    /// state"`), when it holds U+0000 in one of its texts or keys
+    /// (RMK-2564).
+    pub(crate) fn map(name: &str, map: &Metadata) -> Result<(), StoreError> {
+        if map
+            .iter()
+            .any(|(key, value)| key.contains('\0') || holds_nul(value))
+        {
+            return Err(unkept(name));
+        }
+        Ok(())
     }
 
     /// The delivery results a store records on an event (RFC §10.3).
@@ -105,19 +193,14 @@ pub mod written {
     /// Returns [`StoreError::Value`], nothing written, when one of their
     /// texts or keys holds U+0000, as [`event`] refuses one.
     pub fn delivery_results(results: &Metadata) -> Result<(), StoreError> {
-        if results
-            .iter()
-            .any(|(key, value)| key.contains('\0') || holds_nul(value))
-        {
-            return Err(unkept("delivery_results"));
-        }
-        Ok(())
+        map("an event's delivery_results", results)
     }
 
-    /// The refusal of an event whose member `member` holds U+0000.
-    fn unkept(member: &str) -> StoreError {
+    /// The refusal of a write whose `place` (`"an event's metadata"`) holds
+    /// U+0000.
+    fn unkept(place: &str) -> StoreError {
         StoreError::Value(format!(
-            "an event's {member} holds the character U+0000, which a store cannot keep"
+            "{place} holds the character U+0000, which a store cannot keep"
         ))
     }
 
@@ -144,9 +227,12 @@ pub mod written {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Value`] for a rate limit its model refuses.
+    /// Returns [`StoreError::Value`] for a rate limit its model refuses, or
+    /// one of its texts holding U+0000, as [`event`] refuses one
+    /// (RMK-2564).
     pub fn binding(binding: &ChannelBinding) -> Result<(), StoreError> {
-        Ok(binding.check()?)
+        binding.check()?;
+        record(binding)
     }
 
     /// The store's clock: the instant an `activity` commit writes as the
