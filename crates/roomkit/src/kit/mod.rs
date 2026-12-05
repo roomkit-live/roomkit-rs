@@ -63,6 +63,7 @@ mod preparation;
 mod read_markers;
 mod regenerate;
 mod registry;
+mod room_created;
 mod room_hook_lifetime;
 mod room_hooks;
 mod room_settings;

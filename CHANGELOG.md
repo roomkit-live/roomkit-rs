@@ -558,6 +558,17 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A room whose `ON_ROOM_CREATED` hook closes the kit is refused once its
+  hooks return, as Python's `create_room` (RMK-2535; RFC §12.10.4
+  RK-12.10.4-033; the conformance scenarios
+  kit-close/a-room-whose-created-hook-closes-the-kit-is-refused-with-kit-closed
+  and
+  kit-close/a-room-whose-created-hook-closes-the-kit-and-its-store-is-refused-with-kit-closed
+  read it). The creation awaits those hooks, and the close spares it and
+  runs to its end. The creation then returned the room. It now answers
+  `RoomKitError::KitClosed`. The room is stored, and `room_created` is
+  never emitted.
+
 - A detach whose channel's `on_room_detached` closes the kit is refused
   once that callback returns, as Python's `detach_channel` (RMK-2535;
   RFC §12.10.4 RK-12.10.4-033; the conformance scenarios

@@ -17,6 +17,7 @@ use super::options::{
     ArchiveRoomOptions, CloseRoomOptions, CreateRoomOptions, GetRoomOptions, PauseRoomOptions,
     ReopenRoomOptions, ResumeRoomOptions,
 };
+use super::room_created::RefusedOnceSealed;
 use crate::driver;
 use crate::error::RoomKitError;
 use crate::orchestration::Orchestration;
@@ -42,7 +43,10 @@ impl<S: ConversationStore> RoomKit<S> {
     /// already, nothing written, as Python raises `RoomAlreadyExistsError`;
     /// [`RoomKitError::Value`] for a room id holding a NUL character, which
     /// leads the keys of the kit's other locks in a shared lock manager
-    /// (RFC §13.5), as Python's `ValueError`.
+    /// (RFC §13.5), as Python's `ValueError`; [`RoomKitError::KitClosed`]
+    /// when an `ON_ROOM_CREATED` hook closed the kit, which spares the
+    /// creation awaiting it: the room is stored, its `room_created` never
+    /// emitted (RFC §12.10.4).
     /// With a strategy (`options.orchestration`, or the kit's), the room is
     /// written, then installed, then announced, as Python's: its
     /// `ON_ROOM_CREATED` hooks see what the install set up (RFC §19.7). An
@@ -90,9 +94,10 @@ impl<S: ConversationStore> RoomKit<S> {
         let room = self.create_room_record(options, false).await?;
         self.set_up_created_room(&room, orchestration).await?;
         let announce = AnnounceRoomCreated::new(self.config(), room.id.clone());
+        let announce = RefusedOnceSealed::new(announce, Arc::clone(&self.inner.tasks));
         let environment = self.inner.environment();
         driver::run_on(&self.inner, environment, "create_room", announce)
-            .await?
+            .await??
             .map_err(RoomKitError::from)?;
         Ok(room)
     }
@@ -176,7 +181,8 @@ impl<S: ConversationStore> RoomKit<S> {
         } else {
             create.unannounced()
         };
-        let created = driver::run_on(inner, environment, "create_room", create).await?;
+        let create = RefusedOnceSealed::new(create, Arc::clone(&inner.tasks));
+        let created = driver::run_on(inner, environment, "create_room", create).await??;
         created.map_err(|error| match RoomKitError::from(error) {
             taken if taken.recorded_refusal() == Some("RoomAlreadyExists") => {
                 RoomKitError::RoomAlreadyExists(room_id)
