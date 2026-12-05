@@ -22,7 +22,8 @@ use crate::tasks::{
 use crate::{CreateRoomOptions, RoomKitError};
 
 /// What holds the kit's close for a delegation it found inside one of the
-/// calls that set its task up (RFC §23.3 RK-23.3-087, §12.10.4 step 4).
+/// calls that set its task up (RFC §23.3 RK-23.3-087 and RK-23.3-124,
+/// §12.10.4 step 4).
 ///
 /// Each of those calls runs within the delegation's own unit, the close
 /// holding the delegation from the call's start. Once the close began
@@ -31,7 +32,8 @@ use crate::{CreateRoomOptions, RoomKitError};
 /// its own ([`Kind::Hold`]): it ends at the close's cut, so that the close
 /// waits for the delegation no longer than its grace. A delegation the
 /// close began outside those calls is not held, and a close from inside one
-/// of them spares the delegation.
+/// of them spares the delegation. The Python implementation's close holds a
+/// delegation the same way, until it returns.
 pub(super) struct CloseHold {
     tasks: Arc<Tasks>,
     unit: Unit,

@@ -1564,7 +1564,12 @@ fn reaction_with_return(reaction: &Value, path: &str, found: &mut Vec<String>, k
 
 fn step(step: &Value, path: &str, found: &mut Vec<String>) {
     if step.get("call").is_some() {
-        call(step, &["as", "background", "expect", "kit"], path, found);
+        call(
+            step,
+            &["as", "after_gate", "background", "expect", "kit"],
+            path,
+            found,
+        );
         return;
     }
     let kinds: Vec<&(&str, &[&str])> = STEPS

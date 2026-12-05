@@ -502,9 +502,20 @@ async fn first_polled<T>(
 /// Starts the caller and lets it run to its first wait before the next step.
 async fn start_background(run: &Arc<Run>, call: Value, label: &str) {
     let (started, starting) = tokio::sync::oneshot::channel();
-    let handle = tokio::spawn(first_polled(run.invoke(call, Scope::default()), started));
+    let handle = tokio::spawn(first_polled(caller(Arc::clone(run), call), started));
     lock(&run.background).insert(label.to_owned(), handle);
     let _ = starting.await;
+}
+
+/// A background call's caller: the call, then, with `after_gate`, the
+/// caller's own work past it, held at that gate (README, Steps).
+async fn caller(run: Arc<Run>, call: Value) -> Value {
+    let after = call["after_gate"].as_str().map(str::to_owned);
+    let outcome = run.invoke(call, Scope::default()).await;
+    if let Some(gate) = after {
+        run.gates.hold(&gate).await;
+    }
+    outcome
 }
 
 fn pending(run: &Run, label: &str) -> bool {
