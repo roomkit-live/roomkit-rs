@@ -75,6 +75,7 @@ struct Call {
     room: Room,
     binding: ChannelBinding,
     speaker: Arc<Speaker>,
+    session: Arc<VoiceSession>,
 }
 impl Call {
     async fn open() -> Result<Self, ChannelError> {
@@ -104,13 +105,14 @@ impl Call {
             voice.channel_id(),
             VoiceSessionOptions::default(),
         ));
-        voice.bind_session(session, &room.id, binding.clone())?;
+        voice.bind_session(Arc::clone(&session), &room.id, binding.clone())?;
         Ok(Self {
             kit,
             voice,
             room,
             binding,
             speaker,
+            session,
         })
     }
     async fn assistant(&self, reply: &str) -> Result<ChannelId, ChannelError> {
@@ -331,6 +333,33 @@ async fn wait_for_idle_publishes_at_timeout_during_a_streamed_reply() -> Result<
     };
     with_deadline(async { tokio::try_join!(speaking, deliver) }).await??;
     assert_eq!(*call.speaker.heard.lock().unwrap(), [PROMPT]);
+    call.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_direct_utterance_interrupts_playback_before_the_waiting_reply()
+-> Result<(), ChannelError> {
+    let call = Call::open().await?;
+    let ai = call.assistant(REMINDER).await?;
+    let reply = call.submit(
+        &call.room.id,
+        "Question",
+        Arc::new(roomkit::Immediate),
+        vec![ai],
+    );
+    let sequence = async {
+        call.speaker.started.acquire().await?.forget();
+        tokio::pin!(reply);
+        assert!(reply.as_mut().now_or_never().is_none());
+        call.voice.say(&call.session, "Hello", None).await?;
+        reply.await
+    };
+    with_deadline(async {
+        tokio::try_join!(call.voice.say(&call.session, PROMPT, None), sequence)
+    })
+    .await??;
+    assert_eq!(*call.speaker.heard.lock().unwrap(), ["Hello", REMINDER]);
     call.kit.close().await?;
     Ok(())
 }

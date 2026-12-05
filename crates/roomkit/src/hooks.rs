@@ -463,6 +463,8 @@ impl HookPayload for RoomEvent {
             && !matches!(
                 trigger,
                 HookTrigger::OnSessionStarted
+                    | HookTrigger::BeforeTts
+                    | HookTrigger::AfterTts
                     | HookTrigger::OnSpeechStart
                     | HookTrigger::OnSpeechEnd
                     | HookTrigger::OnPartialTranscription

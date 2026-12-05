@@ -3,7 +3,9 @@ mod delivery;
 mod idle;
 mod input;
 mod interruption;
+mod say;
 mod session;
+pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
 
@@ -89,7 +91,6 @@ struct Bound {
     finished: watch::Sender<Option<Result<(), String>>>,
     stopped: watch::Sender<bool>,
     cut: watch::Sender<u64>,
-    playback: idle::SessionPlayback,
     playback_start: Mutex<Option<std::time::Duration>>,
     echo_tail: Mutex<Option<(String, tokio::time::Instant)>>,
     duration: Mutex<Option<std::time::Duration>>,
@@ -172,7 +173,6 @@ impl<S: ConversationStore> VoiceChannel<S> {
             finished: watch::channel(None).0,
             stopped: watch::channel(false).0,
             cut: watch::channel(0).0,
-            playback: idle::SessionPlayback::default(),
             playback_start: Mutex::default(),
             echo_tail: Mutex::default(),
             duration: Mutex::default(),

@@ -169,8 +169,15 @@ struct Observer<'a, S: ConversationStore> {
     kit: &'a WeakRoomKit<S>,
     bound: &'a Bound,
     backend: Option<&'a dyn VoiceBackend>,
+    barge_in: bool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
+    fn caller_spoke(&self) {
+        if self.barge_in {
+            self.bound.session.playback.interrupt_direct();
+        }
+    }
+
     fn echo_reference(&self, pending: bool) -> Option<String> {
         let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
         let position = backend.rendered_audio(&self.bound.session);
@@ -238,6 +245,7 @@ async fn route<S: ConversationStore>(
         kit,
         bound,
         backend,
+        barge_in,
     });
     if !barge_in {
         return uninterrupted(kit, bound, turns).await;

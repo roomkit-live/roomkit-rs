@@ -314,6 +314,54 @@ impl crate::turns::ChannelTurnHooks {
         chain
     }
 
+    /// Observe a session event before advancing the session's audio stream.
+    pub(crate) async fn observe_and_wait<P: TurnPayload>(&self, payload: &P) {
+        let hooks = self.hooks::<P>();
+        if hooks.is_empty() && !self.trigger_registered::<P>() {
+            return;
+        }
+        let Some(context) = self.context(P::TRIGGER).await else {
+            return;
+        };
+        let floor = self.host().map_or(0, |host| host.shared.response_depth);
+        futures_util::future::join_all(
+            hooks
+                .iter()
+                .filter(|(s, _)| {
+                    s.execution == HookExecution::Async
+                        || s.trigger.execution() == HookExecution::Async
+                })
+                .map(|(s, h)| self.observe_one(s, h, payload, &context, floor)),
+        )
+        .await;
+    }
+
+    fn observe_one<P: TurnPayload>(
+        &self,
+        spec: &HookSpec,
+        handler: &Arc<dyn HookHandler<P>>,
+        payload: &P,
+        context: &crate::model::RoomContext,
+        floor: u32,
+    ) -> impl Future<Output = ()> + Send + use<P> {
+        let observing = hooks::observe_traced(
+            spec.clone(),
+            Arc::clone(handler),
+            payload.clone(),
+            context.clone(),
+        );
+        // Box before stacking task contexts to keep nested turns within the task stack.
+        let observing = Box::pin(ExecutionContext::current().observing(floor, observing));
+        let (host, spec) = (self.clone(), spec.clone());
+        async move {
+            let observed = observing.await;
+            host.timeout(&spec, &observed);
+            if let HookOutcome::Raised(error) = observed {
+                tracing::warn!(target: "roomkit::hooks", hook = %spec.name, error = %error.message, "a turn's observer raised");
+            }
+        }
+    }
+
     /// Runs the ASYNC hooks of `hooks` on `payload` in the background, each
     /// within its timeout, as the turn's observers; `then` once every one
     /// ended, at once when there is none.
@@ -346,23 +394,10 @@ impl crate::turns::ChannelTurnHooks {
         // the verbs it makes through the host carry that floor (RFC §8.3).
         let floor = self.host().map_or(0, |host| host.shared.response_depth);
         for (spec, handler) in observers {
-            let observing = hooks::observe_traced(
-                spec.clone(),
-                Arc::clone(handler),
-                payload.clone(),
-                context.clone(),
-            );
-            // Boxed at once: each layer below moves its future by value, and
-            // a debug build copies this one at every move, past a 2 MB stack
-            // in a task's nested turn.
-            let observing = Box::pin(ExecutionContext::current().observing(floor, observing));
-            let (host, spec, done) = (self.clone(), spec.clone(), Arc::clone(&ended));
+            let observing = self.observe_one(spec, handler, payload, context, floor);
+            let done = Arc::clone(&ended);
             let bounded = async move {
-                let observed = observing.await;
-                host.timeout(&spec, &observed);
-                if let HookOutcome::Raised(error) = observed {
-                    tracing::warn!(target: "roomkit::hooks", hook = %spec.name, error = %error.message, "a turn's observer raised");
-                }
+                observing.await;
                 done.one();
             };
             // Under the turn's record, as Python's task copies its context.

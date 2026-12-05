@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Speak directly to one voice session with `VoiceChannel::say`, optionally overriding the TTS voice for that utterance.
+
 - `WaitForIdle` and `Queued` wait for ongoing classic voice playback in the destination room before delivering. Applications can also wait directly with `VoiceChannel::wait_playback_done`.
 
 - `VoiceChannel` binds a continuous recognizer, a speech synthesizer and a voice transport to a room. It delivers each completed utterance once, streams model text to synthesis, and keeps listening during playback for interruptions.

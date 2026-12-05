@@ -23,6 +23,7 @@ pub(crate) enum Recognition {
 
 pub(crate) trait TurnObserver: Send + Sync {
     fn echo_reference(&self, pending: bool) -> Option<String>;
+    fn caller_spoke(&self) {}
     fn partial<'a>(
         &'a self,
         result: &'a TranscriptionResult,
@@ -163,12 +164,11 @@ impl<'a> DuplexTurns<'a> {
             &result,
             reference.as_deref().or_else(|| playing.filter(|_| guard())),
         )?;
-        if human
-            && !result.is_speech_end
-            && !result.text.trim().is_empty()
-            && let Some(observer) = &self.observer
-        {
-            observer.partial(&result).await;
+        if human && let Some(observer) = &self.observer {
+            observer.caller_spoke();
+            if !result.is_speech_end && !result.text.trim().is_empty() {
+                observer.partial(&result).await;
+            }
         }
         Ok(human)
     }

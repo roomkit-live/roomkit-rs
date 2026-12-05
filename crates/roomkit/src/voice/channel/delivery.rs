@@ -236,25 +236,45 @@ async fn playback(
         biased;
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
-        result = async {
-            let _playing = bound.playback.start().await;
-            *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
-            words.unwrap_or_default().clone_into(&mut lock(&bound.words));
-            let measured = stream::unfold((chunks, PcmLength::default()), |(mut chunks, mut length)| async move {
-                let Some(chunk) = chunks.next().await else {
-                    *lock(&bound.duration) = length.duration();
-                    return None;
-                };
-                if let Ok(chunk) = &chunk { length.add(chunk); }
-                Some((chunk, (chunks,length)))
-            });
-            backend.send_audio(&bound.session, VoiceAudio::Stream(measured.boxed())).await?;
-            if backend.feeds_aec_reference() {
-                *lock(&bound.echo_tail) = Some((lock(&bound.words).clone(), tokio::time::Instant::now()+std::time::Duration::from_secs(10)));
-            }
-            Ok(())
-        } => result,
+        result = bound.session.playback.play(false, || backend.interrupt(&bound.session),
+            send(bound, backend, words, chunks)) => result,
     }
+}
+
+pub(super) async fn send(
+    bound: &Bound,
+    backend: &dyn VoiceBackend,
+    words: Option<&str>,
+    chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
+) -> Result<(), ChannelError> {
+    *lock(&bound.playback_start) = backend.rendered_audio(&bound.session);
+    *lock(&bound.duration) = None;
+    words
+        .unwrap_or_default()
+        .clone_into(&mut lock(&bound.words));
+    let measured = stream::unfold(
+        (chunks, PcmLength::default()),
+        |(mut chunks, mut length)| async move {
+            let Some(chunk) = chunks.next().await else {
+                *lock(&bound.duration) = length.duration();
+                return None;
+            };
+            if let Ok(chunk) = &chunk {
+                length.add(chunk);
+            }
+            Some((chunk, (chunks, length)))
+        },
+    );
+    backend
+        .send_audio(&bound.session, VoiceAudio::Stream(measured.boxed()))
+        .await?;
+    if backend.feeds_aec_reference() {
+        *lock(&bound.echo_tail) = Some((
+            lock(&bound.words).clone(),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Default)]

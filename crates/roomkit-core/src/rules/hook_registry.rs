@@ -87,6 +87,8 @@ pub enum HookTrigger {
     OnOutputAudioLevel,
     /// Before text-to-speech synthesis; can block or modify the text.
     BeforeTts,
+    /// Observe the words after synthesis and playback.
+    AfterTts,
     /// Before a tool executes; can block or override the call.
     BeforeToolUse,
     /// A tool call's outcome, once per call: its SYNC hooks may replace or
@@ -234,6 +236,7 @@ impl HookTrigger {
             | Self::OnSpeakDecision
             | Self::OnVerificationRequired => HookExecution::Sync,
             Self::AfterBroadcast
+            | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
             | Self::OnPartialTranscription
@@ -287,6 +290,7 @@ impl HookTrigger {
         match self {
             Self::OnTranscription | Self::BeforeTts | Self::BeforeToolUse => true,
             Self::OnToolCall
+            | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
             | Self::OnPartialTranscription
@@ -372,6 +376,7 @@ impl HookTrigger {
             | Self::OnAiThinking
             | Self::OnSpeakDecision => true,
             Self::OnSpeakQueue
+            | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
             | Self::OnPartialTranscription

@@ -32,6 +32,9 @@ impl VoiceBackend for Speaker {
             Ok(())
         })
     }
+    fn interrupt(&self, _: &VoiceSession) {
+        self.playing.store(false, Ordering::Relaxed);
+    }
     fn disconnect<'a>(&'a self, _: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async { Ok(()) })
     }
@@ -45,8 +48,10 @@ struct Call {
     input: roomkit::voice::VoiceChannelSession,
     partials: Arc<std::sync::atomic::AtomicUsize>,
     model: MockAiProvider,
+    voice: VoiceChannel,
+    session: Arc<VoiceSession>,
 }
-async fn open(script: Vec<TranscriptionResult>) -> Result<Call, ChannelError> {
+async fn open(script: Vec<TranscriptionResult>, barge_in: bool) -> Result<Call, ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
     let room = RoomId::new("voice")?;
@@ -60,7 +65,7 @@ async fn open(script: Vec<TranscriptionResult>) -> Result<Call, ChannelError> {
             })),
             tts: Some(Arc::new(Speech)),
             backend: Some(Arc::<Speaker>::clone(&speaker)),
-            enable_barge_in: false,
+            enable_barge_in: barge_in,
             ..Default::default()
         },
     )?;
@@ -106,7 +111,7 @@ async fn open(script: Vec<TranscriptionResult>) -> Result<Call, ChannelError> {
         id.clone(),
         VoiceSessionOptions::default(),
     ));
-    let input = voice.bind_session(s, &room, binding)?;
+    let input = voice.bind_session(Arc::clone(&s), &room, binding)?;
     Ok(Call {
         kit,
         id,
@@ -115,6 +120,8 @@ async fn open(script: Vec<TranscriptionResult>) -> Result<Call, ChannelError> {
         input,
         partials,
         model,
+        voice,
+        session: s,
     })
 }
 fn word(text: &str) -> TranscriptionResult {
@@ -146,7 +153,8 @@ async fn another_turn_enters_the_room_while_speech_plays_and_echo_is_filtered()
         input,
         partials,
         model,
-    } = open(script).await?;
+        ..
+    } = open(script, false).await?;
     input.feed_audio(AudioChunk::new(vec![1].into())).await?;
     tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
     for _ in 0..3 {
@@ -210,7 +218,7 @@ async fn delayed_echo_finishes_its_utterance_and_the_next_caller_can_repeat_it()
         input,
         model,
         ..
-    } = open(script).await?;
+    } = open(script, false).await?;
     input.feed_audio(AudioChunk::new(vec![1].into())).await?;
     tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
     input.feed_audio(AudioChunk::new(vec![1].into())).await?;
@@ -253,7 +261,7 @@ async fn an_expired_echo_segment_is_not_prepended_to_the_next_turn() -> Result<(
         speaker,
         input,
         ..
-    } = open(script).await?;
+    } = open(script, false).await?;
     input.feed_audio(AudioChunk::new(vec![1].into())).await?;
     tokio::time::timeout(Duration::from_secs(3), speaker.started.notified()).await?;
     input.feed_audio(AudioChunk::new(vec![1].into())).await?;
@@ -280,5 +288,48 @@ async fn an_expired_echo_segment_is_not_prepended_to_the_next_turn() -> Result<(
         .collect::<Vec<_>>();
     assert_eq!(words, ["Start", "Another question"]);
     kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn greeting_echo_is_ignored_and_the_callers_first_words_interrupt() -> Result<(), ChannelError>
+{
+    let call = open(
+        vec![
+            word("Hello"),
+            partial("What time"),
+            word("What time is it?"),
+        ],
+        true,
+    )
+    .await?;
+    let greet = call.voice.say(&call.session, "Hello", None);
+    let caller = async {
+        call.speaker.started.notified().await;
+        call.input
+            .feed_audio(AudioChunk::new(vec![1].into()))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(call.speaker.is_playing(&call.session));
+        assert_eq!(call.model.calls().len(), 0);
+        call.input
+            .feed_audio(AudioChunk::new(vec![2].into()))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(!call.speaker.is_playing(&call.session));
+        call.input
+            .feed_audio(AudioChunk::new(vec![3].into()))
+            .await?;
+        call.speaker.started.notified().await;
+        call.speaker.resume.notify_one();
+        call.input.finish_input();
+        call.input.wait().await
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::try_join!(greet, caller)
+    })
+    .await??;
+    assert_eq!(call.model.calls().len(), 1);
+    call.kit.close().await?;
     Ok(())
 }

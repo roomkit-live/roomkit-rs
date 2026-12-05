@@ -11,7 +11,7 @@ pub use capture::{
 mod events;
 pub use events::{
     AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
-    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions,
+    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions, TtsText,
 };
 mod channel;
 pub use channel::{
@@ -126,6 +126,15 @@ pub trait VoiceBackend: Send + Sync + 'static {
         session: &'a VoiceSession,
         audio: VoiceAudio<'a>,
     ) -> VoiceFuture<'a>;
+    /// Send words to a transport that displays transcripts. An omitted role means "user".
+    fn send_transcription<'a>(
+        &'a self,
+        _session: &'a VoiceSession,
+        _text: &'a str,
+        _role: Option<&'a str>,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
     /// Notify transports supporting application messages of a lifecycle change.
     fn send_message<'a>(
         &'a self,

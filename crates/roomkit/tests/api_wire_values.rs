@@ -93,6 +93,7 @@ fn hook_trigger_serializes_to_python_s_values() {
             ("ON_TASK_CREATED", HookTrigger::OnTaskCreated),
             ("ON_TRANSCRIPTION", HookTrigger::OnTranscription),
             ("BEFORE_TTS", HookTrigger::BeforeTts),
+            ("AFTER_TTS", HookTrigger::AfterTts),
             ("BEFORE_TOOL_USE", HookTrigger::BeforeToolUse),
             ("ON_TOOL_CALL", HookTrigger::OnToolCall),
             ("ON_DELIVERY_STATUS", HookTrigger::OnDeliveryStatus),

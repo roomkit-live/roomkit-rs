@@ -1,3 +1,4 @@
+use super::channel::SessionPlayback;
 use crate::model::{ChannelId, Metadata, ParticipantId, RoomId, Timestamp};
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,7 @@ pub struct VoiceSession {
     pub created_at: Timestamp,
     /// Application and transport metadata of this session.
     pub metadata: Mutex<Metadata>,
+    pub(super) playback: SessionPlayback,
     state: Mutex<VoiceSessionState>,
     last_usage: Mutex<Metadata>,
     pub(super) span: Mutex<Option<crate::telemetry::OpenSpan>>,
@@ -98,6 +100,7 @@ impl VoiceSession {
                 .unwrap_or_else(|| SystemEnvironment.now()),
             provider_session_id: Mutex::new(options.provider_session_id),
             metadata: Mutex::new(options.metadata),
+            playback: SessionPlayback::default(),
             state: Mutex::new(options.state),
             last_usage: Mutex::default(),
             span: Mutex::default(),

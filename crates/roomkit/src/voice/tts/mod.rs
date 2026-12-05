@@ -16,7 +16,7 @@ mod catalog {
     }
 }
 
-fn refusal(class: &'static str, message: impl Into<String>) -> ChannelError {
+pub(super) fn refusal(class: &'static str, message: impl Into<String>) -> ChannelError {
     #[derive(Debug, thiserror::Error)]
     #[error("{0}")]
     struct Refused(String);

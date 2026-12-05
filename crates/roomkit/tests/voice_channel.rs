@@ -264,3 +264,6 @@ fn a_channel_without_speaker_attribution_refuses_a_diarizing_provider() {
 
 #[path = "voice_channel/idle_delivery.rs"]
 mod idle_delivery;
+
+#[path = "voice_channel/say.rs"]
+mod say;

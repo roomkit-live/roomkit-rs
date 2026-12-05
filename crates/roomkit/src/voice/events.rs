@@ -14,6 +14,18 @@ impl<const START: bool> TurnPayload for SpeechBoundary<START> {
         HookTrigger::OnSpeechEnd
     };
 }
+/// Words supplied to the before-synthesis hook or observed after playback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TtsText<const BEFORE: bool>(pub String);
+
+impl<const BEFORE: bool> TurnPayload for TtsText<BEFORE> {
+    const TRIGGER: HookTrigger = if BEFORE {
+        HookTrigger::BeforeTts
+    } else {
+        HookTrigger::AfterTts
+    };
+}
+
 /// Input or output level of one session, in dB relative to full scale.
 #[derive(Clone, Debug)]
 pub struct AudioLevelEvent<const INPUT: bool> {

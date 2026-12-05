@@ -991,7 +991,7 @@ reason = "language: the same connection block under the store module path (appro
 [[missing]]
 python = "roomkit.HookTrigger"
 members = [
-    "AFTER_TTS", "BEFORE_BRIDGE_AUDIO", "BEFORE_BRIDGE_VIDEO",
+    "BEFORE_BRIDGE_AUDIO", "BEFORE_BRIDGE_VIDEO",
     "ON_ACTIVE_SPEAKER_CHANGED", "ON_BACKCHANNEL",
     "ON_CONFERENCE_PARTICIPANT_JOINED", "ON_CONFERENCE_PARTICIPANT_LEFT",
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
@@ -2099,7 +2099,7 @@ reason = "language: synchronized accessors return observations held in Python mo
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "on_aec_tap", "on_audio_played", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "send_transcription", "set_input_gated", "supports_playback_callback", "wait_playback"]
+members = ["audio_received_callback", "cancel_audio", "on_aec_tap", "on_audio_played", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "supports_playback_callback", "wait_playback"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
 
@@ -2362,7 +2362,7 @@ reason = "Each Rust channel currently uses one backend across its bound sessions
 
 [[missing]]
 python = "roomkit.VoiceChannel"
-members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "interrupt", "interrupt_all", "play", "say", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map"]
+members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "interrupt", "interrupt_all", "play", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map"]
 scope = "media"
 reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, buffered STT, runtime reconfiguration and media taps are separate media features."
 
@@ -2376,3 +2376,26 @@ rust = "roomkit::voice::VoiceBackend"
 members = ["rendered_audio"]
 approved = "2026-12-04"
 reason = "language: a backend that measures rendered audio can report cumulative duration synchronously when the channel cuts a reply."
+
+[[exception]]
+rust = "roomkit::voice::TtsText"
+approved = "2026-12-05"
+reason = "language: the two TTS hooks receive a string in Python. Its Rust wrapper identifies the trigger in its type."
+
+[[exception]]
+rust = "roomkit::VoiceChannel::say"
+params = ["voice"]
+approved = "2026-12-05"
+reason = "language: None selects the configured voice when Python omits voice."
+
+[[exception]]
+rust = "roomkit::voice::VoiceChannel::say"
+params = ["voice"]
+approved = "2026-12-05"
+reason = "language: the same optional voice under the voice module path."
+
+[[exception]]
+rust = "roomkit::voice::VoiceBackend::send_transcription"
+params = ["_role"]
+approved = "2026-12-05"
+reason = "language: None represents Python's omitted user role."

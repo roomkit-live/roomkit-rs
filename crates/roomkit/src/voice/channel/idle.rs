@@ -1,8 +1,8 @@
 //! Observe the active speaker writes of one room (RFC §12.2, §22.2).
 use super::VoiceChannel;
 use crate::{ConversationStore, model::RoomId};
-use std::time::Duration;
-use tokio::sync::{Mutex, MutexGuard, watch};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::{Mutex, watch};
 
 /// Settings for [`VoiceChannel::wait_playback_done`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,38 +19,104 @@ impl Default for WaitPlaybackDoneOptions {
     }
 }
 
-#[derive(Default)]
-pub(super) struct SessionPlayback {
-    speaking: Mutex<()>,
-    active: watch::Sender<bool>,
+/// Each session has one speaker. Replies queue in order, while direct speech
+/// reserves the next write immediately and interrupts the previous owner.
+#[derive(Default, Debug)]
+pub(in crate::voice) struct SessionPlayback {
+    owner: watch::Sender<Option<Arc<Utterance>>>,
+    replies: Mutex<()>,
+    writer: Mutex<()>,
+}
+
+#[derive(Default, Debug)]
+struct Utterance {
+    direct: bool,
+    interrupted: watch::Sender<bool>,
+    finished: watch::Sender<bool>,
+}
+
+struct Claim<'a> {
+    floor: &'a SessionPlayback,
+    utterance: Arc<Utterance>,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.floor.owner.send_if_modified(|owner| {
+            if owner
+                .as_ref()
+                .is_some_and(|u| Arc::ptr_eq(u, &self.utterance))
+            {
+                *owner = None;
+                return true;
+            }
+            false
+        });
+        self.utterance.finished.send_replace(true);
+    }
 }
 
 impl SessionPlayback {
-    pub(super) async fn start(&self) -> impl Drop + '_ {
-        let speaking = self.speaking.lock().await;
-        self.active.send_replace(true);
-        Playing {
-            _speaking: speaking,
-            active: &self.active,
+    async fn claim(&self, direct: bool) -> Claim<'_> {
+        let utterance = Arc::new(Utterance {
+            direct,
+            ..Default::default()
+        });
+        let mut owners = self.owner.subscribe();
+        let _queue = if direct {
+            None
+        } else {
+            Some(self.replies.lock().await)
+        };
+        loop {
+            if self.owner.send_if_modified(|owner| {
+                if let Some(previous) = owner {
+                    if !direct {
+                        return false;
+                    }
+                    previous.interrupted.send_replace(true);
+                }
+                *owner = Some(Arc::clone(&utterance));
+                true
+            }) {
+                return Claim {
+                    floor: self,
+                    utterance,
+                };
+            }
+            let _ = owners.changed().await;
         }
     }
 
-    fn current(&self) -> Option<watch::Receiver<bool>> {
-        let mut state = self.active.subscribe();
-        let playing = *state.borrow_and_update();
-        playing.then_some(state)
+    pub(super) async fn play(
+        &self,
+        direct: bool,
+        interrupt: impl FnOnce(),
+        audio: impl Future<Output = Result<(), crate::ChannelError>>,
+    ) -> Result<(), crate::ChannelError> {
+        let claim = self.claim(direct).await;
+        let mut cut = claim.utterance.interrupted.subscribe();
+        let _writer = tokio::select! {
+            biased;
+            _ = cut.wait_for(|v| *v) => return Ok(()),
+            writer = self.writer.lock() => writer,
+        };
+        tokio::select! {
+            biased;
+            _ = cut.wait_for(|v| *v) => { interrupt(); Ok(()) }
+            result = audio => result,
+        }
     }
-}
 
-struct Playing<'a> {
-    _speaking: MutexGuard<'a, ()>,
-    active: &'a watch::Sender<bool>,
-}
+    pub(super) fn interrupt_direct(&self) -> bool {
+        self.owner
+            .borrow()
+            .as_ref()
+            .is_some_and(|u| u.direct && !u.interrupted.send_replace(true))
+    }
 
-impl Drop for Playing<'_> {
-    fn drop(&mut self) {
-        // Publish completion before the next writer acquires the speaker.
-        self.active.send_replace(false);
+    fn current(&self) -> Option<watch::Receiver<bool>> {
+        self.owner.borrow().as_ref().map(|u| u.finished.subscribe())
     }
 }
 
@@ -61,7 +127,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let active: Vec<_> = self
             .sessions(room_id)
             .iter()
-            .filter_map(|b| b.playback.current())
+            .filter_map(|b| b.session.playback.current())
             .collect();
         if active.is_empty() {
             return;
