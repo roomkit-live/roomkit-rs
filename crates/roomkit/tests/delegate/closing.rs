@@ -225,7 +225,11 @@ async fn a_delegation_the_close_finds_in_a_call_ends_its_task_within_the_close()
 // attach: the transport's hook joins the close under way. The close
 // spares the delegation it holds and goes on at once. A hold outside the
 // delegation's unit would make the close wait its whole grace for a
-// delegation that waits for the close.
+// delegation that waits for the close. The delegation then resumes into
+// the sealed kit: its next write is refused with the close's error, as
+// Python's KitClosedError (RK-12.10.4-033), the scenario
+// tasks/a-delegation-whose-shared-channel-s-attach-closes-the-kit-is-refused-with-kit-closed.
+// Before RMK-2491 that refusal answered the store's failure.
 #[tokio::test(start_paused = true)]
 async fn a_close_joined_from_inside_a_delegation_s_call_spares_the_delegation() {
     let (worker, sms) = (Counted::default(), HeldAttach::default());
@@ -240,11 +244,13 @@ async fn a_close_joined_from_inside_a_delegation_s_call_spares_the_delegation() 
     sms.go.notify_one();
     let ended = tokio::time::timeout(Duration::from_secs(60), closing).await;
     let took = since.elapsed();
-    let returned = tokio::time::timeout(BOUND, delegating).await.is_ok();
+    let refused = tokio::time::timeout(BOUND, delegating)
+        .await
+        .map(|joined| joined.unwrap().err());
 
     assert_eq!(
-        (ended.map(|joined| joined.unwrap().is_ok()), took, returned),
-        (Ok(true), Duration::ZERO, true)
+        (ended.map(|joined| joined.unwrap().is_ok()), took, refused),
+        (Ok(true), Duration::ZERO, Ok(Some(RoomKitError::KitClosed)))
     );
 }
 

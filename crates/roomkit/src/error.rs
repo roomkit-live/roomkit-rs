@@ -533,10 +533,15 @@ pub(crate) fn stored_record<'a>(
 /// A store failure the core recorded: a store's `ValueError` as itself, as
 /// Python propagates it, a change's target the store no longer holds as
 /// Python's `EventNotFoundError` (RFC §10.3, §14.3: a commit whose target is
-/// gone fails whole), any other as the store's failure.
+/// gone fails whole), a write the kit's close refused as Python's
+/// `KitClosedError` (RFC §12.10.4: refused with an error naming the
+/// shutdown), any other as the store's failure.
 fn store_failure(record: ErrorRecord) -> RoomKitError {
     if record.error_type == STORE_VALUE {
         return RoomKitError::Value(record.message);
+    }
+    if record.error_type == KIT_CLOSED {
+        return RoomKitError::KitClosed;
     }
     if let Some(event_id) = missing_event(&record) {
         return RoomKitError::EventNotFound(event_id);
