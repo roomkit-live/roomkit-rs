@@ -86,12 +86,14 @@ async fn a_rewrite_onto_an_index_another_event_holds_is_refused<T: Held>(open: O
 /// Python: `test_a_rewrite_onto_a_key_another_event_holds_is_refused`: a
 /// key its channel holds in the room for another event is refused to a
 /// rewrite as to an insert, one event per key, nothing of the rewrite
-/// written: a change's commit fails whole.
+/// written: a change's commit fails whole. A rewrite onto an index another
+/// event holds too (index 1) is refused for its key, the key first in
+/// every store (RMK-2557).
 async fn a_rewrite_onto_a_key_another_event_holds_is_refused<T: Held>(open: Open<'_, T>) {
-    for door in DOORS {
+    for (door, index) in DOORS.into_iter().flat_map(|door| [(door, 0), (door, 1)]) {
         let held = vec![keyed(event(0), "k2"), keyed(event(1), "k1")];
         let store = with_events(open, held).await;
-        let refused = rewrite(&store, door, keyed(rewritten(0), "k1")).await;
+        let refused = rewrite(&store, door, keyed(rewritten(index), "k1")).await;
         let stored = store.get_event(&event_id("evt_0")).await.unwrap().unwrap();
         let holder = store
             .get_event_by_idempotency_key(&room_id(), "k1", Some(&channel("sms")))
@@ -101,6 +103,7 @@ async fn a_rewrite_onto_a_key_another_event_holds_is_refused<T: Held>(open: Open
         assert_eq!(
             (
                 refused,
+                stored.index,
                 stored.idempotency_key.as_deref(),
                 stored.content,
                 holder,
@@ -112,12 +115,13 @@ async fn a_rewrite_onto_a_key_another_event_holds_is_refused<T: Held>(open: Open
                     channel_id: channel("sms"),
                     key: "k1".to_owned(),
                 }),
+                0,
                 Some("k2"),
                 TextContent::new("hi").into(),
                 Some(event_id("evt_1")),
                 Ok(2)
             ),
-            "{door:?}"
+            "{door:?} at {index}"
         );
     }
 }
@@ -192,7 +196,8 @@ async fn a_change_takes_the_key_its_target_gives_up_in_its_commit<T: Held>(open:
 /// event (`k1`) or the one its commit gives its target (`k2`): every store
 /// gives the same error, nothing written.
 async fn a_change_s_target_is_refused_before_its_key<T: Held>(open: Open<'_, T>) {
-    let gone = || event(7);
+    // Under a key another event holds: gone is refused first.
+    let gone = || keyed(event(7), "k5");
     let moved = |index, key: &str| RoomEvent {
         index,
         content: TextContent::new("v2").into(),
