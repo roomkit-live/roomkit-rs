@@ -1,7 +1,7 @@
 //! The rewrites of a stored event's row: `update_event`, the target a
 //! change's commit writes, and a target written alone (RFC §8.1, §13.4,
 //! §14.1, §14.3). Python: `tests/test_store_binding_contract.py`
-//! (RMK-2540, RMK-2553).
+//! (RMK-2540, RMK-2553, RMK-2557).
 
 use crate::model::{RoomEvent, TextContent};
 use crate::{ConversationStore, StoreError};
@@ -157,6 +157,35 @@ async fn a_change_under_the_key_its_target_takes_is_refused<T: Held>(open: Open<
     );
 }
 
+/// Python: `test_a_change_takes_the_key_its_target_gives_up_in_its_commit`:
+/// a change's commit is one write, and at its end each key is held by one
+/// event: a change under the key its target gives up in that commit takes
+/// it, and the target holds its new one.
+async fn a_change_takes_the_key_its_target_gives_up_in_its_commit<T: Held>(open: Open<'_, T>) {
+    let store = with_events(open, vec![keyed(event(0), "k1")]).await;
+    let change = keyed(edit_of(9, 0), "k1");
+    let committed = commit(&store, change, Some(keyed(rewritten(0), "k9"))).await;
+    let mut holders = Vec::new();
+    for key in ["k1", "k9"] {
+        let holder = store
+            .get_event_by_idempotency_key(&room_id(), key, Some(&channel("sms")))
+            .await
+            .unwrap()
+            .map(|holder| (holder.id, holder.content));
+        holders.push(holder);
+    }
+    assert_eq!(
+        (committed.map(|change| change.index), holders),
+        (
+            Ok(1),
+            vec![
+                Some((event_id("evt_9"), edit_of(9, 0).content)),
+                Some((event_id("evt_0"), TextContent::new("v2").into())),
+            ]
+        )
+    );
+}
+
 /// Python: `test_a_rewrite_writes_the_whole_record`, its later commit: an
 /// index a rewrite moves its event to is held like any other (RFC §8.1),
 /// the room's next index past it; a change's own index is reserved after
@@ -185,5 +214,6 @@ pub(super) async fn check<T: Held>(open: Open<'_, T>) {
     a_rewrite_onto_an_index_another_event_holds_is_refused(open).await;
     a_rewrite_onto_a_key_another_event_holds_is_refused(open).await;
     a_change_under_the_key_its_target_takes_is_refused(open).await;
+    a_change_takes_the_key_its_target_gives_up_in_its_commit(open).await;
     a_rewrite_that_moves_its_event_s_index_keeps_the_next_index_past_it(open).await;
 }

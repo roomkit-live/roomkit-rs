@@ -222,10 +222,13 @@ fn window(rooms: Vec<Room>, offset: u64, limit: u64) -> Vec<Room> {
 /// timeline, holds another event of the same source channel with the same
 /// idempotency key (RFC §14.3); `None` for an event that carries no key, a
 /// blank one read as none already (RFC §13.4).
-fn taken_key(events: &[RoomEvent], event: &RoomEvent) -> Option<StoreError> {
+fn taken_key<'a>(
+    events: impl IntoIterator<Item = &'a RoomEvent>,
+    event: &RoomEvent,
+) -> Option<StoreError> {
     let key = event.idempotency_key.as_deref()?;
     let channel_id = &event.source.channel_id;
-    let taken = events.iter().any(|stored| {
+    let taken = events.into_iter().any(|stored| {
         stored.id != event.id
             && stored.idempotency_key.as_deref() == Some(key)
             && &stored.source.channel_id == channel_id
@@ -288,6 +291,26 @@ fn key_its_target_takes(change: &RoomEvent, target: &RoomEvent) -> Option<StoreE
         room_id: change.room_id.clone(),
         channel_id: change.source.channel_id.clone(),
         key: key.to_owned(),
+    })
+}
+
+/// The refusal of `change`'s commit when its key, under its channel, is
+/// held by another event once the commit has rewritten `target` (RFC
+/// §13.4, §14.3), as Python's store refuses it, before anything is written:
+/// the commit is one write, and at its end each key is held by one event.
+/// A key the target gives up in the commit is the change's to take; the one
+/// the target takes is not.
+fn taken_change_key(
+    events: &[RoomEvent],
+    change: &RoomEvent,
+    target: Option<&RoomEvent>,
+) -> Option<StoreError> {
+    let Some(target) = target else {
+        return taken_key(events, change);
+    };
+    key_its_target_takes(change, target).or_else(|| {
+        let others = events.iter().filter(|stored| stored.id != target.id);
+        taken_key(others, change)
     })
 }
 
@@ -964,13 +987,10 @@ impl ConversationStore for InMemoryStore {
         event.idempotency_key = idempotency::key(event.idempotency_key);
         let now = activity.then(super::written::now);
         self.write(room_id, |record| {
-            if let Some(taken) = taken_key(&record.events, &event) {
+            if let Some(taken) = taken_change_key(&record.events, &event, target.as_ref()) {
                 return Err(taken);
             }
             if let Some(target) = target {
-                if let Some(taken) = key_its_target_takes(&event, &target) {
-                    return Err(taken);
-                }
                 let target = record.rewrite(target)?;
                 if events::deletes(&event, &target.id) {
                     events::mark_edits_deleted(&mut record.events, &target.id);

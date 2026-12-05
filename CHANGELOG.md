@@ -571,6 +571,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `roomkit::testing::check_conversation_store` checks the four rows on any
   store.
 
+- A change takes the key its target gives up in the same commit, in the
+  in-memory store as in Python's stores (RMK-2557): `commit_event` of a
+  change under the key its target held and moved off in that commit
+  failed with `StoreError::IdempotencyKeyTaken`. The commit is one write:
+  at its end the change holds the key and the target its new one.
+  `roomkit::testing::check_conversation_store` checks it on any store.
+
 - A room whose `ON_ROOM_CREATED` hook closes the kit is refused once its
   hooks return, as Python's `create_room` (RMK-2535; RFC §12.10.4
   RK-12.10.4-033; the conformance scenarios
