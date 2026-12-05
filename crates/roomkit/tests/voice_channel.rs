@@ -81,6 +81,18 @@ async fn replay(
     frames: Vec<Vec<u8>>,
     explicit: bool,
 ) -> Result<(Vec<String>, String, usize), ChannelError> {
+    let stt = Arc::new(Script {
+        explicit,
+        results: Mutex::new(script.into()),
+    });
+    replay_input(stt, None, frames).await
+}
+
+async fn replay_input(
+    stt: Arc<dyn SttProvider>,
+    pipeline: Option<roomkit::voice::pipeline::AudioPipelineConfig>,
+    frames: Vec<Vec<u8>>,
+) -> Result<(Vec<String>, String, usize), ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
     let room = RoomId::new("r1")?;
@@ -93,10 +105,8 @@ async fn replay(
     let voice = VoiceChannel::new(
         id.clone(),
         VoiceChannelOptions {
-            stt: Some(Arc::new(Script {
-                explicit,
-                results: Mutex::new(script.into()),
-            })),
+            stt: Some(stt),
+            pipeline,
             tts: Some(Arc::new(Speech)),
             backend: Some(Arc::<MockRealtimeTransport>::clone(&backend)),
             enable_barge_in: false,
@@ -267,3 +277,6 @@ mod idle_delivery;
 
 #[path = "voice_channel/say.rs"]
 mod say;
+
+#[path = "voice_channel/vad.rs"]
+mod vad;

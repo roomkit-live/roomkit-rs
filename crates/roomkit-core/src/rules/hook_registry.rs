@@ -77,6 +77,10 @@ pub enum HookTrigger {
     OnSpeechStart,
     /// The provider detected the end of caller speech.
     OnSpeechEnd,
+    /// Local VAD reported a silence duration.
+    OnVadSilence,
+    /// Local VAD reported an audio level.
+    OnVadAudioLevel,
     /// Provisional words from a transcriber.
     OnPartialTranscription,
     /// Caller speech interrupted playback.
@@ -239,6 +243,8 @@ impl HookTrigger {
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
+            | Self::OnVadSilence
+            | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
             | Self::OnBargeIn
             | Self::OnInputAudioLevel
@@ -293,6 +299,8 @@ impl HookTrigger {
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
+            | Self::OnVadSilence
+            | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
             | Self::OnBargeIn
             | Self::OnInputAudioLevel
@@ -379,6 +387,8 @@ impl HookTrigger {
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
+            | Self::OnVadSilence
+            | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
             | Self::OnBargeIn
             | Self::OnInputAudioLevel

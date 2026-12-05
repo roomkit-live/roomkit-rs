@@ -2064,6 +2064,8 @@ fn continuous_voice_channel_defaults() {
     // roomkit.VoiceChannel.wait_playback_done(timeout) = 15.0
     assert_eq!(wait.timeout, Duration::from_secs(15));
     let options = roomkit::VoiceChannelOptions::default();
+    // roomkit.VoiceChannel.__init__(pipeline) = None
+    assert!(options.pipeline.is_none());
     // roomkit.VoiceChannel.__init__(backend) = None
     assert!(options.backend.is_none());
     // roomkit.VoiceChannel.__init__(stt) = None
@@ -2076,4 +2078,22 @@ fn continuous_voice_channel_defaults() {
     assert!(options.enable_barge_in);
     // roomkit.VoiceChannel.__init__(close_providers) = True
     assert!(options.close_providers);
+}
+
+#[test]
+fn local_energy_detector_defaults() {
+    let options = roomkit::voice::pipeline::EnergyVadProviderOptions::default();
+    // roomkit.voice.EnergyVADProvider.__init__(energy_threshold) = 300.0
+    assert_eq!(options.energy_threshold.to_bits(), 300.0_f64.to_bits());
+    // roomkit.voice.EnergyVADProvider.__init__(silence_threshold_ms) = 500
+    assert_eq!(options.silence_threshold_ms.to_bits(), 500_f64.to_bits());
+    // roomkit.voice.EnergyVADProvider.__init__(min_speech_duration_ms) = 200
+    assert_eq!(options.min_speech_duration_ms.to_bits(), 200_f64.to_bits());
+    // roomkit.voice.EnergyVADProvider.__init__(speech_pad_ms) = 300
+    assert_eq!(options.speech_pad_ms.to_bits(), 300_f64.to_bits());
+    // roomkit.voice.EnergyVADProvider.__init__(max_speech_duration_ms) = 60000
+    assert_eq!(
+        options.max_speech_duration_ms.to_bits(),
+        60000_f64.to_bits()
+    );
 }

@@ -11,7 +11,8 @@ pub use capture::{
 mod events;
 pub use events::{
     AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
-    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions, TtsText,
+    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions, TtsText, VadAudioLevelEvent,
+    VadSilenceEvent,
 };
 mod channel;
 pub use channel::{

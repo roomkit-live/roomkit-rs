@@ -1,0 +1,264 @@
+//! Segment incoming PCM with a per-session VAD while the previous utterance drains.
+mod recognition;
+use super::{Bound, input::boundary_hook, lock};
+use crate::{
+    ChannelError, ConversationStore, WeakRoomKit,
+    model::ChannelType,
+    voice::{
+        AudioChunk, AudioFrame, AudioFrameOptions, SttProvider, VadAudioLevelEvent,
+        VadSilenceEvent,
+        pipeline::{Recognition, VadEvent, VadEventType},
+    },
+};
+use tokio::sync::{mpsc, oneshot};
+
+enum Utterance {
+    Batch(AudioFrame),
+    Stream(StreamingUtterance),
+}
+struct StreamingUtterance {
+    audio: mpsc::Receiver<AudioChunk>,
+    completed: oneshot::Receiver<(AudioFrame, bool)>,
+}
+struct Speaking {
+    audio: Option<mpsc::Sender<AudioChunk>>,
+    completed: oneshot::Sender<(AudioFrame, bool)>,
+}
+impl Speaking {
+    fn feed(&mut self, chunk: AudioChunk) {
+        // Capture must continue to see the speech end even if the recognizer
+        // stops pulling audio. The VAD keeps the full segment for fallback.
+        if let Some(tx) = &self.audio
+            && tx.try_send(chunk).is_err()
+        {
+            self.audio = None;
+        }
+    }
+}
+
+pub(super) async fn listen<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    stt: Option<&dyn SttProvider>,
+    bound: &Bound,
+    audio: mpsc::Receiver<AudioChunk>,
+    tx: mpsc::Sender<Recognition>,
+) -> Result<(), ChannelError> {
+    let (utterances, segments) = mpsc::channel(32);
+    let capture = Capture {
+        kit,
+        bound,
+        stt,
+        tx: &tx,
+        utterances,
+        speaking: None,
+    };
+    tokio::try_join!(
+        capture.run(audio),
+        recognize(kit, stt, bound, segments, &tx)
+    )?;
+    Ok(())
+}
+
+async fn recognize<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    stt: Option<&dyn SttProvider>,
+    bound: &Bound,
+    mut segments: mpsc::Receiver<Utterance>,
+    tx: &mpsc::Sender<Recognition>,
+) -> Result<(), ChannelError> {
+    while let Some(segment) = segments.recv().await {
+        if let Some(stt) = stt
+            && let Err(error) = recognition::transcribe(stt, segment, tx).await
+        {
+            tracing::warn!(provider = stt.name(), %error, "utterance transcription failed");
+            if let Some(kit) = kit.upgrade() {
+                kit.inner.wiring().voice_session_error(
+                    &bound.session,
+                    stt.name(),
+                    "voice",
+                    "transcription_failed".into(),
+                    error.to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Capture<'a, S: ConversationStore> {
+    kit: &'a WeakRoomKit<S>,
+    bound: &'a Bound,
+    stt: Option<&'a dyn SttProvider>,
+    tx: &'a mpsc::Sender<Recognition>,
+    utterances: mpsc::Sender<Utterance>,
+    speaking: Option<Speaking>,
+}
+impl<S: ConversationStore> Capture<'_, S> {
+    async fn run(mut self, mut audio: mpsc::Receiver<AudioChunk>) -> Result<(), ChannelError> {
+        let mut format = None;
+        while let Some(chunk) = audio.recv().await {
+            if chunk.data.is_empty() {
+                continue;
+            }
+            let frame = to_frame(&chunk)?;
+            let current = (frame.sample_rate, frame.channels);
+            if *format.get_or_insert(current) != current {
+                return Err(
+                    "local voice detection requires a stable input format per session".into(),
+                );
+            }
+            let event = {
+                let vad = lock(&self.bound.vad);
+                let Some(vad) = vad.as_ref() else {
+                    break;
+                };
+                vad.process(&frame, &self.bound.session.id)?
+            };
+            self.consume(event, chunk, frame).await?;
+        }
+        Ok(())
+    }
+
+    async fn consume(
+        &mut self,
+        event: Option<VadEvent>,
+        chunk: AudioChunk,
+        frame: AudioFrame,
+    ) -> Result<(), ChannelError> {
+        match event {
+            Some(e) if e.r#type == VadEventType::SpeechStart => {
+                tracing::debug!(target: "roomkit::voice::vad", "Local speech start");
+                boundary_hook::<S, true>(self.kit, self.bound).await;
+                // The duplex path applies the same playback echo guard as a remote onset.
+                let onset = crate::voice::TranscriptionResult {
+                    is_final: false,
+                    is_speech_start: true,
+                    ..crate::voice::TranscriptionResult::new("")
+                };
+                self.tx.send(Recognition::Words(onset)).await?;
+                self.speaking = None; // A new onset discards a segment the detector rejected.
+                if self.stt.is_some_and(SttProvider::supports_streaming) {
+                    self.speaking = Some(start(&self.utterances, chunk, e).await?);
+                }
+            }
+            Some(e) if e.r#type == VadEventType::SpeechEnd => {
+                self.end(e, chunk, frame).await?;
+            }
+            event => {
+                if let Some(e) = event {
+                    observation(self.kit, self.bound, &e).await;
+                }
+                if let Some(active) = &mut self.speaking {
+                    active.feed(chunk);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn end(
+        &mut self,
+        e: VadEvent,
+        chunk: AudioChunk,
+        frame: AudioFrame,
+    ) -> Result<(), ChannelError> {
+        if let Some(data) = e.audio_bytes {
+            tracing::debug!(target: "roomkit::voice::vad", duration_ms = e.duration_ms, "Local speech end");
+            boundary_hook::<S, false>(self.kit, self.bound).await;
+            let frame = AudioFrame { data, ..frame };
+            if let Some(mut active) = self.speaking.take() {
+                active.feed(chunk);
+                let _sent = active.completed.send((frame, active.audio.is_some()));
+            } else if self.stt.is_some() {
+                self.utterances.send(Utterance::Batch(frame)).await?;
+            }
+        } else {
+            self.speaking = None;
+        }
+        Ok(())
+    }
+}
+
+async fn start(
+    queue: &mpsc::Sender<Utterance>,
+    mut first: AudioChunk,
+    event: VadEvent,
+) -> Result<Speaking, ChannelError> {
+    let (audio, chunks) = mpsc::channel(128);
+    let (done, completed) = oneshot::channel();
+    queue
+        .send(Utterance::Stream(StreamingUtterance {
+            audio: chunks,
+            completed,
+        }))
+        .await
+        .map_err(|_| "voice recognition stopped")?;
+    // The energy detector's pre-roll already includes the onset frame.
+    if let Some(data) = event.audio_bytes.filter(|b| !b.is_empty()) {
+        first.data = data;
+    }
+    let mut speaking = Speaking {
+        audio: Some(audio),
+        completed: done,
+    };
+    speaking.feed(first);
+    Ok(speaking)
+}
+
+fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {
+    if !matches!(chunk.format.as_str(), "pcm_s16le" | "pcm") {
+        return Err("local voice detection expects PCM16 audio".into());
+    }
+    Ok(AudioFrame::new(
+        chunk.data.clone(),
+        AudioFrameOptions {
+            sample_rate: chunk.sample_rate,
+            channels: chunk.channels,
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "audio timestamps in milliseconds fit the frame clock"
+            )]
+            timestamp_ms: chunk.timestamp_ms.map(|ts| ts as f64),
+            ..Default::default()
+        },
+    )?)
+}
+
+async fn observation<S: ConversationStore>(kit: &WeakRoomKit<S>, bound: &Bound, e: &VadEvent) {
+    let Some(kit) = kit.upgrade() else {
+        return;
+    };
+    let s = &bound.session;
+    let hooks = kit
+        .inner
+        .wiring()
+        .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+    match e.r#type {
+        VadEventType::AudioLevel if hooks.has_turn_hooks::<VadAudioLevelEvent>() => {
+            hooks
+                .observe_after_context(&VadAudioLevelEvent::new(
+                    std::sync::Arc::clone(s),
+                    e.level_db.unwrap_or_default(),
+                    e.confidence.is_some_and(|c| c > 0.5),
+                ))
+                .await;
+        }
+        VadEventType::Silence if hooks.has_turn_hooks::<VadSilenceEvent>() => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the hook reports whole milliseconds like Python"
+            )]
+            let silence_duration_ms = e.duration_ms.unwrap_or_default() as i64;
+            hooks
+                .observe_after_context(&VadSilenceEvent::new(
+                    std::sync::Arc::clone(s),
+                    silence_duration_ms,
+                ))
+                .await;
+        }
+        VadEventType::SpeechStart
+        | VadEventType::SpeechEnd
+        | VadEventType::AudioLevel
+        | VadEventType::Silence => {}
+    }
+}

@@ -14,6 +14,55 @@ impl<const START: bool> TurnPayload for SpeechBoundary<START> {
         HookTrigger::OnSpeechEnd
     };
 }
+/// A period of silence reported by a pipeline VAD (RFC §12.5).
+#[derive(Clone, Debug)]
+pub struct VadSilenceEvent {
+    /// Session whose input was measured.
+    pub session: Arc<VoiceSession>,
+    /// Reported duration of silence in milliseconds.
+    pub silence_duration_ms: i64,
+    /// Time of receipt.
+    pub timestamp: Timestamp,
+}
+impl VadSilenceEvent {
+    /// Timestamp a silence measurement when it arrives.
+    pub fn new(session: Arc<VoiceSession>, silence_duration_ms: i64) -> Self {
+        Self {
+            session,
+            silence_duration_ms,
+            timestamp: SystemEnvironment.now(),
+        }
+    }
+}
+impl TurnPayload for VadSilenceEvent {
+    const TRIGGER: HookTrigger = HookTrigger::OnVadSilence;
+}
+/// An audio level reported by a pipeline VAD (RFC §12.5).
+#[derive(Clone, Debug)]
+pub struct VadAudioLevelEvent {
+    /// Session whose input was measured.
+    pub session: Arc<VoiceSession>,
+    /// Level reported by the detector, in decibels.
+    pub level_db: f64,
+    /// Whether the detector considers this speech.
+    pub is_speech: bool,
+    /// Time of receipt.
+    pub timestamp: Timestamp,
+}
+impl VadAudioLevelEvent {
+    /// Timestamp an audio level measurement when it arrives.
+    pub fn new(session: Arc<VoiceSession>, level_db: f64, is_speech: bool) -> Self {
+        Self {
+            session,
+            level_db,
+            is_speech,
+            timestamp: SystemEnvironment.now(),
+        }
+    }
+}
+impl TurnPayload for VadAudioLevelEvent {
+    const TRIGGER: HookTrigger = HookTrigger::OnVadAudioLevel;
+}
 /// Words supplied to the before-synthesis hook or observed after playback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TtsText<const BEFORE: bool>(pub String);

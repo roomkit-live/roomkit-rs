@@ -66,18 +66,28 @@ impl<S: ConversationStore> VoiceChannel<S> {
 
 pub(super) fn start<S: ConversationStore>(
     kit: WeakRoomKit<S>,
-    stt: Arc<dyn SttProvider>,
+    options: &super::VoiceChannelOptions,
     bound: Arc<Bound>,
     audio: mpsc::Receiver<AudioChunk>,
-    barge_in: bool,
-    backend: Option<Arc<dyn VoiceBackend>>,
 ) -> tokio::task::JoinHandle<()> {
+    let stt = options.stt.clone();
+    let local = lock(&bound.vad).is_some();
+    let barge_in = options.enable_barge_in;
+    let backend = options.backend.clone();
     tokio::spawn(async move {
         let mut stopped = bound.stopped.subscribe();
         let (tx, rx) = mpsc::channel(32);
         let work = async {
             tokio::try_join!(
-                recognize(&kit, stt.as_ref(), &bound, audio, tx),
+                async {
+                    if local {
+                        super::segmented::listen(&kit, stt.as_deref(), &bound, audio, tx).await
+                    } else if let Some(stt) = stt.as_deref() {
+                        recognize(&kit, stt, &bound, audio, tx).await
+                    } else {
+                        Ok(())
+                    }
+                },
                 route(&kit, &bound, rx, barge_in, backend.as_deref())
             )?;
             Ok::<_, ChannelError>(())
@@ -92,7 +102,7 @@ pub(super) fn start<S: ConversationStore>(
             if let Some(kit) = kit.upgrade() {
                 kit.inner.wiring().voice_session_error(
                     &bound.session,
-                    stt.name(),
+                    stt.as_deref().map_or("VAD", SttProvider::name),
                     "voice",
                     "continuous_session_failed".into(),
                     error.to_string(),
@@ -145,7 +155,7 @@ async fn recognize<S: ConversationStore>(
     Ok(())
 }
 
-async fn boundary_hook<S: ConversationStore, const START: bool>(
+pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
     kit: &WeakRoomKit<S>,
     bound: &Bound,
 ) {

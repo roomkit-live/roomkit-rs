@@ -4,11 +4,13 @@ mod idle;
 mod input;
 mod interruption;
 mod say;
+mod segmented;
 mod session;
 pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
 
+use super::pipeline::{AudioPipelineConfig, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
@@ -31,6 +33,8 @@ pub struct VoiceChannelOptions {
     pub tts: Option<Arc<dyn TtsProvider>>,
     /// Transport for microphone input and speaker output.
     pub backend: Option<Arc<dyn VoiceBackend>>,
+    /// Optional inbound audio processing (RFC §12.3). A VAD supplies local speech boundaries.
+    pub pipeline: Option<AudioPipelineConfig>,
     /// Let incoming speech interrupt a response.
     pub enable_barge_in: bool,
     /// TTS voice keyed by the channel that generated the reply.
@@ -45,6 +49,7 @@ impl Default for VoiceChannelOptions {
             stt: None,
             tts: None,
             backend: None,
+            pipeline: None,
             enable_barge_in: true,
             voice_map: HashMap::new(),
             close_providers: true,
@@ -85,6 +90,7 @@ struct State {
 }
 
 struct Bound {
+    vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
     binding: Mutex<ChannelBinding>,
     audio: Mutex<Option<mpsc::Sender<super::AudioChunk>>>,
@@ -98,6 +104,13 @@ struct Bound {
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+impl Bound {
+    fn release_vad(&self) {
+        if let Some(vad) = lock(&self.vad).take() {
+            vad.reset(&self.session.id);
+        }
+    }
+}
 impl<S: ConversationStore> Clone for VoiceChannel<S> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
@@ -116,16 +129,21 @@ impl<S: ConversationStore> VoiceChannel<S> {
     /// Create a voice channel. Devices and providers are used when a session binds.
     ///
     /// # Errors
-    /// This continuous channel requires a streaming recognizer and cannot yet
-    /// carry diarized speakers into the room (RFC §12.2.3).
+    /// Unsegmented input requires streaming STT. Diarized input is not yet supported.
+    /// VAD configuration errors are reported before opening the microphone.
     pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Result<Self, ChannelError> {
+        let pipeline = options.pipeline.as_ref();
+        let vad = pipeline.and_then(|p| p.vad.as_ref());
         if let Some(stt) = &options.stt {
             if stt.supports_diarization() {
                 return Err("voice channel does not support diarizing STT".into());
             }
-            if !stt.supports_streaming() {
+            if !stt.supports_streaming() && vad.is_none() {
                 return Err("continuous voice input requires streaming STT".into());
             }
+        }
+        if let Some((vad, config)) = vad.zip(pipeline.and_then(|p| p.vad_config.as_ref())) {
+            vad.configure(config)?;
         }
         Ok(Self(Arc::new(Inner {
             id: channel_id,
@@ -166,7 +184,20 @@ impl<S: ConversationStore> VoiceChannel<S> {
             return Err("voice session is already bound".into());
         }
         let (audio, rx) = mpsc::channel(128);
+        let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
+        let active = self.0.options.stt.is_some() || vad.is_some();
+        let kit = if active {
+            Some(self.0.kit.get().ok_or(
+                "register the voice channel with framework_aware before binding voice input",
+            )?)
+        } else {
+            None
+        };
+        if let Some(v) = &vad {
+            v.reset(&session.id);
+        }
         let bound = Arc::new(Bound {
+            vad: Mutex::new(vad),
             session,
             binding: Mutex::new(binding),
             audio: Mutex::new(Some(audio)),
@@ -179,23 +210,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
             words: Mutex::default(),
             worker: Mutex::default(),
         });
-        if let Some(stt) = self.0.options.stt.as_ref() {
-            let kit = self
-                .0
-                .kit
-                .get()
-                .ok_or("register the voice channel with framework_aware before binding STT")?;
-            let worker = input::start(
-                kit.clone(),
-                Arc::clone(stt),
-                Arc::clone(&bound),
-                rx,
-                self.0.options.enable_barge_in,
-                self.0.options.backend.clone(),
-            );
+        if let Some(kit) = kit {
+            let worker = input::start(kit.clone(), &self.0.options, Arc::clone(&bound), rx);
             *lock(&bound.worker) = Some(worker);
-        }
-        if self.0.options.stt.is_none() {
+        } else {
             bound.finished.send_replace(Some(Ok(())));
         }
         state
@@ -208,12 +226,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
     pub fn unbind_session(&self, session: &VoiceSession) {
         let bound = {
             let mut state = lock(&self.0.state);
-            state
+            let Some(bound) = state
                 .sessions
                 .get(&session.id)
-                .is_some_and(|b| std::ptr::eq(b.session.as_ref(), session))
-                .then(|| state.sessions.remove(&session.id))
-                .flatten()
+                .filter(|b| std::ptr::eq(b.session.as_ref(), session))
+            else {
+                return;
+            };
+            bound.release_vad();
+            state.sessions.remove(&session.id)
         };
         if let Some(bound) = bound {
             self.stop(&bound);
@@ -221,6 +242,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 
     fn stop(&self, bound: &Bound) {
+        bound.release_vad();
         bound.stopped.send_replace(true);
         lock(&bound.audio).take();
         bound.cut.send_modify(|v| *v = v.wrapping_add(1));
@@ -279,6 +301,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             {
                 tracing::warn!(%error, "closing voice TTS");
             }
+        }
+        if let Some(vad) = o.pipeline.as_ref().and_then(|p| p.vad.as_ref()) {
+            vad.close();
         }
         if let Some(backend) = &o.backend
             && let Err(error) = backend.close().await

@@ -36,6 +36,8 @@ impl VoiceChannelSession {
     }
 
     /// End a finite audio source. Recognition and the last delivery can drain.
+    /// With a local VAD, include trailing silence so it can confirm the final speech end.
+    /// Closing the source discards a segment the detector has not accepted.
     pub fn finish_input(&self) {
         lock(&self.0.audio).take();
     }

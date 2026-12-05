@@ -226,7 +226,7 @@ impl<'a> DuplexTurns<'a> {
     }
 }
 
-fn complete(parts: Vec<TranscriptionResult>) -> TranscriptionResult {
+pub(crate) fn complete(parts: Vec<TranscriptionResult>) -> TranscriptionResult {
     let mut result = TranscriptionResult::new(
         parts
             .iter()

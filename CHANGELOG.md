@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A voice channel can use a local energy VAD to detect utterances and send them to streaming or whole-utterance STT.
+
 - Speak directly to one voice session with `VoiceChannel::say`, optionally overriding the TTS voice for that utterance.
 
 - `WaitForIdle` and `Queued` wait for ongoing classic voice playback in the destination room before delivering. Applications can also wait directly with `VoiceChannel::wait_playback_done`.
