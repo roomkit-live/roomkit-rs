@@ -254,6 +254,76 @@ async fn a_close_joined_from_inside_a_delegation_s_call_spares_the_delegation() 
     );
 }
 
+// RFC §12.10.4 (RK-12.10.4-033), as Python's _announce_task, whose read of
+// the parent room's context a sealed kit refuses (KitClosedError): a
+// delegation past its last setup call, here reading the binding of a
+// channel it shares that the parent room lacks, is not held by a close
+// that begins meanwhile, which ends at once. The announcement it then
+// resumes is refused with the close's error, its task never announced:
+// no hook fires, the worker is never asked, and its child room is marked
+// failed, as a preparation that fails. The scenario
+// tasks/a-delegation-resuming-before-its-announcement-once-the-close-sealed-the-kit-is-refused.
+// Before RMK-2492 the task was announced past the close, and ended
+// cancelled.
+#[tokio::test(start_paused = true)]
+async fn a_delegation_resuming_before_its_announcement_once_the_kit_closed_is_refused() {
+    let (worker, sms) = (Counted::default(), HeldAttach::default());
+    sms.go.notify_one();
+    let kit = kit_sharing(&worker, &sms).await;
+    let heard = task_hooks(&kit);
+    kit.store().ghost_held.store(true, Ordering::SeqCst);
+    let options = DelegateOptions {
+        share_channels: Some(vec![channel("sms"), channel("ghost")]),
+        ..DelegateOptions::default()
+    };
+    let delegating = spawn_delegation(&kit, options);
+    tokio::time::timeout(BOUND, kit.store().entered.notified())
+        .await
+        .unwrap();
+    let since = tokio::time::Instant::now();
+    let closing = closing(&kit).await;
+    tokio::time::timeout(BOUND, closing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let took = since.elapsed();
+    kit.store().go.notify_one();
+    let refused = tokio::time::timeout(BOUND, delegating)
+        .await
+        .unwrap()
+        .unwrap()
+        .err();
+    let rooms = kit
+        .store()
+        .store
+        .list_rooms(store::ListRoomsOptions::default())
+        .await
+        .unwrap();
+    let children: Vec<Option<&str>> = rooms
+        .iter()
+        .filter(|child| child.id != room())
+        .map(|child| child.metadata.get("task_status").and_then(|s| s.as_str()))
+        .collect();
+
+    assert_eq!(
+        (
+            took,
+            refused,
+            heard.lock().unwrap().clone(),
+            children,
+            *worker.asked.lock().unwrap(),
+        ),
+        (
+            Duration::ZERO,
+            Some(RoomKitError::KitClosed),
+            Vec::new(),
+            vec![Some("failed")],
+            0,
+        )
+    );
+}
+
 // RFC §12.10.4: the close's bound is its grace. The hold of a delegation
 // the close found in a call ends at the cut, with the work the cut ends.
 // Here the announcement's read of the parent room stalls past the close:

@@ -516,7 +516,8 @@ impl<S: ConversationStore> Inner<S> {
     /// room's context read first whether a hook is registered or not, as
     /// Python's `_announce_task` builds it, its recent events only for a
     /// hook: a read that fails, or finds the room gone, is the caller's
-    /// error, no hook fired.
+    /// error, no hook fired, and so is [`RoomKitError::KitClosed`] once the
+    /// kit is sealed, the read never made.
     ///
     /// [`observe_event`]: Self::observe_event
     pub(super) async fn announce_event(
@@ -524,6 +525,12 @@ impl<S: ConversationStore> Inner<S> {
         trigger: HookTrigger,
         event: RoomEvent,
     ) -> Result<(), RoomKitError> {
+        if self.tasks.is_sealed() {
+            // Work that resumes once the close sealed the kit is refused
+            // with its error, never run against the store it released, as
+            // Python's room context lease (RFC §12.10.4).
+            return Err(RoomKitError::KitClosed);
+        }
         let observers = self.event_observers(trigger, &event);
         let recent_events = if observers.is_empty() {
             self.config().recent_events()

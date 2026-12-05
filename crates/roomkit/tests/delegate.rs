@@ -74,7 +74,8 @@ macro_rules! forward {
 /// database gone does; once `held` is set, its read of the room `r`'s
 /// participants, which a context of it reads, tells `entered`, then waits
 /// for `go`; while `contexts_down` is set, that read fails, the room
-/// itself still read.
+/// itself still read; once `ghost_held` is set, its read of the room `r`'s
+/// binding of the channel `ghost` tells `entered`, then waits for `go`.
 #[derive(Debug, Default)]
 struct RoomReadsFail {
     store: InMemoryStore,
@@ -84,6 +85,7 @@ struct RoomReadsFail {
     entered: Notify,
     go: Notify,
     contexts_down: AtomicBool,
+    ghost_held: AtomicBool,
     /// Set, a context of the room `r` reads it gone, its own read still
     /// finding it.
     context_gone: AtomicBool,
@@ -165,6 +167,21 @@ impl ConversationStore for RoomReadsFail {
         self.store.get_room(room_id).await
     }
 
+    async fn get_binding(
+        &self,
+        room_id: &RoomId,
+        channel_id: &ChannelId,
+    ) -> Result<Option<ChannelBinding>, StoreError> {
+        if *room_id == room()
+            && channel_id.as_str() == "ghost"
+            && self.ghost_held.swap(false, Ordering::SeqCst)
+        {
+            self.entered.notify_one();
+            self.go.notified().await;
+        }
+        self.store.get_binding(room_id, channel_id).await
+    }
+
     async fn patch_room_metadata(
         &self,
         room_id: &RoomId,
@@ -190,7 +207,6 @@ impl ConversationStore for RoomReadsFail {
             options: store::AdvanceDeliveredIndexOptions
         ) -> bool;
         add_binding(binding: ChannelBinding) -> ChannelBinding;
-        get_binding(room_id: &RoomId, channel_id: &ChannelId) -> Option<ChannelBinding>;
         update_binding(binding: ChannelBinding) -> ChannelBinding;
         remove_binding(room_id: &RoomId, channel_id: &ChannelId) -> bool;
         list_bindings(room_id: &RoomId) -> Vec<ChannelBinding>;

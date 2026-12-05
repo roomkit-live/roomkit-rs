@@ -626,6 +626,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   such a call holds the close for its whole grace, a case Python's tasks,
   always driven, do not have.
 
+- A delegation that resumes once the kit's close sealed it is refused with
+  `RoomKitError::KitClosed`, as Python's `KitClosedError` (RMK-2491,
+  RMK-2492; RFC §12.10.4 RK-12.10.4-033; the conformance scenarios
+  tasks/a-delegation-whose-shared-channel-s-attach-closes-the-kit-is-refused-with-kit-closed
+  and
+  tasks/a-delegation-resuming-before-its-announcement-once-the-close-sealed-the-kit-is-refused
+  read it). A close called from one of its setup calls, which spares it,
+  left its next write refused, and the call answered the store's failure
+  (`RoomKitError::Store`); any kit call whose write the sealed kit refuses
+  now answers `KitClosed`. One past its last setup call as the close ran
+  to its end was announced after the close, its task ended cancelled, and
+  `delegate` returned it; its announcement is now refused, the task never
+  announced, and its child room marked failed, as a preparation that
+  fails, where the store still takes the write.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario
