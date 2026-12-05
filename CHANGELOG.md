@@ -751,12 +751,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An output schema whose references two engines would resolve apart fails
   the call, as in Python (RMK-2336; the conformance scenario
   mcp/an-output-schema-whose-references-engines-would-resolve-apart-fails-the-call
-  reads it): a reference whose JSON pointer reaches an object writing
-  `$id` (`id` in Draft 4) where the dialect writes no subschema, such as
-  under an unknown keyword, and one anchor name two subschemas of one
-  resource declare, make the schema invalid (`a reference reaches an
-  identifier outside the subschemas (…)`, `an anchor is declared twice in
-  one resource (…)`). Python and roomkit-rs resolved them to different
+  reads it): an identifier (`$id`, `id` in Draft 4) written where the
+  dialect writes no subschema, such as under an unknown keyword, in a
+  subschema a reference's JSON pointer reaches or one that subschema
+  applies in place, and one anchor name two subschemas of one resource
+  declare, make the schema invalid (`a reference reaches an identifier
+  outside the subschemas (…)`, `an anchor is declared twice in one
+  resource (…)`). Python and roomkit-rs resolved them to different
   subschemas, and checked a result apart. An identifier or an anchor where
   Python's crawl reads no subschema and the engine's does (Draft 4's
   `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`) declares

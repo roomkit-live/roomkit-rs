@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 use jsonschema::{Draft, ReferencingError, Registry};
 use serde_json::Value;
 
-use super::declarations;
 use super::depth::Components;
 use super::subschemas::Keywords;
 use super::unresolvable::{Placeholder, is_placeholder, secret};
@@ -46,9 +45,6 @@ pub(super) struct Reach<'s> {
     base: Option<String>,
     /// Each reference that names nothing.
     failures: Vec<Failure>,
-    /// Each reference whose JSON pointer reaches an identifier outside the
-    /// subschemas.
-    outside: Vec<Outside>,
     /// The base URI of each resource, by the node starting it.
     bases: HashMap<usize, String>,
     /// Each subschema of a meta-schema the engine holds that a reference
@@ -67,22 +63,6 @@ pub(super) struct Failure {
     keyword: &'static str,
     pub(super) written: String,
     pub(super) error: ReferencingError,
-}
-
-/// A reference whose JSON pointer reaches an object writing an identifier
-/// where the dialect writes no subschema: the node writing it, its keyword,
-/// and the reference as written.
-struct Outside {
-    node: usize,
-    keyword: &'static str,
-    written: String,
-}
-
-/// A reference a node writes: the node, its keyword, and the reference.
-struct Written<'w> {
-    node: usize,
-    keyword: &'static str,
-    reference: &'w str,
 }
 
 /// A subschema of a meta-schema the engine holds, which a reference of the
@@ -213,7 +193,6 @@ impl<'s> Reach<'s> {
             index,
             base: None,
             failures: Vec::new(),
-            outside: Vec::new(),
             bases: HashMap::new(),
             held: Vec::new(),
             held_index: HashMap::new(),
@@ -271,18 +250,21 @@ impl<'s> Reach<'s> {
                     jsonschema::uri::resolve_against(&resolver.base_uri().borrow(), reference)
                         .ok()
                         .map(|uri| uri.as_str().to_owned());
-                let lookup = |named: &str| {
-                    resolver.lookup(named).map(|target| {
+                let reached = match resolver.lookup(reference) {
+                    Ok(target) => {
                         let base = target.resolver().base_uri();
-                        (target.contents(), base.as_str().to_owned())
-                    })
+                        self.reached(target.contents(), base.as_str(), &secret)
+                    }
+                    Err(error) => {
+                        self.failures.push(Failure {
+                            node,
+                            keyword,
+                            written: reference.to_owned(),
+                            error,
+                        });
+                        Reached::Nothing
+                    }
                 };
-                let written = Written {
-                    node,
-                    keyword,
-                    reference,
-                };
-                let reached = self.resolved(draft, &written, lookup, &secret);
                 references.push((keyword, reached, named));
             }
             if let Some(node) = self.nodes.get_mut(node) {
@@ -296,71 +278,6 @@ impl<'s> Reach<'s> {
                 );
             }
         }
-    }
-
-    /// What the reference `written` reaches by `lookup`, the engine's, in a
-    /// schema read in `draft`. One naming nothing is kept among the
-    /// failures; one whose JSON pointer reaches an identifier outside the
-    /// subschemas among those ([`Reach::outside_among`]).
-    fn resolved<'r>(
-        &mut self,
-        draft: Draft,
-        written: &Written<'_>,
-        lookup: impl Fn(&str) -> Result<(&'r Value, String), ReferencingError>,
-        secret: &str,
-    ) -> Reached {
-        let reached = match lookup(written.reference) {
-            Ok((contents, base)) => self.reached(contents, &base, secret),
-            Err(error) => {
-                self.failures.push(Failure {
-                    node: written.node,
-                    keyword: written.keyword,
-                    written: written.reference.to_owned(),
-                    error,
-                });
-                return Reached::Nothing;
-            }
-        };
-        let Reached::Node(target) = reached else {
-            return reached;
-        };
-        // The pointer steps from the document it names.
-        let start = written
-            .reference
-            .split_once('#')
-            .filter(|(_, fragment)| fragment.starts_with('/'))
-            .and_then(|(document, _)| lookup(&format!("{document}#")).ok())
-            .and_then(|(contents, _)| self.node_of(contents));
-        if start.is_some_and(|start| self.reaches_outside(draft, start, target)) {
-            self.outside.push(Outside {
-                node: written.node,
-                keyword: written.keyword,
-                written: written.reference.to_owned(),
-            });
-        }
-        reached
-    }
-
-    /// Whether a JSON pointer from the node `start` to the node `target`,
-    /// in a schema read in `draft`, reaches an object writing an identifier
-    /// where the dialect writes no subschema
-    /// ([`declarations::reaches_outside`]).
-    fn reaches_outside(&self, draft: Draft, start: usize, target: usize) -> bool {
-        let mut path = Vec::new();
-        let mut at = target;
-        while at != start {
-            let Some(node) = self.nodes.get(at) else {
-                return false;
-            };
-            let Some((holder, segment)) = &node.parent else {
-                return false;
-            };
-            path.push((segment.as_str(), node.value));
-            at = *holder;
-        }
-        path.reverse();
-        self.value(start)
-            .is_some_and(|start| declarations::reaches_outside(draft, start, &path))
     }
 
     /// What a lookup of `#`, which stays in the schema, reaches: the node
@@ -645,20 +562,39 @@ impl<'s> Reach<'s> {
             .collect()
     }
 
-    /// `self`, the reach of a copy of the schema `listed` holds, nodes for
-    /// nodes, each reference that names nothing as the schema writes it:
-    /// the copy may name it by another URI ([`declarations::undeclared`]).
-    pub(super) fn written_as(mut self, listed: &Reach<'_>) -> Self {
-        for failure in &mut self.failures {
-            let written = listed
-                .value(failure.node)
-                .and_then(|value| value.get(failure.keyword))
-                .and_then(Value::as_str);
-            if let Some(written) = written {
-                failure.written = written.to_owned();
-            }
+    /// `self`, the reach of a copy of the schema `listed` holds, which keeps
+    /// each of its objects and arrays at the same JSON pointer, with the
+    /// schema's values: what each node holds as the schema writes it, its
+    /// references resolved as in the copy. `None` where the two differ in
+    /// shape.
+    pub(super) fn with_objects_of<'l>(self, listed: &Reach<'l>) -> Option<Reach<'l>> {
+        if self.nodes.len() != listed.nodes.len() {
+            return None;
         }
-        self
+        let nodes = self
+            .nodes
+            .into_iter()
+            .zip(&listed.nodes)
+            .map(|(node, written)| Node {
+                value: written.value,
+                parent: node.parent,
+                children: node.children,
+                references: node.references,
+                resource_root: node.resource_root,
+                resource: node.resource,
+                pointer_length: node.pointer_length,
+            })
+            .collect();
+        Some(Reach {
+            nodes,
+            index: listed.index.clone(),
+            base: self.base,
+            failures: self.failures,
+            bases: self.bases,
+            held: self.held,
+            held_index: self.held_index,
+            held_documents: self.held_documents,
+        })
     }
 
     /// The first reference that names nothing among those of `keywords`
@@ -671,16 +607,6 @@ impl<'s> Reach<'s> {
         self.failures
             .iter()
             .find(|failure| among.contains(&failure.node) && keywords.contains(&failure.keyword))
-    }
-
-    /// The first reference among those of `keywords` the nodes `among`
-    /// write whose JSON pointer reaches an identifier outside the
-    /// subschemas, as written, in the order they were resolved.
-    pub(super) fn outside_among(&self, among: &HashSet<usize>, keywords: &[&str]) -> Option<&str> {
-        self.outside
-            .iter()
-            .find(|outside| among.contains(&outside.node) && keywords.contains(&outside.keyword))
-            .map(|outside| outside.written.as_str())
     }
 
     /// The subschema of a meta-schema `held` numbers.

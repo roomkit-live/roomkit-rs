@@ -165,7 +165,7 @@ impl Keywords {
     /// How `key` holds subschemas in this dialect, if it does: the values
     /// of `dependencies`, whatever the kind of the first, where it holds
     /// some.
-    pub(super) fn holding(&self, key: &str) -> Option<Holding> {
+    fn holding(&self, key: &str) -> Option<Holding> {
         if self.in_value.contains(&key) {
             Some(Holding::Value)
         } else if self.in_array.contains(&key) {
@@ -199,11 +199,51 @@ impl Keywords {
             }
         }
     }
+
+    /// Pushes onto `pending` the subschemas `subschema` applies to a result,
+    /// as the reference implementation's `_applied_subresources` yields
+    /// them: those held as a value, then as items, then as values, then
+    /// `items` where it holds either, then `dependencies` where it holds
+    /// some. A definition, `contentSchema`, and a `then` or `else` without
+    /// `if` apply nothing.
+    pub(super) fn push_applied<'a>(
+        &self,
+        subschema: &'a Map<String, Value>,
+        pending: &mut Vec<&'a Value>,
+    ) {
+        let conditional = subschema.contains_key("if");
+        let applied = |keys: &'static [&'static str]| {
+            keys.iter()
+                .filter(move |key| match **key {
+                    "$defs" | "definitions" | "contentSchema" => false,
+                    "then" | "else" => conditional,
+                    _ => true,
+                })
+                .filter_map(|key| subschema.get(*key))
+        };
+        pending.extend(applied(self.in_value));
+        for items in applied(self.in_array) {
+            pending.extend(items.as_array().into_iter().flatten());
+        }
+        for values in applied(self.in_values) {
+            pending.extend(values.as_object().into_iter().flat_map(Map::values));
+        }
+        match subschema.get("items") {
+            Some(Value::Array(items)) if self.either_items => pending.extend(items),
+            Some(items) if self.either_items => pending.push(items),
+            _ => {}
+        }
+        if let (true, Some(Value::Object(values))) =
+            (self.dependencies, subschema.get("dependencies"))
+        {
+            pending.extend(values.values());
+        }
+    }
 }
 
 /// How a member holds subschemas.
 #[derive(Clone, Copy)]
-pub(super) enum Holding {
+enum Holding {
     /// As its value.
     Value,
     /// As its items.

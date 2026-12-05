@@ -7,20 +7,18 @@
 //! schema. Elsewhere, engines resolve by rules of their own, and would check
 //! a result apart. So a schema is invalid where:
 //!
-//! - a reference's JSON pointer reaches an object writing an identifier
-//!   where the dialect writes no subschema: `referencing` ignores that
-//!   identifier, jsonschema-rs resolves the object's references from it
-//!   ([`reaches_outside`]);
+//! - a subschema written where the dialect writes none, which a reference's
+//!   JSON pointer reaches or which one it reaches applies in place, writes
+//!   an identifier: `referencing` does not hold it, while each engine
+//!   resolves references from it, and jsonschema-rs, which crawls more
+//!   places than `referencing`, holds it ([`applied_outside`]);
 //! - two subschemas of one resource declare one anchor name: each engine
 //!   takes a declarer of its own ([`declared_twice`]).
 //!
 //! jsonschema-rs crawls a schema in more places than `referencing` (Draft
 //! 4's `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`): the copy
 //! it is given declares nothing there ([`undeclared`]), so a lookup by an
-//! identifier or an anchor finds what `referencing` finds, or nothing. A
-//! subschema applied in place still resolves its references from the
-//! identifier it writes there, as in Python: the copy names, for each, the
-//! URI it names in the schema.
+//! identifier or an anchor finds what `referencing` finds, or nothing.
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,20 +26,9 @@ use jsonschema::Draft;
 use serde_json::{Map, Value};
 
 use super::DIALECTS;
-use super::reach::Reach;
-use super::subschemas::{Holding, Keywords};
+use super::reach::{Reach, Reached};
+use super::subschemas::Keywords;
 use super::urljoin::urljoin;
-
-/// What a step of a JSON pointer reaches.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum At {
-    /// A subschema, where the dialect writes one.
-    Schema,
-    /// The array or object holding a keyword's subschemas.
-    Holding,
-    /// Anything else.
-    Data,
-}
 
 /// A subschema written where its dialect writes one: the URI of the
 /// resource it is written in, its dialect, and itself.
@@ -138,20 +125,51 @@ pub(super) fn declared_twice(draft: Draft, schema: &Value) -> Option<String> {
     None
 }
 
-/// Whether a JSON pointer stepping from `start`, a subschema of a schema
-/// read in `draft`, through `path`, each member with the name or index
-/// reaching it, ends at an object writing an identifier where the dialect
-/// writes no subschema. The objects crossed on the way do not count.
-pub(super) fn reaches_outside(draft: Draft, start: &Value, path: &[(&str, &Value)]) -> bool {
-    let (mut dialect, mut at, mut reached) = (detect(draft, start), At::Schema, start);
-    for (segment, value) in path {
-        at = step(at, Keywords::declaring(dialect).holding(segment), value);
-        if at == At::Schema && value.is_object() {
-            dialect = detect(dialect, value);
+/// The reference, as written, leading to a subschema `schema`, read in
+/// `draft`, applies to a result that is written where its dialect writes
+/// none and writes an identifier, if any: the subschemas the dialect applies
+/// are walked from the root and through the references, as `reach` resolves
+/// them, each read in the dialect its `$schema` switches to. A subschema one
+/// applies in place is led to by the reference leading to that one. A
+/// reference naming nothing ends the walk, as it ends the reference
+/// implementation's: the engine says so as it builds.
+pub(super) fn applied_outside(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<String> {
+    let declared = declared(draft, schema);
+    let (references, applying) = (Keywords::of(draft).references, Keywords::declaring(draft));
+    let alone = matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
+    let mut read = HashSet::new();
+    let mut pending = vec![(0_usize, draft, "")];
+    while let Some((node, dialect, via)) = pending.pop() {
+        let Some(contents @ Value::Object(members)) = reach.value(node) else {
+            continue;
+        };
+        if !read.insert(node) {
+            continue;
         }
-        reached = value;
+        let dialect = detect(dialect, contents);
+        if !declared.contains(&std::ptr::from_ref(contents)) && identified(dialect, contents) {
+            return Some(via.to_owned());
+        }
+        for keyword in references {
+            let Some(reference) = members.get(*keyword).and_then(Value::as_str) else {
+                continue;
+            };
+            match reach.reference(node, keyword) {
+                Some(Reached::Node(target)) => pending.push((target, dialect, reference)),
+                Some(Reached::Nothing) => return None,
+                _ => {}
+            }
+        }
+        if alone && members.contains_key("$ref") {
+            // Its siblings are not read in these dialects.
+            continue;
+        }
+        let mut applied = Vec::new();
+        applying.push_applied(members, &mut applied);
+        let children = applied.into_iter().filter_map(|each| reach.node_of(each));
+        pending.extend(children.map(|child| (child, dialect, via)));
     }
-    at != At::Schema && reached.is_object() && identified(dialect, reached)
+    None
 }
 
 /// Whether `contents`, read in `dialect`, writes an identifier.
@@ -159,65 +177,12 @@ fn identified(dialect: Draft, contents: &Value) -> bool {
     dialect.create_resource_ref(contents).id().is_some()
 }
 
-/// What a step from `at` reaches: `reached`, held by a keyword holding
-/// subschemas as `holding` says, if it does, where `at` is a subschema.
-fn step(at: At, holding: Option<Holding>, reached: &Value) -> At {
-    let schema = if reached.is_object() || reached.is_boolean() {
-        At::Schema
-    } else {
-        At::Data
-    };
-    match (at, holding) {
-        (At::Data, _) | (At::Schema, None) => At::Data,
-        (At::Schema, Some(Holding::Items | Holding::Values)) => At::Holding,
-        (At::Schema, Some(Holding::Either)) if reached.is_array() => At::Holding,
-        (At::Holding, _) | (At::Schema, Some(Holding::Value | Holding::Either)) => schema,
-    }
-}
-
 /// `schema`, read in `draft` and indexed by `reach`, as jsonschema-rs is
 /// given it: each object jsonschema-rs's crawl reads as a subschema where
 /// `referencing`'s does not declares nothing there, its identifier and
-/// anchors left out, and each `$ref` resolving from an identifier left out
-/// names what it names in `schema` ([`rebased`]); `None` where none
-/// declares anything.
+/// anchors left out; `None` where none declares anything.
 pub(super) fn undeclared(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<Value> {
-    let mut copy = stripped(draft, schema, reach)?;
-    for (pointer, named) in rebased(draft, &copy, reach) {
-        if let Some(members) = copy.pointer_mut(&pointer).and_then(Value::as_object_mut) {
-            members.insert("$ref".to_owned(), Value::String(named));
-        }
-    }
-    Some(copy)
-}
-
-/// Each `$ref` of a subschema `reach` reads that names another URI in
-/// `copy`, read in `draft`, by the JSON pointer of the subschema, and the
-/// URI it names in the schema `reach` holds. Both engines compile a
-/// subschema from the base URI its identifier gives, wherever it sits: a
-/// reference there resolves against the identifier `copy` leaves out.
-fn rebased(draft: Draft, copy: &Value, reach: &Reach<'_>) -> Vec<(String, String)> {
-    let left_out = Reach::of(draft, copy);
-    reach
-        .subschemas(&Keywords::of(draft))
-        .into_iter()
-        .filter_map(|node| {
-            let named = reach.named(node, "$ref")?;
-            (left_out.named(node, "$ref") != Some(named))
-                .then(|| (reach.pointer(node), named.to_owned()))
-        })
-        .collect()
-}
-
-/// `schema`, read in `draft` and indexed by `reach`, each object
-/// jsonschema-rs's crawl reads as a subschema where `referencing`'s does
-/// not, without its identifier and anchors; `None` where none declares
-/// anything.
-fn stripped(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<Value> {
-    let declared: HashSet<*const Value> = declarations(draft, schema)
-        .iter()
-        .map(|declared| std::ptr::from_ref(declared.contents))
-        .collect();
+    let declared = declared(draft, schema);
     let mut copy: Option<Value> = None;
     let mut pending = vec![(draft, schema)];
     while let Some((dialect, contents)) = pending.pop() {
@@ -239,6 +204,16 @@ fn stripped(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<Value> {
         }
     }
     copy
+}
+
+/// The objects `schema`, read in `draft`, writes where their dialect writes
+/// subschemas, as `referencing`'s crawl finds them ([`declarations`]); any
+/// other object it holds is outside the subschemas.
+fn declared(draft: Draft, schema: &Value) -> HashSet<*const Value> {
+    declarations(draft, schema)
+        .iter()
+        .map(|declared| std::ptr::from_ref(declared.contents))
+        .collect()
 }
 
 /// The subschemas jsonschema-rs's crawl reads in `contents`, read in

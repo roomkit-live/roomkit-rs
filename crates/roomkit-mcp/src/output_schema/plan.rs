@@ -73,15 +73,21 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
     if let Err(why) = written::check(written, keywords.references) {
         return Plan::Invalid(why);
     }
-    if let Some(why) = apart(draft, schema, &reach, &keywords) {
+    let copy = declarations::undeclared(draft, schema, &reach);
+    // The schema as listed, its references resolved as in the copy, which
+    // the reference implementation's crawl reads alike.
+    let resolved = copy
+        .as_ref()
+        .and_then(|copy| Reach::of(draft, copy).with_objects_of(&reach));
+    if let Some(why) = apart(draft, schema, resolved.as_ref().unwrap_or(&reach)) {
         return refused(draft, &reach, &keywords, why);
     }
     // What reading costs is counted on the schema as listed: the copy is
     // the engine's.
     let costly = cost::too_costly(draft, schema, &reach);
-    match declarations::undeclared(draft, schema, &reach) {
+    match copy {
         Some(copy) => {
-            let copied = Reach::of(draft, &copy).written_as(&reach);
+            let copied = Reach::of(draft, &copy);
             ready(draft, &copy, &copied, &keywords, costly, true)
         }
         None => ready(draft, schema, &reach, &keywords, costly, false),
@@ -125,24 +131,22 @@ fn ready(
 
 /// Why two engines would resolve the references of `schema`, read in
 /// `draft`, apart, if they would: one anchor name two subschemas of one
-/// resource declare, then a reference the engine compiles whose JSON
-/// pointer reaches an identifier outside the subschemas ([`declarations`]).
-fn apart(draft: Draft, schema: &Value, reach: &Reach<'_>, keywords: &Keywords) -> Option<String> {
+/// resource declare, then an identifier outside the subschemas in a
+/// subschema applied to a result, its references resolved in `reach`
+/// ([`declarations`]).
+fn apart(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<String> {
     if let Some(anchor) = declarations::declared_twice(draft, schema) {
         return Some(format!(
             "an anchor is declared twice in one resource ({})",
             shown(&anchor)
         ));
     }
-    let compiled = cost::compiled(draft, schema, reach);
-    reach
-        .outside_among(&compiled, keywords.references)
-        .map(|written| {
-            format!(
-                "a reference reaches an identifier outside the subschemas ({})",
-                shown(written)
-            )
-        })
+    declarations::applied_outside(draft, schema, reach).map(|via| {
+        format!(
+            "a reference reaches an identifier outside the subschemas ({})",
+            shown(&via)
+        )
+    })
 }
 
 /// `schema`, read in `draft`, too costly to check (`why`), made ready to
