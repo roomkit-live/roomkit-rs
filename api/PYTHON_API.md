@@ -384,6 +384,15 @@ under RMK-1709. `SkillMetadata::new(name, description)` defaults `allowed_tools`
 to `None`. Existing complete struct literals must add `allowed_tools: None`, or
 use `..SkillMetadata::new(name, description)` (approved in HITL ed472959).
 
+A store read's `limit` and `offset` are unsigned: `u64` in `store::ListRoomsOptions`,
+`store::FindRoomsOptions`, `store::ListEventsOptions`, `store::GetConversationOptions`,
+`store::GetTimelineOptions` and the kit's `GetTimelineOptions`, `usize` in
+`store::FindRoomIdsByChannelOptions`. Python's `int` takes a negative one, which
+every Python store refuses before anything is read, whatever the pagination mode,
+with `ValueError("limit must not be negative, got -1")`, or the same of `offset`
+(RFC §14.1, RMK-2582, HITL 0ab43971). Rust's type cannot hold one, so no Rust
+read is ever handed one.
+
 | Rust type | Python representation |
 | --- | --- |
 | `roomkit::ChannelError` | `Exception`; members: none |
