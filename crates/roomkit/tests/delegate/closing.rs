@@ -139,6 +139,24 @@ async fn child_status(kit: &RoomKit<RoomReadsFail>, task: &DelegatedTask) -> Opt
     })
 }
 
+/// The status each child room `kit` stores holds, the room `r` aside.
+async fn children(kit: &RoomKit<RoomReadsFail>) -> Vec<Option<String>> {
+    let rooms = kit
+        .store()
+        .store
+        .list_rooms(store::ListRoomsOptions::default())
+        .await
+        .unwrap();
+    rooms
+        .into_iter()
+        .filter(|child| child.id != room())
+        .map(|child| {
+            let status = child.metadata.get("task_status")?.as_str()?.to_owned();
+            Some(status)
+        })
+        .collect()
+}
+
 /// `kit`'s close, on a task of its own, begun when this returns.
 async fn closing(
     kit: &RoomKit<RoomReadsFail>,
@@ -329,55 +347,71 @@ async fn a_delegation_resuming_before_its_announcement_once_the_kit_closed_is_re
 // released while a read the kit started of its own accord is in flight,
 // within the close's last unwind. Here a delegation past its last setup
 // call, which the close does not hold, is reading its parent room's
-// context as the close begins, the read returning half a second into the
+// context as the close begins. The read returns half a second into the
 // close's last unwind: the close waits for it, and the task, announced as
-// the close began, ends cancelled (RK-23.3-087), as Python's does. Before
-// RMK-2528 the close returned at once, the store released under the read.
-// Its observers are not read here: Python's fire as its close waits,
-// past its cut, where this kit refuses them (RMK-2524).
+// the close began, ends cancelled (RK-23.3-087), as Python's does. Or the
+// read returns only once the close sealed the kit at its unwind's end,
+// the store released under it: the delegation is refused with the close's
+// error, its task never announced, its child room marked failed, as
+// Python's (RMK-2524). Before RMK-2528 the close returned at once, the
+// store released under the read. The observers of a read returned before
+// the seal are not read here: Python's fire as its close waits, past its
+// cut, where this kit refuses them.
 #[tokio::test(start_paused = true)]
 async fn the_close_waits_for_an_announcement_s_read_in_flight_within_its_last_unwind() {
-    let (worker, sms) = (Counted::default(), HeldAttach::default());
-    sms.go.notify_one();
-    let kit = kit_sharing(&worker, &sms).await;
-    kit.store().held.store(true, Ordering::SeqCst);
-    let delegating = spawn_delegation(&kit, sharing(false));
-    tokio::time::timeout(BOUND, kit.store().entered.notified())
-        .await
-        .unwrap();
-    let since = tokio::time::Instant::now();
-    let closing = closing(&kit).await;
-    let reader = kit.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        reader.store().go.notify_one();
-    });
-    tokio::time::timeout(BOUND, closing)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let took = since.elapsed();
-    let task = tokio::time::timeout(BOUND, delegating)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    for past_the_seal in [false, true] {
+        let (worker, sms) = (Counted::default(), HeldAttach::default());
+        sms.go.notify_one();
+        let kit = kit_sharing(&worker, &sms).await;
+        kit.store().held.store(true, Ordering::SeqCst);
+        let delegating = spawn_delegation(&kit, sharing(false));
+        tokio::time::timeout(BOUND, kit.store().entered.notified())
+            .await
+            .unwrap();
+        let since = tokio::time::Instant::now();
+        let closing = closing(&kit).await;
+        if !past_the_seal {
+            let reader = kit.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                reader.store().go.notify_one();
+            });
+        }
+        tokio::time::timeout(BOUND, closing)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let took = since.elapsed();
+        kit.store().go.notify_one();
+        let ended = tokio::time::timeout(BOUND, delegating)
+            .await
+            .unwrap()
+            .unwrap()
+            .map(|task| task.result().map(|result| result.status));
 
-    assert_eq!(
-        (
-            took,
-            task.result().map(|result| result.status),
-            child_status(&kit, &task).await.as_deref(),
-            *worker.asked.lock().unwrap(),
-        ),
-        (
-            Duration::from_millis(500),
-            Some(TaskStatus::Cancelled),
-            Some("cancelled"),
-            0,
-        )
-    );
+        let expected = if past_the_seal {
+            (
+                Duration::from_secs(1),
+                Err(RoomKitError::KitClosed),
+                vec![Some("failed".to_owned())],
+            )
+        } else {
+            (
+                Duration::from_millis(500),
+                Ok(Some(TaskStatus::Cancelled)),
+                vec![Some("cancelled".to_owned())],
+            )
+        };
+        assert_eq!(
+            (
+                past_the_seal,
+                (took, ended, children(&kit).await),
+                *worker.asked.lock().unwrap()
+            ),
+            (past_the_seal, expected, 0)
+        );
+    }
 }
 
 // RFC §12.10.4: the close's bound is its grace. The hold of a delegation
@@ -386,9 +420,10 @@ async fn the_close_waits_for_an_announcement_s_read_in_flight_within_its_last_un
 // the hold ends at the close's grace, and the close then waits for the
 // read in flight, a store read the kit made of its own accord, until its
 // last unwind ran out (RK-12.10.4-031), as Python's: its grace and a
-// second. Both observers are refused, and the task ends cancelled once
-// the read returns. Before RMK-2223 the hold, an unabortable call, held
-// both of the close's unwinds too: 7 s.
+// second. The read returns once the kit is sealed: the delegation is
+// refused with the close's error, its task never announced, no observer
+// fired, and its child room marked failed (RMK-2524). Before RMK-2223 the
+// hold, an unabortable call, held both of the close's unwinds too: 7 s.
 #[tokio::test(start_paused = true)]
 async fn the_hold_of_a_delegation_found_in_a_call_ends_at_the_close_s_cut() {
     for wait in [true, false] {
@@ -412,12 +447,12 @@ async fn the_hold_of_a_delegation_found_in_a_call_ends_at_the_close_s_cut() {
             .unwrap();
         let took = since.elapsed();
         kit.store().go.notify_one();
-        let task = tokio::time::timeout(BOUND, delegating)
+        let refused = tokio::time::timeout(BOUND, delegating)
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
-        let child = child_status(&kit, &task).await;
+            .err();
+        let children = children(&kit).await;
 
         assert_eq!(
             (
@@ -425,8 +460,8 @@ async fn the_hold_of_a_delegation_found_in_a_call_ends_at_the_close_s_cut() {
                 closed.is_ok(),
                 took,
                 heard.lock().unwrap().clone(),
-                task.result().map(|result| result.status),
-                child.as_deref(),
+                refused,
+                children,
                 *worker.asked.lock().unwrap(),
             ),
             (
@@ -434,8 +469,8 @@ async fn the_hold_of_a_delegation_found_in_a_call_ends_at_the_close_s_cut() {
                 true,
                 RoomKitOptions::default().close_grace + Duration::from_secs(1),
                 vec![],
-                Some(TaskStatus::Cancelled),
-                Some("cancelled"),
+                Some(RoomKitError::KitClosed),
+                vec![Some("failed".to_owned())],
                 0,
             )
         );

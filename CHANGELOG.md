@@ -719,6 +719,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The close also waits for a run's store read in flight, within its last
   unwind, as for a delegation's announcement.
 
+- A delegation whose announcement's read of its parent room returns once
+  the kit's close sealed it, the store released under the read, is
+  refused with `RoomKitError::KitClosed`, as in Python (RMK-2524; RFC
+  §12.10.4 RK-12.10.4-228; the conformance scenario
+  tasks/a-delegation-whose-announcement-read-returns-once-the-close-sealed-the-kit-is-refused
+  reads it): its task was announced past the seal, then ended cancelled
+  and its child room written. It is now refused as a delegation resuming
+  after the close before its read: its task is never announced, and its
+  child room is marked failed where the store still takes the write.
+
 - A refusal its provider declares final (`retryable: false`) no longer
   counts for its channel's circuit breaker, as in Python (RMK-2413; the
   conformance scenario

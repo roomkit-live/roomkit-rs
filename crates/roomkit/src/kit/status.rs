@@ -517,8 +517,9 @@ impl<S: ConversationStore> Inner<S> {
     /// Python's `_announce_task` builds it, its recent events only for a
     /// hook: a read that fails, or finds the room gone, is the caller's
     /// error, no hook fired, and so is [`RoomKitError::KitClosed`] once the
-    /// kit is sealed, the read never made. The kit's close waits for the
-    /// read in flight, within its last unwind.
+    /// kit is sealed, the read never made, or made with the store released
+    /// under it. The kit's close waits for the read in flight, within its
+    /// last unwind.
     ///
     /// [`observe_event`]: Self::observe_event
     pub(super) async fn announce_event(
@@ -542,7 +543,15 @@ impl<S: ConversationStore> Inner<S> {
             let Some(_read) = self.tasks.resource_leases.take(what) else {
                 return Err(RoomKitError::KitClosed);
             };
-            driver::load_context(&*self.store, room_id, recent_events).await?
+            let context = driver::load_context(&*self.store, room_id, recent_events).await?;
+            if self.tasks.resource_leases.is_sealed() {
+                // The read was in flight as the close sealed the kit, the
+                // store released under it: the work resumes past the seal,
+                // refused as one that resumes before its read, as Python's
+                // (RFC §12.10.4).
+                return Err(RoomKitError::KitClosed);
+            }
+            context
         };
         let Some(context) = context else {
             return Err(RoomKitError::RoomNotFound(event.room_id));

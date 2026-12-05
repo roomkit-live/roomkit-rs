@@ -75,6 +75,12 @@ impl ResourceLeases {
         left
     }
 
+    /// Whether the kit is sealed: a read that was in flight then returned
+    /// with the store released under it.
+    pub(crate) fn is_sealed(&self) -> bool {
+        self.state().sealed
+    }
+
     /// Seals if no read is in flight, under the lock a read is granted
     /// under: no read is granted between that look and the seal, on any
     /// thread. Whether it sealed.

@@ -635,8 +635,9 @@ impl roomkit::Channel for Counted {
 // The kit's close lands between the task's announcement, whose observers'
 // context is read from the store, and its run: the task ends cancelled
 // there, the kit spawning nothing more, and its worker never runs. The
-// close waits for that read, in flight, until its last unwind ran out
-// (RK-12.10.4-031): on the paused clock, which that second advances.
+// close waits for that read in flight (RK-12.10.4-031), which returns a
+// tenth of a second into it, before the seal: one returning past the seal
+// is refused (RMK-2524).
 #[tokio::test(start_paused = true)]
 async fn a_task_announced_as_the_kit_closes_ends_cancelled() {
     for wait in [true, false] {
@@ -674,11 +675,15 @@ async fn a_task_announced_as_the_kit_closes_ends_cancelled() {
         tokio::time::timeout(BOUND, kit.store().entered.notified())
             .await
             .unwrap();
+        let reader = kit.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            reader.store().go.notify_one();
+        });
         tokio::time::timeout(BOUND, kit.close())
             .await
             .unwrap()
             .unwrap();
-        kit.store().go.notify_one();
         let task = tokio::time::timeout(BOUND, delegating)
             .await
             .unwrap()
