@@ -254,6 +254,19 @@ impl Keywords {
     }
 }
 
+/// Whether the engine is given what the reference `keyword`, written
+/// `reference`, names as a `$ref` too ([`super::adapted`]): a 2019-09
+/// `$recursiveRef` other than `#`, a 2020-12 `$dynamicRef` naming a
+/// document (its value not starting with `#`); none empty, which the
+/// engine compiles nothing for.
+fn names_too(keyword: &str, reference: &str) -> bool {
+    match keyword {
+        "$recursiveRef" => !matches!(reference, "#" | ""),
+        "$dynamicRef" => !reference.is_empty() && !reference.starts_with('#'),
+        _ => false,
+    }
+}
+
 /// What a keyword of `shape` holds in `value` as subschemas: an object or a
 /// boolean, `dependencies`' arrays left out.
 fn held(shape: Shape, value: &Value) -> impl Iterator<Item = &Value> {
@@ -548,12 +561,11 @@ impl<'r, 's> Reading<'r, 's> {
                 let (group, step) = self.referenced(keyword, reference, at);
                 filling.groups.push(group);
                 filling.steps.extend(step.map(Step::Reference));
-                if keyword == "$recursiveRef" && !matches!(reference.as_str(), "#" | "") {
-                    // The engine is given what it names as a $ref too; it
-                    // compiles no empty one.
+                if names_too(keyword, reference) {
+                    // The engine is given what it names as a $ref too.
                     filling
                         .steps
-                        .extend(self.named_too(reference, at).map(Step::Reference));
+                        .extend(self.named_too(keyword, reference, at).map(Step::Reference));
                 }
             }
         }
@@ -635,11 +647,12 @@ impl<'r, 's> Reading<'r, 's> {
         (group, step)
     }
 
-    /// What the `$ref` the engine is given for a 2019-09 `$recursiveRef`
-    /// written `reference` in the node of the reach `at`, other than `#` or
-    /// empty, compiles ([`super::adapted`]).
-    fn named_too(&mut self, reference: &'s str, at: usize) -> Option<Reference> {
-        let reached = self.reach.reference(at, "$recursiveRef");
+    /// What the `$ref` the engine is given for the dynamic reference
+    /// `keyword`, written `reference` in the node of the reach `at`,
+    /// compiles ([`super::adapted`], [`names_too`]): a property no result
+    /// has holds it, which no gathering reaches.
+    fn named_too(&mut self, keyword: &str, reference: &'s str, at: usize) -> Option<Reference> {
+        let reached = self.reach.reference(at, keyword);
         let place = match reached {
             Some(Reached::Node(place)) => Some(place),
             _ => None,
@@ -649,7 +662,7 @@ impl<'r, 's> Reading<'r, 's> {
             _ => self.target(place),
         };
         reached.zip(compiled).and_then(|(reached, compiled)| {
-            self.step("$ref", "$recursiveRef", reference, at, reached, compiled)
+            self.step("$ref", keyword, reference, at, reached, compiled)
         })
     }
 
