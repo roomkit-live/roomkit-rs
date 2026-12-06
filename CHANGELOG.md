@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice channels can use a semantic turn detector after recognition to hold incomplete utterances across pauses. The local VAD continues to detect interruptions during inference.
+
 - A voice channel can apply a stateful `tts_filter` to a spoken reply, including streamed text and direct speech.
 
 - Voice pipeline debug taps can save synchronized microphone WAV files before and after denoising.

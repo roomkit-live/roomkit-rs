@@ -41,6 +41,7 @@ pub(super) async fn listen<S: ConversationStore>(
     bound: &std::sync::Arc<Bound>,
     audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
     let (utterances, segments) = mpsc::channel(32);
     let capture = Capture {
@@ -50,10 +51,11 @@ pub(super) async fn listen<S: ConversationStore>(
         tx: &tx,
         utterances,
         speaking: None,
+        semantic_enabled,
     };
     tokio::try_join!(
         capture.run(audio),
-        recognize(kit, stt, bound, segments, &tx)
+        recognize(kit, stt, bound, segments, &tx, semantic_enabled)
     )?;
     Ok(())
 }
@@ -64,11 +66,17 @@ async fn recognize<S: ConversationStore>(
     bound: &Bound,
     mut segments: mpsc::Receiver<Utterance>,
     tx: &mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
     while let Some(segment) = segments.recv().await {
         if let Some(stt) = stt
-            && let Err(error) = recognition::transcribe(stt, segment, tx).await
+            && let Err(error) = recognition::transcribe(stt, segment, tx, semantic_enabled).await
         {
+            tx.send(Recognition::LocalFinal(
+                crate::voice::TranscriptionResult::new(""),
+                None,
+            ))
+            .await?;
             tracing::warn!(provider = stt.name(), %error, "utterance transcription failed");
             if let Some(kit) = kit.upgrade() {
                 kit.inner.wiring().voice_session_error(
@@ -91,6 +99,7 @@ struct Capture<'a, S: ConversationStore> {
     tx: &'a mpsc::Sender<Recognition>,
     utterances: mpsc::Sender<Utterance>,
     speaking: Option<Speaking>,
+    semantic_enabled: bool,
 }
 impl<S: ConversationStore> Capture<'_, S> {
     async fn run(mut self, mut audio: mpsc::Receiver<AudioChunk>) -> Result<(), ChannelError> {
@@ -112,7 +121,11 @@ impl<S: ConversationStore> Capture<'_, S> {
                 let Some(vad) = vad.as_ref() else {
                     break;
                 };
-                vad.process(&frame, &self.bound.session.id)?
+                if self.semantic_enabled {
+                    vad.process_with_rejections(&frame, &self.bound.session.id)?
+                } else {
+                    vad.process(&frame, &self.bound.session.id)?
+                }
             };
             self.consume(event, chunk, frame).await?;
         }
@@ -128,7 +141,6 @@ impl<S: ConversationStore> Capture<'_, S> {
         match event {
             Some(e) if e.r#type == VadEventType::SpeechStart => {
                 tracing::debug!(target: "roomkit::voice::vad", "Local speech start");
-                boundary_hook::<S, true>(self.kit, self.bound).await;
                 // The duplex path applies the same playback echo guard as a remote onset.
                 let onset = crate::voice::TranscriptionResult {
                     is_final: false,
@@ -136,6 +148,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                     ..crate::voice::TranscriptionResult::new("")
                 };
                 self.tx.send(Recognition::Words(onset)).await?;
+                boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
                 if self.stt.is_some_and(SttProvider::supports_streaming) {
                     self.speaking = Some(start(&self.utterances, chunk, e).await?);
@@ -162,6 +175,11 @@ impl<S: ConversationStore> Capture<'_, S> {
         chunk: AudioChunk,
         frame: AudioFrame,
     ) -> Result<(), ChannelError> {
+        self.tx
+            .send(Recognition::LocalEnd(
+                e.audio_bytes.is_some() && self.stt.is_some(),
+            ))
+            .await?;
         if let Some(data) = e.audio_bytes {
             tracing::debug!(target: "roomkit::voice::vad", duration_ms = e.duration_ms, "Local speech end");
             boundary_hook::<S, false>(self.kit, self.bound).await;

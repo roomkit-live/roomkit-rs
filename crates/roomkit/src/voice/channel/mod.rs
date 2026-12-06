@@ -81,6 +81,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct VoiceChannel<S: ConversationStore = InMemoryStore>(Arc<Inner<S>>);
 
 struct Inner<S: ConversationStore> {
+    judgments: Arc<tokio::sync::RwLock<()>>,
     id: ChannelId,
     options: VoiceChannelOptions,
     kit: OnceLock<WeakRoomKit<S>>,
@@ -165,7 +166,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some((vad, config)) = vad.zip(pipeline.and_then(|p| p.vad_config.as_ref())) {
             vad.configure(config)?;
         }
+        if let Some(detector) = pipeline.and_then(|p| p.turn_detector.as_ref()) {
+            detector.warmup()?;
+        }
         Ok(Self(Arc::new(Inner {
+            judgments: Arc::default(),
             id: channel_id,
             options,
             kit: OnceLock::new(),
@@ -250,7 +255,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
             worker: Mutex::default(),
         });
         if let Some(kit) = kit {
-            let worker = input::start(kit.clone(), &self.0.options, Arc::clone(&bound), rx);
+            let worker = input::start(
+                kit.clone(),
+                &self.0.options,
+                Arc::clone(&bound),
+                rx,
+                Arc::clone(&self.0.judgments),
+            );
             *lock(&bound.worker) = Some(worker);
         } else {
             bound.finished.send_replace(Some(Ok(())));
@@ -363,6 +374,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         if let Some(vad) = o.pipeline.as_ref().and_then(|p| p.vad.as_ref()) {
             vad.close();
+        }
+        if let Some(detector) = o.pipeline.as_ref().and_then(|p| p.turn_detector.as_ref()) {
+            // A cancelled session can still have a native evaluation in flight.
+            let _drained = self.0.judgments.write().await;
+            detector.close();
         }
         if let Some(backend) = &o.backend
             && let Err(error) = backend.close().await

@@ -14,6 +14,40 @@ impl<const START: bool> TurnPayload for SpeechBoundary<START> {
         HookTrigger::OnSpeechEnd
     };
 }
+/// The semantic endpoint judgment for a caller's accumulated words.
+#[derive(Clone, Debug)]
+pub struct TurnBoundary<const COMPLETE: bool> {
+    /// Session whose caller spoke.
+    pub session: Arc<VoiceSession>,
+    /// All utterances in this turn.
+    pub text: String,
+    /// Decision confidence. A silence timeout has zero confidence.
+    pub confidence: f64,
+    /// When the decision was made.
+    pub timestamp: Timestamp,
+}
+impl<const COMPLETE: bool> TurnBoundary<COMPLETE> {
+    /// Timestamp a turn judgment when it is emitted.
+    pub fn new(session: Arc<VoiceSession>, text: String, confidence: f64) -> Self {
+        Self {
+            session,
+            text,
+            confidence,
+            timestamp: SystemEnvironment.now(),
+        }
+    }
+}
+impl<const COMPLETE: bool> TurnPayload for TurnBoundary<COMPLETE> {
+    const TRIGGER: HookTrigger = if COMPLETE {
+        HookTrigger::OnTurnComplete
+    } else {
+        HookTrigger::OnTurnIncomplete
+    };
+}
+/// A conversational turn is ready to send to the room.
+pub type TurnCompleteEvent = TurnBoundary<true>;
+/// The channel is holding a caller's unfinished sentence.
+pub type TurnIncompleteEvent = TurnBoundary<false>;
 /// A period of silence reported by a pipeline VAD (RFC §12.5).
 #[derive(Clone, Debug)]
 pub struct VadSilenceEvent {

@@ -69,9 +69,19 @@ pub(super) fn start<S: ConversationStore>(
     options: &super::VoiceChannelOptions,
     bound: Arc<Bound>,
     audio: mpsc::Receiver<AudioChunk>,
+    judgments: Arc<tokio::sync::RwLock<()>>,
 ) -> tokio::task::JoinHandle<()> {
     let stt = options.stt.clone();
     let local = lock(&bound.vad).is_some();
+    let semantic = options.pipeline.as_ref().and_then(|p| {
+        Some(crate::voice::pipeline::SemanticTurns::new(
+            p.turn_detector.clone()?,
+            bound.session.id.clone(),
+            p.turn_incomplete_wait_ms,
+            judgments,
+        ))
+    });
+    let semantic_enabled = semantic.is_some();
     let barge_in = options.enable_barge_in;
     let backend = options.backend.clone();
     tokio::spawn(async move {
@@ -80,12 +90,23 @@ pub(super) fn start<S: ConversationStore>(
         let work = async {
             let input = async {
                 if local {
-                    super::segmented::listen(&kit, stt.as_deref(), &bound, audio, tx).await
+                    super::segmented::listen(
+                        &kit,
+                        stt.as_deref(),
+                        &bound,
+                        audio,
+                        tx,
+                        semantic_enabled,
+                    )
+                    .await
                 } else {
-                    continuous(&kit, stt.as_deref(), &bound, audio, tx).await
+                    continuous(&kit, stt.as_deref(), &bound, audio, tx, semantic_enabled).await
                 }
             };
-            tokio::try_join!(input, route(&kit, &bound, rx, barge_in, backend.as_deref()))?;
+            tokio::try_join!(
+                input,
+                route(&kit, &bound, rx, barge_in, backend.as_deref(), semantic)
+            )?;
             Ok::<_, ChannelError>(())
         };
         let outcome = tokio::select! {
@@ -117,10 +138,11 @@ async fn continuous<S: ConversationStore>(
     bound: &Arc<Bound>,
     audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
     let listen = |mut input: mpsc::Receiver<AudioChunk>| async move {
         if let Some(stt) = stt {
-            recognize(kit, stt, bound, input, tx).await
+            recognize(kit, stt, bound, input, tx, semantic_enabled).await
         } else {
             while input.recv().await.is_some() {}
             Ok(())
@@ -140,6 +162,7 @@ async fn recognize<S: ConversationStore>(
     bound: &Bound,
     mut audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
     while let Some(first) = audio.recv().await {
         let input = stream::once(async { Ok(first) })
@@ -149,6 +172,14 @@ async fn recognize<S: ConversationStore>(
         let mut results = stt.transcribe_stream(input.boxed(), None);
         while let Some(mut result) = results.try_next().await? {
             if result.is_speech_start {
+                // Let a pending endpoint observe the onset before an awaited user hook.
+                if semantic_enabled {
+                    let mut onset = TranscriptionResult::new("");
+                    onset.is_final = false;
+                    onset.is_speech_start = true;
+                    tx.send(Recognition::Words(onset)).await?;
+                    result.is_speech_start = false;
+                }
                 boundary_hook::<S, true>(kit, bound).await;
             }
             if result.is_speech_end {
@@ -207,6 +238,21 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         }
     }
 
+    fn decision(
+        &self,
+        complete: bool,
+        text: String,
+        confidence: f64,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if complete {
+                turn_hook::<S, true>(self.kit, self.bound, text, confidence).await;
+            } else {
+                turn_hook::<S, false>(self.kit, self.bound, text, confidence).await;
+            }
+        })
+    }
+
     fn echo_reference(&self, pending: bool) -> Option<String> {
         let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
         let position = backend.rendered_audio(&self.bound.session);
@@ -230,6 +276,31 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         result: &'a TranscriptionResult,
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(partial(self.kit, self.bound, result))
+    }
+}
+
+async fn turn_hook<S: ConversationStore, const COMPLETE: bool>(
+    kit: &WeakRoomKit<S>,
+    bound: &Bound,
+    text: String,
+    confidence: f64,
+) {
+    let Some(kit) = kit.upgrade() else {
+        return;
+    };
+    let s = &bound.session;
+    let hooks = kit
+        .inner
+        .wiring()
+        .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+    if hooks.has_turn_hooks::<crate::voice::TurnBoundary<COMPLETE>>() {
+        hooks
+            .observe_after_context(&crate::voice::TurnBoundary::<COMPLETE>::new(
+                Arc::clone(s),
+                text,
+                confidence,
+            ))
+            .await;
     }
 }
 
@@ -268,9 +339,11 @@ async fn route<S: ConversationStore>(
     rx: mpsc::Receiver<Recognition>,
     barge_in: bool,
     backend: Option<&dyn VoiceBackend>,
+    semantic: Option<crate::voice::pipeline::SemanticTurns>,
 ) -> Result<(), ChannelError> {
     let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
     let mut turns = DuplexTurns::from_stream(events.map(Ok).boxed());
+    turns.semantic = semantic;
     turns.observe(Observer {
         kit,
         bound,

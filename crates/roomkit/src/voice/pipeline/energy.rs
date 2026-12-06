@@ -97,7 +97,7 @@ impl Speech {
         }
         let ended = std::mem::take(self);
         if ended.duration < c.min_speech_duration_ms {
-            return None;
+            return Some(VadEvent::new(VadEventType::SpeechEnd));
         }
         let mut event = VadEvent::new(VadEventType::SpeechEnd);
         event.audio_bytes = ended.audio.map(BytesMut::freeze);
@@ -110,6 +110,15 @@ impl VadProvider for EnergyVadProvider {
         "EnergyVADProvider"
     }
     fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
+        Ok(self
+            .process_with_rejections(frame, stream)?
+            .filter(|event| event.r#type != VadEventType::SpeechEnd || event.audio_bytes.is_some()))
+    }
+    fn process_with_rejections(
+        &self,
+        frame: &AudioFrame,
+        stream: &str,
+    ) -> Result<Option<VadEvent>, ChannelError> {
         if frame.sample_width != 2
             || frame.sample_rate == 0
             || !matches!(frame.channels, 1 | 2)

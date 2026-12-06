@@ -13,14 +13,18 @@ mod denoiser;
 pub(crate) use debug_taps::DebugTapSession;
 pub use debug_taps::PipelineDebugTaps;
 mod energy;
+mod semantic;
+mod turn;
 mod vad;
 pub use denoiser::DenoiserProvider;
 pub use energy::{EnergyVadProvider, EnergyVadProviderOptions};
+pub(crate) use semantic::SemanticTurns;
 use std::sync::Arc;
+pub use turn::{TurnContext, TurnDecision, TurnDetector, TurnEntry};
 pub use vad::{VadConfig, VadEvent, VadEventType, VadProvider};
 
 /// Local processing stages on a voice channel’s inbound audio.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct AudioPipelineConfig {
     /// Optional WAV captures at inbound processing boundaries.
     pub debug_taps: Option<PipelineDebugTaps>,
@@ -28,6 +32,23 @@ pub struct AudioPipelineConfig {
     pub denoiser: Option<Arc<dyn DenoiserProvider>>,
     /// Optional local speech detector. Without one, streaming STT defines its turns.
     pub vad: Option<Arc<dyn VadProvider>>,
+    /// Optional semantic endpoint following recognition.
+    pub turn_detector: Option<Arc<dyn TurnDetector>>,
+    /// Silence to wait after an incomplete judgment, in milliseconds.
+    pub turn_incomplete_wait_ms: u32,
     /// Overrides applied to the detector before any session starts.
     pub vad_config: Option<VadConfig>,
+}
+
+impl Default for AudioPipelineConfig {
+    fn default() -> Self {
+        Self {
+            debug_taps: None,
+            denoiser: None,
+            vad: None,
+            vad_config: None,
+            turn_detector: None,
+            turn_incomplete_wait_ms: 1500,
+        }
+    }
 }

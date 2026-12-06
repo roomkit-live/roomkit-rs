@@ -77,6 +77,10 @@ pub enum HookTrigger {
     OnSpeechStart,
     /// The provider detected the end of caller speech.
     OnSpeechEnd,
+    /// A conversational turn is ready for routing.
+    OnTurnComplete,
+    /// A conversational turn is waiting for more speech.
+    OnTurnIncomplete,
     /// Local VAD reported a silence duration.
     OnVadSilence,
     /// Local VAD reported an audio level.
@@ -243,6 +247,8 @@ impl HookTrigger {
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
+            | Self::OnTurnComplete
+            | Self::OnTurnIncomplete
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
@@ -299,6 +305,8 @@ impl HookTrigger {
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
+            | Self::OnTurnComplete
+            | Self::OnTurnIncomplete
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
@@ -387,6 +395,8 @@ impl HookTrigger {
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
+            | Self::OnTurnComplete
+            | Self::OnTurnIncomplete
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription

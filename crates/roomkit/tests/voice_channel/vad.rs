@@ -349,3 +349,66 @@ async fn shared_local_speech_edges_and_pipeline_configuration() -> Result<(), Ch
 
 #[path = "denoiser.rs"]
 mod denoiser;
+
+#[derive(Debug, Default)]
+struct WaitForSecond(Mutex<Vec<roomkit::voice::pipeline::TurnContext>>);
+impl roomkit::voice::pipeline::TurnDetector for WaitForSecond {
+    fn name(&self) -> &'static str {
+        "test endpoint"
+    }
+    fn evaluate(
+        &self,
+        context: &roomkit::voice::pipeline::TurnContext,
+    ) -> Result<roomkit::voice::pipeline::TurnDecision, ChannelError> {
+        self.0.lock().unwrap().push(context.clone());
+        Ok(roomkit::voice::pipeline::TurnDecision::new(
+            context.conversation_history.len() == 2,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_pause_joins_streamed_segments_and_the_model_receives_one_turn()
+-> Result<(), ChannelError> {
+    let detector = Arc::new(WaitForSecond::default());
+    let pipeline = AudioPipelineConfig {
+        turn_detector: Some(Arc::<WaitForSecond>::clone(&detector)),
+        vad: Some(Arc::new(EnergyVadProvider::default())),
+        vad_config: Some(VadConfig {
+            silence_threshold_ms: Some(100),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let stt = Arc::new(Recorder {
+        streaming: true,
+        ..Default::default()
+    });
+    let frames = [500i16, 0, 800, 0]
+        .map(|v| v.to_le_bytes().repeat(1600))
+        .to_vec();
+    let (turns, _, calls) = replay_input(stt, Some(pipeline), frames).await?;
+    assert_eq!(turns, ["stream stream"]);
+    assert_eq!(calls, 1);
+    let judged = detector.0.lock().unwrap();
+    let last = judged.last().unwrap();
+    assert_eq!(last.conversation_history.len(), 2);
+    assert_eq!(last.audio_bytes.as_ref().unwrap().len(), 4 * 3200);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incomplete_local_turn_is_released_in_silence() -> Result<(), ChannelError> {
+    let pipeline = AudioPipelineConfig {
+        turn_detector: Some(Arc::new(WaitForSecond::default())),
+        turn_incomplete_wait_ms: 20,
+        vad: Some(Arc::new(EnergyVadProvider::default())),
+        ..Default::default()
+    };
+    let frames = vec![500i16.to_le_bytes().repeat(1600), vec![0; 16_000]];
+    let (turns, _, calls) =
+        replay_input(Arc::new(Recorder::default()), Some(pipeline), frames).await?;
+    assert_eq!(turns, ["batch"]);
+    assert_eq!(calls, 1);
+    Ok(())
+}

@@ -467,6 +467,8 @@ impl HookPayload for RoomEvent {
                     | HookTrigger::AfterTts
                     | HookTrigger::OnSpeechStart
                     | HookTrigger::OnSpeechEnd
+                    | HookTrigger::OnTurnComplete
+                    | HookTrigger::OnTurnIncomplete
                     | HookTrigger::OnVadSilence
                     | HookTrigger::OnVadAudioLevel
                     | HookTrigger::OnPartialTranscription

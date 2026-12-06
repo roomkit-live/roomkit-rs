@@ -14,6 +14,7 @@ pub(super) async fn transcribe(
     stt: &dyn SttProvider,
     segment: Utterance,
     tx: &mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
     let (frame, streamed) = match segment {
         Utterance::Stream(stream) => {
@@ -24,14 +25,23 @@ pub(super) async fn transcribe(
         }
         Utterance::Batch(frame) => (frame, None),
     };
-    let mut words = match streamed {
-        Some(words) => words,
-        None => stt.transcribe(SttAudio::Frame(frame), None).await?,
+    let mut words = if let Some(words) = streamed {
+        words
+    } else {
+        let batch = stt.transcribe(SttAudio::Frame(frame.clone()), None);
+        if semantic_enabled {
+            // A stalled fallback must release a pending turn after the streaming grace period.
+            tokio::time::timeout(Duration::from_secs(5), batch)
+                .await
+                .map_err(|_| "utterance transcription timed out")??
+        } else {
+            batch.await?
+        }
     };
     words.is_speech_end = true;
     words.is_final = true;
     words.is_speech_start = false;
-    tx.send(Recognition::Words(words))
+    tx.send(Recognition::LocalFinal(words, Some(frame)))
         .await
         .map_err(|_| "voice route stopped")?;
     Ok(())

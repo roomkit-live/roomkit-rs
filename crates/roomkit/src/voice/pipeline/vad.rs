@@ -96,6 +96,19 @@ pub trait VadProvider: std::fmt::Debug + Send + Sync {
     /// # Errors
     /// The provider cannot process this frame.
     fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError>;
+    /// Report rejected onsets as a speech end without audio so a pending turn can resume.
+    /// Providers that always close an onset can use the default implementation.
+    ///
+    /// # Errors
+    /// The provider cannot process this frame.
+    #[doc(hidden)]
+    fn process_with_rejections(
+        &self,
+        frame: &AudioFrame,
+        stream: &str,
+    ) -> Result<Option<VadEvent>, ChannelError> {
+        self.process(frame, stream)
+    }
     /// Apply overrides at pipeline construction.
     ///
     /// # Errors
