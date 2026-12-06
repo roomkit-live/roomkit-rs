@@ -548,6 +548,12 @@ impl<'r, 's> Reading<'r, 's> {
                 let (group, step) = self.referenced(keyword, reference, at);
                 filling.groups.push(group);
                 filling.steps.extend(step.map(Step::Reference));
+                if keyword == "$recursiveRef" && reference != "#" {
+                    // The engine is given what it names as a $ref too.
+                    filling
+                        .steps
+                        .extend(self.named_too(reference, at).map(Step::Reference));
+                }
             }
         }
         let gathers = GATHERING
@@ -628,6 +634,24 @@ impl<'r, 's> Reading<'r, 's> {
         (group, step)
     }
 
+    /// What the `$ref` the engine is given for a 2019-09 `$recursiveRef`
+    /// written `reference` in the node of the reach `at`, other than `#`,
+    /// compiles ([`super::adapted`]).
+    fn named_too(&mut self, reference: &'s str, at: usize) -> Option<Reference> {
+        let reached = self.reach.reference(at, "$recursiveRef");
+        let place = match reached {
+            Some(Reached::Node(place)) => Some(place),
+            _ => None,
+        };
+        let compiled = match reached {
+            Some(Reached::Held(held)) => self.held_target(held),
+            _ => self.target(place),
+        };
+        reached
+            .zip(compiled)
+            .and_then(|(reached, compiled)| self.step("$ref", reference, at, reached, compiled))
+    }
+
     /// Adds the `then` and `else` beside an `if` to `steps`.
     fn branches(&mut self, contents: &'s Map<String, Value>, steps: &mut Vec<Step>) {
         for branch in ["then", "else"] {
@@ -658,10 +682,10 @@ impl<'r, 's> Reading<'r, 's> {
 
     /// The reference `keyword`, written `reference` in the node of the
     /// reach `at`, reaching `reached`, the node `target`, as jsonschema-rs
-    /// compiles it; `None` where it compiles nothing: empty, or a `$ref` or
-    /// `$dynamicRef` naming the subschema writing it. A `$recursiveRef`
-    /// naming it is a target of its own, compiled again where a JSON
-    /// pointer named the subschema.
+    /// compiles it; `None` where it compiles nothing: a `$ref` or
+    /// `$dynamicRef` naming the subschema writing it. An empty one names its
+    /// resource's root, as `#` does. A `$recursiveRef` naming it is a target
+    /// of its own, compiled again where a JSON pointer named the subschema.
     fn step(
         &self,
         keyword: &str,
@@ -670,13 +694,14 @@ impl<'r, 's> Reading<'r, 's> {
         reached: Reached,
         target: usize,
     ) -> Option<Reference> {
-        let named = if keyword == "$recursiveRef" {
+        // The engine is given an empty reference as `#` ([`super::adapted`]).
+        let named = if keyword == "$recursiveRef" || reference.is_empty() {
             "#"
         } else {
             reference
         };
         let itself = matches!(reached, Reached::Node(place) if place == at);
-        if (named.is_empty() && !self.as_written) || (itself && keyword != "$recursiveRef") {
+        if itself && keyword != "$recursiveRef" {
             return None;
         }
         let (document, fragment) = named.split_once('#').unwrap_or((named, ""));

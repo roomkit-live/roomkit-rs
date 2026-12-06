@@ -775,24 +775,24 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): the
   reading counts the subschemas `unevaluatedProperties` and
   `unevaluatedItems` reach in place, path by path, and the compiles the
-  engine repeats: a reference's target once for each dynamic scope
-  reaching it and each way the schema names it, each compile weighing what
-  the subschema holds, and a meta-schema at each compile; every compile,
-  the first too, also weighs the locations the engine writes for the
-  subschema (a name of 100,000 characters above 4,000 subschemas took
-  800 MB to build). Python and Rust count the same.
-  Past 10,000 plus 10 per subschema read, or on a cycle in place, the call
-  fails with `Invalid schema for tool X: it is too costly to check (more
-  than N subschema applications)`; a schema also invalid otherwise says why
-  it is invalid, as in Python. Resources referencing one another two by
-  two over twelve levels, compiled 16,382 times, are refused; related
-  resources referencing one another, as customers, their orders and the
-  orders' products, compile each once.
+  engine repeats: a reference's target once for each dynamic scope reaching
+  it and each way the schema names it (an empty reference as `#`, and a
+  2019-09 `$recursiveRef` naming another subschema as a `$ref` to it too, as
+  the engine is given them: RMK-2593), each compile weighing what the
+  subschema holds, and a meta-schema at each compile; every compile, the
+  first too, also weighs the locations the engine writes for the subschema
+  (a name of 100,000 characters above 4,000 subschemas took 800 MB to
+  build). Python and Rust count the same. Past 10,000 plus 10 per subschema
+  read, or on a cycle in place, the call fails with `Invalid schema for tool
+  X: it is too costly to check (more than N subschema applications)`; a
+  schema also invalid otherwise says why it is invalid, as in Python.
+  Resources referencing one another two by two over twelve levels, compiled
+  16,382 times, are refused; related resources referencing one another, as
+  customers, their orders and the orders' products, compile each once.
   roomkit-rs builds jsonschema from the roomkit-live fork, through
   `[patch.crates-io]`, until upstream releases its compiler fix
-  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp`
-  adds the same entry, or such a schema builds in time quadratic in its
-  compiles.
+  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp` adds
+  the same entry, or such a schema builds in time quadratic in its compiles.
 
 - A result too costly to check fails the call, as in Python (RMK-2336):
   the check counts its own work and fails past 50,000 steps plus 100 per

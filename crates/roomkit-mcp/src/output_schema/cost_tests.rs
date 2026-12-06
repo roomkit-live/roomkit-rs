@@ -308,6 +308,23 @@ fn related(pairs: &[(&str, &str)]) -> Value {
     json!({"$id": r("root"), "$ref": names.first(), "$defs": defs})
 }
 
+/// Two levels of resources two by two, a2 and b2 each naming e by a
+/// pointer into resource s, e writing `written`; r a resource of two
+/// properties, s's root, in `dialect` where one is named. Python's
+/// `_rooted`.
+fn rooted(written: &Value, dialect: Option<&str>) -> Value {
+    let mut schema =
+        holding(&json!({"properties": {"p": {"$ref": format!("{}#/$defs/e", r("s"))}}}));
+    let properties = json!({"q": {"type": "string"}, "t": {"type": "string"}});
+    schema["$defs"]["s"] =
+        json!({"$id": r("s"), "properties": properties, "$defs": {"e": written}});
+    schema["$defs"]["r"] = json!({"$id": r("r"), "properties": properties});
+    if let Some(dialect) = dialect {
+        schema["$schema"] = json!(dialect);
+    }
+    schema
+}
+
 /// Two levels of resources two by two, a2 and b2 each writing `written`:
 /// each compiled twice. Python's `_holding`.
 fn holding(written: &Value) -> Value {
@@ -572,6 +589,26 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
             "a-recursive-ref-to-its-resource-named-by-its-id",
             recursive("r", "$recursiveRef"),
             0,
+        ),
+        // An empty reference names its resource's root as "#" does, and
+        // counts as it: s, reached from e in each of a2's and b2's scopes.
+        (
+            "an-empty-ref-to-a-root-reached-by-a-pointer",
+            rooted(&json!({"$ref": ""}), None),
+            16,
+        ),
+        (
+            "an-anchored-ref-to-a-root-reached-by-a-pointer",
+            rooted(&json!({"$ref": "#"}), None),
+            16,
+        ),
+        // A $recursiveRef naming another subschema compiles what it names
+        // too, as a $ref to it: r beside s, from e in each of a2's and b2's
+        // scopes.
+        (
+            "a-recursive-ref-naming-another-resource",
+            rooted(&json!({"$recursiveRef": r("r")}), Some(D2019)),
+            25,
         ),
         // Any other reference naming the subschema writing it compiles
         // nothing.
