@@ -1622,6 +1622,52 @@ fn unresolvable() -> Vec<(&'static str, Value, Value, &'static str)> {
     ]
 }
 
+/// Schemas whose reference reaches no schema only where the root's dialect
+/// applies nothing, an object below the root naming a dialect: read as
+/// Python reads them, in the root's dialect, and accepted (RMK-2554).
+/// Python's `_OUTSIDE_THE_ROOT_DIALECT`, case for case.
+fn outside_the_root_dialect() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "dependencies-in-2020-12",
+            json!({
+                "x-meta": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+                "dependencies": {"a": {"$ref": "#/x-data"}},
+                "x-data": 5,
+            }),
+        ),
+        (
+            "a-ref-sibling-in-draft-7",
+            json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "definitions": {"d": {"$schema": "http://json-schema.org/draft-07/schema#"}},
+                "properties": {"p": {"$ref": "#/definitions/d", "items": {"$ref": "#/x-data"}}},
+                "x-data": 5,
+            }),
+        ),
+        (
+            "additional-items-in-2020-12",
+            json!({
+                "x-meta": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+                "additionalItems": {"$ref": "#/x-data"},
+                "x-data": 5,
+            }),
+        ),
+    ]
+}
+
+#[test]
+fn a_reference_the_root_dialect_does_not_apply_is_not_read() {
+    let mut wrong = Vec::new();
+    for (case, schema) in outside_the_root_dialect() {
+        let checked = read(schema).check_now("count", Some(&json!({})));
+        if checked.is_err() {
+            wrong.push(format!("{case}: expected Ok, got {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
 #[test]
 fn a_reference_reaching_no_schema_is_named_as_written() {
     let mut wrong = Vec::new();

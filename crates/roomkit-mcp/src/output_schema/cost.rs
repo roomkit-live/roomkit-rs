@@ -120,7 +120,20 @@ fn read(nodes: &[Node]) -> u64 {
 /// read in `draft`: what the root applies, in its dialect, and the targets
 /// of the references, a `$ref`'s siblings left out in drafts 4 to 7.
 pub(super) fn compiled(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashSet<usize> {
-    let Some((nodes, compiled)) = Reading::of(draft, schema, reach) else {
+    from_root(Reading::of(draft, schema, reach))
+}
+
+/// The nodes of `reach` the root of `schema` applies in `draft`, its own
+/// dialect, and the targets of the references, a `$ref`'s siblings left
+/// out in drafts 4 to 7: where the reference implementation reads a
+/// reference, whatever dialect an object below the root names.
+pub(super) fn applied(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashSet<usize> {
+    from_root(Reading::in_keywords(Keywords::of(draft), schema, reach))
+}
+
+/// The nodes of the reach a reading (`read`) reaches from its root.
+fn from_root(read: Option<(Vec<Node>, Compiled)>) -> HashSet<usize> {
+    let Some((nodes, compiled)) = read else {
         return HashSet::new();
     };
     let mut seen = HashSet::from([0_usize]);
@@ -411,14 +424,25 @@ impl<'r, 's> Reading<'r, 's> {
     /// how jsonschema-rs compiles them; `None` for a schema that is no
     /// object.
     fn of(draft: Draft, schema: &'s Value, reach: &'r Reach<'s>) -> Option<(Vec<Node>, Compiled)> {
-        if !schema.is_object() {
-            return None;
-        }
         let keywords = if reach.names_a_dialect_below() {
             Keywords::Every
         } else {
             Keywords::of(draft)
         };
+        Self::in_keywords(keywords, schema, reach)
+    }
+
+    /// The nodes `schema` reaches, the root first, and how jsonschema-rs
+    /// compiles them, following `keywords`; `None` for a schema that is no
+    /// object.
+    fn in_keywords(
+        keywords: Keywords,
+        schema: &'s Value,
+        reach: &'r Reach<'s>,
+    ) -> Option<(Vec<Node>, Compiled)> {
+        if !schema.is_object() {
+            return None;
+        }
         let mut reading = Self {
             reach,
             keywords,

@@ -100,8 +100,8 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
 
 /// `schema`, read in `draft`, its references resolved in `reach`, made
 /// ready for the engine, or to say why it is invalid where reading it is
-/// too costly (`costly`) or where a reference the engine compiles reaches
-/// no schema; `copied` where it is a copy of the schema as listed, which
+/// too costly (`costly`) or where a reference the root's dialect applies
+/// reaches no schema; `copied` where it is a copy of the schema as listed, which
 /// the engine is given.
 fn ready(
     draft: Draft,
@@ -114,14 +114,18 @@ fn ready(
     if let Some(why) = costly {
         return too_costly(draft, schema, reach, keywords, why);
     }
-    // What the engine compiles, where a reference misses: the reference
-    // implementation reads a reference only where a result can reach it.
-    let compiled = if reach.misses() {
-        cost::compiled(draft, schema, reach)
+    // Where a reference misses: the reference implementation reads one
+    // only where the root's dialect applies it, and the engine fails only
+    // on the ones it compiles.
+    let (applied, compiled) = if reach.misses() {
+        (
+            cost::applied(draft, schema, reach),
+            cost::compiled(draft, schema, reach),
+        )
     } else {
-        HashSet::new()
+        (HashSet::new(), HashSet::new())
     };
-    if let Some(written) = reach.no_schema_among(&compiled, keywords.references) {
+    if let Some(written) = reach.no_schema_among(&applied, keywords.references) {
         let why = format!("a reference names no schema ({})", shown(written));
         return refused(draft, reach, keywords, why);
     }

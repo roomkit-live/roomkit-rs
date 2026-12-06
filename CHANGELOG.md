@@ -593,12 +593,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   identifier or reference under a base that resolves none (`"x"` under
   `"$id": "urn:example:root"`) as `a reference is no URI reference (Failed
   to resolve ...)`, now `a URI reference cannot be resolved against its base
-  ('x')`, checked before the engine wherever a subschema writes it; a
-  document not held from a schema naming no base URI by the engine's own
-  base, `('json-schema:///z')`, now by the reference as written, `('z')`.
-  One verdict changes, as Python reads it: such an identifier or reference
-  where the engine compiles nothing, in a 2020-12 `dependencies` member,
-  was accepted and is now refused.
+  ('x')`, checked before the engine wherever a subschema writes it; an
+  identifier that is no URI reference (`"http://[x/"`) as `a reference is no
+  URI reference (Invalid URI reference 'http://[x/': ...)`, now
+  `('http://[x/')`; a document not held from a schema naming no base URI by
+  the engine's own base, `('json-schema:///z')`, now by the reference as
+  written, `('z')`. One verdict changes, as Python reads it: such an
+  identifier or reference where the engine compiles nothing, in a 2020-12
+  `dependencies` member, was accepted and is now refused.
 
 - The in-memory store refuses every record holding the character U+0000 in
   one of its texts, as Python's stores refuse it (RMK-2564): a room, its
