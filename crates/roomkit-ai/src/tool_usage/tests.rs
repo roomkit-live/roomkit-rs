@@ -43,7 +43,7 @@ fn an_image_past_two_million_characters_is_not_replayed() {
     memory.record(&room(), "draw", &Metadata::new(), &images(&at_bound), None);
     assert_eq!(replayed(&memory).len(), 1);
     let past = format!("{head}{}", "A".repeat(2_000_000));
-    memory.forget_images(&room());
+    memory.forget_images(&room(), None);
     memory.record(&room(), "draw", &Metadata::new(), &images(&past), None);
     assert_eq!(replayed(&memory), Vec::<String>::new());
 }
@@ -223,14 +223,72 @@ fn a_large_live_capture_is_restored_only_to_its_own_unambiguous_result() {
     row.index = 8;
     row.responds_to = Some(EventId::new("trigger").unwrap());
     let mut media = memory.media(&room());
-    media.restore(std::slice::from_ref(&row), &[(1, 8)]);
+    media.restore(std::slice::from_ref(&row), &[(1, 8)], false);
     assert_eq!(media.results().get(&1), Some(&image));
     assert_eq!(media.replayed(), []);
 
     let mut other = row.clone();
     other.index = 11;
     let mut ambiguous = memory.media(&room());
-    ambiguous.restore(&[row, other], &[(1, 8), (4, 11)]);
+    ambiguous.restore(&[row, other], &[(1, 8), (4, 11)], false);
     assert!(ambiguous.results().is_empty());
     assert_ne!(ambiguous.replayed(), []);
+}
+
+#[test]
+fn stored_captures_survive_rotation_and_restart_only_in_the_selected_history() {
+    use roomkit::model::{
+        ChannelId, ChannelType, EventId, EventSource, Timestamp, ToolCallContent,
+    };
+    let live = ToolUsageMemory::default();
+    let mut rows = Vec::new();
+    let mut positions = Vec::new();
+    for index in 1..=4u64 {
+        let trigger = format!("turn-{index}");
+        let url = format!("{PNG}{index}");
+        let result = ToolResult::Parts(vec![
+            ToolResultPart::Text(AiTextPart::new(format!("capture {index}"))),
+            ToolResultPart::Image(AiImagePart::new(url)),
+        ]);
+        live.record(
+            &room(),
+            "capture",
+            &Metadata::new(),
+            &result,
+            Some((&trigger, "same-id")),
+        );
+        let mut call = ToolCallContent::new("capture", "same-id");
+        call.result = result.into_row_value();
+        let mut row = RoomEvent::at(
+            EventId::new(format!("end-{index}")).unwrap(),
+            room(),
+            EventType::ToolCallEnd,
+            EventSource::new(ChannelId::new("agent").unwrap(), ChannelType::AI),
+            EventContent::ToolCall(call),
+            Timestamp::UNIX_EPOCH,
+        );
+        row.index = index;
+        row.responds_to = Some(EventId::new(trigger).unwrap());
+        rows.push(row);
+        positions.push((2 * usize::try_from(index).unwrap(), index));
+    }
+    let mut limited = live.media(&room());
+    limited.restore(&rows, &positions, false);
+    assert_eq!(limited.results().len(), 2);
+    let mut full = live.media(&room());
+    full.restore(&rows, &positions, true);
+    assert_eq!(full.results().len(), 4);
+    assert!(full.replayed().is_empty());
+    let cold = ToolUsageMemory::default();
+    let mut reopened = cold.media(&room());
+    reopened.restore(&rows, &positions, true);
+    assert_eq!(reopened.results(), full.results());
+    let mut compacted = cold.media(&room());
+    compacted.restore(&rows, &positions[2..], true);
+    assert_eq!(compacted.results().len(), 2);
+    cold.forget_images(&room(), Some(3));
+    let mut after_refusal = cold.media(&room());
+    after_refusal.restore(&rows, &positions, true);
+    assert_eq!(after_refusal.results().len(), 1);
+    assert_eq!(after_refusal.results()[&8], full.results()[&8]);
 }

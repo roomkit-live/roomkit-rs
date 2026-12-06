@@ -95,7 +95,7 @@ pub use self::policy::{
 #[doc(hidden)]
 pub use self::policy::{alias_server, call_admitted, served_tool_name};
 pub use self::result::{ToolResult, ToolResultPart};
-pub(crate) use self::result::{omitted_image_note, read as read_tool_result};
+pub(crate) use self::result::{as_parts, omitted_image_note, read as read_tool_result};
 pub use self::source::ToolSource;
 pub use self::structured::ToolStructuredContent;
 use crate::error::AiError;

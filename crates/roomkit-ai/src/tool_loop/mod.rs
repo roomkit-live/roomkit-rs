@@ -596,12 +596,14 @@ impl Loop {
             return;
         }
         if refuses_content(error)
-            && carries_turn_images(
-                &self.round_context(messages, None).messages,
-                self.tool_usage.media(&self.context.room_id).replayed(),
-            )
+            && (self.media.stored_through.is_some()
+                || carries_turn_images(
+                    &self.round_context(messages, None).messages,
+                    self.tool_usage.media(&self.context.room_id).replayed(),
+                ))
         {
-            self.tool_usage.forget_images(&self.context.room_id);
+            self.tool_usage
+                .forget_images(&self.context.room_id, self.media.stored_through);
         }
         if let Some(sent) = &self.sent_images {
             sent.refused_by(error);

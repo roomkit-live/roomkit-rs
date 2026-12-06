@@ -61,6 +61,7 @@ struct KeptImage {
 /// What a channel keeps of a room's tool calls.
 #[derive(Debug, Default)]
 struct RoomMemory {
+    refused_through: Option<u64>,
     images: Vec<KeptImage>,
     /// The distinct tools the room used or found, the latest last, which Tool
     /// Search keeps declared.
@@ -223,11 +224,11 @@ impl ToolUsageMemory {
     /// Replays none of the images `room`'s results returned so far: a
     /// turn's request carrying them was refused for what it may carry.
     /// Python's `forget_images()`.
-    pub(crate) fn forget_images(&self, room: &RoomId) {
-        let mut by_room = self.by_room.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, memory)) = by_room.iter_mut().find(|(at, _)| at == room) {
+    pub(crate) fn forget_images(&self, room: &RoomId, stored_through: Option<u64>) {
+        self.writing(room, |memory| {
             memory.images.clear();
-        }
+            memory.refused_through = memory.refused_through.max(stored_through);
+        });
     }
 
     /// The latest images `room`'s results returned, each after the call
@@ -236,12 +237,13 @@ impl ToolUsageMemory {
     /// are none. Python's `render_images()` as `_turn_images` reads it.
     pub(crate) fn media(&self, room: &RoomId) -> TurnMedia {
         let by_room = self.by_room.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept = by_room
+        let memory = by_room
             .iter()
             .find(|(id, _)| id == room)
-            .map(|(_, memory)| memory.images.clone())
-            .unwrap_or_default();
+            .map(|(_, memory)| memory);
+        let kept = memory.map(|m| m.images.clone()).unwrap_or_default();
         TurnMedia {
+            refused_through: memory.and_then(|m| m.refused_through),
             replayed: labelled(&kept),
             kept,
             ..TurnMedia::default()
@@ -345,6 +347,8 @@ pub(crate) fn carries_turn_images(messages: &[AiMessage], retained: &[AiContentP
 /// conversation, and the images it replays at its input.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TurnMedia {
+    refused_through: Option<u64>,
+    pub(crate) stored_through: Option<u64>,
     pub(crate) source_event: Option<String>,
     kept: Vec<KeptImage>,
     /// Each result of parts the turn's calls answered, by the index of its
@@ -371,8 +375,13 @@ impl TurnMedia {
     /// Restore eligible live pixels in the tool results the conversation actually retained.
     /// An ID is scoped to its triggering event and can even be reused in a later
     /// round. Match the stored part and consume each live occurrence only once.
-    pub(crate) fn restore(&mut self, rows: &[RoomEvent], positions: &[(usize, u64)]) {
-        if self.kept.is_empty() || positions.is_empty() {
+    pub(crate) fn restore(
+        &mut self,
+        rows: &[RoomEvent],
+        positions: &[(usize, u64)],
+        replay_stored: bool,
+    ) {
+        if (!replay_stored && self.kept.is_empty()) || positions.is_empty() {
             return;
         }
         let by_index: HashMap<_, _> = rows.iter().map(|row| (row.index, row)).collect();
@@ -390,7 +399,7 @@ impl TurnMedia {
             }
         }
         for &(at, index) in positions.iter().rev() {
-            if self.kept.is_empty() {
+            if !replay_stored && self.kept.is_empty() {
                 break;
             }
             let Some(row) = by_index.get(&index) else {
@@ -427,6 +436,23 @@ impl TurnMedia {
                 pixels.insert(kept.position, kept.image.clone());
                 false
             });
+            // The exact journal row already belongs to this transcript position. Its
+            // persisted pixels remain available even after the live two-image buffer
+            // rotates or the process restarts. Never resolve external URLs or notes.
+            if replay_stored
+                && self.refused_through.is_none_or(|cutoff| index > cutoff)
+                && parts.iter().any(|raw| raw["type"] == "image")
+                && let Some(stored) = crate::tools::as_parts(&call.result)
+            {
+                for (position, part) in stored.into_iter().enumerate() {
+                    if let ToolResultPart::Image(image) = part
+                        && replayable(&image)
+                    {
+                        pixels.insert(position, image);
+                        self.stored_through = self.stored_through.max(Some(index));
+                    }
+                }
+            }
             if !pixels.is_empty() {
                 let parts = parts
                     .iter()

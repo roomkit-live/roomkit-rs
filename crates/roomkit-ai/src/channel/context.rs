@@ -243,9 +243,11 @@ impl<P: AiProvider> AiChannel<P> {
             .and_then(|host| host.trigger_event_id(&context.room.id, &self.channel_id))
             .unwrap_or(&event.id);
         looped.media.source_event = Some(trigger.as_str().to_owned());
-        looped
-            .media
-            .restore(&recalled.history.recent_events, &conversation.tool_rows);
+        looped.media.restore(
+            &recalled.history.recent_events,
+            &conversation.tool_rows,
+            vision && !stands_alone && self.media.replay_stored_tool_images,
+        );
         // The context takes the settings once the conversation is read, as
         // Python's AIContext validates them.
         settings.validated()?;

@@ -253,6 +253,9 @@ pub struct AiChannelOptions {
     /// earlier image not shown (RFC §6.4); `None` bounds nothing. Python's
     /// `max_author_images`, 4 by default.
     pub max_author_images: Option<usize>,
+    /// Replay inline tool images saved in visible history at their original result.
+    /// Useful for local engines whose KV cache relies on an unchanged prefix.
+    pub replay_stored_tool_images: bool,
     /// The estimated tokens (a quarter of the characters, plus one) past
     /// which an outcome of a call reaches the model as a preview of its
     /// first and last lines, its whole text stored in the room for
@@ -386,6 +389,7 @@ impl Default for AiChannelOptions {
             config_provider: None,
             describe_empty_event: None,
             max_author_images: Some(DEFAULT_MAX_AUTHOR_IMAGES),
+            replay_stored_tool_images: false,
             evict_threshold_tokens: DEFAULT_EVICT_THRESHOLD_TOKENS,
             skills: None,
             skills_in_prompt: true,
@@ -547,6 +551,7 @@ pub struct AiChannel<P> {
 struct MediaReading {
     resolver: Option<Arc<dyn ImageResolver>>,
     max_author_images: Option<usize>,
+    replay_stored_tool_images: bool,
     describer: Option<Describer>,
     refused: Arc<RefusedImages>,
     tool_usage: Arc<ToolUsageMemory>,
@@ -557,11 +562,13 @@ impl MediaReading {
     fn new(
         resolver: Option<Arc<dyn ImageResolver>>,
         max_author_images: Option<usize>,
+        replay_stored_tool_images: bool,
         describer: Option<Describer>,
     ) -> Self {
         Self {
             resolver,
             max_author_images,
+            replay_stored_tool_images,
             describer,
             ..Self::default()
         }
@@ -882,6 +889,7 @@ impl<P: AiProvider> AiChannel<P> {
             media: MediaReading::new(
                 options.image_resolver,
                 options.max_author_images,
+                options.replay_stored_tool_images,
                 options.describe_empty_event,
             ),
             skills: surface.skills,
