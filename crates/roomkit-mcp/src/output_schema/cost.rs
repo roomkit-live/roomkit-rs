@@ -548,8 +548,9 @@ impl<'r, 's> Reading<'r, 's> {
                 let (group, step) = self.referenced(keyword, reference, at);
                 filling.groups.push(group);
                 filling.steps.extend(step.map(Step::Reference));
-                if keyword == "$recursiveRef" && reference != "#" {
-                    // The engine is given what it names as a $ref too.
+                if keyword == "$recursiveRef" && !matches!(reference.as_str(), "#" | "") {
+                    // The engine is given what it names as a $ref too; it
+                    // compiles no empty one.
                     filling
                         .steps
                         .extend(self.named_too(reference, at).map(Step::Reference));
@@ -628,15 +629,15 @@ impl<'r, 's> Reading<'r, 's> {
             Some(Reached::Held(held)) => self.held_target(held),
             _ => target,
         };
-        let step = reached
-            .zip(compiled)
-            .and_then(|(reached, compiled)| self.step(keyword, reference, at, reached, compiled));
+        let step = reached.zip(compiled).and_then(|(reached, compiled)| {
+            self.step(keyword, keyword, reference, at, reached, compiled)
+        });
         (group, step)
     }
 
     /// What the `$ref` the engine is given for a 2019-09 `$recursiveRef`
-    /// written `reference` in the node of the reach `at`, other than `#`,
-    /// compiles ([`super::adapted`]).
+    /// written `reference` in the node of the reach `at`, other than `#` or
+    /// empty, compiles ([`super::adapted`]).
     fn named_too(&mut self, reference: &'s str, at: usize) -> Option<Reference> {
         let reached = self.reach.reference(at, "$recursiveRef");
         let place = match reached {
@@ -647,9 +648,9 @@ impl<'r, 's> Reading<'r, 's> {
             Some(Reached::Held(held)) => self.held_target(held),
             _ => self.target(place),
         };
-        reached
-            .zip(compiled)
-            .and_then(|(reached, compiled)| self.step("$ref", reference, at, reached, compiled))
+        reached.zip(compiled).and_then(|(reached, compiled)| {
+            self.step("$ref", "$recursiveRef", reference, at, reached, compiled)
+        })
     }
 
     /// Adds the `then` and `else` beside an `if` to `steps`.
@@ -680,15 +681,17 @@ impl<'r, 's> Reading<'r, 's> {
         vec![target]
     }
 
-    /// The reference `keyword`, written `reference` in the node of the
-    /// reach `at`, reaching `reached`, the node `target`, as jsonschema-rs
-    /// compiles it; `None` where it compiles nothing: a `$ref` or
-    /// `$dynamicRef` naming the subschema writing it. An empty one names its
-    /// resource's root, as `#` does. A `$recursiveRef` naming it is a target
-    /// of its own, compiled again where a JSON pointer named the subschema.
+    /// The reference `keyword`, written `reference` under `written` in the
+    /// node of the reach `at`, reaching `reached`, the node `target`, as
+    /// jsonschema-rs compiles it; `None` where it compiles nothing: a
+    /// `$ref` or `$dynamicRef` naming the subschema writing it. An empty
+    /// one names its resource's root, as `#` does. A `$recursiveRef` naming
+    /// it is a target of its own, compiled again where a JSON pointer named
+    /// the subschema.
     fn step(
         &self,
         keyword: &str,
+        written: &str,
         reference: &str,
         at: usize,
         reached: Reached,
@@ -716,7 +719,7 @@ impl<'r, 's> Reading<'r, 's> {
             }
             _ => None,
         };
-        let other_document = !document.is_empty() && self.reach.names_another_document(at, keyword);
+        let other_document = !document.is_empty() && self.reach.names_another_document(at, written);
         Some(Reference {
             target,
             pointer,

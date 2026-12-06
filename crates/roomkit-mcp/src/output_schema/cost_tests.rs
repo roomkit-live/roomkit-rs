@@ -325,6 +325,16 @@ fn rooted(written: &Value, dialect: Option<&str>) -> Value {
     schema
 }
 
+/// As [`rooted`] in 2019-09, the root and s declaring `$recursiveAnchor:
+/// true`: a `$recursiveRef` in e lands on the root. Python's
+/// `_landing_on_the_root`.
+fn landing_on_the_root(written: &Value) -> Value {
+    let mut schema = rooted(written, Some(D2019));
+    schema["$recursiveAnchor"] = json!(true);
+    schema["$defs"]["s"]["$recursiveAnchor"] = json!(true);
+    schema
+}
+
 /// Two levels of resources two by two, a2 and b2 each writing `written`:
 /// each compiled twice. Python's `_holding`.
 fn holding(written: &Value) -> Value {
@@ -609,6 +619,36 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
             "a-recursive-ref-naming-another-resource",
             rooted(&json!({"$recursiveRef": r("r")}), Some(D2019)),
             25,
+        ),
+        // Whether it names another document is read from what it names, not
+        // from a $ref beside it: s, e's own resource, adds no scope.
+        (
+            "a-recursive-ref-naming-its-resource-beside-a-ref-elsewhere",
+            rooted(
+                &json!({"$ref": r("r"), "$recursiveRef": r("s")}),
+                Some(D2019),
+            ),
+            25,
+        ),
+        // The engine compiles no empty $ref: an empty $recursiveRef compiles
+        // only where it lands, the root, from e in each scope.
+        (
+            "an-empty-recursive-ref-landing-on-the-root",
+            landing_on_the_root(&json!({"$recursiveRef": ""})),
+            35,
+        ),
+        // A meta-schema a dynamic reference names, which the engine's
+        // registry retrieves for the $ref it is given, is compiled in each
+        // scope, as one a $ref names.
+        (
+            "a-recursive-ref-naming-a-meta-schema",
+            rooted(&json!({"$recursiveRef": D2019}), Some(D2019)),
+            472,
+        ),
+        (
+            "a-dynamic-ref-naming-a-meta-schema",
+            rooted(&json!({"$dynamicRef": D2020}), Some(D2020)),
+            499,
         ),
         // Any other reference naming the subschema writing it compiles
         // nothing.

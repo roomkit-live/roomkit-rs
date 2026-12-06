@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use jsonschema::{Draft, ReferencingError, Registry};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::depth::Components;
 use super::subschemas::Keywords;
@@ -135,8 +135,34 @@ impl<'s> Reach<'s> {
     /// registry of `schema`, whose build then fails as well.
     pub(super) fn of(draft: Draft, schema: &'s Value) -> Self {
         let mut reach = Self::indexed(schema);
-        reach.resolve(draft, schema);
+        reach.resolve(draft, schema, &[]);
+        let named = reach.dynamically_named();
+        if named.is_empty() {
+            return reach;
+        }
+        // The engine is given what a dynamic reference names as a `$ref`
+        // too ([`super::adapted`]): its registry retrieves those documents.
+        let mut retrieved = Self::indexed(schema);
+        if retrieved.resolve(draft, schema, &named) {
+            return retrieved;
+        }
         reach
+    }
+
+    /// The documents outside the schema that a `$dynamicRef` or
+    /// `$recursiveRef` the registry did not resolve names.
+    fn dynamically_named(&self) -> Vec<String> {
+        let mut named: Vec<String> = self
+            .failures
+            .iter()
+            .filter(|failure| failure.keyword != "$ref")
+            .filter_map(|failure| self.named(failure.node, failure.keyword))
+            .map(|uri| document(uri).to_owned())
+            .filter(|named| !self.bases.values().any(|base| base == named))
+            .collect();
+        named.sort();
+        named.dedup();
+        named
     }
 
     /// Every object and array of `schema`, a node each, the root first.
@@ -205,20 +231,32 @@ impl<'s> Reach<'s> {
     }
 
     /// Resolves each reference of each node with the engine's registry and
-    /// resolver, each node read in the resource it is in.
-    fn resolve(&mut self, draft: Draft, schema: &'s Value) {
+    /// resolver, each node read in the resource it is in, the registry also
+    /// retrieving the documents `also`; whether it could build it.
+    fn resolve(&mut self, draft: Draft, schema: &'s Value, also: &[String]) -> bool {
         let root = draft.create_resource_ref(schema);
         let Ok(base) = jsonschema::uri::from_str(root.id().unwrap_or(DEFAULT_BASE)) else {
-            return;
+            return false;
         };
         let secret = secret();
+        let retrieved =
+            json!({ "allOf": also.iter().map(|uri| json!({ "$ref": uri })).collect::<Vec<_>>() });
         let registry = Registry::new()
             .retriever(Placeholder::new(secret.clone()))
             .draft(draft)
             .add(base.as_str(), root)
+            .and_then(|registry| {
+                if also.is_empty() {
+                    return Ok(registry);
+                }
+                registry.add(
+                    format!("urn:{secret}"),
+                    draft.create_resource_ref(&retrieved),
+                )
+            })
             .and_then(jsonschema::RegistryBuilder::prepare);
         let Ok(registry) = registry else {
-            return;
+            return false;
         };
         self.base = Some(base.as_str().to_owned());
         let mut pending = vec![(0_usize, registry.resolver(base), 0_usize)];
@@ -286,6 +324,7 @@ impl<'s> Reach<'s> {
                 );
             }
         }
+        true
     }
 
     /// What a lookup of `#`, which stays in the schema, reaches: the node

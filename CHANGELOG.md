@@ -777,17 +777,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `unevaluatedItems` reach in place, path by path, and the compiles the
   engine repeats: a reference's target once for each dynamic scope reaching
   it and each way the schema names it (an empty reference as `#`, and a
-  2019-09 `$recursiveRef` naming another subschema as a `$ref` to it too, as
-  the engine is given them: RMK-2593), each compile weighing what the
-  subschema holds, and a meta-schema at each compile; every compile, the
-  first too, also weighs the locations the engine writes for the subschema
-  (a name of 100,000 characters above 4,000 subschemas took 800 MB to
-  build). Python and Rust count the same. Past 10,000 plus 10 per subschema
-  read, or on a cycle in place, the call fails with `Invalid schema for tool
-  X: it is too costly to check (more than N subschema applications)`; a
-  schema also invalid otherwise says why it is invalid, as in Python.
-  Resources referencing one another two by two over twelve levels, compiled
-  16,382 times, are refused; related resources referencing one another, as
+  2019-09 `$recursiveRef` other than `#` or empty as a `$ref` to what it
+  names too, as the engine is given them; a meta-schema a `$recursiveRef` or
+  a 2020-12 `$dynamicRef` names counts as one a `$ref` names, where it
+  counted nothing and a schema too costly was said to hold a reference that
+  cannot be read: RMK-2593), each compile weighing what the subschema holds,
+  and a meta-schema at each compile; every compile, the first too, also
+  weighs the locations the engine writes for the subschema (a name of
+  100,000 characters above 4,000 subschemas took 800 MB to build). Python
+  and Rust count the same. Past 10,000 plus 10 per subschema read, or on a
+  cycle in place, the call fails with `Invalid schema for tool X: it is too
+  costly to check (more than N subschema applications)`; a schema also
+  invalid otherwise says why it is invalid, as in Python. Resources
+  referencing one another two by two over twelve levels, compiled 16,382
+  times, are refused; related resources referencing one another, as
   customers, their orders and the orders' products, compile each once.
   roomkit-rs builds jsonschema from the roomkit-live fork, through
   `[patch.crates-io]`, until upstream releases its compiler fix
