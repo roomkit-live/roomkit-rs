@@ -39,8 +39,6 @@ use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
-use roomkit_core::rules::chain_depth::response_depth;
-
 pub(crate) use self::inputs::{ExecutorInputs, InputSettler};
 pub(crate) use self::lifecycle::{Lifecycle, Running};
 pub(crate) use self::link::HostLink;
@@ -185,7 +183,7 @@ impl Executor {
             request.binding.channel_type.clone(),
             request.context.clone(),
             Arc::clone(&link),
-            response_depth(&request.event),
+            &request.event,
         );
         let host = host
             .with_channel_rows(std::mem::take(&mut request.channel_rows))

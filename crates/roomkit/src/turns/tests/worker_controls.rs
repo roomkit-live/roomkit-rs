@@ -66,12 +66,16 @@ impl Channel for Observed {
     }
     async fn on_event(
         &self,
-        _: RoomEvent,
+        event: RoomEvent,
         _: ChannelBinding,
         context: RoomContext,
     ) -> Result<ChannelOutput, ChannelError> {
         if let Some((started, finish)) = &self.wait {
             let host = crate::current_turn_host().unwrap();
+            assert_eq!(
+                host.trigger_event_id(&event.room_id, &self.id),
+                Some(&event.id)
+            );
             let rows = host.channel_rows();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].id.as_str(), "tool-row");

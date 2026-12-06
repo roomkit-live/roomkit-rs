@@ -154,6 +154,8 @@ struct Shared {
     stream: Mutex<Option<ResponseStream>>,
     /// The way to the room's owner.
     link: Arc<HostLink>,
+    /// The durable event all response rows answer, including through channel wrappers.
+    trigger: EventId,
     /// The depth of the turn's response (RFC §8.3).
     response_depth: u32,
     /// The calls the gate let run, until they are reported.
@@ -297,6 +299,13 @@ impl TurnHost {
     /// while the kit lives (RFC §10.6.3 `room_call`).
     pub fn reachable(&self) -> bool {
         self.shared.link.reaches_owner()
+    }
+
+    /// The event to which the room owner attributes this channel's response rows.
+    #[doc(hidden)]
+    pub fn trigger_event_id(&self, room: &RoomId, channel: &ChannelId) -> Option<&EventId> {
+        (&self.shared.room_id == room && &self.shared.channel_id == channel)
+            .then_some(&self.shared.trigger)
     }
 
     /// The id of the turn it serves, as the turn backend names it (RFC
@@ -2192,14 +2201,14 @@ pub struct PostStatusOptions {
 
 /// The host of the turn the intelligence channel `channel_id` takes in
 /// `context`'s room, on the kit's turn executor: its verbs reach the owner
-/// through `link`, its response `response_depth` deep.
+/// through `link`, answering `trigger`.
 pub(crate) fn host(
     kit: Arc<dyn TurnKit>,
     channel_id: ChannelId,
     channel_type: ChannelType,
     context: RoomContext,
     link: Arc<HostLink>,
-    response_depth: u32,
+    trigger: &RoomEvent,
 ) -> TurnHost {
     TurnHost {
         wiring: kit.wiring(),
@@ -2217,7 +2226,8 @@ pub(crate) fn host(
             kit,
             stream: Mutex::new(None),
             link,
-            response_depth,
+            trigger: trigger.id.clone(),
+            response_depth: roomkit_core::rules::chain_depth::response_depth(trigger),
             calls: Mutex::new(Calls::default()),
             hook_reads: tokio::sync::Mutex::new(()),
             publisher: Arc::default(),

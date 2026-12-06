@@ -235,7 +235,14 @@ impl<P: AiProvider> AiChannel<P> {
         looped.context.requester = conversation.requester;
         looped.remembered = with_ending_texts(recalled.messages, conversation.ends_on);
         let (messages, input) = (conversation.messages, conversation.input);
-        looped.media.source_event = Some(event.id.as_str().to_owned());
+        // A channel may present a new instruction to the model while the
+        // owner still writes every response row against the original event.
+        let trigger = looped
+            .turn
+            .as_ref()
+            .and_then(|host| host.trigger_event_id(&context.room.id, &self.channel_id))
+            .unwrap_or(&event.id);
+        looped.media.source_event = Some(trigger.as_str().to_owned());
         looped
             .media
             .restore(&recalled.history.recent_events, &conversation.tool_rows);
