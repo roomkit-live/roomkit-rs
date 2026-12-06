@@ -245,10 +245,20 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         confidence: f64,
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
+            use crate::voice::{TurnCompleteEvent, TurnIncompleteEvent};
+            let session = &self.bound.session;
             if complete {
-                turn_hook::<S, true>(self.kit, self.bound, text, confidence).await;
+                turn_hook(self.kit, self.bound, || TurnCompleteEvent {
+                    confidence,
+                    ..TurnCompleteEvent::new(Arc::clone(session), text)
+                })
+                .await;
             } else {
-                turn_hook::<S, false>(self.kit, self.bound, text, confidence).await;
+                turn_hook(self.kit, self.bound, || TurnIncompleteEvent {
+                    confidence,
+                    ..TurnIncompleteEvent::new(Arc::clone(session), text)
+                })
+                .await;
             }
         })
     }
@@ -279,11 +289,10 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
     }
 }
 
-async fn turn_hook<S: ConversationStore, const COMPLETE: bool>(
+async fn turn_hook<S: ConversationStore, P: crate::TurnPayload>(
     kit: &WeakRoomKit<S>,
     bound: &Bound,
-    text: String,
-    confidence: f64,
+    event: impl FnOnce() -> P + Send,
 ) {
     let Some(kit) = kit.upgrade() else {
         return;
@@ -293,14 +302,8 @@ async fn turn_hook<S: ConversationStore, const COMPLETE: bool>(
         .inner
         .wiring()
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
-    if hooks.has_turn_hooks::<crate::voice::TurnBoundary<COMPLETE>>() {
-        hooks
-            .observe_after_context(&crate::voice::TurnBoundary::<COMPLETE>::new(
-                Arc::clone(s),
-                text,
-                confidence,
-            ))
-            .await;
+    if hooks.has_turn_hooks::<P>() {
+        hooks.observe_after_context(&event()).await;
     }
 }
 

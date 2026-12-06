@@ -13,6 +13,16 @@ pub struct TurnEntry {
     pub duration_ms: Option<f64>,
 }
 
+impl TurnEntry {
+    /// A single utterance with no role or duration set.
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+}
+
 /// The current segment and the preceding segments held for this session.
 #[derive(Clone, Debug)]
 pub struct TurnContext {

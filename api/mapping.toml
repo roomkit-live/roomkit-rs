@@ -1042,8 +1042,7 @@ members = [
     "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF",
     "ON_RECORDING_STARTED", "ON_RECORDING_STOPPED", "ON_SCREEN_SHARE_STARTED",
     "ON_SCREEN_SHARE_STOPPED", "ON_SPEAKER_CHANGE",
-    "ON_TTS_CANCELLED", "ON_TURN_COMPLETE",
-    "ON_TURN_INCOMPLETE",
+    "ON_TTS_CANCELLED",
     "ON_VIDEO_DETECTION", "ON_VIDEO_SESSION_ENDED", "ON_VIDEO_SESSION_STARTED",
     "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED", "ON_VISION_RESULT",
 ]
@@ -2450,6 +2449,6 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "turn_detector", "turn_incomplete_wait_ms", "backchannel_detector", "recorder", "recording_config", "interruption", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
+params = ["diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "backchannel_detector", "recorder", "recording_config", "interruption", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
 scope = "media"
-reason = "The local voice pipeline supports denoising and VAD. Other processing stages and pipeline policies are separate media features."
+reason = "The local voice pipeline supports denoising, VAD and turn detection. Other processing stages and pipeline policies are separate media features."

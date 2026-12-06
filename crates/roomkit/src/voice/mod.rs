@@ -11,8 +11,8 @@ pub use capture::{
 mod events;
 pub use events::{
     AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
-    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions, TtsText, TurnBoundary,
-    TurnCompleteEvent, TurnIncompleteEvent, VadAudioLevelEvent, VadSilenceEvent,
+    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions, TtsText, TurnCompleteEvent,
+    TurnIncompleteEvent, VadAudioLevelEvent, VadSilenceEvent,
 };
 mod channel;
 pub use channel::{
@@ -32,6 +32,7 @@ pub use host::{
 };
 pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
+#[doc(inline)]
 pub use pipeline::{TurnContext, TurnDecision, TurnDetector, TurnEntry};
 mod session;
 mod session_span;

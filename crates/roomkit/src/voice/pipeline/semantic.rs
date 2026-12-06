@@ -165,6 +165,8 @@ impl SemanticTurns {
     }
     pub(super) fn decide(&mut self, wake: Wake) -> Option<(bool, f64)> {
         let Wake::Judged(decision) = wake else {
+            tracing::debug!(target: "roomkit::voice::turn", wait_ms = self.quiet_wait.as_millis(),
+                "Local turn released after silence");
             return Some((true, 0.0));
         };
         self.job = None;
