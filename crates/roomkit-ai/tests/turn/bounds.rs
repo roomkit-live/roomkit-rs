@@ -13,7 +13,8 @@ use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
 use roomkit_ai::{
     AiChannel, AiChannelOptions, AiContext, AiError, AiMessage, AiProvider, AiResponse, AiTool,
     Date, FallbackRouter, FinishReason, HumanInputToolHandler, HumanInputToolHandlerOptions,
-    ModelInfo, ModelPricing, ProviderError, SkillRegistry, ToolPolicy, ToolResult, Tools,
+    ModelInfo, ModelPricing, ProviderError, ServedCall, SkillRegistry, StreamDone, StreamEvent,
+    StreamTextDelta, StreamToolCall, ToolPolicy, ToolResult, Tools,
 };
 use serde_json::{Value, json};
 
@@ -89,6 +90,44 @@ fn a_call_started(timeline: &[RoomEvent]) -> bool {
 
 fn call() -> ScriptedRound {
     ScriptedRound::calling("", [("c1", "lookup_order", r#"{"order": "1"}"#)])
+}
+
+#[tokio::test]
+async fn a_length_stop_preserves_partial_text_and_marks_the_turn_truncated() {
+    let partial = "I will check.";
+    let cut = ScriptedRound::answering(partial).with_finish_reason(FinishReason::Length);
+    let mut hosted = StreamToolCall::new("c1", "lookup_order");
+    hosted.served = Some(ServedCall {
+        result: "found".into(),
+        is_error: false,
+    });
+    let hosted_then_cut = ScriptedRound::streaming([
+        StreamEvent::ToolCall(hosted),
+        StreamEvent::TextDelta(StreamTextDelta::new(partial)),
+        StreamEvent::Done(StreamDone {
+            finish_reason: Some(FinishReason::Length),
+            ..Default::default()
+        }),
+    ]);
+    for (rounds, tool_rounds) in [
+        (vec![cut.clone()], 0),
+        (vec![call(), cut], 1),
+        (vec![hosted_then_cut], 0),
+    ] {
+        let model = ScriptedProvider::new(rounds);
+        let room = Room::new(model.clone(), served()).await;
+        let tap = TurnTap::on(&room.kit);
+        room.says("Order 1?").await;
+
+        let (reason, ran, _) = loop_end(&tap);
+        assert_eq!((reason, ran), (json!("truncated"), json!(tool_rounds)));
+        assert_eq!(model.requests().len(), tool_rounds + 1);
+        assert!(room.timeline().await.iter().any(|event| {
+            matches!(&event.content, EventContent::Text(text) if text.body == partial)
+                && event.metadata.get("loop_end_reason") == Some(&json!("truncated"))
+        }));
+        room.kit.close().await.unwrap();
+    }
 }
 
 /// RFC §6.4, Appendix A.9: an empty answer after a round of calls is asked

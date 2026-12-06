@@ -244,11 +244,8 @@ pub(super) fn unanswered(constrained: bool, reason: LoopEndReason) -> Option<Pro
     Some(ResponseSchemaError::new(message, ResponseSchemaFailure::Truncated, options).into())
 }
 
-/// Why a loop whose round made no call to run ends there (roomkit's
-/// `final_round_reason`): a call its provider did not hand over is no
-/// answer; text, or a turn that ran no call, completes; after a round of
-/// calls, no text reads as the response running out of room, the limit the
-/// turn passed, or an empty answer.
+/// Why a round with no call to run ends the turn (RFC §6.4). A provider
+/// length stop applies even when part of the answer has already reached the room.
 pub(super) fn final_round_reason(
     had_tool_round: bool,
     text: &str,
@@ -258,11 +255,11 @@ pub(super) fn final_round_reason(
     if is_malformed_call(finish_reason) {
         return limit.unwrap_or(LoopEndReason::EmptyResponse);
     }
-    if !is_blank(text) || !had_tool_round {
-        return LoopEndReason::Completed;
-    }
     if is_truncation(finish_reason) {
         return LoopEndReason::Truncated;
+    }
+    if !is_blank(text) || !had_tool_round {
+        return LoopEndReason::Completed;
     }
     limit.unwrap_or(LoopEndReason::EmptyResponse)
 }
@@ -273,10 +270,8 @@ mod tests {
 
     use super::*;
 
-    /// Python's `final_round_reason`, case by case
-    /// (`tasks/probes/step5-lot5/py_loop_bounds.out`).
     #[test]
-    fn a_round_with_no_call_ends_for_python_s_reason() {
+    fn a_round_with_no_call_reports_why_it_ended() {
         let timeout = Some(LoopEndReason::Timeout);
         let cases = [
             (
@@ -295,6 +290,13 @@ mod tests {
             ),
             (true, "Answer", None, timeout, LoopEndReason::Completed),
             (false, "", None, None, LoopEndReason::Completed),
+            (
+                false,
+                "",
+                Some(FinishReason::Length),
+                None,
+                LoopEndReason::Truncated,
+            ),
             (
                 true,
                 "",

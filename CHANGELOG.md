@@ -585,6 +585,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The AI tool loop records `truncated` when the provider reaches its output or
+  context limit while answering. Any text already delivered stays in the room.
+
 - **An MCP tool's output schema whose reference reaches no schema is refused
   in the reference implementation's words** (RMK-2554, RMK-2569): a
   reference reaching a value that is no schema (`"#/x-data"` naming `[1]`)

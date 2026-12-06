@@ -531,8 +531,7 @@ impl Loop {
         if self.repeat_guard.force_stopped() {
             return Some(LoopEndReason::ForceStopped);
         }
-        generation
-            .provider_only()
+        (generation.provider_only() && !crate::is_truncation(generation.done.finish_reason))
             .then_some(LoopEndReason::Completed)
     }
 
