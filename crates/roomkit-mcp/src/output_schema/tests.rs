@@ -257,7 +257,58 @@ fn readings() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
             json!({}),
             None,
         ),
+        // A $ref naming a $dynamicAnchor resolves where it is written,
+        // whatever resource of the dynamic scope declares the name too
+        // (RMK-2598).
+        (
+            "a-ref-to-a-dynamic-anchor-its-referrer-declares-too",
+            ref_to_a_dynamic_anchor(true, false, None),
+            json!({"p": 5}),
+            Some(BROKEN),
+        ),
+        (
+            "a-ref-to-a-dynamic-anchor-the-outer-root-declares-too",
+            ref_to_a_dynamic_anchor(false, true, None),
+            json!({"p": "x"}),
+            None,
+        ),
+        (
+            "a-gathering-through-a-ref-to-a-dynamic-anchor",
+            ref_to_a_dynamic_anchor(false, true, Some("b")),
+            json!({"p": {"b": 1}}),
+            None,
+        ),
     ]
+}
+
+/// A schema whose `p` references c's `n`, a `$dynamicAnchor` on a subschema
+/// typing a string, or gathering what it evaluates where it evaluates the
+/// member `named`: through b, which declares `n` too, or directly; the root
+/// declaring `n` too where asked. Python's `_ref_to_a_dynamic_anchor`.
+fn ref_to_a_dynamic_anchor(b: bool, root: bool, named: Option<&str>) -> Value {
+    let uri = "https://schemas.invalid/";
+    let mut na = json!({"$dynamicAnchor": "n", "type": "string"});
+    let mut p = json!({"$ref": format!("{uri}c#n")});
+    if let Some(named) = named {
+        na = json!({"$dynamicAnchor": "n", "properties": {named: true}});
+        p["unevaluatedProperties"] = json!(false);
+    }
+    let mut defs = json!({"c": {"$id": format!("{uri}c"), "$defs": {"na": na}}});
+    if b {
+        let mut referrer =
+            json!({"$id": format!("{uri}b"), "$defs": {"na": {"$dynamicAnchor": "n"}}});
+        if let (Some(referrer), Some(p)) = (referrer.as_object_mut(), p.as_object()) {
+            referrer.extend(p.clone());
+        }
+        defs["b"] = referrer;
+        p = json!({"$ref": format!("{uri}b")});
+    }
+    let mut schema = json!({"$id": format!("{uri}root"), "$defs": defs, "properties": {"p": p}});
+    if root {
+        schema["$dynamicAnchor"] = json!("n");
+        schema["type"] = json!("object");
+    }
+    schema
 }
 
 /// The cases the review of the reference implementation's rule replayed
