@@ -596,7 +596,10 @@ impl Loop {
             return;
         }
         if refuses_content(error)
-            && carries_turn_images(&self.round_context(messages, None).messages)
+            && carries_turn_images(
+                &self.round_context(messages, None).messages,
+                self.tool_usage.media(&self.context.room_id).replayed(),
+            )
         {
             self.tool_usage.forget_images(&self.context.room_id);
         }

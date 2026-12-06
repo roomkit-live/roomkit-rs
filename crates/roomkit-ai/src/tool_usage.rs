@@ -2,15 +2,10 @@
 //! (RFC §6.4): the image part of Python's `channels/_tool_usage.py`
 //! (`ToolUsageMemory`) and of `_turn_notes.with_turn_images`.
 //!
-//! From one turn to the next the history replays what a tool returned as
-//! its text: an image a tool returned (a drawing, a screenshot) was seen on
-//! its own turn and gone after, and "set the lights to that picture's
-//! colours" was answered blind. The latest images ride each later turn's
-//! input, after its notes, for a model that sees, each after the call that
-//! returned it, under a header framing them as data. Only an inline image
-//! of a type and a size every vision provider takes is kept, a live
-//! result's; none once a turn's first request is refused for what it may
-//! carry: one refused would fail every turn that replays it.
+//! The two latest live images stay in their originating tool results while
+//! those results are in the model's history. A follow-up can use the pixels
+//! without moving the cached prefix. Images whose results have left the
+//! history accompany the input with a label identifying their tool.
 //!
 //! Scoped per room on a channel shared by every room it serves, kept in
 //! memory: a process that starts again replays none, as Python replays
@@ -19,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
-use roomkit::model::{EventContent, EventType, Metadata, RoomEvent, RoomId};
+use roomkit::model::{EventContent, EventId, EventType, Metadata, RoomEvent, RoomId};
 use roomkit_core::rules::transcript::{
     TURN_IMAGES_HEADER, identifier, media_type, quoted, without_mark_copies,
 };
@@ -30,7 +25,7 @@ use crate::memory::repr::repr;
 use crate::provider::{
     AiContentPart, AiImagePart, AiMessage, AiMessageContent, AiRole, AiTextPart, AiToolResultPart,
 };
-use crate::tools::ToolResult;
+use crate::tools::{ToolResult, ToolResultPart, omitted_image_note};
 use crate::turn_notes::split_turn_notes;
 
 /// The latest images a room's results returned that later turns replay:
@@ -55,12 +50,18 @@ const REVEAL_MAX_TOOLS: usize = 12;
 
 /// The images a room's results returned, newest last, each with the call
 /// that returned it.
-type RoomImages = Vec<(String, AiImagePart)>;
+#[derive(Clone, Debug)]
+struct KeptImage {
+    label: String,
+    image: AiImagePart,
+    source: Option<(String, String)>,
+    position: usize,
+}
 
 /// What a channel keeps of a room's tool calls.
 #[derive(Debug, Default)]
 struct RoomMemory {
-    images: RoomImages,
+    images: Vec<KeptImage>,
     /// The distinct tools the room used or found, the latest last, which Tool
     /// Search keeps declared.
     tools: Vec<String>,
@@ -135,21 +136,24 @@ impl ToolUsageMemory {
         name: &str,
         arguments: &Metadata,
         result: &ToolResult,
+        source: Option<(&str, &str)>,
     ) {
         self.writing(room, |memory| {
             memory.touch(name);
-            let replayable: Vec<&AiImagePart> = result
-                .images()
-                .into_iter()
-                .filter(|image| replayable(image))
-                .collect();
-            if !replayable.is_empty() {
+            if let ToolResult::Parts(parts) = result {
                 let head = call_head(name, arguments);
-                memory.images.extend(
-                    replayable
-                        .into_iter()
-                        .map(|image| (head.clone(), image.clone())),
-                );
+                for (position, part) in parts.iter().enumerate() {
+                    if let ToolResultPart::Image(image) = part
+                        && replayable(image)
+                    {
+                        memory.images.push(KeptImage {
+                            label: head.clone(),
+                            image: image.clone(),
+                            position,
+                            source: source.map(|(event, call)| (event.to_owned(), call.to_owned())),
+                        });
+                    }
+                }
                 let past = memory.images.len().saturating_sub(IMAGES_REPLAYED);
                 memory.images.drain(..past);
             }
@@ -230,22 +234,32 @@ impl ToolUsageMemory {
     /// that returned it, its label with each copy of a runtime mark
     /// replaced, under the header framing them as data; none when there
     /// are none. Python's `render_images()` as `_turn_images` reads it.
-    pub(crate) fn turn_images(&self, room: &RoomId) -> Vec<AiContentPart> {
+    pub(crate) fn media(&self, room: &RoomId) -> TurnMedia {
         let by_room = self.by_room.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((_, memory)) = by_room.iter().find(|(at, _)| at == room) else {
-            return Vec::new();
-        };
-        if memory.images.is_empty() {
-            return Vec::new();
+        let kept = by_room
+            .iter()
+            .find(|(id, _)| id == room)
+            .map(|(_, memory)| memory.images.clone())
+            .unwrap_or_default();
+        TurnMedia {
+            replayed: labelled(&kept),
+            kept,
+            ..TurnMedia::default()
         }
-        let mut parts = vec![AiContentPart::Text(AiTextPart::new(TURN_IMAGES_HEADER))];
-        for (head, image) in &memory.images {
-            let label = without_mark_copies(&format!("{head} returned:"));
-            parts.push(AiContentPart::Text(AiTextPart::new(label)));
-            parts.push(AiContentPart::Image(image.clone()));
-        }
-        parts
     }
+}
+
+fn labelled(images: &[KeptImage]) -> Vec<AiContentPart> {
+    if images.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = vec![AiContentPart::Text(AiTextPart::new(TURN_IMAGES_HEADER))];
+    for kept in images {
+        let label = without_mark_copies(&format!("{} returned:", kept.label));
+        parts.push(AiContentPart::Text(AiTextPart::new(label)));
+        parts.push(AiContentPart::Image(kept.image.clone()));
+    }
+    parts
 }
 
 /// The tools `rows`, a channel's stored tool rows oldest first, kept in its
@@ -309,11 +323,19 @@ fn replayable(image: &AiImagePart) -> bool {
 
 /// Whether `messages` replay the images [`TurnMedia`] places: a request
 /// whose refusal forgets them. Python's `carries_turn_images`.
-pub(crate) fn carries_turn_images(messages: &[AiMessage]) -> bool {
+pub(crate) fn carries_turn_images(messages: &[AiMessage], retained: &[AiContentPart]) -> bool {
     messages.iter().any(|message| match &message.content {
-        AiMessageContent::Parts(parts) => parts.iter().any(
-            |part| matches!(part, AiContentPart::Text(text) if text.text == TURN_IMAGES_HEADER),
-        ),
+        AiMessageContent::Parts(parts) => parts.iter().any(|part| match part {
+            AiContentPart::Text(text) => text.text == TURN_IMAGES_HEADER,
+            AiContentPart::ToolResult(result) => result.result.images().iter().any(|pixel| {
+                retained
+                    .iter()
+                    .any(|saved| matches!(saved, AiContentPart::Image(image) if image == *pixel))
+            }),
+            AiContentPart::Image(_) | AiContentPart::ToolCall(_) | AiContentPart::Thinking(_) => {
+                false
+            }
+        }),
         AiMessageContent::Text(_) => false,
     })
 }
@@ -323,6 +345,8 @@ pub(crate) fn carries_turn_images(messages: &[AiMessage]) -> bool {
 /// conversation, and the images it replays at its input.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TurnMedia {
+    pub(crate) source_event: Option<String>,
+    kept: Vec<KeptImage>,
     /// Each result of parts the turn's calls answered, by the index of its
     /// message in the conversation the loop extends.
     results: HashMap<usize, ToolResult>,
@@ -336,11 +360,92 @@ pub(crate) struct TurnMedia {
 
 impl TurnMedia {
     /// A turn replaying `replayed` at its input.
+    #[cfg(test)]
     pub(crate) fn replaying(replayed: Vec<AiContentPart>) -> Self {
         Self {
             replayed,
             ..Self::default()
         }
+    }
+
+    /// Restore eligible live pixels in the tool results the conversation actually retained.
+    /// An ID is scoped to its triggering event and can even be reused in a later
+    /// round. Match the stored part and consume each live occurrence only once.
+    pub(crate) fn restore(&mut self, rows: &[RoomEvent], positions: &[(usize, u64)]) {
+        if self.kept.is_empty() || positions.is_empty() {
+            return;
+        }
+        let by_index: HashMap<_, _> = rows.iter().map(|row| (row.index, row)).collect();
+        let mut sources = HashSet::new();
+        let mut repeated = HashSet::new();
+        for row in rows {
+            if row.r#type == EventType::ToolCallEnd
+                && let (Some(event), EventContent::ToolCall(call)) =
+                    (&row.responds_to, &row.content)
+            {
+                let key = (event.as_str(), call.tool_id.as_str());
+                if !sources.insert(key) {
+                    repeated.insert(key);
+                }
+            }
+        }
+        for &(at, index) in positions.iter().rev() {
+            if self.kept.is_empty() {
+                break;
+            }
+            let Some(row) = by_index.get(&index) else {
+                continue;
+            };
+            let EventContent::ToolCall(call) = &row.content else {
+                continue;
+            };
+            let Some(parts) = call.result.as_array() else {
+                continue;
+            };
+            let mut pixels = HashMap::new();
+            self.kept.retain(|kept| {
+                let Some((event, id)) = &kept.source else {
+                    return true;
+                };
+                if row.responds_to.as_ref().map(EventId::as_str) != Some(event.as_str())
+                    || *id != call.tool_id
+                    || pixels.contains_key(&kept.position)
+                {
+                    return true;
+                }
+                let Some(raw) = parts.get(kept.position) else {
+                    return true;
+                };
+                let inline = raw["type"] == "image" && raw["url"].as_str() == Some(&kept.image.url);
+                let omitted = raw["text"].as_str().is_some_and(|text| {
+                    !repeated.contains(&(event.as_str(), id.as_str()))
+                        && text == omitted_image_note(&kept.image)
+                });
+                if !inline && !omitted {
+                    return true;
+                }
+                pixels.insert(kept.position, kept.image.clone());
+                false
+            });
+            if !pixels.is_empty() {
+                let parts = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(position, raw)| {
+                        pixels.remove(&position).map_or_else(
+                            || {
+                                ToolResultPart::Text(AiTextPart::new(
+                                    raw["text"].as_str().unwrap_or("[non-text part]"),
+                                ))
+                            },
+                            ToolResultPart::Image,
+                        )
+                    })
+                    .collect();
+                self.results.insert(at, ToolResult::Parts(parts));
+            }
+        }
+        self.replayed = labelled(&self.kept);
     }
 
     /// Places the replayed images at the turn's input, `shown` the

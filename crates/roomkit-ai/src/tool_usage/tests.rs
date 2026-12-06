@@ -19,7 +19,8 @@ fn images(url: &str) -> ToolResult {
 
 fn replayed(memory: &ToolUsageMemory) -> Vec<String> {
     memory
-        .turn_images(&room())
+        .media(&room())
+        .replayed
         .into_iter()
         .filter_map(|part| match part {
             AiContentPart::Image(image) => Some(image.url),
@@ -39,11 +40,11 @@ fn an_image_past_two_million_characters_is_not_replayed() {
     let head = "data:image/png;base64,";
     let memory = ToolUsageMemory::default();
     let at_bound = format!("{head}{}", "A".repeat(2_000_000 - head.len()));
-    memory.record(&room(), "draw", &Metadata::new(), &images(&at_bound));
+    memory.record(&room(), "draw", &Metadata::new(), &images(&at_bound), None);
     assert_eq!(replayed(&memory).len(), 1);
     let past = format!("{head}{}", "A".repeat(2_000_000));
     memory.forget_images(&room());
-    memory.record(&room(), "draw", &Metadata::new(), &images(&past));
+    memory.record(&room(), "draw", &Metadata::new(), &images(&past), None);
     assert_eq!(replayed(&memory), Vec::<String>::new());
 }
 
@@ -57,8 +58,9 @@ fn a_text_result_brings_no_image() {
         "lookup",
         &Metadata::new(),
         &ToolResult::from("{\"status\": \"shipped\"}"),
+        None,
     );
-    assert_eq!(memory.turn_images(&room()), Vec::new());
+    assert_eq!(memory.media(&room()).replayed, Vec::new());
 }
 
 // Python: test_only_a_request_that_replays_images_can_have_them_forgotten.
@@ -71,9 +73,10 @@ fn only_a_request_that_replays_images_carries_them() {
     ]);
     media.place(&asked);
     assert!(carries_turn_images(
-        &media.with_turn_images(asked.clone(), asked.len())
+        &media.with_turn_images(asked.clone(), asked.len()),
+        media.replayed()
     ));
-    assert!(!carries_turn_images(&asked));
+    assert!(!carries_turn_images(&asked, media.replayed()));
 }
 
 // Python: test_a_note_a_hook_adds_joins_the_notes_before_the_images, its
@@ -124,12 +127,12 @@ fn record_revealed_feeds_reveal() {
 fn record_revealed_shares_the_reveal_cap() {
     let memory = ToolUsageMemory::default();
     let result = ToolResult::Text("ok".to_owned());
-    memory.record(&room(), "tool_used", &Metadata::new(), &result);
+    memory.record(&room(), "tool_used", &Metadata::new(), &result, None);
     let burst: Vec<String> = (0..12).map(|at| format!("tool_{at}")).collect();
     memory.record_revealed(&room(), &burst);
     // The burst ages the older used tool out of their shared recency window.
     assert_eq!(memory.tool_names(&room()), burst);
-    memory.record(&room(), "tool_0", &Metadata::new(), &result);
+    memory.record(&room(), "tool_0", &Metadata::new(), &result, None);
     assert_eq!(
         memory.tool_names(&room()).last().map(String::as_str),
         Some("tool_0")
@@ -141,7 +144,7 @@ fn record_revealed_shares_the_reveal_cap() {
 fn live_entries_preempt_hydration() {
     let memory = ToolUsageMemory::default();
     let result = ToolResult::Text("ok".to_owned());
-    memory.record(&room(), "live", &Metadata::new(), &result);
+    memory.record(&room(), "live", &Metadata::new(), &result, None);
     memory.hydrate(&room(), ["stale"].into_iter());
     assert_eq!(memory.tool_names(&room()), ["live"]);
 }
@@ -164,14 +167,14 @@ fn a_room_is_hydrated_once_even_from_nothing() {
 fn a_room_that_talks_without_a_call_ages_out() {
     let memory = ToolUsageMemory::default();
     let result = ToolResult::Text("ok".to_owned());
-    memory.record(&room(), "used", &Metadata::new(), &result);
+    memory.record(&room(), "used", &Metadata::new(), &result, None);
     for at in 0..MAX_ROOMS - 1 {
         let other = RoomId::new(format!("other-{at}")).unwrap();
-        memory.record(&other, "used", &Metadata::new(), &result);
+        memory.record(&other, "used", &Metadata::new(), &result, None);
     }
     memory.hydrate(&room(), std::iter::empty());
     let last = RoomId::new("last").unwrap();
-    memory.record(&last, "used", &Metadata::new(), &result);
+    memory.record(&last, "used", &Metadata::new(), &result, None);
     assert_eq!(memory.tool_names(&room()), Vec::<String>::new());
     assert_eq!(memory.tool_names(&last), ["used"]);
 }
@@ -188,4 +191,46 @@ fn hydrating_rooms_from_nothing_stays_under_the_rooms_bound() {
     }
     let kept = memory.by_room.lock().unwrap().len();
     assert_eq!(kept, MAX_ROOMS);
+}
+
+// The journal bounds binary content independently of the live replay limit.
+#[test]
+fn a_large_live_capture_is_restored_only_to_its_own_unambiguous_result() {
+    use roomkit::model::{
+        ChannelId, ChannelType, EventId, EventSource, Timestamp, ToolCallContent,
+    };
+
+    let memory = ToolUsageMemory::default();
+    let image = images(&format!("data:image/png;base64,{}", "A".repeat(600_000)));
+    memory.record(
+        &room(),
+        "capture",
+        &Metadata::new(),
+        &image,
+        Some(("trigger", "call")),
+    );
+    let mut call = ToolCallContent::new("capture", "call");
+    call.result = image.clone().into_row_value();
+    assert_eq!(call.result[0]["type"], "text");
+    let mut row = RoomEvent::at(
+        EventId::new("end").unwrap(),
+        room(),
+        EventType::ToolCallEnd,
+        EventSource::new(ChannelId::new("agent").unwrap(), ChannelType::AI),
+        EventContent::ToolCall(call),
+        Timestamp::UNIX_EPOCH,
+    );
+    row.index = 8;
+    row.responds_to = Some(EventId::new("trigger").unwrap());
+    let mut media = memory.media(&room());
+    media.restore(std::slice::from_ref(&row), &[(1, 8)]);
+    assert_eq!(media.results().get(&1), Some(&image));
+    assert_eq!(media.replayed(), []);
+
+    let mut other = row.clone();
+    other.index = 11;
+    let mut ambiguous = memory.media(&room());
+    ambiguous.restore(&[row, other], &[(1, 8), (4, 11)]);
+    assert!(ambiguous.results().is_empty());
+    assert_ne!(ambiguous.replayed(), []);
 }

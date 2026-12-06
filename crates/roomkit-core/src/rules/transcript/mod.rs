@@ -362,6 +362,8 @@ pub struct TurnMemory {
 pub struct TurnConversation {
     /// Its messages, the turn's notes after the last when it is a user's.
     pub messages: Vec<Message>,
+    /// Message positions of visible tool results and their end-row indices.
+    pub tool_rows: Vec<(usize, u64)>,
     /// Where the event the turn answers sits among them, when it does.
     pub input: Option<usize>,
     /// [`TurnMemory::ends_on`], each copy of a runtime mark that runs from
@@ -516,13 +518,10 @@ fn conversation_read(
         own: &memory.turn_notes,
         remembered: &memory.notes,
     };
-    let (messages, input) = rendered(turns, &notes);
-    TurnConversation {
-        messages,
-        input,
-        ends_on,
-        requester,
-    }
+    let mut conversation = rendered(turns, &notes);
+    conversation.ends_on = ends_on;
+    conversation.requester = requester;
+    conversation
 }
 
 /// The label of the author of the event the turn answers, among `turns`:
@@ -1023,7 +1022,8 @@ impl Notes<'_> {
 /// the turn's `notes` after the last message when it is a user's, the
 /// input or not, else as a user message of their own (Python's
 /// `with_turn_notes`): some chat formats refuse two user messages in a row.
-fn rendered(turns: Vec<Turn>, notes: &Notes<'_>) -> (Vec<Message>, Option<usize>) {
+fn rendered(turns: Vec<Turn>, notes: &Notes<'_>) -> TurnConversation {
+    let mut tool_rows = Vec::new();
     let mut messages: Vec<Message> = Vec::with_capacity(turns.len());
     let mut input = None;
     for turn in turns {
@@ -1042,15 +1042,23 @@ fn rendered(turns: Vec<Turn>, notes: &Notes<'_>) -> (Vec<Message>, Option<usize>
             (Some(speaker), content) => content.labelled(speaker),
             (_, content) => content,
         };
-        let mut rounds = turn.rounds.into_iter().flat_map(|round| round.messages);
+        let mut rounds = turn
+            .rounds
+            .into_iter()
+            .flat_map(|round| std::iter::once(None).chain(round.ends).zip(round.messages));
         match (turn.said_with_round, content) {
             (true, TurnContent::Text(text)) => {
                 // The text, then the calls: the one message its turn sent.
-                messages.extend(rounds.next().map(|calls| Message { text, ..calls }));
+                messages.extend(rounds.next().map(|(_, calls)| Message { text, ..calls }));
             }
             (_, content) => messages.push(turn_message(turn.role, content, speaker)),
         }
-        messages.extend(rounds);
+        for (end, message) in rounds {
+            if let Some(row) = end {
+                tool_rows.push((messages.len(), row));
+            }
+            messages.push(message);
+        }
     }
     if let Some(notes) = joined_notes(&notes.blocks()) {
         match messages.pop() {
@@ -1059,7 +1067,12 @@ fn rendered(turns: Vec<Turn>, notes: &Notes<'_>) -> (Vec<Message>, Option<usize>
             None => messages.push(Message::new(Role::User, notes)),
         }
     }
-    (messages, input)
+    TurnConversation {
+        messages,
+        tool_rows,
+        input,
+        ..Default::default()
+    }
 }
 
 /// A label belongs to the context, separately from the words it prefixes.

@@ -40,7 +40,7 @@ use crate::memory::{
     split_copies_cut, with_ending_texts,
 };
 use crate::planning::TaskPlanner;
-use crate::provider::{AiContentPart, AiMessage, AiProvider, DynAiProvider, check_portable_schema};
+use crate::provider::{AiMessage, AiProvider, DynAiProvider, check_portable_schema};
 use crate::router::{AiRouter, RouteRequest, Routed};
 use crate::sandbox::{SANDBOX_PREAMBLE, SandboxExecutor, tools::SandboxTools};
 use crate::server_instructions::ServerInstructions;
@@ -1492,11 +1492,11 @@ impl<P: AiProvider> AiChannel<P> {
     /// The images this channel's tool calls in `room` returned that ride
     /// the turn's input (RFC §6.4); none for a turn that `stands_alone` or
     /// a model that does not see (`vision`). Python's `_turn_images`.
-    fn turn_images(&self, room: &RoomId, stands_alone: bool, vision: bool) -> Vec<AiContentPart> {
+    fn turn_media(&self, room: &RoomId, stands_alone: bool, vision: bool) -> TurnMedia {
         if stands_alone || !vision {
-            return Vec::new();
+            return TurnMedia::default();
         }
-        self.media.tool_usage.turn_images(room)
+        self.media.tool_usage.media(room)
     }
 
     /// Drops what the channel keeps for `room` (RFC §6.4, §10.6.3): the
@@ -2054,7 +2054,7 @@ impl<P: AiProvider> AiChannel<P> {
             deferred: crate::tool_loop::DeferredTools::default(),
             sent_images: None,
             tool_usage: Arc::clone(&self.media.tool_usage),
-            media: TurnMedia::replaying(self.turn_images(&context.room.id, stands_alone, vision)),
+            media: self.turn_media(&context.room.id, stands_alone, vision),
             telemetry: TurnTelemetry::current(),
             turn_span: None,
             search,
@@ -2453,18 +2453,18 @@ mod tests {
             agent
                 .media
                 .tool_usage
-                .record(at, "draw", &Metadata::new(), &image);
+                .record(at, "draw", &Metadata::new(), &image, None);
             skills.activated(at, "doc-helper");
         }
         Channel::on_room_detached(&agent, room.clone())
             .await
             .unwrap();
         let kept = |at: &RoomId| {
-            let images = agent.media.tool_usage.turn_images(at);
+            let images = agent.media.tool_usage.media(at);
             let active = skills.active_names(at);
             (
                 agent.media.refused.of(at).len(),
-                images.is_empty(),
+                images.replayed().is_empty(),
                 active.len(),
             )
         };

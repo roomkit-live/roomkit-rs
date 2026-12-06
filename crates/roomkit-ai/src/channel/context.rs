@@ -235,6 +235,10 @@ impl<P: AiProvider> AiChannel<P> {
         looped.context.requester = conversation.requester;
         looped.remembered = with_ending_texts(recalled.messages, conversation.ends_on);
         let (messages, input) = (conversation.messages, conversation.input);
+        looped.media.source_event = Some(event.id.as_str().to_owned());
+        looped
+            .media
+            .restore(&recalled.history.recent_events, &conversation.tool_rows);
         // The context takes the settings once the conversation is read, as
         // Python's AIContext validates them.
         settings.validated()?;

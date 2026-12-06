@@ -54,6 +54,15 @@ pub enum ToolResultPart {
     Image(AiImagePart),
 }
 
+/// The bounded event's placeholder for these live pixels.
+pub(crate) fn omitted_image_note(image: &AiImagePart) -> String {
+    row_bound::note(
+        "image",
+        image.mime_type.as_deref(),
+        image.url.chars().count(),
+    )
+}
+
 impl ToolResult {
     /// The result as a reader that takes no image reads it: a text as it
     /// is, a JSON value as its JSON, parts as their texts and an `[image]`
@@ -164,8 +173,7 @@ impl ToolResult {
                             if budget.keep(size) {
                                 return ToolResultPart::Image(image);
                             }
-                            let mime = image.mime_type.as_deref();
-                            let note = row_bound::note("image", mime, size);
+                            let note = omitted_image_note(&image);
                             ToolResultPart::Text(AiTextPart::new(note))
                         }
                         ToolResultPart::Text(_) => part,

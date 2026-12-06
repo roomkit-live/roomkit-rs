@@ -197,7 +197,7 @@ impl Loop {
         let result = if let Some((asked, ran_with)) = asked {
             self.search
                 .settle(&reported.call.id, &reported.call.name, outcome);
-            self.remember(&reported.call.name, &asked, outcome, &result);
+            self.remember(&reported.call, &asked, outcome, &result);
             self.forget_repeats_on_change(&reported.call.name, &ran_with, outcome);
             self.with_repeat_note(&reported.call.name, shown, answer.as_deref())
         } else {
@@ -401,7 +401,7 @@ impl Loop {
     /// `_remember_call` and `kept_in_tool_memory`.
     fn remember(
         &self,
-        name: &str,
+        call: &ToolCall,
         asked: &Metadata,
         outcome: ToolCallOutcome,
         result: &ToolResult,
@@ -410,9 +410,14 @@ impl Loop {
             outcome,
             ToolCallOutcome::Served | ToolCallOutcome::Failed | ToolCallOutcome::Blocked
         );
-        if kept && self.toolbox.in_tool_memory(name) {
+        if kept && self.toolbox.in_tool_memory(&call.name) {
+            let source = self
+                .media
+                .source_event
+                .as_deref()
+                .map(|event| (event, call.id.as_str()));
             self.tool_usage
-                .record(&self.context.room_id, name, asked, result);
+                .record(&self.context.room_id, &call.name, asked, result, source);
         }
     }
 

@@ -56,6 +56,8 @@ pub(super) struct ToolRound {
     /// The assistant's message making its calls, then a tool message per
     /// result, in call order.
     pub(super) messages: Vec<Message>,
+    /// End-row indices in result order, for replay of live tool images.
+    pub(super) ends: Vec<Option<u64>>,
 }
 
 /// A call the channel's rows hold: its start row, and its end row once
@@ -65,6 +67,7 @@ struct Call<'a> {
     turn: Option<&'a str>,
     start: &'a ToolCallContent,
     end: Option<&'a ToolCallContent>,
+    end_index: Option<u64>,
 }
 
 /// The rounds of `channel_id`'s earlier tool calls that `events`, a room's
@@ -150,6 +153,7 @@ fn rounds<'a>(
                     turn,
                     start: row,
                     end: None,
+                    end_index: None,
                 });
             }
             (last_turn, opened) = (turn, true);
@@ -165,6 +169,7 @@ fn rounds<'a>(
             .and_then(|calls| calls.get_mut(position))
         {
             call.end = Some(row);
+            call.end_index = Some(event.index);
         }
     }
     rounds
@@ -218,10 +223,12 @@ fn replayed_round(calls: &[Call<'_>], resolves: &dyn Fn(&str) -> bool) -> Option
         })
         .collect();
     let mut messages = vec![Message::assistant_calls("", made)];
+    let mut ends = Vec::with_capacity(shown.len());
     messages.extend(shown.iter().map(|call| {
-        let result = call
-            .end
-            .map_or(Cow::Borrowed(""), |end| shown_result(&end.result, resolves));
+        let (result, original) = call.end.map_or((Cow::Borrowed(""), false), |end| {
+            shown_result(&end.result, resolves)
+        });
+        ends.push(call.end_index.filter(|_| original));
         let mut message = Message::tool_result(call.start.tool_id.clone(), result);
         // A failed call reads as one, as its round read it (RFC §6.4).
         message.is_error = call
@@ -234,6 +241,7 @@ fn replayed_round(calls: &[Call<'_>], resolves: &dyn Fn(&str) -> bool) -> Option
         index: first.index,
         turn: first.turn.map(str::to_owned),
         messages,
+        ends,
     })
 }
 
@@ -241,12 +249,15 @@ fn replayed_round(calls: &[Call<'_>], resolves: &dyn Fn(&str) -> bool) -> Option
 /// placeholder whose result the room no longer stores (`resolves`), as its
 /// size alone, never as an id nothing resolves (RFC §6.4, Python's
 /// `_shown_result`).
-fn shown_result<'a>(result: &'a Value, resolves: &dyn Fn(&str) -> bool) -> Cow<'a, str> {
+fn shown_result<'a>(result: &'a Value, resolves: &dyn Fn(&str) -> bool) -> (Cow<'a, str>, bool) {
     let text = result_text(result);
     if evicted(result) && !resolves(&text) {
-        return Cow::Owned(format!("{}, {NOT_SHOWN}.", placeholder_size(&text)));
+        return (
+            Cow::Owned(format!("{}, {NOT_SHOWN}.", placeholder_size(&text))),
+            false,
+        );
     }
-    text
+    (text, true)
 }
 
 /// Whether a stored result is the placeholder an oversized one became,
