@@ -134,9 +134,20 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   handler). The schema is read by the rule both implementations keep, with
   the `jsonschema` crate: its dialect by the exact URI `$schema` names (an
   unknown one read as 2020-12, with a warning; Draft 3 refused), formats
-  unchecked, nothing fetched, a reference naming nothing invalid where the
-  dialect applies it, a whole document not held failing only the result
-  that reaches it; once per listing, at the tool's first result. The
+  unchecked, nothing fetched, a reference naming nothing or reaching a value
+  that is no schema (`"#/x-data"` naming `[1]`) invalid where the dialect
+  applies it, a 2019-09 `$recursiveRef` other than `#` reaching both what it
+  names and its resource's root, which the engine applies in its place, a
+  relative identifier or reference under a base that resolves none (`"x"`
+  under `"$id": "urn:example:root"`), or one that is no URI reference,
+  invalid wherever a subschema writes it, a whole document not held failing
+  only the result that reaches it; once per listing, at the tool's first
+  result. An invalid schema is named in Python's words, by the reference as
+  written (`a reference names nothing ('#/$defs/x')`, `a reference names no
+  schema ('#/x-data')`, `a URI reference cannot be resolved against its base
+  ('x')`, `a reference is no URI reference ('http://[x/')`), a document not
+  held by the URI its reference resolves to, or as written where the schema
+  names no base URI (RMK-2554, RMK-2569, RMK-2593, RMK-2597). The
   schema is built once, concurrent first calls sharing the build, and each
   result checked, on threads of their own that the call awaits, at most as
   many at once in the process as the host runs threads (a call dropped
@@ -144,6 +155,56 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of stack there nests too deep and is invalid, and a check that goes
   round a cycle of references at one place of the result fails, in every
   dialect.
+
+- An output schema too costly to read fails the call, as in Python
+  (RMK-2336; the conformance scenario
+  mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): the
+  reading counts the subschemas `unevaluatedProperties` and
+  `unevaluatedItems` reach in place, path by path, and the compiles the
+  engine repeats: a reference's target once for each dynamic scope reaching
+  it and each way the schema names it (an empty reference as `#`, and what a
+  2019-09 `$recursiveRef` other than `#` or empty, or a 2020-12 `$dynamicRef`
+  naming a document (its value not starting with `#`), names as a `$ref` to it
+  too, as the engine is given them; a meta-schema a `$recursiveRef` or a
+  2020-12 `$dynamicRef` names counts as one a `$ref` names), each compile
+  weighing what the subschema holds, and a meta-schema at each compile; every
+  compile, the first too, also weighs the locations the engine writes for the
+  subschema (a name of 100,000 characters above 4,000 subschemas takes 800 MB
+  to build). Python and Rust count the same. Past 10,000 plus 10 per
+  subschema read, or on a cycle in place, the call fails with `Invalid schema
+  for tool X: it is too costly to check (more than N subschema
+  applications)`; a schema also invalid otherwise says why it is invalid, as
+  in Python. Resources referencing one another two by two over twelve levels,
+  compiled 16,382 times, are refused; related resources referencing one
+  another, as customers, their orders and the orders' products, compile each
+  once. roomkit-rs builds jsonschema from the roomkit-live fork, through
+  `[patch.crates-io]`, until upstream releases its compiler fix
+  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp` adds
+  the same entry, or such a schema builds in time quadratic in its compiles.
+
+- A result too costly to check fails the call, as in Python (RMK-2336):
+  the check counts its own work and fails past 50,000 steps plus 100 per
+  value the result holds, never past 5,000,000 (`Invalid schema for tool
+  X: checking this result is too costly (more than N validation steps)`),
+  so a server's schema cannot keep it running for seconds, doubling with
+  each level it nests. A subschema applied again to a value is checked, and
+  counted, again, as in Python.
+
+- An output schema whose references two engines would resolve apart fails
+  the call, as in Python (RMK-2336; the conformance scenario
+  mcp/an-output-schema-whose-references-engines-would-resolve-apart-fails-the-call
+  reads it): an identifier (`$id`, `id` in Draft 4) written where the
+  dialect writes no subschema, such as under an unknown keyword, in a
+  subschema a reference's JSON pointer reaches or one that subschema
+  applies, to the result or to its members, and one anchor name two
+  subschemas of one resource declare, make the schema invalid (`a
+  reference reaches an identifier outside the subschemas (…)`, `an anchor
+  is declared twice in one resource (…)`), as engines would resolve them to
+  different subschemas and check a result apart. An identifier or an anchor
+  where Python's crawl reads no subschema and the engine's does (Draft 4's
+  `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`) declares
+  nothing either: a reference naming it reaches a document not held, or
+  names nothing, as in Python.
 
 - The webhook channel over its provider (RFC §6.3, RMK-2326):
   `roomkit::providers::http`, Python's `roomkit.providers.http`, holds
@@ -590,32 +651,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The AI tool loop records `truncated` when the provider reaches its output or
   context limit while answering. Any text already delivered stays in the room.
 
-- **An MCP tool's output schema whose reference reaches no schema is refused
-  in the reference implementation's words** (RMK-2554, RMK-2569): a
-  reference reaching a value that is no schema (`"#/x-data"` naming `[1]`)
-  was refused in the engine's words, `[1] is not of types "boolean",
-  "object"`, now `a reference names no schema ('#/x-data')`; a relative
-  identifier or reference under a base that resolves none (`"x"` under
-  `"$id": "urn:example:root"`) as `a reference is no URI reference (Failed
-  to resolve ...)`, now `a URI reference cannot be resolved against its base
-  ('x')`, checked before the engine wherever a subschema writes it; an
-  identifier that is no URI reference (`"http://[x/"`) as `a reference is no
-  URI reference (Invalid URI reference 'http://[x/': ...)`, now
-  `('http://[x/')`; a document not held from a schema naming no base URI by
-  the engine's own base, `('json-schema:///z')`, now by the reference as
-  written, `('z')`; each of these also where only a 2019-09 `$recursiveRef`
-  or an empty `$ref`, read as written, reaches the reference, or only the
-  root of the resource of a `$recursiveRef` other than `#`, which the engine
-  applies in its place (RMK-2597); a pointer into
-  a document not held a `$dynamicRef` or `$recursiveRef` names, by the
-  engine's fragment alone, `('#/x')`, now by the URI it names,
-  `('https://x.invalid/a#/x')` (RMK-2593). Two verdicts change, as Python
-  reads them: such an identifier or reference where the engine compiles
-  nothing, in a 2020-12 `dependencies` member, and such a reference reached
-  only through the root of the resource of a `$recursiveRef` that a 2020-12
-  `$schema` below the root makes the engine ignore (RMK-2597), were accepted
-  and are now refused.
-
 - The in-memory store refuses every record holding the character U+0000 in
   one of its texts, as Python's stores refuse it (RMK-2564): a room, its
   metadata and its private state, a participant, a binding, an identity
@@ -776,59 +811,6 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error is `ModelError::InvalidChannelDataMember`, as when such an event
   is written, where it was serde's words, which named no member and
   repeated the value.
-
-- An output schema too costly to read fails the call, as in Python
-  (RMK-2336; the conformance scenario
-  mcp/an-output-schema-check-past-its-cost-fails-the-call reads it): the
-  reading counts the subschemas `unevaluatedProperties` and
-  `unevaluatedItems` reach in place, path by path, and the compiles the
-  engine repeats: a reference's target once for each dynamic scope reaching
-  it and each way the schema names it (an empty reference as `#`, and what a
-  2019-09 `$recursiveRef` other than `#` or empty, or a 2020-12 `$dynamicRef`
-  naming a document (its value not starting with `#`), names as a `$ref` to it
-  too, as the engine is given them; a meta-schema a `$recursiveRef` or a
-  2020-12 `$dynamicRef` names counts as one a `$ref` names, where it counted
-  nothing and a schema too costly was said to hold a reference that cannot be
-  read: RMK-2593, RMK-2596), each compile weighing what the subschema holds,
-  and a meta-schema at each compile; every compile, the first too, also weighs
-  the locations the engine writes for the subschema (a name of 100,000
-  characters above 4,000 subschemas took 800 MB to build). Python
-  and Rust count the same. Past 10,000 plus 10 per subschema read, or on a
-  cycle in place, the call fails with `Invalid schema for tool X: it is too
-  costly to check (more than N subschema applications)`; a schema also
-  invalid otherwise says why it is invalid, as in Python. Resources
-  referencing one another two by two over twelve levels, compiled 16,382
-  times, are refused; related resources referencing one another, as
-  customers, their orders and the orders' products, compile each once.
-  roomkit-rs builds jsonschema from the roomkit-live fork, through
-  `[patch.crates-io]`, until upstream releases its compiler fix
-  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp` adds
-  the same entry, or such a schema builds in time quadratic in its compiles.
-
-- A result too costly to check fails the call, as in Python (RMK-2336):
-  the check counts its own work and fails past 50,000 steps plus 100 per
-  value the result holds, never past 5,000,000 (`Invalid schema for tool
-  X: checking this result is too costly (more than N validation steps)`),
-  where a server's schema could keep it running for seconds, doubling with
-  each level it nests. The engine no longer keeps the result of a
-  subschema applied to a value: one applied again is checked, and counted,
-  again, as in Python.
-
-- An output schema whose references two engines would resolve apart fails
-  the call, as in Python (RMK-2336; the conformance scenario
-  mcp/an-output-schema-whose-references-engines-would-resolve-apart-fails-the-call
-  reads it): an identifier (`$id`, `id` in Draft 4) written where the
-  dialect writes no subschema, such as under an unknown keyword, in a
-  subschema a reference's JSON pointer reaches or one that subschema
-  applies, to the result or to its members, and one anchor name two
-  subschemas of one resource declare, make the schema invalid (`a
-  reference reaches an identifier outside the subschemas (…)`, `an anchor
-  is declared twice in one resource (…)`). Python and roomkit-rs resolved
-  them to different subschemas, and checked a result apart. An identifier or
-  an anchor where Python's crawl reads no subschema and the engine's does
-  (Draft 4's `$defs`, `if`, `then` and `else`, 2019-09's `dependencies`)
-  declares nothing either: a reference naming it reaches a document not
-  held, or names nothing, as in Python.
 
 - A turn's request, frames and controls, a channel or room call and its
   answer, and an executor's declaration that give a key twice in an
