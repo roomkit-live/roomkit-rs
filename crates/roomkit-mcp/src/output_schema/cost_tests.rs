@@ -19,6 +19,7 @@ const D6: &str = "http://json-schema.org/draft-06/schema#";
 const D7: &str = "http://json-schema.org/draft-07/schema#";
 const D2019: &str = "https://json-schema.org/draft/2019-09/schema";
 const D2020: &str = "https://json-schema.org/draft/2020-12/schema";
+const D3: &str = "http://json-schema.org/draft-03/schema";
 
 /// The dialect `schema` is read in.
 fn draft(schema: &Value) -> Draft {
@@ -395,14 +396,14 @@ fn compared(names: usize, references: usize) -> Value {
     })
 }
 
-/// `resources` resources, each referencing the 2020-12 meta-schema, the
-/// root referencing each. Python's `_meta`.
-fn meta(resources: usize) -> Value {
+/// `resources` resources, each naming the 2020-12 meta-schema by
+/// `keyword`, the root referencing each. Python's `_meta`.
+fn meta(resources: usize, keyword: &str) -> Value {
     let defs: serde_json::Map<String, Value> = (0..resources)
         .map(|at| {
             (
                 format!("r{at}"),
-                json!({"$id": r(&format!("r{at}")), "$ref": D2020}),
+                json!({"$id": r(&format!("r{at}")), keyword: D2020}),
             )
         })
         .collect();
@@ -585,8 +586,8 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
         // The 2020-12 meta-schema, compiled in each resource's scope: each
         // compile, the first too, weighs the 123 objects it and its
         // vocabularies hold.
-        ("the-meta-schema-in-1-scopes", meta(1), 123),
-        ("the-meta-schema-in-3-scopes", meta(3), 123 * 3),
+        ("the-meta-schema-in-1-scopes", meta(1, "$ref"), 123),
+        ("the-meta-schema-in-3-scopes", meta(3, "$ref"), 123 * 3),
         // A $recursiveRef naming the resource it is written at: another
         // target than the pointer naming r, so r and q compile twice; none
         // where the root named r by its $id.
@@ -960,13 +961,32 @@ fn a_schema_invalid_besides_too_costly_says_why_it_is_invalid() {
 #[test]
 fn a_meta_schema_is_none_of_the_subschemas_read() {
     // The root, 98 references and 98 resources: 10,000 + 10 x 197, past
-    // which 98 compiles of the meta-schema, 12,054, fail the call.
-    let checked = Arc::new(OutputSchema::new(meta(98))).check_now("count", Some(&json!({})));
-    assert_eq!(
-        checked.unwrap_err(),
-        "Invalid schema for tool count: it is too costly to check (more than 11970 subschema \
-         applications)"
-    );
+    // which 98 compiles of the meta-schema, 12,054, fail the call; a
+    // dynamic reference naming it compiles it as a $ref does, even beside
+    // data naming the Draft 3 meta-schema, which the engine never compiles.
+    let mut beside_draft_3 = meta(98, "$dynamicRef");
+    beside_draft_3["default"] = json!({"$dynamicRef": D3});
+    // A document not held a dynamic reference names is no reference that
+    // cannot be read: one more subschema read.
+    let mut not_held = meta(98, "$ref");
+    not_held["properties"]["q"] = json!({"$dynamicRef": "https://x.invalid/a"});
+    let mut wrong = Vec::new();
+    for (case, schema, bound) in [
+        ("referenced", meta(98, "$ref"), 11970),
+        ("dynamically-referenced", meta(98, "$dynamicRef"), 11970),
+        ("beside-draft-3-data", beside_draft_3, 11970),
+        ("beside-a-document-not-held", not_held, 11980),
+    ] {
+        let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({})));
+        let expected = format!(
+            "Invalid schema for tool count: it is too costly to check (more than {bound} \
+             subschema applications)"
+        );
+        if checked.as_ref().err() != Some(&expected) {
+            wrong.push(format!("{case}: {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Each schema whose references two engines would resolve apart, and why it

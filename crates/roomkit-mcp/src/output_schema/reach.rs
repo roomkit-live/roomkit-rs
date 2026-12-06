@@ -14,6 +14,7 @@ use jsonschema::{Draft, ReferencingError, Registry};
 use serde_json::{Value, json};
 
 use super::depth::Components;
+use super::is_draft_3;
 use super::subschemas::Keywords;
 use super::unresolvable::{Placeholder, is_placeholder, secret};
 
@@ -150,7 +151,9 @@ impl<'s> Reach<'s> {
     }
 
     /// The documents outside the schema that a `$dynamicRef` or
-    /// `$recursiveRef` the registry did not resolve names.
+    /// `$recursiveRef` the registry did not resolve names: not the Draft 3
+    /// meta-schema, which the retriever refuses and the engine, refusing a
+    /// subschema read that names it, is never given.
     fn dynamically_named(&self) -> Vec<String> {
         let mut named: Vec<String> = self
             .failures
@@ -158,7 +161,7 @@ impl<'s> Reach<'s> {
             .filter(|failure| failure.keyword != "$ref")
             .filter_map(|failure| self.named(failure.node, failure.keyword))
             .map(|uri| document(uri).to_owned())
-            .filter(|named| !self.bases.values().any(|base| base == named))
+            .filter(|named| !is_draft_3(named) && !self.bases.values().any(|base| base == named))
             .collect();
         named.sort();
         named.dedup();

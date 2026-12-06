@@ -1550,6 +1550,23 @@ fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
             json!({"p": 1}),
             "a reference names a document not held ('z')",
         ),
+        // A pointer into a document not held a dynamic reference names, by
+        // the URI it names.
+        (
+            "a-dynamic-reference-to-a-pointer-in-a-document-not-held",
+            json!({"properties": {"n": {"$dynamicRef": "https://x.invalid/a#/x"}}}),
+            json!({}),
+            "a reference names nothing ('https://x.invalid/a#/x')",
+        ),
+        (
+            "a-recursive-reference-to-a-pointer-in-a-document-not-held",
+            json!({
+                "$schema": D2019,
+                "properties": {"n": {"$recursiveRef": "https://x.invalid/a#/x"}},
+            }),
+            json!({}),
+            "a reference names nothing ('https://x.invalid/a#/x')",
+        ),
         (
             "draft-3-reached-by-a-relative-reference",
             json!({"$id": "http://json-schema.org/draft-03/x", "$defs": {"u": {"$ref": "schema#/type"}}}),
