@@ -124,11 +124,18 @@ pub(super) fn compiled(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashS
 }
 
 /// The nodes of `reach` the root of `schema` applies in `draft`, its own
-/// dialect, and the targets of the references, a `$ref`'s siblings left
-/// out in drafts 4 to 7: where the reference implementation reads a
-/// reference, whatever dialect an object below the root names.
+/// dialect, and the targets of the references as written, a `$ref`'s
+/// siblings left out in drafts 4 to 7: where the reference implementation
+/// reads a reference, whatever dialect an object below the root names, a
+/// 2019-09 `$recursiveRef` reaching what it names and an empty reference
+/// its resource's root, as the engine is given them ([`super::adapted`]).
 pub(super) fn applied(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashSet<usize> {
-    from_root(Reading::in_keywords(Keywords::of(draft), schema, reach))
+    from_root(Reading::in_keywords(
+        Keywords::of(draft),
+        schema,
+        reach,
+        true,
+    ))
 }
 
 /// The nodes of the reach a reading (`read`) reaches from its root.
@@ -408,6 +415,10 @@ struct Reading<'r, 's> {
     index: HashMap<usize, usize>,
     /// Each node read and not filled yet, with its node of the reach.
     pending: Vec<(usize, usize)>,
+    /// Whether a reference is followed as written, a `$recursiveRef` to
+    /// what it names and an empty one to its resource's root, rather than
+    /// as jsonschema-rs compiles the schema as listed.
+    as_written: bool,
     /// The nodes of the reach declaring each `$dynamicAnchor`.
     dynamic: HashMap<&'s str, Vec<usize>>,
     /// The nodes of the reach declaring `$recursiveAnchor: true`.
@@ -429,16 +440,17 @@ impl<'r, 's> Reading<'r, 's> {
         } else {
             Keywords::of(draft)
         };
-        Self::in_keywords(keywords, schema, reach)
+        Self::in_keywords(keywords, schema, reach, false)
     }
 
     /// The nodes `schema` reaches, the root first, and how jsonschema-rs
-    /// compiles them, following `keywords`; `None` for a schema that is no
-    /// object.
+    /// compiles them, following `keywords`, each reference `as_written`
+    /// where so; `None` for a schema that is no object.
     fn in_keywords(
         keywords: Keywords,
         schema: &'s Value,
         reach: &'r Reach<'s>,
+        as_written: bool,
     ) -> Option<(Vec<Node>, Compiled)> {
         if !schema.is_object() {
             return None;
@@ -450,6 +462,7 @@ impl<'r, 's> Reading<'r, 's> {
             compiled: Compiled::default(),
             index: HashMap::new(),
             pending: Vec::new(),
+            as_written,
             dynamic: HashMap::new(),
             recursive: Vec::new(),
             landings: HashMap::new(),
@@ -508,9 +521,10 @@ impl<'r, 's> Reading<'r, 's> {
     }
 
     /// What the reference `keyword` of the node `at` reaches: `#` for
-    /// `$recursiveRef`, the root of its resource.
+    /// `$recursiveRef`, the root of its resource, unless it is read as
+    /// written.
     fn reached(&self, keyword: &str, at: usize) -> Option<Reached> {
-        if keyword == "$recursiveRef" {
+        if keyword == "$recursiveRef" && !self.as_written {
             self.reach.resource_root(at)
         } else {
             self.reach.reference(at, keyword)
@@ -662,7 +676,7 @@ impl<'r, 's> Reading<'r, 's> {
             reference
         };
         let itself = matches!(reached, Reached::Node(place) if place == at);
-        if named.is_empty() || (itself && keyword != "$recursiveRef") {
+        if (named.is_empty() && !self.as_written) || (itself && keyword != "$recursiveRef") {
             return None;
         }
         let (document, fragment) = named.split_once('#').unwrap_or((named, ""));

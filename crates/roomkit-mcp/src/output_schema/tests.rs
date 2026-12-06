@@ -1505,7 +1505,8 @@ fn checks_past_the_bound_wait_and_a_dropped_one_starts_no_thread() {
 /// A reference that reaches no schema, the result checked, and why the
 /// call fails, in the words the reference implementation gives too: the
 /// reference as written, or the URI of the document it names (RMK-2554,
-/// RMK-2569). With [`unresolvable`], Python's `_UNREACHED`
+/// RMK-2569). With [`unresolvable`] and [`through_written_targets`],
+/// Python's `_UNREACHED`
 /// (`tests/test_mcp_listing.py`), case for case.
 fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
     vec![
@@ -1591,6 +1592,63 @@ fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
     ]
 }
 
+/// Schemas whose reference reaches no schema, or names nothing, only
+/// through a 2019-09 `$recursiveRef` or an empty `$ref` read as written,
+/// as [`unreached`] gives them (RMK-2593).
+fn through_written_targets() -> Vec<(&'static str, Value, Value, &'static str)> {
+    vec![
+        (
+            "a-recursive-reference-as-written-to-no-schema",
+            json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "properties": {"p": {"$recursiveRef": "#/$defs/x"}},
+                "$defs": {"x": {"$ref": "#/x-data"}},
+                "x-data": 5,
+            }),
+            json!({}),
+            "a reference names no schema ('#/x-data')",
+        ),
+        (
+            "an-empty-reference-to-a-root-reaching-no-schema",
+            json!({
+                "$defs": {"r": {
+                    "$id": "http://a.invalid/r",
+                    "properties": {"q": {"$ref": "#/x-data"}},
+                    "x-data": 5,
+                    "$defs": {"e": {"$ref": ""}},
+                }},
+                "properties": {"p": {"$ref": "http://a.invalid/r#/$defs/e"}},
+            }),
+            json!({}),
+            "a reference names no schema ('#/x-data')",
+        ),
+        (
+            "a-recursive-reference-as-written-to-one-naming-nothing",
+            json!({
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "http://a.invalid/r",
+                "properties": {"p": {"$recursiveRef": "#/$defs/x"}},
+                "$defs": {"b": {"$id": "b"}, "x": {"$ref": "b#/nope"}},
+            }),
+            json!({}),
+            "a reference names nothing ('b#/nope')",
+        ),
+        (
+            "an-empty-reference-to-a-root-naming-nothing",
+            json!({
+                "$defs": {"r": {
+                    "$id": "http://a.invalid/r",
+                    "properties": {"q": {"$ref": "b#/nope"}},
+                    "$defs": {"b": {"$id": "b"}, "e": {"$ref": ""}},
+                }},
+                "properties": {"p": {"$ref": "http://a.invalid/r#/$defs/e"}},
+            }),
+            json!({}),
+            "a reference names nothing ('b#/nope')",
+        ),
+    ]
+}
+
 /// Schemas whose identifier or reference no base resolves, as
 /// [`unreached`] gives them.
 fn unresolvable() -> Vec<(&'static str, Value, Value, &'static str)> {
@@ -1671,7 +1729,11 @@ fn a_reference_the_root_dialect_does_not_apply_is_not_read() {
 #[test]
 fn a_reference_reaching_no_schema_is_named_as_written() {
     let mut wrong = Vec::new();
-    for (case, schema, content, why) in unreached().into_iter().chain(unresolvable()) {
+    for (case, schema, content, why) in unreached()
+        .into_iter()
+        .chain(unresolvable())
+        .chain(through_written_targets())
+    {
         let checked = read(schema).check_now("count", Some(&content));
         let expected = format!("{INVALID}{why}");
         if checked.as_ref().err() != Some(&expected) {

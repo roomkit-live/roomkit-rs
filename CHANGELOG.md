@@ -603,9 +603,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   URI reference (Invalid URI reference 'http://[x/': ...)`, now
   `('http://[x/')`; a document not held from a schema naming no base URI by
   the engine's own base, `('json-schema:///z')`, now by the reference as
-  written, `('z')`. One verdict changes, as Python reads it: such an
-  identifier or reference where the engine compiles nothing, in a 2020-12
-  `dependencies` member, was accepted and is now refused.
+  written, `('z')`; each of these also where only a 2019-09 `$recursiveRef`
+  or an empty `$ref`, read as written, reaches the reference (RMK-2593). One
+  verdict changes, as Python reads it: such an identifier or reference where
+  the engine compiles nothing, in a 2020-12 `dependencies` member, was
+  accepted and is now refused.
 
 - The in-memory store refuses every record holding the character U+0000 in
   one of its texts, as Python's stores refuse it (RMK-2564): a room, its

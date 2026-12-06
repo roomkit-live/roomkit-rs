@@ -115,8 +115,9 @@ fn ready(
         return too_costly(draft, schema, reach, keywords, why);
     }
     // Where a reference misses: the reference implementation reads one
-    // only where the root's dialect applies it, and the engine fails only
-    // on the ones it compiles.
+    // only where the root's dialect applies it, as written; the engine
+    // fails on the ones it compiles, and on those the copy it is given
+    // makes it compile as written.
     let (applied, compiled) = if reach.misses() {
         (
             cost::applied(draft, schema, reach),
@@ -143,7 +144,7 @@ fn ready(
         given: adapted.or_else(|| copied.then(|| schema.clone())),
         secret,
         depth,
-        failures: reach.failures_among(&compiled, keywords.references),
+        failures: reach.failures_among(&(&compiled | &applied), keywords.references),
         refused: None,
         undeclared: copied,
     })
