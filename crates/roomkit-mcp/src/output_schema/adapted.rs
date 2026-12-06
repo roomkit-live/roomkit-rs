@@ -32,9 +32,11 @@
 //!   resolves, where the engine reads it as `#`, the only value 2019-09
 //!   defines; and the engine's registry retrieves no document a 2020-12
 //!   `$dynamicRef` names, so that one naming a document not held fails the
-//!   schema, reached or not. What either names is also referenced as a
-//!   dependent schema of a member no result has (named by the reading's
-//!   secret), which the engine resolves when it builds and never applies.
+//!   schema, reached or not. What either names is also referenced as the
+//!   subschema of a property no result has (named by the reading's
+//!   secret), which the engine resolves and compiles when it builds and
+//!   never applies; `unevaluatedProperties` and `unevaluatedItems` do not
+//!   reach it, as they would a dependent schema.
 //!
 //! The copy also makes a check spend its steps where the engine would
 //! otherwise work without reading the result ([`budget`]), keywords that
@@ -440,13 +442,13 @@ fn hidden_reference(subschema: &mut Map<String, Value>, keyword: &str, secret: &
     else {
         return false;
     };
-    let dependents = subschema
-        .entry("dependentSchemas")
+    let properties = subschema
+        .entry("properties")
         .or_insert_with(|| Value::Object(Map::new()));
     // Any other value is no schema: the meta-schema refuses it.
-    let Value::Object(dependents) = dependents else {
+    let Value::Object(properties) = properties else {
         return false;
     };
-    dependents.insert(secret.to_owned(), json!({ "$ref": reference }));
+    properties.insert(secret.to_owned(), json!({ "$ref": reference }));
     true
 }

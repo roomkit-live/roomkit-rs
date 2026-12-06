@@ -263,6 +263,23 @@ fn counts() -> Vec<(&'static str, Value, Option<u64>)> {
             }),
             Some(1),
         ),
+        // A reference into another document resolves there: a $ref to a's n
+        // names a's subschema, though the root declares n too, and comes
+        // back to no gatherer.
+        (
+            "a-ref-to-another-document-s-dynamic-anchor-no-cycle",
+            json!({
+                "$id": "https://schemas.invalid/root",
+                "$defs": {"a": {
+                    "$id": "https://schemas.invalid/a",
+                    "$defs": {"na": {"$dynamicAnchor": "n"}},
+                }},
+                "$dynamicAnchor": "n",
+                "$ref": "https://schemas.invalid/a#n",
+                "unevaluatedItems": false,
+            }),
+            Some(3),
+        ),
     ]
 }
 
@@ -333,6 +350,16 @@ fn landing_on_the_root(written: &Value) -> Value {
     let mut schema = rooted(written, Some(D2019));
     schema["$recursiveAnchor"] = json!(true);
     schema["$defs"]["s"]["$recursiveAnchor"] = json!(true);
+    schema
+}
+
+/// As [`rooted`] in 2020-12, the root and r declaring `$dynamicAnchor: n`:
+/// a `$dynamicRef` in e naming r's n lands on the root. Python's
+/// `_dynamic_landing_on_the_root`.
+fn dynamic_landing_on_the_root(written: &Value) -> Value {
+    let mut schema = rooted(written, Some(D2020));
+    schema["$dynamicAnchor"] = json!("n");
+    schema["$defs"]["r"]["$dynamicAnchor"] = json!("n");
     schema
 }
 
@@ -638,6 +665,37 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
             landing_on_the_root(&json!({"$recursiveRef": ""})),
             35,
         ),
+        // What it names resolves in that document: c's n, not that of b,
+        // the resource writing the reference.
+        (
+            "a-dynamic-ref-naming-another-document-s-anchor",
+            json!({
+                "$id": r("root"),
+                "$defs": {
+                    "b": {"$id": r("b"), "$defs": {
+                        "na": {"$dynamicAnchor": "n"},
+                        "g": {"allOf": [{"$dynamicRef": format!("{}#n", r("c"))}]},
+                    }},
+                    "c": {"$id": r("c"), "$defs": {"na": {"$dynamicAnchor": "n"}}},
+                },
+                "properties": {"p": {"$ref": format!("{}#/$defs/g", r("b"))}},
+            }),
+            3,
+        ),
+        // A $dynamicRef naming a document compiles what it names too, as a
+        // $ref with the same value: r, though the reference lands on the
+        // root, from e in each scope.
+        (
+            "a-dynamic-ref-naming-a-document-landing-on-the-root",
+            dynamic_landing_on_the_root(&json!({"$dynamicRef": format!("{}#n", r("r"))})),
+            48,
+        ),
+        // Where it lands on what it names, that one compile is all.
+        (
+            "a-dynamic-ref-naming-a-document",
+            rooted(&json!({"$dynamicRef": r("r")}), Some(D2020)),
+            16,
+        ),
         // A meta-schema a dynamic reference names, which the engine's
         // registry retrieves for the $ref it is given, is compiled in each
         // scope, as one a $ref names.
@@ -752,7 +810,8 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
         // b's $dynamicRef lands on the outermost declarer of n in the scope,
         // dc in c, not da in a; the root compiled both by a pointer first.
         // dc and k again: 2; the resources searched and the names bound add
-        // 6.
+        // 6; what it names, da, compiles again too, as a $ref to a#n would:
+        // 5.
         (
             "a-dynamic-ref-lands-on-the-outermost-declarer",
             json!({
@@ -778,7 +837,7 @@ fn recompiled() -> Vec<(&'static str, Value, u64)> {
                     "b": {"$id": "b", "properties": {"s": {"$dynamicRef": "a#n"}}},
                 },
             }),
-            8,
+            13,
         ),
         // The specification's: the gathering's 4, the anchor name the root's
         // scope binds, and the one tree's landing on the root compares. The
@@ -2000,7 +2059,7 @@ fn probed(value: &Value) -> Value {
     clippy::disallowed_methods,
     reason = "a measure says how long the engine took"
 )]
-fn compiles(schema: &Value) -> (u64, u64, std::time::Duration) {
+pub(super) fn compiles(schema: &Value) -> (u64, u64, std::time::Duration) {
     let compiled: Arc<Mutex<HashMap<usize, u64>>> = Arc::default();
     let seen = Arc::clone(&compiled);
     let schema = probed(schema);
