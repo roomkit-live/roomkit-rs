@@ -5,6 +5,7 @@ use std::task::{Context, Waker};
 use serde_json::{Map, Value, json};
 
 use super::OutputSchema;
+use super::plan::Plan;
 
 const D4: &str = "http://json-schema.org/draft-04/schema#";
 const D6: &str = "http://json-schema.org/draft-06/schema#";
@@ -1314,6 +1315,46 @@ fn the_tree_an_unevaluated_keyword_builds_is_counted() {
     }
 }
 
+/// A 2019-09 chain of `length` resources, each refusing unevaluated members
+/// and naming the next one's subschema by a `$ref` and a `$recursiveRef`;
+/// the last one types `q`.
+fn recursive_chain(length: usize) -> Value {
+    let uri = |i: usize| format!("https://schemas.invalid/r{i}");
+    let mut defs: Map<String, Value> = (0..length)
+        .map(|i| {
+            let next = format!("{}#/$defs/e", uri(i + 1));
+            let e = json!({"unevaluatedProperties": false, "$ref": next, "$recursiveRef": next});
+            (format!("r{i}"), json!({"$id": uri(i), "$defs": {"e": e}}))
+        })
+        .collect();
+    defs.insert(
+        format!("r{length}"),
+        json!({"$id": uri(length), "$defs": {"e": {"properties": {"q": {"type": "string"}}}}}),
+    );
+    json!({
+        "$schema": D2019,
+        "$defs": defs,
+        "properties": {"p": {"$ref": format!("{}#/$defs/e", uri(0))}},
+    })
+}
+
+/// What a `$recursiveRef` other than `#` names, which the engine is given
+/// as a `$ref` too, is compiled where it is written and never gathered
+/// there again: the engine builds a chain of resources gathering through
+/// one in compiles growing with the square of its length, as the reading
+/// counts it (RMK-2595: `unevaluatedProperties` reached that `$ref`, and
+/// twelve levels compiled 98,176 objects, sixteen held 2.9 GB).
+#[test]
+fn a_gathering_chain_through_recursive_references_builds_without_doubling() {
+    let schema = recursive_chain(12);
+    let Plan::Ready(ready) = super::plan::plan("count", &schema) else {
+        panic!("a chain the reading accepts")
+    };
+    let (compiles, _, _) = super::cost_tests::compiles(ready.given(&schema));
+    assert!(compiles < 2_000, "{compiles} compiles");
+    assert_eq!(read(schema).check_now("count", Some(&json!({}))), Ok(()));
+}
+
 /// Nine definitions, each 120 `unevaluatedProperties` nested around a
 /// reference to the next: each level of them takes more stack than any
 /// other keyword's, which the stack is sized for (the build overflowed a
@@ -1378,7 +1419,7 @@ fn children(depth: usize) -> Value {
 /// The stacks a reading of `schema` takes, its build's and its check's of
 /// `content`, in KiB, after a first check.
 fn stacks(schema: &OutputSchema, content: &Value) -> (usize, usize) {
-    let Some(super::Plan::Ready(ready)) = schema.plan.get() else {
+    let Some(Plan::Ready(ready)) = schema.plan.get() else {
         panic!("not read: {:?}", schema.plan.get());
     };
     let build = ready.depth.build_stack().unwrap_or(usize::MAX);

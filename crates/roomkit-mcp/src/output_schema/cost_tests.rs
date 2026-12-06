@@ -2000,7 +2000,7 @@ fn probed(value: &Value) -> Value {
     clippy::disallowed_methods,
     reason = "a measure says how long the engine took"
 )]
-fn compiles(schema: &Value) -> (u64, u64, std::time::Duration) {
+pub(super) fn compiles(schema: &Value) -> (u64, u64, std::time::Duration) {
     let compiled: Arc<Mutex<HashMap<usize, u64>>> = Arc::default();
     let seen = Arc::clone(&compiled);
     let schema = probed(schema);

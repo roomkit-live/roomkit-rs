@@ -252,6 +252,14 @@ fn dialect(name: &str, schema: &Value) -> Result<Draft, String> {
     Ok(Draft::Draft202012)
 }
 
+#[cfg(test)]
+impl Ready {
+    /// What the engine is given for `schema`, the schema as listed.
+    pub(super) fn given<'v>(&'v self, schema: &'v Value) -> &'v Value {
+        self.given.as_ref().unwrap_or(schema)
+    }
+}
+
 impl Ready {
     /// The validator the schema, `schema` as listed, reads as: formats
     /// unchecked, each document not held a placeholder, the members the
