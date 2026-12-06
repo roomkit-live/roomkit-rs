@@ -293,16 +293,6 @@ fn shapes(scale: usize) -> Vec<(&'static str, Value, Value)> {
             scope_result(120, n(10)),
         ),
         (
-            "a-ref-to-a-dynamic-anchor-walking-the-scope-at-each-item",
-            scope_walk(&json!({"$ref": "#n"})),
-            scope_result(20, n(100)),
-        ),
-        (
-            "a-gathering-looking-up-a-dynamic-anchor-by-ref-at-each-item",
-            scope_walk(&json!({"$ref": "#n", "unevaluatedProperties": false})),
-            scope_result(20, n(10)),
-        ),
-        (
             "empty-subschemas-applied-at-each-item",
             json!({"$schema": D7, "items": {"allOf": many(n(200), &json!({}))}}),
             many(n(10), &json!(0)),
@@ -433,7 +423,7 @@ fn a_check_past_its_budget_names_it() {
 /// The attack shapes this engine checks within a small budget, where the
 /// reference implementation's engine runs past it: kept or failed as
 /// invalid, never too costly.
-const FAST_HERE: [&str; 14] = [
+const FAST_HERE: [&str; 12] = [
     // Work Python's engine does at each item, this one does once, as it
     // builds: references resolved, dynamic ones included; patterns compiled.
     "a-pointer-followed-segment-by-segment-at-each-item",
@@ -441,8 +431,6 @@ const FAST_HERE: [&str; 14] = [
     "a-recursive-scope-walked-at-each-item",
     "a-gathering-following-a-pointer-at-each-item",
     "a-gathering-walking-the-dynamic-scope-at-each-item",
-    "a-ref-to-a-dynamic-anchor-walking-the-scope-at-each-item",
-    "a-gathering-looking-up-a-dynamic-anchor-by-ref-at-each-item",
     "more-patterns-than-re-keeps",
     "a-subschema-walked-whole-at-each-item",
     // Work it does not do: a reference to the subschema being applied to

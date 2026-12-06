@@ -278,7 +278,41 @@ fn readings() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
             json!({"p": {"b": 1}}),
             None,
         ),
+        (
+            "a-ref-to-a-dynamic-anchor-under-a-2019-09-root",
+            older_root(ref_to_a_dynamic_anchor(true, false, None)),
+            json!({"p": 5}),
+            Some(BROKEN),
+        ),
+        (
+            "a-ref-to-a-dynamic-anchor-in-a-urn-resource",
+            json!({
+                "$id": "urn:example:root",
+                "$dynamicAnchor": "n",
+                "not": {"type": "string"},
+                "$defs": {"c": {
+                    "$id": "urn:example:c",
+                    "$defs": {"na": {"$dynamicAnchor": "n", "type": "string"}},
+                    "properties": {"q": {"$ref": "#n"}},
+                }},
+                "properties": {"p": {"$ref": "urn:example:c"}},
+            }),
+            json!({"p": {"q": "x"}}),
+            None,
+        ),
     ]
+}
+
+/// `schema` written in 2019-09, the resources it defines in 2020-12: the
+/// `older_root` of Python's `_ref_to_a_dynamic_anchor`.
+fn older_root(mut schema: Value) -> Value {
+    schema["$schema"] = json!("https://json-schema.org/draft/2019-09/schema");
+    if let Some(defs) = schema["$defs"].as_object_mut() {
+        for resource in defs.values_mut() {
+            resource["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+        }
+    }
+    schema
 }
 
 /// A schema whose `p` references c's `n`, a `$dynamicAnchor` on a subschema
