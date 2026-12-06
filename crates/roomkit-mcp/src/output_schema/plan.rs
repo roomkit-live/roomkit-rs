@@ -47,9 +47,6 @@ pub(super) struct Ready {
     /// Each reference that names nothing, by the words the engine says of
     /// it, and the reference as written.
     failures: Vec<(String, String)>,
-    /// Each reference that reaches a value that is no schema: the value,
-    /// and the reference as written.
-    no_schema: Vec<(Value, String)>,
     /// Why the schema is invalid when it is read so before it is built:
     /// nothing is built, the schema only checked against its dialect's
     /// meta-schema first ([`Ready::built`]).
@@ -103,8 +100,9 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
 
 /// `schema`, read in `draft`, its references resolved in `reach`, made
 /// ready for the engine, or to say why it is invalid where reading it is
-/// too costly (`costly`); `copied` where it is a copy of the schema as
-/// listed, which the engine is given.
+/// too costly (`costly`) or where a reference the engine compiles reaches
+/// no schema; `copied` where it is a copy of the schema as listed, which
+/// the engine is given.
 fn ready(
     draft: Draft,
     schema: &Value,
@@ -115,6 +113,17 @@ fn ready(
 ) -> Plan {
     if let Some(why) = costly {
         return too_costly(draft, schema, reach, keywords, why);
+    }
+    // What the engine compiles, where a reference misses: the reference
+    // implementation reads a reference only where a result can reach it.
+    let compiled = if reach.misses() {
+        cost::compiled(draft, schema, reach)
+    } else {
+        HashSet::new()
+    };
+    if let Some(written) = reach.no_schema_among(&compiled, keywords.references) {
+        let why = format!("a reference names no schema ({})", shown(written));
+        return refused(draft, reach, keywords, why);
     }
     let secret = unresolvable::secret();
     let adapted = adapt(draft, schema, reach, &reach.subschemas(keywords), &secret);
@@ -130,8 +139,7 @@ fn ready(
         given: adapted.or_else(|| copied.then(|| schema.clone())),
         secret,
         depth,
-        failures: reach.failures(),
-        no_schema: reach.no_schema(),
+        failures: reach.failures_among(&compiled, keywords.references),
         refused: None,
         undeclared: copied,
     })
@@ -192,7 +200,6 @@ fn refused(draft: Draft, reach: &Reach<'_>, keywords: &Keywords, why: String) ->
         secret: String::new(),
         depth,
         failures: Vec::new(),
-        no_schema: Vec::new(),
         refused: Some(why),
         undeclared: false,
     })
@@ -291,25 +298,7 @@ impl Ready {
         }
         options
             .build(schema)
-            .map_err(|error| match self.no_schema_reached(&error, schema) {
-                Some(written) => format!("a reference names no schema ({})", shown(written)),
-                None => invalid(&error, &self.failures),
-            })
-    }
-
-    /// The reference as written that reaches a value that is no schema,
-    /// where the build failed (`error`) compiling that value as one; not
-    /// where `schema` breaks its dialect's meta-schema, which a build
-    /// checks first.
-    fn no_schema_reached(&self, error: &ValidationError<'_>, schema: &Value) -> Option<&str> {
-        if !matches!(error.kind(), ValidationErrorKind::Type { .. }) {
-            return None;
-        }
-        let instance: &Value = error.instance();
-        let (_, written) = self.no_schema.iter().find(|(value, _)| value == instance)?;
-        meta_schema_check(self.draft, schema)
-            .is_none()
-            .then_some(written.as_str())
+            .map_err(|error| invalid(&error, &self.failures))
     }
 }
 

@@ -85,9 +85,12 @@ pub(super) fn check_resolvable(
     keywords: &Keywords,
 ) -> Result<(), String> {
     let root = draft.create_resource_ref(schema);
-    let Ok(base) = jsonschema::uri::from_str(root.id().unwrap_or(DEFAULT_BASE)) else {
-        // No URI: the engine says so as it builds.
-        return Ok(());
+    let identifier = root.id().unwrap_or(DEFAULT_BASE);
+    let Ok(base) = jsonschema::uri::from_str(identifier) else {
+        return Err(format!(
+            "a reference is no URI reference ({})",
+            shown(identifier)
+        ));
     };
     let mut pending = vec![(schema, base)];
     while let Some((value, base)) = pending.pop() {
@@ -113,9 +116,13 @@ pub(super) fn check_resolvable(
 /// `reference` resolved against `base`, as the engine resolves it.
 fn resolved(base: &Uri<String>, reference: &str) -> Result<Uri<String>, String> {
     jsonschema::uri::resolve_against(&base.borrow(), reference).map_err(|_| {
-        format!(
-            "a URI reference cannot be resolved against its base ({})",
-            shown(reference)
-        )
+        if is_uri_reference(reference) {
+            format!(
+                "a URI reference cannot be resolved against its base ({})",
+                shown(reference)
+            )
+        } else {
+            format!("a reference is no URI reference ({})", shown(reference))
+        }
     })
 }

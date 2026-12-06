@@ -596,7 +596,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ('x')`, checked before the engine wherever a subschema writes it; a
   document not held from a schema naming no base URI by the engine's own
   base, `('json-schema:///z')`, now by the reference as written, `('z')`.
-  The verdicts are unchanged.
+  One verdict changes, as Python reads it: such an identifier or reference
+  where the engine compiles nothing, in a 2020-12 `dependencies` member,
+  was accepted and is now refused.
 
 - The in-memory store refuses every record holding the character U+0000 in
   one of its texts, as Python's stores refuse it (RMK-2564): a room, its

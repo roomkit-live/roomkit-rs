@@ -45,9 +45,9 @@ pub(super) struct Reach<'s> {
     base: Option<String>,
     /// Each reference that names nothing.
     failures: Vec<Failure>,
-    /// Each reference that reaches a value that is no schema: the value,
-    /// and the reference as written.
-    no_schema: Vec<(Value, String)>,
+    /// Each reference that reaches a value that is no schema: the node
+    /// writing it, its keyword, and the reference as written.
+    no_schema: Vec<(usize, &'static str, String)>,
     /// The base URI of each resource, by the node starting it.
     bases: HashMap<usize, String>,
     /// Each subschema of a meta-schema the engine holds that a reference
@@ -258,8 +258,7 @@ impl<'s> Reach<'s> {
                     Ok(target) => {
                         let contents = target.contents();
                         if !contents.is_object() && !contents.is_boolean() {
-                            self.no_schema
-                                .push((contents.clone(), reference.to_owned()));
+                            self.no_schema.push((node, keyword, reference.to_owned()));
                         }
                         let base = target.resolver().base_uri();
                         self.reached(target.contents(), base.as_str(), &secret)
@@ -562,19 +561,39 @@ impl<'s> Reach<'s> {
         })
     }
 
-    /// Each reference that names nothing, by the words the engine says of
-    /// it, and the reference as written.
-    pub(super) fn failures(&self) -> Vec<(String, String)> {
+    /// Whether a reference names nothing or reaches a value that is no
+    /// schema.
+    pub(super) fn misses(&self) -> bool {
+        !self.failures.is_empty() || !self.no_schema.is_empty()
+    }
+
+    /// Each reference that names nothing among those of `keywords` the
+    /// nodes `among` write, by the words the engine says of it, and the
+    /// reference as written.
+    pub(super) fn failures_among(
+        &self,
+        among: &HashSet<usize>,
+        keywords: &[&str],
+    ) -> Vec<(String, String)> {
         self.failures
             .iter()
+            .filter(|failure| among.contains(&failure.node) && keywords.contains(&failure.keyword))
             .map(|failure| (failure.error.to_string(), failure.written.clone()))
             .collect()
     }
 
-    /// Each reference that reaches a value that is no schema: the value,
-    /// and the reference as written.
-    pub(super) fn no_schema(&self) -> Vec<(Value, String)> {
-        self.no_schema.clone()
+    /// The first reference that reaches a value that is no schema among
+    /// those of `keywords` the nodes `among` write, as written, in the
+    /// order they were resolved.
+    pub(super) fn no_schema_among(
+        &self,
+        among: &HashSet<usize>,
+        keywords: &[&str],
+    ) -> Option<&str> {
+        self.no_schema
+            .iter()
+            .find(|(node, keyword, _)| among.contains(node) && keywords.contains(keyword))
+            .map(|(_, _, written)| written.as_str())
     }
 
     /// `self`, the reach of a copy of the schema `listed` holds, which keeps

@@ -1505,8 +1505,8 @@ fn checks_past_the_bound_wait_and_a_dropped_one_starts_no_thread() {
 /// A reference that reaches no schema, the result checked, and why the
 /// call fails, in the words the reference implementation gives too: the
 /// reference as written, or the URI of the document it names (RMK-2554,
-/// RMK-2569). Python's `_UNREACHED` (`tests/test_mcp_listing.py`), case
-/// for case.
+/// RMK-2569). With [`unresolvable`], Python's `_UNREACHED`
+/// (`tests/test_mcp_listing.py`), case for case.
 fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
     vec![
         (
@@ -1562,6 +1562,40 @@ fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
             "a reference names no schema ('#/x-data')",
         ),
         (
+            "a-reference-to-an-array-of-schemas",
+            json!({"allOf": [{"anyOf": [{}]}], "properties": {"p": {"$ref": "#/allOf"}}}),
+            json!({}),
+            "a reference names no schema ('#/allOf')",
+        ),
+        (
+            "of-two-references-to-equal-values-the-one-applied",
+            json!({
+                "properties": {"p": {"$ref": "#/x-b"}},
+                "$defs": {"c": {"$ref": "#/x-a"}},
+                "x-a": 5,
+                "x-b": 5,
+            }),
+            json!({}),
+            "a reference names no schema ('#/x-b')",
+        ),
+        (
+            "of-two-references-naming-nothing-alike-the-one-applied",
+            json!({
+                "$id": "http://a.invalid/r",
+                "properties": {"p": {"$ref": "#k"}},
+                "$defs": {"b": {"$id": "b"}, "u": {"$ref": "b#k"}},
+            }),
+            json!({}),
+            "a reference names nothing ('#k')",
+        ),
+    ]
+}
+
+/// Schemas whose identifier or reference no base resolves, as
+/// [`unreached`] gives them.
+fn unresolvable() -> Vec<(&'static str, Value, Value, &'static str)> {
+    vec![
+        (
             "a-relative-reference-under-a-urn",
             json!({"$id": "urn:example:root", "$defs": {"u": {"$ref": "other"}}}),
             json!({}),
@@ -1573,13 +1607,25 @@ fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
             json!({}),
             "a URI reference cannot be resolved against its base ('x')",
         ),
+        (
+            "an-identifier-that-is-no-uri-reference",
+            json!({"$defs": {"a": {"$id": "http://[x/"}}}),
+            json!({}),
+            "a reference is no URI reference ('http://[x/')",
+        ),
+        (
+            "a-root-identifier-that-is-no-uri-reference",
+            json!({"$id": "http://[x/", "properties": {"p": {"type": "string"}}}),
+            json!({}),
+            "a reference is no URI reference ('http://[x/')",
+        ),
     ]
 }
 
 #[test]
 fn a_reference_reaching_no_schema_is_named_as_written() {
     let mut wrong = Vec::new();
-    for (case, schema, content, why) in unreached() {
+    for (case, schema, content, why) in unreached().into_iter().chain(unresolvable()) {
         let checked = read(schema).check_now("count", Some(&content));
         let expected = format!("{INVALID}{why}");
         if checked.as_ref().err() != Some(&expected) {
