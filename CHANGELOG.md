@@ -604,7 +604,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `('http://[x/')`; a document not held from a schema naming no base URI by
   the engine's own base, `('json-schema:///z')`, now by the reference as
   written, `('z')`; each of these also where only a 2019-09 `$recursiveRef`
-  or an empty `$ref`, read as written, reaches the reference; a pointer into
+  or an empty `$ref`, read as written, reaches the reference, or only the
+  root of the resource of a `$recursiveRef` other than `#`, which the engine
+  applies in its place (RMK-2597); a pointer into
   a document not held a `$dynamicRef` or `$recursiveRef` names, by the
   engine's fragment alone, `('#/x')`, now by the URI it names,
   `('https://x.invalid/a#/x')` (RMK-2593). One verdict changes, as Python

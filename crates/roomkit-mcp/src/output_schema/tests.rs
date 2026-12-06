@@ -1651,6 +1651,43 @@ fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
 }
 
 /// Schemas whose reference reaches no schema, or names nothing, only
+/// through the root of the resource of a 2019-09 `$recursiveRef` other than
+/// `#`, which the engine applies in its place (RMK-2597).
+fn through_the_resource_root() -> Vec<(&'static str, Value, Value, &'static str)> {
+    [
+        (
+            "a-recursive-reference-through-its-resource-s-root-to-no-schema",
+            "#/x-data",
+            "a reference names no schema ('#/x-data')",
+        ),
+        (
+            "a-recursive-reference-through-its-resource-s-root-to-one-naming-nothing",
+            "b#/nope",
+            "a reference names nothing ('b#/nope')",
+        ),
+    ]
+    .into_iter()
+    .map(|(case, reference, why)| {
+        let schema = json!({
+            "$schema": D2019,
+            "$defs": {"r": {
+                "$id": "http://a.invalid/r",
+                "properties": {"q": {"$ref": reference}},
+                "x-data": 5,
+                "$defs": {
+                    "b": {"$id": "b"},
+                    "x": {"type": "object"},
+                    "s": {"$recursiveRef": "#/$defs/x"},
+                },
+            }},
+            "properties": {"p": {"$ref": "http://a.invalid/r#/$defs/s"}},
+        });
+        (case, schema, json!({}), why)
+    })
+    .collect()
+}
+
+/// Schemas whose reference reaches no schema, or names nothing, only
 /// through a 2019-09 `$recursiveRef` or an empty `$ref` read as written,
 /// as [`unreached`] gives them (RMK-2593).
 fn through_written_targets() -> Vec<(&'static str, Value, Value, &'static str)> {
@@ -1791,6 +1828,7 @@ fn a_reference_reaching_no_schema_is_named_as_written() {
         .into_iter()
         .chain(unresolvable())
         .chain(through_written_targets())
+        .chain(through_the_resource_root())
     {
         let checked = read(schema).check_now("count", Some(&content));
         let expected = format!("{INVALID}{why}");
