@@ -2,13 +2,17 @@
 //! wherever they are, a definition nothing references included, and
 //! wherever its references reach (RFC §21.2, RK-21.2-062): Draft 3 named, a
 //! reference that is no URI reference, a reference to the Draft 3
-//! meta-schema. The engine refuses some of these only where it compiles or
-//! crawls; this reads every subschema the dialect writes, as the reference
+//! meta-schema, an identifier or a reference its base cannot resolve. The
+//! engine refuses some of these only where it compiles or crawls; this
+//! reads every subschema the dialect writes, as the reference
 //! implementation's `_subschemas` does, and those its references reach,
 //! as its reading does ([`super::reach`]).
 
+use jsonschema::{Draft, Uri};
 use serde_json::{Map, Value};
 
+use super::reach::DEFAULT_BASE;
+use super::subschemas::Keywords;
 use super::{is_draft_3, shown};
 
 /// Checks `subschemas`, whose references are the dialect's `references`.
@@ -62,4 +66,56 @@ fn check_one(subschema: &Map<String, Value>, references: &[&str]) -> Result<(), 
 /// Whether `reference` is a URI reference (RFC 3986).
 fn is_uri_reference(reference: &str) -> bool {
     jsonschema::uri::from_str(reference).is_ok()
+}
+
+/// Checks that each identifier and each reference of the subschemas
+/// `schema`, read in `draft`, writes resolves against the base URI of the
+/// resource writing it, as the engine resolves it: a base with a scheme,
+/// no authority and a path that does not start with a slash (a URN, a
+/// mailto URI) resolves no relative reference but an empty one or a
+/// fragment.
+///
+/// # Errors
+///
+/// Why the schema is invalid: the first identifier or reference written
+/// so, in the words the reference implementation gives.
+pub(super) fn check_resolvable(
+    draft: Draft,
+    schema: &Value,
+    keywords: &Keywords,
+) -> Result<(), String> {
+    let root = draft.create_resource_ref(schema);
+    let Ok(base) = jsonschema::uri::from_str(root.id().unwrap_or(DEFAULT_BASE)) else {
+        // No URI: the engine says so as it builds.
+        return Ok(());
+    };
+    let mut pending = vec![(schema, base)];
+    while let Some((value, base)) = pending.pop() {
+        let Some(subschema) = value.as_object() else {
+            continue;
+        };
+        let base = match draft.create_resource_ref(value).id() {
+            Some(identifier) if !std::ptr::eq(value, schema) => resolved(&base, identifier)?,
+            _ => base,
+        };
+        for keyword in keywords.references {
+            if let Some(reference) = subschema.get(*keyword).and_then(Value::as_str) {
+                resolved(&base, reference)?;
+            }
+        }
+        let mut written = Vec::new();
+        keywords.push_subschemas(subschema, &mut written);
+        pending.extend(written.into_iter().rev().map(|each| (each, base.clone())));
+    }
+    Ok(())
+}
+
+/// `reference` resolved against `base`, as the engine resolves it.
+fn resolved(base: &Uri<String>, reference: &str) -> Result<Uri<String>, String> {
+    jsonschema::uri::resolve_against(&base.borrow(), reference).map_err(|_| {
+        format!(
+            "a URI reference cannot be resolved against its base ({})",
+            shown(reference)
+        )
+    })
 }

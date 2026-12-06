@@ -8,15 +8,17 @@
 //!   fragment allowed), Draft 4 to 2020-12; none, or any other URI, reads
 //!   as 2020-12, with a warning; Draft 3 is not read: a schema naming it, at
 //!   its root or in a subschema, or writing a reference to its meta-schema,
-//!   is invalid;
+//!   as written or resolved against the resource writing it, is invalid;
 //! - formats are not checked, neither in the result nor in the schema;
 //! - references resolve within the schema and the meta-schemas of the
 //!   dialects read, nothing fetched. One whose fragment (a JSON pointer, an
 //!   anchor) names nothing, in the schema or in a document not held,
 //!   invalidates the schema whether a result reaches it or not, wherever the
-//!   dialect applies a subschema to a result; one that is no URI reference
-//!   invalidates it wherever a subschema writes it; one naming a whole
-//!   document not held fails only a result that reaches it.
+//!   dialect applies a subschema to a result, and so does one reaching a
+//!   value that is no schema there; one that is no URI reference, or an
+//!   identifier or a reference its base cannot resolve (a relative one
+//!   under a URN), invalidates it wherever a subschema writes it; one naming
+//!   a whole document not held fails only a result that reaches it.
 //!
 //! Three readings the rule leaves to each engine (HITL 1e1a9117): a format
 //! the Draft 4 to 7 meta-schemas give `$id` or a nested `$schema`, which
@@ -378,9 +380,14 @@ fn checked_within(
         ));
     }
     if let Some(document) = reached {
+        // A schema naming no base URI: its reference as the reference
+        // implementation resolves it.
+        let document = document
+            .strip_prefix(reach::DEFAULT_BASE)
+            .unwrap_or(&document);
         return Err(format!(
             "Invalid schema for tool {name}: a reference names a document not held ({})",
-            shown(&document)
+            shown(document)
         ));
     }
     match first {

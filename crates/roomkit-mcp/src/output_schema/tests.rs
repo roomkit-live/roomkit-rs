@@ -1501,3 +1501,103 @@ fn checks_past_the_bound_wait_and_a_dropped_one_starts_no_thread() {
     assert_eq!((after, finished), (started, started));
     assert_eq!(schema.check_now("count", Some(&content)), Ok(()));
 }
+
+/// A reference that reaches no schema, the result checked, and why the
+/// call fails, in the words the reference implementation gives too: the
+/// reference as written, or the URI of the document it names (RMK-2554,
+/// RMK-2569). Python's `_UNREACHED` (`tests/test_mcp_listing.py`), case
+/// for case.
+fn unreached() -> Vec<(&'static str, Value, Value, &'static str)> {
+    vec![
+        (
+            "a-pointer-naming-nothing",
+            json!({"allOf": [{"$ref": "#/$defs/nope"}]}),
+            json!({}),
+            "a reference names nothing ('#/$defs/nope')",
+        ),
+        (
+            "an-anchor-naming-nothing",
+            json!({"properties": {"p": {"$ref": "#x"}}}),
+            json!({}),
+            "a reference names nothing ('#x')",
+        ),
+        (
+            "an-anchor-naming-nothing-under-an-identifier",
+            json!({"$id": "http://a.invalid/r", "properties": {"p": {"$ref": "#x"}}}),
+            json!({}),
+            "a reference names nothing ('#x')",
+        ),
+        (
+            "a-pointer-naming-nothing-in-an-embedded-document",
+            json!({
+                "$id": "http://a.invalid/r",
+                "$defs": {"b": {"$id": "b"}},
+                "properties": {"p": {"$ref": "b#/nope"}},
+            }),
+            json!({}),
+            "a reference names nothing ('b#/nope')",
+        ),
+        (
+            "a-document-not-held",
+            json!({"$id": "http://other.invalid/root", "properties": {"p": {"$ref": "z"}}}),
+            json!({"p": 1}),
+            "a reference names a document not held ('http://other.invalid/z')",
+        ),
+        (
+            "a-document-not-held-without-a-base",
+            json!({"properties": {"p": {"$ref": "z"}}}),
+            json!({"p": 1}),
+            "a reference names a document not held ('z')",
+        ),
+        (
+            "draft-3-reached-by-a-relative-reference",
+            json!({"$id": "http://json-schema.org/draft-03/x", "$defs": {"u": {"$ref": "schema#/type"}}}),
+            json!({}),
+            "JSON Schema Draft 3 is not read ('http://json-schema.org/draft-03/schema')",
+        ),
+        (
+            "a-reference-to-a-value-that-is-no-schema",
+            json!({"x-data": [1], "properties": {"p": {"$ref": "#/x-data"}}}),
+            json!({}),
+            "a reference names no schema ('#/x-data')",
+        ),
+        (
+            "a-relative-reference-under-a-urn",
+            json!({"$id": "urn:example:root", "$defs": {"u": {"$ref": "other"}}}),
+            json!({}),
+            "a URI reference cannot be resolved against its base ('other')",
+        ),
+        (
+            "a-relative-identifier-under-a-urn",
+            json!({"$id": "urn:example:root", "$defs": {"a": {"$id": "x"}}}),
+            json!({}),
+            "a URI reference cannot be resolved against its base ('x')",
+        ),
+    ]
+}
+
+#[test]
+fn a_reference_reaching_no_schema_is_named_as_written() {
+    let mut wrong = Vec::new();
+    for (case, schema, content, why) in unreached() {
+        let checked = read(schema).check_now("count", Some(&content));
+        let expected = format!("{INVALID}{why}");
+        if checked.as_ref().err() != Some(&expected) {
+            wrong.push(format!("{case}: expected {expected:?}, got {checked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_schema_breaking_its_meta_schema_is_refused_in_the_engine_s_words() {
+    // jsonschema-rs's words; the reference implementation gives its own
+    // engine's (RMK-2554).
+    let checked = read(json!({"type": 5})).check_now("count", Some(&json!({})));
+    assert_eq!(
+        checked,
+        Err(format!(
+            "{INVALID}5 is not valid under any of the schemas listed in the 'anyOf' keyword"
+        ))
+    );
+}

@@ -47,6 +47,9 @@ pub(super) struct Ready {
     /// Each reference that names nothing, by the words the engine says of
     /// it, and the reference as written.
     failures: Vec<(String, String)>,
+    /// Each reference that reaches a value that is no schema: the value,
+    /// and the reference as written.
+    no_schema: Vec<(Value, String)>,
     /// Why the schema is invalid when it is read so before it is built:
     /// nothing is built, the schema only checked against its dialect's
     /// meta-schema first ([`Ready::built`]).
@@ -71,7 +74,9 @@ pub(super) fn plan(name: &str, schema: &Value) -> Plan {
     let written = subschemas
         .iter()
         .filter_map(|node| reach.value(*node).and_then(Value::as_object));
-    if let Err(why) = written::check(written, keywords.references) {
+    if let Err(why) = written::check(written, keywords.references)
+        .and_then(|()| written::check_resolvable(draft, schema, &keywords))
+    {
         return Plan::Invalid(why);
     }
     let copy = declarations::undeclared(draft, schema, &reach);
@@ -126,6 +131,7 @@ fn ready(
         secret,
         depth,
         failures: reach.failures(),
+        no_schema: reach.no_schema(),
         refused: None,
         undeclared: copied,
     })
@@ -186,6 +192,7 @@ fn refused(draft: Draft, reach: &Reach<'_>, keywords: &Keywords, why: String) ->
         secret: String::new(),
         depth,
         failures: Vec::new(),
+        no_schema: Vec::new(),
         refused: Some(why),
         undeclared: false,
     })
@@ -284,7 +291,25 @@ impl Ready {
         }
         options
             .build(schema)
-            .map_err(|error| invalid(&error, &self.failures))
+            .map_err(|error| match self.no_schema_reached(&error, schema) {
+                Some(written) => format!("a reference names no schema ({})", shown(written)),
+                None => invalid(&error, &self.failures),
+            })
+    }
+
+    /// The reference as written that reaches a value that is no schema,
+    /// where the build failed (`error`) compiling that value as one; not
+    /// where `schema` breaks its dialect's meta-schema, which a build
+    /// checks first.
+    fn no_schema_reached(&self, error: &ValidationError<'_>, schema: &Value) -> Option<&str> {
+        if !matches!(error.kind(), ValidationErrorKind::Type { .. }) {
+            return None;
+        }
+        let instance: &Value = error.instance();
+        let (_, written) = self.no_schema.iter().find(|(value, _)| value == instance)?;
+        meta_schema_check(self.draft, schema)
+            .is_none()
+            .then_some(written.as_str())
     }
 }
 

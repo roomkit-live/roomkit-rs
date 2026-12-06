@@ -585,6 +585,19 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An MCP tool's output schema whose reference reaches no schema is refused
+  in the reference implementation's words** (RMK-2554, RMK-2569): a
+  reference reaching a value that is no schema (`"#/x-data"` naming `[1]`)
+  was refused in the engine's words, `[1] is not of types "boolean",
+  "object"`, now `a reference names no schema ('#/x-data')`; a relative
+  identifier or reference under a base that resolves none (`"x"` under
+  `"$id": "urn:example:root"`) as `a reference is no URI reference (Failed
+  to resolve ...)`, now `a URI reference cannot be resolved against its base
+  ('x')`, checked before the engine wherever a subschema writes it; a
+  document not held from a schema naming no base URI by the engine's own
+  base, `('json-schema:///z')`, now by the reference as written, `('z')`.
+  The verdicts are unchanged.
+
 - The in-memory store refuses every record holding the character U+0000 in
   one of its texts, as Python's stores refuse it (RMK-2564): a room, its
   metadata and its private state, a participant, a binding, an identity

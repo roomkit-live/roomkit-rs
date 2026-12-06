@@ -21,7 +21,7 @@ use super::unresolvable::{Placeholder, is_placeholder, secret};
 const REFERENCES: [&str; 3] = ["$ref", "$dynamicRef", "$recursiveRef"];
 
 /// The base URI the engine reads a schema naming none at.
-const DEFAULT_BASE: &str = "json-schema:///";
+pub(super) const DEFAULT_BASE: &str = "json-schema:///";
 
 /// What each compile of a subschema of a dialect's meta-schemas weighs,
 /// whatever the subschema, by the URI its document starts with: the
@@ -45,6 +45,9 @@ pub(super) struct Reach<'s> {
     base: Option<String>,
     /// Each reference that names nothing.
     failures: Vec<Failure>,
+    /// Each reference that reaches a value that is no schema: the value,
+    /// and the reference as written.
+    no_schema: Vec<(Value, String)>,
     /// The base URI of each resource, by the node starting it.
     bases: HashMap<usize, String>,
     /// Each subschema of a meta-schema the engine holds that a reference
@@ -193,6 +196,7 @@ impl<'s> Reach<'s> {
             index,
             base: None,
             failures: Vec::new(),
+            no_schema: Vec::new(),
             bases: HashMap::new(),
             held: Vec::new(),
             held_index: HashMap::new(),
@@ -252,6 +256,11 @@ impl<'s> Reach<'s> {
                         .map(|uri| uri.as_str().to_owned());
                 let reached = match resolver.lookup(reference) {
                     Ok(target) => {
+                        let contents = target.contents();
+                        if !contents.is_object() && !contents.is_boolean() {
+                            self.no_schema
+                                .push((contents.clone(), reference.to_owned()));
+                        }
                         let base = target.resolver().base_uri();
                         self.reached(target.contents(), base.as_str(), &secret)
                     }
@@ -562,6 +571,12 @@ impl<'s> Reach<'s> {
             .collect()
     }
 
+    /// Each reference that reaches a value that is no schema: the value,
+    /// and the reference as written.
+    pub(super) fn no_schema(&self) -> Vec<(Value, String)> {
+        self.no_schema.clone()
+    }
+
     /// `self`, the reach of a copy of the schema `listed` holds, which keeps
     /// each of its objects and arrays at the same JSON pointer, with the
     /// schema's values: what each node holds as the schema writes it, its
@@ -590,6 +605,7 @@ impl<'s> Reach<'s> {
             index: listed.index.clone(),
             base: self.base,
             failures: self.failures,
+            no_schema: self.no_schema,
             bases: self.bases,
             held: self.held,
             held_index: self.held_index,
