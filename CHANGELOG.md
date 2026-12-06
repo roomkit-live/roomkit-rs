@@ -609,10 +609,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   applies in its place (RMK-2597); a pointer into
   a document not held a `$dynamicRef` or `$recursiveRef` names, by the
   engine's fragment alone, `('#/x')`, now by the URI it names,
-  `('https://x.invalid/a#/x')` (RMK-2593). One verdict changes, as Python
-  reads it: such an identifier or reference where the engine compiles
-  nothing, in a 2020-12 `dependencies` member, was accepted and is now
-  refused.
+  `('https://x.invalid/a#/x')` (RMK-2593). Two verdicts change, as Python
+  reads them: such an identifier or reference where the engine compiles
+  nothing, in a 2020-12 `dependencies` member, and such a reference reached
+  only through the root of the resource of a `$recursiveRef` that a 2020-12
+  `$schema` below the root makes the engine ignore (RMK-2597), were accepted
+  and are now refused.
 
 - The in-memory store refuses every record holding the character U+0000 in
   one of its texts, as Python's stores refuse it (RMK-2564): a room, its

@@ -1658,17 +1658,25 @@ fn through_the_resource_root() -> Vec<(&'static str, Value, Value, &'static str)
         (
             "a-recursive-reference-through-its-resource-s-root-to-no-schema",
             "#/x-data",
+            false,
             "a reference names no schema ('#/x-data')",
         ),
         (
             "a-recursive-reference-through-its-resource-s-root-to-one-naming-nothing",
             "b#/nope",
+            false,
             "a reference names nothing ('b#/nope')",
+        ),
+        (
+            "a-recursive-reference-through-its-resource-s-root-to-no-schema-read-in-2020-12",
+            "#/x-data",
+            true,
+            "a reference names no schema ('#/x-data')",
         ),
     ]
     .into_iter()
-    .map(|(case, reference, why)| {
-        let schema = json!({
+    .map(|(case, reference, named, why)| {
+        let mut schema = json!({
             "$schema": D2019,
             "$defs": {"r": {
                 "$id": "http://a.invalid/r",
@@ -1682,6 +1690,9 @@ fn through_the_resource_root() -> Vec<(&'static str, Value, Value, &'static str)
             }},
             "properties": {"p": {"$ref": "http://a.invalid/r#/$defs/s"}},
         });
+        if named {
+            schema["$defs"]["r"]["$schema"] = json!(D2020);
+        }
         (case, schema, json!({}), why)
     })
     .collect()

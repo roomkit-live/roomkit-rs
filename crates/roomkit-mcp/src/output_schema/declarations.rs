@@ -129,8 +129,9 @@ pub(super) fn declared_twice(draft: Draft, schema: &Value) -> Option<String> {
 /// `draft`, applies to a result that is written where its dialect writes
 /// none and writes an identifier, if any: the subschemas the dialect applies
 /// are walked from the root and through the references, as `reach` resolves
-/// them, each read in the dialect its `$schema` switches to. A subschema one
-/// applies is led to by the reference leading to that one. A
+/// them, each read in the dialect its `$schema` switches to, a 2019-09
+/// `$recursiveRef` other than `#` leading to its resource's root as `#` too.
+/// A subschema one applies is led to by the reference leading to that one. A
 /// reference naming nothing ends the walk, as it ends the reference
 /// implementation's: the engine says so as it builds.
 pub(super) fn applied_outside(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<String> {
@@ -158,6 +159,12 @@ pub(super) fn applied_outside(draft: Draft, schema: &Value, reach: &Reach<'_>) -
                 Some(Reached::Node(target)) => pending.push((target, dialect, reference)),
                 Some(Reached::Nothing) => return None,
                 _ => {}
+            }
+            if *keyword == "$recursiveRef" && !matches!(reference, "#" | "") {
+                // The engine applies its resource's root in its place.
+                if let Some(Reached::Node(root)) = reach.resource_root(node) {
+                    pending.push((root, dialect, "#"));
+                }
             }
         }
         if alone && members.contains_key("$ref") {

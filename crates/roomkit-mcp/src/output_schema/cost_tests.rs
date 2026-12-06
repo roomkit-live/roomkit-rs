@@ -1130,6 +1130,22 @@ fn apart() -> Vec<(&'static str, Value, String)> {
             }),
             format!("{outside} ('#/dependencies/a')"),
         ),
+        // A 2019-09 $recursiveRef reaches its resource's root too, which
+        // the engines apply in its place.
+        (
+            "an-identifier-reached-through-a-recursive-reference-s-root",
+            json!({
+                "$schema": D2019,
+                "$defs": {"r": {
+                    "$id": r("r"),
+                    "properties": {"q": {"$ref": "#/x-k"}},
+                    "x-k": {"$id": r("k")},
+                    "$defs": {"x": {"type": "object"}, "s": {"$recursiveRef": "#/$defs/x"}},
+                }},
+                "properties": {"p": {"$ref": format!("{}#/$defs/s", r("r"))}},
+            }),
+            format!("{outside} ('#/x-k')"),
+        ),
         (
             "an-anchor-twice",
             json!({

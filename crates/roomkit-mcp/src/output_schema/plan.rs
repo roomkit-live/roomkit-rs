@@ -115,9 +115,10 @@ fn ready(
         return too_costly(draft, schema, reach, keywords, why);
     }
     // Where a reference misses: the reference implementation reads one
-    // only where the root's dialect applies it, as written; the engine
-    // fails on the ones it compiles, and on those the copy it is given
-    // makes it compile as written.
+    // only where the root's dialect applies it, as written, and a 2019-09
+    // `$recursiveRef` through its resource's root too; the engine fails on
+    // the ones it compiles, and on those the copy it is given makes it
+    // compile as written.
     let (applied, compiled) = if reach.misses() {
         (
             cost::applied(draft, schema, reach),
