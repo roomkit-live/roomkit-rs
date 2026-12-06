@@ -559,17 +559,12 @@ struct MediaReading {
 
 impl MediaReading {
     /// What the channel's options say, nothing refused or returned yet.
-    fn new(
-        resolver: Option<Arc<dyn ImageResolver>>,
-        max_author_images: Option<usize>,
-        replay_stored_tool_images: bool,
-        describer: Option<Describer>,
-    ) -> Self {
+    fn take_from(options: &mut AiChannelOptions) -> Self {
         Self {
-            resolver,
-            max_author_images,
-            replay_stored_tool_images,
-            describer,
+            resolver: options.image_resolver.take(),
+            max_author_images: options.max_author_images,
+            replay_stored_tool_images: options.replay_stored_tool_images,
+            describer: options.describe_empty_event.take(),
             ..Self::default()
         }
     }
@@ -808,6 +803,7 @@ impl<P: AiProvider> AiChannel<P> {
         // built, before its constructor runs.
         let policy = checked_policy(options.tool_policy.take().unwrap_or_default())?;
         let speech = speaking::Speech::new(&options)?;
+        let media = MediaReading::take_from(&mut options);
         let (provider, router) = serving.split();
         let resilience = Resilience::checked(options.retry_policy, router)?;
         refuse_tool_names(&options.tools)?;
@@ -886,12 +882,7 @@ impl<P: AiProvider> AiChannel<P> {
             memory: options
                 .memory
                 .unwrap_or_else(|| sliding_window(options.max_context_events)),
-            media: MediaReading::new(
-                options.image_resolver,
-                options.max_author_images,
-                options.replay_stored_tool_images,
-                options.describe_empty_event,
-            ),
+            media,
             skills: surface.skills,
             planner: surface.planner,
             script_executor: options.script_executor,

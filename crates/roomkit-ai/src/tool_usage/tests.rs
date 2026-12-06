@@ -278,7 +278,7 @@ fn stored_captures_survive_rotation_and_restart_only_in_the_selected_history() {
     let mut full = live.media(&room());
     full.restore(&rows, &positions, true);
     assert_eq!(full.results().len(), 4);
-    assert!(full.replayed().is_empty());
+    assert_eq!(full.replayed(), []);
     let cold = ToolUsageMemory::default();
     let mut reopened = cold.media(&room());
     reopened.restore(&rows, &positions, true);
