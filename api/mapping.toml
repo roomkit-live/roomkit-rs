@@ -2397,7 +2397,7 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "barge_in_threshold_ms", "batch_mode", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "pipeline_speakers"]
+params = ["streaming", "barge_in_threshold_ms", "batch_mode", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context"]
 scope = "media"
 reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
 
@@ -2449,9 +2449,9 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["diarization", "postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "recorder", "recording_config", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
+params = ["postprocessors", "aec", "agc", "agc_config", "dtmf", "dtmf_redaction", "recorder", "recording_config", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
 scope = "media"
-reason = "The local voice pipeline supports denoising, VAD and turn detection. Other processing stages and pipeline policies are separate media features."
+reason = "The local voice pipeline supports denoising, VAD, diarization and turn detection. Other processing stages and pipeline policies are separate media features."
 
 [[missing]]
 python = "roomkit.voice.InterruptionConfig.__init__"

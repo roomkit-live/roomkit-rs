@@ -28,7 +28,7 @@ pub(super) async fn frame(
     chunk: &AudioChunk,
 ) -> Result<AudioFrame, ChannelError> {
     let frame = to_frame(chunk)?;
-    if bound.dsp_runtime.is_none() {
+    if !bound.filters_audio() {
         return Ok(frame);
     }
     let bound = Arc::clone(bound);

@@ -113,6 +113,7 @@ async fn replay_input(
         id.clone(),
         VoiceChannelOptions {
             stt: Some(stt),
+            pipeline_speakers: pipeline.as_ref().is_some_and(|p| p.diarization.is_some()),
             pipeline,
             tts: Some(Arc::new(Speech)),
             backend: Some(Arc::<MockRealtimeTransport>::clone(&backend)),
@@ -291,5 +292,7 @@ mod vad;
 #[path = "voice_channel/text_filter.rs"]
 mod text_filter;
 
+#[path = "voice_channel/pipeline_speakers.rs"]
+mod pipeline_speakers;
 #[path = "voice_channel/speakers.rs"]
 mod speakers;

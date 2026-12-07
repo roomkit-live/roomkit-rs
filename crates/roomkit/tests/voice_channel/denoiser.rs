@@ -126,8 +126,28 @@ impl DenoiserProvider for SlowFrame {
     }
 }
 
+impl roomkit::voice::pipeline::DiarizationProvider for SlowFrame {
+    fn name(&self) -> &'static str {
+        "slow diarization"
+    }
+    fn process(
+        &self,
+        frame: &AudioFrame,
+        stream: &str,
+    ) -> Result<Option<roomkit::voice::pipeline::DiarizationResult>, ChannelError> {
+        DenoiserProvider::process(self, frame, stream)?;
+        Ok(None)
+    }
+}
 #[tokio::test]
 async fn disconnect_reserves_only_the_session_being_drained() -> Result<(), ChannelError> {
+    check_disconnect(false).await
+}
+#[tokio::test]
+async fn pipeline_speakers_do_not_block_other_sessions_on_disconnect() -> Result<(), ChannelError> {
+    check_disconnect(true).await
+}
+async fn check_disconnect(diarization: bool) -> Result<(), ChannelError> {
     let (entered, draining) = tokio::sync::oneshot::channel();
     let (release, resume) = std::sync::mpsc::channel();
     let filter = Arc::new(SlowFrame {
@@ -144,7 +164,13 @@ async fn disconnect_reserves_only_the_session_being_drained() -> Result<(), Chan
         id.clone(),
         VoiceChannelOptions {
             pipeline: Some(AudioPipelineConfig {
-                denoiser: Some(Arc::<SlowFrame>::clone(&filter)),
+                denoiser: (!diarization)
+                    .then(|| -> Arc<dyn DenoiserProvider> { Arc::<SlowFrame>::clone(&filter) }),
+                diarization: diarization.then(
+                    || -> Arc<dyn roomkit::voice::pipeline::DiarizationProvider> {
+                        Arc::<SlowFrame>::clone(&filter)
+                    },
+                ),
                 ..Default::default()
             }),
             ..Default::default()

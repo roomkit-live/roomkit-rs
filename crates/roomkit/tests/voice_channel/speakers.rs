@@ -5,7 +5,7 @@ use roomkit::{
     model::RoomContext,
     voice::{SpeakerChangeEvent, SpeakerSegment},
 };
-struct Streams(Mutex<VecDeque<Vec<TranscriptionResult>>>);
+pub(super) struct Streams(pub(super) Mutex<VecDeque<Vec<TranscriptionResult>>>);
 impl SttProvider for Streams {
     fn supports_diarization(&self) -> bool {
         true
@@ -135,7 +135,7 @@ async fn diarized_messages_and_changes_follow_the_shared_stream_epoch_scenario()
     Ok(())
 }
 
-fn scripted_streams(scenario: &Value) -> VecDeque<Vec<TranscriptionResult>> {
+pub(super) fn scripted_streams(scenario: &Value) -> VecDeque<Vec<TranscriptionResult>> {
     scenario
         .pointer("/steps/0/stt/streams")
         .unwrap()

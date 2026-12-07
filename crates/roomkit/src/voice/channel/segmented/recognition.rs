@@ -1,10 +1,8 @@
 //! Run one recognition stream per locally detected utterance (RFC §12.2).
-use super::{StreamingUtterance, Utterance};
+use super::{FinalAudio, StreamingUtterance, Utterance};
 use crate::{
     ChannelError,
-    voice::{
-        AudioChunk, AudioFrame, SttAudio, SttProvider, TranscriptionResult, pipeline::Recognition,
-    },
+    voice::{AudioChunk, SttAudio, SttProvider, TranscriptionResult, pipeline::Recognition},
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::time::Duration;
@@ -15,10 +13,11 @@ pub(super) async fn transcribe(
     segment: super::Segment,
     tx: &mpsc::Sender<Recognition>,
     semantic_enabled: bool,
+    pipeline_speakers: bool,
 ) -> Result<(), ChannelError> {
     tx.send(Recognition::SegmentStarted(segment.window, true))
         .await?;
-    let (frame, streamed) = match segment.audio {
+    let (FinalAudio { frame, speaker }, streamed) = match segment.audio {
         Utterance::Stream(stream) => {
             let Some(result) = streaming_result(stt, stream, tx).await else {
                 return Ok(());
@@ -40,6 +39,9 @@ pub(super) async fn transcribe(
             batch.await?
         }
     };
+    if pipeline_speakers {
+        crate::voice::pipeline::PipelineSpeaker::mark(speaker, &mut words);
+    }
     words.is_speech_end = true;
     words.is_final = true;
     words.is_speech_start = false;
@@ -53,7 +55,7 @@ async fn streaming_result(
     stt: &dyn SttProvider,
     segment: StreamingUtterance,
     tx: &mpsc::Sender<Recognition>,
-) -> Option<(AudioFrame, Option<TranscriptionResult>)> {
+) -> Option<(FinalAudio, Option<TranscriptionResult>)> {
     let StreamingUtterance {
         audio,
         mut completed,

@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice channels can identify speakers with a local diarization stage and attribute plain STT transcripts to the dominant speaker.
 - Continuous voice channels carry STT speaker labels and stream epochs into transcription hooks and room messages, and emit speaker changes.
 
 - Voice channels support semantic interruption with a configurable English and French backchannel detector. Acknowledgements during playback raise `OnBackchannel` and ordinary caller turns can still interrupt.

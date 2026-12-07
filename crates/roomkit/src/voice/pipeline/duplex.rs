@@ -1,9 +1,12 @@
 //! Coordinate one continuous STT stream with inference and interruptible playback.
+mod attribution;
 use super::SemanticTurns;
 use crate::{
     ChannelError,
-    voice::{AudioFrame, TranscriptionResult},
+    voice::{AudioFrame, TranscriptionEvent, TranscriptionResult, VoiceFuture},
 };
+pub(crate) use attribution::CompletedTurn;
+use attribution::{AttributionFuture, Utterance};
 use futures_util::{StreamExt, TryStreamExt, stream::BoxStream};
 use std::{collections::VecDeque, future::Future, time::Duration};
 use tokio::time::Instant;
@@ -16,7 +19,10 @@ pub struct DuplexTurns<'a> {
     observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<Recognition, ChannelError>>,
     segments: Vec<TranscriptionResult>,
-    ready: VecDeque<(Option<u64>, TranscriptionResult)>,
+    ready: VecDeque<CompletedTurn>,
+    pending_attribution: Option<TranscriptionEvent>,
+    awaiting_hooks: VecDeque<Utterance>,
+    boundary_speaker: Option<super::PipelineSpeaker>,
     pub(crate) speaker_epoch: Option<u64>,
     heard_alone: std::collections::HashSet<String>,
     onset_replies: VecDeque<Option<String>>,
@@ -28,6 +34,7 @@ pub struct DuplexTurns<'a> {
 
 pub(crate) enum Recognition {
     Words(TranscriptionResult),
+    PipelineBoundary(TranscriptionResult, Option<super::PipelineSpeaker>),
     LocalEnd(bool),
     // Local capture can detect the next utterance while the previous STT final is in flight.
     LocalOnset(bool),
@@ -40,6 +47,13 @@ pub(crate) enum Recognition {
 }
 
 pub(crate) trait TurnObserver: Send + Sync {
+    fn attribute(
+        &self,
+        _words: &TranscriptionResult,
+        _epoch: Option<u64>,
+    ) -> Option<AttributionFuture> {
+        None
+    }
     fn echo_reference(&self, pending: bool) -> Option<String>;
     fn overlapping_reply(&self) -> Option<String> {
         None
@@ -50,7 +64,7 @@ pub(crate) trait TurnObserver: Send + Sync {
     fn playing(&self) -> bool {
         false
     }
-    fn backchannel(&self, _text: String, _confidence: f64) -> crate::voice::VoiceFuture<'_> {
+    fn backchannel(&self, _text: String, _confidence: f64) -> VoiceFuture<'_> {
         Box::pin(async { Ok(()) })
     }
     fn caller_spoke(&self) {}
@@ -92,7 +106,10 @@ impl<'a> DuplexTurns<'a> {
             stream,
             segments: Vec::new(),
             ready: VecDeque::new(),
+            pending_attribution: None,
+            awaiting_hooks: VecDeque::new(),
             speaker_epoch: None,
+            boundary_speaker: None,
             heard_alone: std::collections::HashSet::new(),
             onset_replies: VecDeque::new(),
             ended: false,
@@ -111,12 +128,10 @@ impl<'a> DuplexTurns<'a> {
     /// # Errors
     /// Recognition failed or the stream ended before its final speech boundary.
     pub async fn next_turn(&mut self) -> Result<Option<String>, ChannelError> {
-        Ok(self.next_transcript().await?.map(|(_, result)| result.text))
+        Ok(self.next_transcript().await?.map(|turn| turn.words.text))
     }
 
-    pub(crate) async fn next_transcript(
-        &mut self,
-    ) -> Result<Option<(Option<u64>, TranscriptionResult)>, ChannelError> {
+    pub(crate) async fn next_transcript(&mut self) -> Result<Option<CompletedTurn>, ChannelError> {
         loop {
             if let Some(turn) = self.ready.pop_front() {
                 return Ok(Some(turn));
@@ -177,6 +192,10 @@ impl<'a> DuplexTurns<'a> {
     }
 
     async fn next_event(&mut self) -> Result<Option<Recognition>, ChannelError> {
+        if !self.awaiting_hooks.is_empty() {
+            self.route_utterance().await?;
+            return Ok(None);
+        }
         let event = if let Some(gate) = self.semantic.as_mut() {
             if self.input_closed && !gate.has_words() {
                 self.ended = true;
@@ -189,7 +208,7 @@ impl<'a> DuplexTurns<'a> {
                     if let Some((complete, confidence)) = gate.decide(wake?) {
                         let text = gate.words();
                         if complete && let Some(words) = gate.take() {
-                            self.ready.push_back((self.speaker_epoch, words));
+                            self.ready.push_back(CompletedTurn {epoch: self.speaker_epoch, words, attribution: self.pending_attribution.take()});
                         }
                         if let Some(observer) = &self.observer {
                             observer.decision(complete, text, confidence).await;
@@ -220,13 +239,18 @@ impl<'a> DuplexTurns<'a> {
         guard: impl Fn() -> bool,
     ) -> Result<bool, ChannelError> {
         let event = self.next_event().await?;
-        let Some(result) = event else {
+        let Some(mut result) = event else {
             return Ok(false);
         };
         let playing_now = self
             .observer
             .as_ref()
             .map_or(playing.is_some(), |o| o.playing());
+        self.boundary_speaker = if let Recognition::PipelineBoundary(_, speaker) = &mut result {
+            speaker.take()
+        } else {
+            None
+        };
         let (result, evidence_only, frame) = match result {
             Recognition::SegmentStarted(window, combined_final) => {
                 if let Some(gate) = &mut self.backchannel {
@@ -262,7 +286,7 @@ impl<'a> DuplexTurns<'a> {
                 };
                 (onset, false, None)
             }
-            Recognition::Words(words) => {
+            Recognition::PipelineBoundary(words, _) | Recognition::Words(words) => {
                 self.remember_onset(&words, playing_now, playing.filter(|_| guard()))?;
                 if let Some(gate) = self.semantic.as_mut() {
                     if words.is_speech_start {
@@ -335,7 +359,11 @@ impl<'a> DuplexTurns<'a> {
     fn close_epoch(&mut self) {
         if let Some(epoch) = self.speaker_epoch {
             if let Some(words) = self.semantic.as_mut().and_then(SemanticTurns::take) {
-                self.ready.push_back((self.speaker_epoch, words));
+                self.ready.push_back(CompletedTurn {
+                    epoch: self.speaker_epoch,
+                    words,
+                    attribution: self.pending_attribution.take(),
+                });
             }
             self.heard_alone.clear();
             self.onset_replies.clear();
@@ -465,9 +493,11 @@ impl<'a> DuplexTurns<'a> {
             &result,
             reference,
             evidence_only,
-            frame,
             (combined || label.is_some()).then_some(echoed),
-        )?;
+        );
+        if result.is_speech_end && !self.segments.is_empty() {
+            self.finish_utterance(frame)?;
+        }
         if human && let Some(observer) = &self.observer {
             observer.caller_spoke();
             if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
@@ -483,9 +513,9 @@ impl<'a> DuplexTurns<'a> {
         result: &TranscriptionResult,
         playing: Option<&str>,
         evidence_only: bool,
-        frame: Option<AudioFrame>,
-    ) -> Result<bool, ChannelError> {
-        self.accept_with_echo(result, playing, evidence_only, frame, None)
+        _frame: Option<AudioFrame>,
+    ) -> bool {
+        self.accept_with_echo(result, playing, evidence_only, None)
     }
 
     fn accept_with_echo(
@@ -493,9 +523,8 @@ impl<'a> DuplexTurns<'a> {
         result: &TranscriptionResult,
         playing: Option<&str>,
         evidence_only: bool,
-        frame: Option<AudioFrame>,
         known_echo: Option<bool>,
-    ) -> Result<bool, ChannelError> {
+    ) -> bool {
         let text = result.text.trim();
         if result.is_speech_start {
             self.pending_echo = false;
@@ -535,24 +564,7 @@ impl<'a> DuplexTurns<'a> {
             self.pending_echo = false;
             self.echo_segments.clear();
         }
-        if result.is_speech_end && !self.segments.is_empty() {
-            if self.speaker_epoch.is_none() && self.ready.len() >= 16 {
-                return Err("voice agent could not keep up with incoming turns".into());
-            }
-            let words = complete(std::mem::take(&mut self.segments));
-            if let Some(gate) = self.semantic.as_mut() {
-                if self.speaker_epoch.is_some()
-                    && gate.speaker_changed(&words)
-                    && let Some(previous) = gate.take()
-                {
-                    self.ready.push_back((self.speaker_epoch, previous));
-                }
-                gate.append(words, frame)?;
-            } else {
-                self.ready.push_back((self.speaker_epoch, words));
-            }
-        }
-        Ok(speech)
+        speech
     }
 }
 
@@ -737,16 +749,12 @@ mod tests {
             result("déjà", true, false, true),
             result("continue", true, false, true),
         ]);
-        assert!(
-            !turns
-                .accept(
-                    &result("deja", false, false, false),
-                    Some("Déjà là"),
-                    false,
-                    None
-                )
-                .unwrap()
-        );
+        assert!(!turns.accept(
+            &result("deja", false, false, false),
+            Some("Déjà là"),
+            false,
+            None
+        ));
         // Drain before the endpointed recognition of that last block arrives.
         let mut live = std::mem::replace(&mut turns.stream, stream::pending().boxed());
         assert!(
@@ -828,14 +836,12 @@ mod tests {
         ]);
         let mut turns = DuplexTurns::from_stream(events.boxed());
         turns.observe(Echo);
-        turns
-            .accept(
-                &result("hello", false, false, false),
-                Some("hello"),
-                false,
-                None,
-            )
-            .unwrap();
+        turns.accept(
+            &result("hello", false, false, false),
+            Some("hello"),
+            false,
+            None,
+        );
         assert_eq!(turns.next_turn().await.unwrap().as_deref(), Some("hello"));
     }
 

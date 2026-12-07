@@ -190,11 +190,35 @@ pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
 
 struct Observer<'a, S: ConversationStore> {
     kit: &'a WeakRoomKit<S>,
-    bound: &'a Bound,
+    bound: &'a Arc<Bound>,
     backend: Option<&'a dyn VoiceBackend>,
     barge_in: bool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
+    fn attribute(
+        &self,
+        words: &TranscriptionResult,
+        epoch: Option<u64>,
+    ) -> Option<crate::voice::VoiceFuture<'static, Option<crate::voice::TranscriptionEvent>>> {
+        if !self.bound.speakers_enabled && !self.bound.pipeline_speakers {
+            return None;
+        }
+        let kit = self.kit.clone();
+        let bound = Arc::clone(self.bound);
+        let epoch = epoch.or_else(|| (!words.segments.is_empty()).then_some(0));
+        let speaker = super::speakers::Attribution::new(words, epoch);
+        let event = crate::voice::TranscriptionEvent::new(
+            Arc::clone(&bound.session),
+            words.text.clone(),
+            speaker.options(words.language.clone()),
+        );
+        Some(Box::pin(async move {
+            let Some(kit) = kit.upgrade() else {
+                return Ok(None);
+            };
+            transcription(&kit, &bound, &speaker, event).await
+        }))
+    }
     fn playback_id(&self) -> Option<u64> {
         self.bound.session.playback.id()
     }
@@ -326,7 +350,7 @@ async fn partial<S: ConversationStore>(
 
 async fn route<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
-    bound: &Bound,
+    bound: &Arc<Bound>,
     rx: mpsc::Receiver<Recognition>,
     barge_in: bool,
     backend: Option<&dyn VoiceBackend>,
@@ -436,38 +460,42 @@ async fn wait_for_reply<S: ConversationStore>(
 async fn submit<S: ConversationStore>(
     kit: &RoomKit<S>,
     bound: &Bound,
-    (epoch, words): (Option<u64>, TranscriptionResult),
+    turn: crate::voice::pipeline::CompletedTurn,
 ) -> Result<Option<(Option<crate::model::EventId>, DeliveryHandle)>, ChannelError> {
     let session = &bound.session;
-    let hooks = kit.inner.wiring().channel_hooks(
-        &session.room_id,
-        &session.channel_id,
-        &ChannelType::VOICE,
-    );
+    let words = turn.words;
+    let epoch = turn
+        .epoch
+        .or_else(|| (bound.pipeline_speakers && !words.segments.is_empty()).then_some(0));
     let speaker = super::speakers::Attribution::new(&words, epoch);
-    let mut decision = hooks
-        .run(crate::voice::TranscriptionEvent::new(
+    let event = if let Some(mut event) = turn.attribution {
+        event.text = words.text;
+        event
+    } else {
+        let event = crate::voice::TranscriptionEvent::new(
             Arc::clone(session),
             words.text,
             speaker.options(words.language),
-        ))
-        .await;
-    if decision.blocked.is_some() || decision.payload.text.trim().is_empty() {
-        return Ok(None);
-    }
-    speaker
-        .check_participant(kit, session, &mut decision.payload)
-        .await?;
+        );
+        let Some(event) = transcription(kit, bound, &speaker, event).await? else {
+            return Ok(None);
+        };
+        event
+    };
     let mut message = InboundMessage::new(
         session.channel_id.clone(),
-        speaker.sender(&decision.payload, &session.participant_id),
-        TextContent::new(decision.payload.text.clone()),
+        speaker.sender(&event, &session.participant_id),
+        TextContent::new(event.text.clone()),
     );
     message
         .metadata
         .insert("voice_session_id".into(), session.id.clone().into());
-    if let Some(event) = speaker.apply(bound, &decision.payload, &mut message.metadata) {
-        hooks.observe_after_context(&event).await;
+    if let Some(event) = speaker.apply(bound, &event, &mut message.metadata) {
+        kit.inner
+            .wiring()
+            .channel_hooks(&session.room_id, &session.channel_id, &ChannelType::VOICE)
+            .observe_after_context(&event)
+            .await;
     }
     let result = crate::voice::within_voice_session(
         Some(Arc::clone(session)),
@@ -500,4 +528,26 @@ async fn wait(handle: &DeliveryHandle) -> Result<(), ChannelError> {
         return Err(error.message.into());
     }
     Ok(())
+}
+
+async fn transcription<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    bound: &Bound,
+    speaker: &super::speakers::Attribution,
+    event: crate::voice::TranscriptionEvent,
+) -> Result<Option<crate::voice::TranscriptionEvent>, ChannelError> {
+    let session = &bound.session;
+    let hooks = kit.inner.wiring().channel_hooks(
+        &session.room_id,
+        &session.channel_id,
+        &ChannelType::VOICE,
+    );
+    let mut decision = hooks.run(event).await;
+    if decision.blocked.is_some() || decision.payload.text.trim().is_empty() {
+        return Ok(None);
+    }
+    speaker
+        .check_participant(kit, session, &mut decision.payload)
+        .await?;
+    Ok(Some(decision.payload))
 }

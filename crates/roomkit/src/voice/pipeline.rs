@@ -6,7 +6,7 @@ pub use sinc::PcmRateConverter;
 mod duplex;
 #[doc(hidden)]
 pub use duplex::DuplexTurns;
-pub(crate) use duplex::{Recognition, TurnObserver, complete};
+pub(crate) use duplex::{CompletedTurn, Recognition, TurnObserver, complete};
 
 pub mod backchannel;
 #[doc(inline)]
@@ -16,8 +16,11 @@ pub use backchannel::{
 };
 mod debug_taps;
 mod denoiser;
+mod diarization;
 pub(crate) use debug_taps::DebugTapSession;
 pub use debug_taps::PipelineDebugTaps;
+pub(crate) use diarization::PipelineSpeaker;
+pub use diarization::{DiarizationProvider, DiarizationResult};
 mod energy;
 mod semantic;
 mod turn;
@@ -42,6 +45,8 @@ pub struct AudioPipelineConfig {
     pub denoiser: Option<Arc<dyn DenoiserProvider>>,
     /// Optional local speech detector. Without one, streaming STT defines its turns.
     pub vad: Option<Arc<dyn VadProvider>>,
+    /// Identify speakers after local speech detection.
+    pub diarization: Option<Arc<dyn DiarizationProvider>>,
     /// Optional semantic endpoint following recognition.
     pub turn_detector: Option<Arc<dyn TurnDetector>>,
     /// Silence to wait after an incomplete judgment, in milliseconds.
@@ -57,6 +62,7 @@ impl Default for AudioPipelineConfig {
             backchannel_detector: None,
             debug_taps: None,
             denoiser: None,
+            diarization: None,
             vad: None,
             vad_config: None,
             turn_detector: None,

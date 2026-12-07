@@ -2074,6 +2074,8 @@ fn continuous_voice_channel_defaults() {
     assert!(options.stt.is_none());
     // roomkit.VoiceChannel.__init__(tts) = None
     assert!(options.tts.is_none());
+    // roomkit.VoiceChannel.__init__(pipeline_speakers) = False
+    assert!(!options.pipeline_speakers);
     // roomkit.VoiceChannel.__init__(voice_map) = None
     assert!(options.voice_map.is_empty());
     // roomkit.VoiceChannel.__init__(enable_barge_in) = True
@@ -2103,6 +2105,8 @@ fn local_energy_detector_defaults() {
 #[test]
 fn voice_pipeline_denoising_is_opt_in() {
     let pipeline = roomkit::voice::pipeline::AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(diarization) = None
+    assert!(pipeline.diarization.is_none());
     // roomkit.voice.AudioPipelineConfig.__init__(denoiser) = None
     assert!(pipeline.denoiser.is_none());
 }

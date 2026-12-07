@@ -18,17 +18,22 @@ struct Segment {
     window: Arc<SpeechWindow>,
 }
 
+struct FinalAudio {
+    frame: AudioFrame,
+    speaker: Option<crate::voice::pipeline::PipelineSpeaker>,
+}
+
 enum Utterance {
-    Batch(AudioFrame),
+    Batch(FinalAudio),
     Stream(StreamingUtterance),
 }
 struct StreamingUtterance {
     audio: mpsc::Receiver<AudioChunk>,
-    completed: oneshot::Receiver<(AudioFrame, bool)>,
+    completed: oneshot::Receiver<(FinalAudio, bool)>,
 }
 struct Speaking {
     audio: Option<mpsc::Sender<AudioChunk>>,
-    completed: oneshot::Sender<(AudioFrame, bool)>,
+    completed: oneshot::Sender<(FinalAudio, bool)>,
 }
 impl Speaking {
     fn feed(&mut self, chunk: AudioChunk) {
@@ -92,7 +97,9 @@ async fn recognize<S: ConversationStore>(
 ) -> Result<(), ChannelError> {
     while let Some(segment) = segments.recv().await {
         if let Some(stt) = stt
-            && let Err(error) = recognition::transcribe(stt, segment, tx, semantic_enabled).await
+            && let Err(error) =
+                recognition::transcribe(stt, segment, tx, semantic_enabled, bound.pipeline_speakers)
+                    .await
         {
             tx.send(Recognition::LocalFinal(
                 crate::voice::TranscriptionResult {
@@ -154,6 +161,13 @@ impl<S: ConversationStore> Capture<'_, S> {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
+            let frame = super::diarization::analyze(
+                self.kit,
+                self.bound,
+                frame,
+                event.as_ref().map(|e| e.r#type),
+            )
+            .await?;
             self.consume(event, chunk, frame).await?;
         }
         Ok(())
@@ -233,7 +247,14 @@ impl<S: ConversationStore> Capture<'_, S> {
         if let Some(data) = e.audio_bytes {
             tracing::debug!(target: "roomkit::voice::vad", duration_ms = e.duration_ms, "Local speech end");
             boundary_hook::<S, false>(self.kit, self.bound).await;
-            let frame = AudioFrame { data, ..frame };
+            let frame = FinalAudio {
+                frame: AudioFrame { data, ..frame },
+                speaker: self
+                    .bound
+                    .diarization
+                    .as_ref()
+                    .and_then(|stage| stage.take()),
+            };
             if let Some(mut active) = self.speaking.take() {
                 active.feed(chunk);
                 let _sent = active.completed.send((frame, active.audio.is_some()));

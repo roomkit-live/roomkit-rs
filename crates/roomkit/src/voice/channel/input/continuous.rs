@@ -28,11 +28,13 @@ pub(super) async fn listen<S: ConversationStore>(
         if let Some(stt) = stt {
             recognize(kit, stt, bound, input, tx, semantic_enabled, wait).await
         } else {
-            while input.recv().await.is_some() {}
+            while let Some(chunk) = input.recv().await {
+                stage(kit, bound, chunk).await?;
+            }
             Ok(())
         }
     };
-    if bound.dsp_runtime.is_some() {
+    if bound.filters_audio() && bound.diarization.is_none() {
         let (out, rx) = mpsc::channel(2);
         tokio::try_join!(super::super::denoise::relay(bound, audio, out), listen(rx))?;
         Ok(())
@@ -40,10 +42,23 @@ pub(super) async fn listen<S: ConversationStore>(
         listen(audio).await
     }
 }
+async fn stage<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Arc<Bound>,
+    mut chunk: AudioChunk,
+) -> Result<AudioChunk, ChannelError> {
+    if bound.diarization.is_some() && !chunk.data.is_empty() {
+        let frame = super::super::denoise::frame(bound, &chunk).await?;
+        chunk.data = super::super::diarization::analyze(kit, bound, frame, None)
+            .await?
+            .data;
+    }
+    Ok(chunk)
+}
 async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: &dyn SttProvider,
-    bound: &Bound,
+    bound: &Arc<Bound>,
     mut audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
     semantic_enabled: bool,
@@ -53,25 +68,17 @@ async fn recognize<S: ConversationStore>(
     let mut last_failure = None;
     while let Some(first) = audio.recv().await {
         let current = Mutex::new(None::<Arc<SpeechWindow>>);
-        let input = stream::once(async { Ok::<_, ChannelError>(first) })
-            .chain(stream::unfold(&mut audio, |rx| async move {
-                rx.recv().await.map(|v| (Ok(v), rx))
-            }));
+        let first = stage(kit, bound, first).await?;
+        let input = stream::once(async { Ok::<_, ChannelError>(first) }).chain(stream::unfold(
+            &mut audio,
+            |rx| async move {
+                let next = rx.recv().await?;
+                Some((stage(kit, bound, next).await, rx))
+            },
+        ));
         let input = input.then(|chunk| async {
-            let chunk: AudioChunk = chunk?;
-            let window = wait.and_then(|limit| lock(&current).clone().map(|w| (w, limit)));
-            if let Some((window, limit)) = window
-                && let Some(id) = bound.session.playback.id()
-                && matches!(chunk.format.as_str(), "pcm_s16le" | "pcm")
-                && chunk.sample_rate > 0
-                && chunk.channels > 0
-            {
-                let micros = chunk.data.len() as u64 * 1_000_000
-                    / (u64::from(chunk.sample_rate) * u64::from(chunk.channels) * 2);
-                if window.advance(micros, id, limit) {
-                    tx.send(Recognition::SpeechDuration(window, id)).await?;
-                }
-            }
+            let chunk = chunk?;
+            measure(&current, wait, bound, &chunk, &tx).await?;
             Ok(chunk)
         });
         let mut results = stt.transcribe_stream(input.boxed(), None);
@@ -119,6 +126,9 @@ async fn recognize<S: ConversationStore>(
                 }
                 boundary_hook::<S, true>(kit, bound).await;
             }
+            if bound.pipeline_speakers {
+                result.segments.clear();
+            }
             let final_words = result.is_final && !result.text.trim().is_empty();
             // A continuous recognizer that defines turns by final transcripts ends one here.
             if !stt.supports_speech_end() && final_words {
@@ -128,7 +138,15 @@ async fn recognize<S: ConversationStore>(
             if boundary {
                 boundary_hook::<S, false>(kit, bound).await;
             }
-            if tx.send(Recognition::Words(result)).await.is_err() {
+            let words = if boundary && bound.pipeline_speakers {
+                Recognition::PipelineBoundary(
+                    result,
+                    bound.diarization.as_ref().and_then(|s| s.take()),
+                )
+            } else {
+                Recognition::Words(result)
+            };
+            if tx.send(words).await.is_err() {
                 return Ok(());
             }
             if boundary && let Some(window) = lock(&current).take() {
@@ -153,4 +171,27 @@ fn permanent_refusal(error: &ChannelError) -> bool {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
         )
     })
+}
+
+async fn measure(
+    current: &Mutex<Option<Arc<SpeechWindow>>>,
+    wait: Option<Duration>,
+    bound: &Bound,
+    chunk: &AudioChunk,
+    tx: &mpsc::Sender<Recognition>,
+) -> Result<(), ChannelError> {
+    let window = wait.and_then(|limit| lock(current).clone().map(|w| (w, limit)));
+    if let Some((window, limit)) = window
+        && let Some(id) = bound.session.playback.id()
+        && matches!(chunk.format.as_str(), "pcm_s16le" | "pcm")
+        && chunk.sample_rate > 0
+        && chunk.channels > 0
+    {
+        let micros = chunk.data.len() as u64 * 1_000_000
+            / (u64::from(chunk.sample_rate) * u64::from(chunk.channels) * 2);
+        if window.advance(micros, id, limit) {
+            tx.send(Recognition::SpeechDuration(window, id)).await?;
+        }
+    }
+    Ok(())
 }

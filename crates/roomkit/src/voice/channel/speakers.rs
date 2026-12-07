@@ -145,6 +145,9 @@ impl Attribution {
         }
         let label = self.label.as_ref()?;
         meta.insert("speaker_label".into(), label.clone().into());
+        if bound.pipeline_speakers {
+            return None;
+        }
         let is_new_speaker = lock(&bound.speakers).change(label, epoch)?;
         Some(SpeakerChangeEvent {
             source: "stt".into(),

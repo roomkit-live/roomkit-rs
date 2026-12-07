@@ -1,6 +1,7 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
 mod delivery;
 mod denoise;
+mod diarization;
 mod distribution;
 mod idle;
 mod input;
@@ -41,6 +42,8 @@ pub struct VoiceChannelOptions {
     pub backend: Option<Arc<dyn VoiceBackend>>,
     /// Optional inbound audio processing (RFC §12.3). A VAD supplies local speech boundaries.
     pub pipeline: Option<AudioPipelineConfig>,
+    /// Name plain STT transcripts from the dominant pipeline speaker (RFC §12.2.3).
+    pub pipeline_speakers: bool,
     /// Let incoming speech interrupt a response.
     pub enable_barge_in: bool,
     /// Explicit interruption strategy, overriding the pipeline and `enable_barge_in`.
@@ -59,6 +62,7 @@ impl Default for VoiceChannelOptions {
             tts_filter: None,
             backend: None,
             pipeline: None,
+            pipeline_speakers: false,
             enable_barge_in: true,
             interruption: None,
             voice_map: HashMap::new(),
@@ -102,9 +106,12 @@ struct State {
 
 struct Bound {
     denoiser: Mutex<Option<Arc<dyn DenoiserProvider>>>,
+    has_denoiser: bool,
+    diarization: Option<Arc<diarization::Stage>>,
+    pipeline_speakers: bool,
     speakers_enabled: bool,
     speakers: Mutex<speakers::SpeakerTracker>,
-    dsp_runtime: Option<tokio::runtime::Handle>,
+    release_runtime: Option<tokio::runtime::Handle>,
     taps: Option<Mutex<DebugTapSession>>,
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
@@ -123,7 +130,13 @@ struct Bound {
 }
 
 impl Bound {
+    fn filters_audio(&self) -> bool {
+        self.taps.is_some() || self.has_denoiser
+    }
     fn release_stages(&self) {
+        if let Some(stage) = &self.diarization {
+            stage.release(&self.session.id);
+        }
         if let Some(d) = lock(&self.denoiser).take() {
             d.reset(&self.session.id);
         }
@@ -157,6 +170,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
     /// VAD configuration errors are reported before opening the microphone.
     pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Result<Self, ChannelError> {
         let pipeline = options.pipeline.as_ref();
+        if options.pipeline_speakers && pipeline.is_none_or(|p| p.diarization.is_none()) {
+            return Err("pipeline_speakers requires a diarization stage".into());
+        }
         let vad = pipeline.and_then(|p| p.vad.as_ref());
         if let Some(taps) = options
             .pipeline
@@ -235,8 +251,21 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .as_ref()
             .and_then(|p| p.debug_taps.as_ref())
             .and_then(|t| t.session(&session.id));
+        let diarizer = self
+            .0
+            .options
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.diarization.clone());
+        let native = self
+            .0
+            .options
+            .stt
+            .as_ref()
+            .is_some_and(|s| s.supports_diarization());
+        let naming = self.0.options.pipeline_speakers && !native;
         let dsp = denoiser.is_some() || taps.is_some();
-        let active = self.0.options.stt.is_some() || vad.is_some() || dsp;
+        let active = self.0.options.stt.is_some() || vad.is_some() || diarizer.is_some() || dsp;
         let kit = if active {
             Some(self.0.kit.get().ok_or(
                 "register the voice channel with framework_aware before binding voice input",
@@ -251,16 +280,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
             v.reset(&session.id);
         }
         let bound = Arc::new(Bound {
-            speakers_enabled: self
-                .0
-                .options
-                .stt
-                .as_ref()
-                .is_some_and(|stt| stt.supports_diarization()),
+            release_runtime: (dsp || diarizer.is_some()).then(tokio::runtime::Handle::current),
+            diarization: diarizer
+                .map(|p| Arc::new(diarization::Stage::new(p, &session.id, naming))),
+            pipeline_speakers: naming,
+            speakers_enabled: native,
             speakers: Mutex::default(),
             vad: Mutex::new(vad),
             taps: taps.map(Mutex::new),
-            dsp_runtime: dsp.then(tokio::runtime::Handle::current),
+
+            has_denoiser: denoiser.is_some(),
             denoiser: Mutex::new(denoiser),
             session,
             binding: Mutex::new(binding),
@@ -319,7 +348,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         // Native inference can outlive cancellation. Allow other microphones to
         // run on a single-thread executor while this id remains reserved.
-        if let Some(runtime) = &bound.dsp_runtime {
+        if let Some(runtime) = &bound.release_runtime {
             let channel = self.clone();
             let bound = Arc::clone(bound);
             runtime.spawn_blocking(move || channel.release(&bound));
@@ -393,6 +422,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             d.close();
         }
         let pipeline = o.pipeline.as_ref();
+        if let Some(stage) = pipeline.and_then(|p| p.diarization.as_ref()) {
+            stage.close();
+        }
         let interruption = o
             .interruption
             .as_ref()

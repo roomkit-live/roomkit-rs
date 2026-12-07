@@ -81,6 +81,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 # Direct skill filenames use Python's NFKC normalization (HITL 19458017).
+unicode-general-category = "=1.1.0"
 unicode-normalization = { version = "0.1.26", default-features = false }
 
 pretty_assertions = "1"
