@@ -161,6 +161,25 @@ fn a_room_is_hydrated_once_even_from_nothing() {
     assert_eq!(memory.tool_names(&room()), ["read_again"]);
 }
 
+// Python: tests/test_channels/test_tool_usage_memory.py::TestToolUsageMemory::test_seeding_keeps_what_a_result_opened_but_the_pinned_tools
+#[test]
+fn hydration_keeps_what_a_result_opened_but_the_pinned_tools() {
+    use roomkit::model::{ChannelId, ChannelType, EventSource, Timestamp, ToolCallContent};
+    let mut call = ToolCallContent::new("lookup", "c0");
+    call.references = ["found", "pin"].map(str::to_owned).into();
+    let row = RoomEvent::at(
+        EventId::new("end").unwrap(),
+        room(),
+        EventType::ToolCallEnd,
+        EventSource::new(ChannelId::new("agent").unwrap(), ChannelType::AI),
+        EventContent::ToolCall(call),
+        Timestamp::UNIX_EPOCH,
+    );
+    let pinned = HashSet::from(["lookup", "pin"].map(str::to_owned));
+    let kept: Vec<&str> = used_tools(std::iter::once(&row), &pinned).collect();
+    assert_eq!(kept, ["lookup", "found"]);
+}
+
 // Python: channels/_tool_usage.py's needs_hydration(), which moves no room, and
 // _MAX_ROOMS: only a record makes a room the latest
 #[test]

@@ -250,10 +250,13 @@ fn labelled(images: &[KeptImage]) -> Vec<AiContentPart> {
 }
 
 /// The tools `rows`, a channel's stored tool rows oldest first, kept in its
-/// memory, each time it ran: an end that says a tool answered (served, failed,
-/// its result withheld) or says nothing. Python's `remembered_calls`.
+/// memory: each one that ran, an end that says a tool answered (served, failed,
+/// its result withheld) or says nothing, then those its result opened, which
+/// stay revealed, called since or not, but the `pinned` ones, which Tool Search
+/// never hides. Python's `remembered_calls` and `seed`.
 pub(crate) fn used_tools<'a>(
     rows: impl Iterator<Item = &'a RoomEvent>,
+    pinned: &HashSet<String>,
 ) -> impl Iterator<Item = &'a str> {
     rows.filter(|row| row.r#type == EventType::ToolCallEnd)
         .filter_map(|row| {
@@ -264,7 +267,14 @@ pub(crate) fn used_tools<'a>(
             }
         })
         .filter(|call| call.kept_in_tool_memory())
-        .map(|call| call.tool_name.as_str())
+        .flat_map(move |call| {
+            let opened = call
+                .references
+                .iter()
+                .filter(move |name| !pinned.contains(*name));
+            std::iter::once(&call.tool_name).chain(opened)
+        })
+        .map(String::as_str)
 }
 
 /// The call as an image's label names it, `name(key=“value”, n=3)`: the

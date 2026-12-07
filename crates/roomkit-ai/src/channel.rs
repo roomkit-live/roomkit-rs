@@ -1254,7 +1254,8 @@ impl<P: AiProvider> AiChannel<P> {
                 .tool_memory_rows(context)
                 .iter()
                 .filter(|past| self.is_own_tool_row(past));
-            let used = used_tools(rows).filter(|name| self.toolbox.in_tool_memory(name));
+            let used = used_tools(rows, self.tool_search.pinned())
+                .filter(|name| self.toolbox.in_tool_memory(name));
             memory.hydrate(&context.room.id, used);
         }
         let window = provider.dyn_context_window();

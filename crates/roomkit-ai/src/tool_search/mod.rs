@@ -85,6 +85,11 @@ impl ToolSearch {
         })
     }
 
+    /// The tools the host pins, which Tool Search never hides.
+    pub(crate) fn pinned(&self) -> &HashSet<String> {
+        &self.pinned
+    }
+
     /// Whether the channel may serve the discovery tools, whose names no host
     /// tool may then take (RFC §21.1): unless `tool_search` is `Some(false)`.
     pub(crate) fn reserves_names(&self) -> bool {
