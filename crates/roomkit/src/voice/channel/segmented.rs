@@ -168,6 +168,14 @@ impl<S: ConversationStore> Capture<'_, S> {
                 event.as_ref().map(|e| e.r#type),
             )
             .await?;
+            if let Some(stage) = &self.bound.diarization {
+                stage.delivered(
+                    &frame,
+                    event
+                        .as_ref()
+                        .is_some_and(|e| e.r#type == VadEventType::SpeechStart),
+                )?;
+            }
             self.consume(event, chunk, frame).await?;
         }
         Ok(())

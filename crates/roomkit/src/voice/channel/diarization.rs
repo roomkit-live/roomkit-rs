@@ -52,13 +52,13 @@ impl Tally {
 pub(super) struct Stage {
     state: Mutex<State>,
     naming: bool,
+    tally: Mutex<Tally>,
 }
 
 struct State {
     provider: Option<Arc<dyn DiarizationProvider>>,
     last: Option<String>,
     speaking: bool,
-    tally: Tally,
 }
 
 impl Stage {
@@ -66,11 +66,11 @@ impl Stage {
         provider.reset(stream);
         Self {
             naming,
+            tally: Mutex::default(),
             state: Mutex::new(State {
                 provider: Some(provider),
                 last: None,
                 speaking: false,
-                tally: Tally::default(),
             }),
         }
     }
@@ -82,7 +82,24 @@ impl Stage {
     }
 
     pub(super) fn take(&self) -> Option<Speaker> {
-        lock(&self.state).tally.take()
+        lock(&self.tally).take()
+    }
+
+    // A duplex recognizer can yield a network result while its next PCM frame
+    // is still in inference. Only delivered frames belong to the current turn.
+    pub(super) fn delivered(&self, frame: &AudioFrame, onset: bool) -> Result<(), ChannelError> {
+        if !self.naming {
+            return Ok(());
+        }
+        let verdict = frame
+            .metadata
+            .get("diarization")
+            .map(|r| normalized(r.get("speaker_id").and_then(serde_json::Value::as_str)));
+        let mut tally = lock(&self.tally);
+        if onset {
+            *tally = Tally::default();
+        }
+        tally.add(frame, verdict.as_ref())
     }
 
     fn process(
@@ -98,7 +115,6 @@ impl Stage {
         match boundary {
             Some(VadEventType::SpeechStart) => {
                 s.speaking = true;
-                s.tally = Tally::default();
             }
             Some(VadEventType::SpeechEnd) => {
                 s.speaking = false;
@@ -110,10 +126,7 @@ impl Stage {
             frame.metadata.insert("vad_is_speech".into(), true.into());
         }
         let result = provider.process(frame, &bound.session.id)?;
-        if self.naming {
-            let label = result.as_ref().map(|r| normalized(r.speaker_id.as_deref()));
-            s.tally.add(frame, label.as_ref())?;
-        }
+        frame.metadata.shift_remove("diarization");
         let Some(result) = result else {
             return Ok(None);
         };

@@ -114,33 +114,33 @@ async fn check_case(name: &str) -> Result<(), ChannelError> {
 
 async fn check_fixture(fixture: &Value) -> Result<(), ChannelError> {
     let open = &fixture["steps"][0];
+    let options = VoiceChannelOptions {
+        stt: if open["stt"]["supports_diarization"] == true {
+            Some(Arc::new(speakers::Streams(Mutex::new(
+                speakers::scripted_streams(fixture),
+            ))))
+        } else {
+            open["transcripts"]
+                .as_array()
+                .map(|_| -> Arc<dyn SttProvider> { Arc::new(Scripted::new(&open["transcripts"])) })
+        },
+        pipeline: Some(AudioPipelineConfig {
+            diarization: Some(Arc::new(Scripted::new(&open["speakers"]))),
+            vad: open["vad"]
+                .as_array()
+                .map(|_| -> Arc<dyn VadProvider> { Arc::new(Scripted::new(&open["vad"])) }),
+            ..Default::default()
+        }),
+        pipeline_speakers: open["pipeline_speakers"].as_bool().unwrap_or_default(),
+        ..Default::default()
+    };
+    check_timeline(fixture, options).await
+}
+
+async fn check_timeline(fixture: &Value, options: VoiceChannelOptions) -> Result<(), ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
-    let channel = VoiceChannel::new(
-        id.clone(),
-        VoiceChannelOptions {
-            stt: if open["stt"]["supports_diarization"] == true {
-                Some(Arc::new(speakers::Streams(Mutex::new(
-                    speakers::scripted_streams(fixture),
-                ))))
-            } else {
-                open["transcripts"]
-                    .as_array()
-                    .map(|_| -> Arc<dyn SttProvider> {
-                        Arc::new(Scripted::new(&open["transcripts"]))
-                    })
-            },
-            pipeline: Some(AudioPipelineConfig {
-                diarization: Some(Arc::new(Scripted::new(&open["speakers"]))),
-                vad: open["vad"]
-                    .as_array()
-                    .map(|_| -> Arc<dyn VadProvider> { Arc::new(Scripted::new(&open["vad"])) }),
-                ..Default::default()
-            }),
-            pipeline_speakers: open["pipeline_speakers"].as_bool().unwrap_or_default(),
-            ..Default::default()
-        },
-    )?;
+    let channel = VoiceChannel::new(id.clone(), options)?;
     kit.register_channel(framework_aware(channel.clone()))?;
     let changes = Arc::new(Mutex::new(vec![]));
     let observed = Arc::clone(&changes);
@@ -360,3 +360,6 @@ async fn the_same_speaker_label_cannot_merge_two_routed_participants() -> Result
     kit.close().await?;
     Ok(())
 }
+
+#[path = "diarization_stream.rs"]
+mod concurrent;

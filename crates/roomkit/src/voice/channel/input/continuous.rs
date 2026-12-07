@@ -4,7 +4,7 @@ use super::{boundary_hook, lock};
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
     voice::{
-        AudioChunk, SttProvider, TranscriptionResult,
+        AudioChunk, AudioFrame, SttProvider, TranscriptionResult,
         pipeline::{Recognition, backchannel::SpeechWindow},
     },
 };
@@ -46,14 +46,14 @@ async fn stage<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Arc<Bound>,
     mut chunk: AudioChunk,
-) -> Result<AudioChunk, ChannelError> {
-    if bound.diarization.is_some() && !chunk.data.is_empty() {
-        let frame = super::super::denoise::frame(bound, &chunk).await?;
-        chunk.data = super::super::diarization::analyze(kit, bound, frame, None)
-            .await?
-            .data;
+) -> Result<(AudioChunk, Option<AudioFrame>), ChannelError> {
+    if bound.diarization.is_none() || chunk.data.is_empty() {
+        return Ok((chunk, None));
     }
-    Ok(chunk)
+    let frame = super::super::denoise::frame(bound, &chunk).await?;
+    let frame = super::super::diarization::analyze(kit, bound, frame, None).await?;
+    chunk.data = frame.data.clone();
+    Ok((chunk, Some(frame)))
 }
 async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
@@ -77,8 +77,11 @@ async fn recognize<S: ConversationStore>(
             },
         ));
         let input = input.then(|chunk| async {
-            let chunk = chunk?;
+            let (chunk, frame) = chunk?;
             measure(&current, wait, bound, &chunk, &tx).await?;
+            if let (Some(stage), Some(frame)) = (&bound.diarization, frame) {
+                stage.delivered(&frame, false)?;
+            }
             Ok(chunk)
         });
         let mut results = stt.transcribe_stream(input.boxed(), None);
