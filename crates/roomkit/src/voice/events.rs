@@ -303,6 +303,16 @@ pub struct RecordingStartedEvent {
     /// UTC time of the announcement.
     pub timestamp: Timestamp,
 }
+impl Default for RecordingStartedEvent {
+    fn default() -> Self {
+        Self {
+            session: None,
+            id: String::new(),
+            room_id: String::new(),
+            timestamp: SystemEnvironment.now(),
+        }
+    }
+}
 impl TurnPayload for RecordingStartedEvent {
     const TRIGGER: HookTrigger = HookTrigger::OnRecordingStarted;
 }
@@ -322,6 +332,18 @@ pub struct RecordingStoppedEvent {
     pub timestamp: Timestamp,
     /// Associated room.
     pub room_id: String,
+}
+impl Default for RecordingStoppedEvent {
+    fn default() -> Self {
+        Self {
+            session: None,
+            id: String::new(),
+            room_id: String::new(),
+            urls: Vec::new(),
+            duration_seconds: 0.0,
+            timestamp: SystemEnvironment.now(),
+        }
+    }
 }
 impl TurnPayload for RecordingStoppedEvent {
     const TRIGGER: HookTrigger = HookTrigger::OnRecordingStopped;
