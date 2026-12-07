@@ -268,3 +268,69 @@ async fn an_unreadable_room_cannot_admit_frames_to_its_recording() -> Result<(),
     call.kit.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_session_closed_during_its_start_hook_announces_start_then_stop()
+-> Result<(), ChannelError> {
+    let recorder = Arc::new(Trace::default());
+    let call =
+        open_with_pipeline(vec![], true, Some(config(&recorder, RecordingMode::Both))).await?;
+    roomkit::testing::idle(&call.kit).await;
+    let progress = Arc::new((Notify::new(), Notify::new()));
+    let gate = Arc::clone(&progress);
+    call.kit.hook(
+        roomkit::HookTrigger::OnRecordingStarted,
+        move |_: roomkit::voice::RecordingStartedEvent, _: roomkit::model::RoomContext| {
+            let gate = gate.clone();
+            async move {
+                gate.0.notify_one();
+                gate.1.notified().await;
+            }
+        },
+        roomkit::HookOptions {
+            execution: roomkit::HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let stopped = Arc::new(Notify::new());
+    let started = Arc::new(Notify::new());
+    for name in ["recording_started", "recording_stopped"] {
+        let seen = Arc::clone(&seen);
+        let stopped = Arc::clone(&stopped);
+        let started = Arc::clone(&started);
+        call.kit.on(name, move |_| {
+            seen.lock().unwrap().push(name);
+            if name == "recording_stopped" {
+                stopped.notify_one();
+            } else {
+                started.notify_one();
+            }
+            async {}
+        })?;
+    }
+    let session = Arc::new(VoiceSession::new(
+        "s2".into(),
+        call.room.clone(),
+        ParticipantId::new("p2")?,
+        call.id.clone(),
+        VoiceSessionOptions::default(),
+    ));
+    let binding = call
+        .kit
+        .get_binding(&call.room, &call.id, roomkit::GetBindingOptions::default())
+        .await?;
+    let _input = call
+        .voice
+        .bind_session(Arc::clone(&session), &call.room, binding)?;
+    progress.0.notified().await;
+    call.voice.unbind_session(&session);
+    let _ = tokio::time::timeout(Duration::from_millis(60), stopped.notified()).await;
+    progress.1.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), started.notified()).await?;
+    roomkit::testing::idle(&call.kit).await;
+    let announcements = seen.lock().unwrap().clone();
+    call.kit.close().await?;
+    assert_eq!(announcements, ["recording_started", "recording_stopped"]);
+    Ok(())
+}

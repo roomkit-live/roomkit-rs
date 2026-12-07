@@ -17,28 +17,30 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 
 #[derive(Debug)]
 pub(super) struct Recording {
     provider: Arc<dyn AudioRecorder>,
     config: RecordingConfig,
     handle: Mutex<Option<RecordingHandle>>,
+    start_report: Mutex<Option<oneshot::Receiver<()>>>,
     admitted: AtomicBool,
     output_slot: Arc<Semaphore>,
     pending_output: Mutex<Option<(AudioFrame, OwnedSemaphorePermit)>>,
-    stopped: tokio::sync::watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
 }
 
 impl Recording {
     pub(super) fn configured(
         pipeline: &AudioPipelineConfig,
-        stopped: tokio::sync::watch::Receiver<bool>,
+        stopped: watch::Receiver<bool>,
     ) -> Option<Arc<Self>> {
         Some(Arc::new(Self {
             provider: Arc::clone(pipeline.recorder.as_ref()?),
             config: pipeline.recording_config.clone()?,
             handle: Mutex::default(),
+            start_report: Mutex::default(),
             admitted: AtomicBool::default(),
             output_slot: Arc::new(Semaphore::new(1)),
             pending_output: Mutex::default(),
@@ -72,6 +74,8 @@ impl Recording {
             room_id: session.room_id.to_string(),
             timestamp: SystemEnvironment.now(),
         };
+        let (reported, started) = oneshot::channel();
+        *lock(&self.start_report) = Some(started);
         *slot = Some(handle);
         self.admitted.store(
             !hooks.has_turn_hooks::<RecordingStartedEvent>(),
@@ -81,7 +85,10 @@ impl Recording {
         let pending = Arc::clone(self);
         let session_id = session.id.clone();
         hooks.clone().spawn(Box::pin(async move {
-            if !hooks.observe_and_wait(&event).await || tasks.is_sealed() {
+            let _reported = reported;
+            if !hooks.observe_and_wait(&event).await
+                || *tasks.phases().borrow() >= crate::tasks::Phase::Cut
+            {
                 return;
             }
             hooks
@@ -145,13 +152,16 @@ impl Recording {
         self.admitted.load(Ordering::Acquire) && !*self.stopped.borrow()
     }
 
-    pub(super) fn stop(&self) -> Option<RecordingResult> {
+    pub(super) fn stop(&self) -> Option<Finalized> {
         self.admitted.store(false, Ordering::Release);
         self.output_slot.close();
         let handle = lock(&self.handle).take()?;
         self.write_handoff(&handle);
         match self.provider.stop(&handle) {
-            Ok(result) => Some(result),
+            Ok(result) => Some(Finalized {
+                result,
+                started: lock(&self.start_report).take(),
+            }),
             Err(error) => {
                 tracing::warn!(session = %handle.session_id, %error, "failed to finalize voice recording");
                 None
@@ -169,11 +179,18 @@ fn event_data(id: &str, session: &str) -> Metadata {
     .collect()
 }
 
+pub(super) struct Finalized {
+    result: RecordingResult,
+    started: Option<oneshot::Receiver<()>>,
+}
+
 pub(super) async fn announce_stop(
     session: Arc<VoiceSession>,
-    result: RecordingResult,
+    recording: Finalized,
     hooks: ChannelTurnHooks,
+    mut phase: watch::Receiver<crate::tasks::Phase>,
 ) {
+    let Finalized { result, started } = recording;
     let mut data = event_data(&result.id, &session.id);
     data.insert("duration_seconds".into(), result.duration_seconds.into());
     let event = RecordingStoppedEvent {
@@ -185,6 +202,14 @@ pub(super) async fn announce_stop(
         timestamp: SystemEnvironment.now(),
     };
     hooks.observe_and_wait(&event).await;
+    if let Some(started) = started {
+        // A start hook may itself be closing the kit. Once the cut suppresses
+        // that start announcement, it cannot outlive this final report.
+        tokio::select! {
+            _ = started => {}
+            _ = phase.wait_for(|p| *p >= crate::tasks::Phase::Cut) => {}
+        }
+    }
     hooks.emit("recording_stopped", data).await;
 }
 

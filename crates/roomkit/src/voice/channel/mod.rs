@@ -412,6 +412,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     Arc::clone(&bound.session),
                     result,
                     hooks,
+                    kit.inner.tasks.phases(),
                 ))
             {
                 self.0.recording_reports.track(task);
