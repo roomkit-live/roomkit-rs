@@ -34,11 +34,12 @@ pub use host::{
 pub mod interruption;
 pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
+#[doc(inline)]
 pub use interruption::{InterruptionConfig, InterruptionStrategy};
 #[doc(inline)]
 pub use pipeline::{
     BackchannelContext, BackchannelDecision, BackchannelDetector, PhraseBackchannelDetector,
-    TurnContext, TurnDecision, TurnDetector, TurnEntry,
+    PhraseBackchannelDetectorOptions, TurnContext, TurnDecision, TurnDetector, TurnEntry,
 };
 mod session;
 mod session_span;

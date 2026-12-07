@@ -9,9 +9,10 @@ pub use duplex::DuplexTurns;
 pub(crate) use duplex::{Recognition, TurnObserver, complete};
 
 pub mod backchannel;
+#[doc(inline)]
 pub use backchannel::{
     BackchannelContext, BackchannelDecision, BackchannelDetector, ENGLISH_BACKCHANNELS,
-    FRENCH_BACKCHANNELS, PhraseBackchannelDetector,
+    FRENCH_BACKCHANNELS, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
 };
 mod debug_taps;
 mod denoiser;

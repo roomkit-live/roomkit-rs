@@ -1,9 +1,12 @@
 use super::*;
-use crate::voice::PhraseBackchannelDetector;
+use crate::voice::{PhraseBackchannelDetector, PhraseBackchannelDetectorOptions};
 
 #[tokio::test(start_paused = true)]
 async fn late_local_words_keep_the_overlap_at_capture() {
-    let detector = PhraseBackchannelDetector::default().with_cut_without_words(false);
+    let detector = PhraseBackchannelDetector::new(PhraseBackchannelDetectorOptions {
+        cut_without_words: false,
+        ..Default::default()
+    });
     let config = InterruptionConfig {
         strategy: InterruptionStrategy::Semantic,
         ..Default::default()
@@ -67,7 +70,14 @@ async fn only_the_semantic_strategy_uses_the_detector() {
         strategy: InterruptionStrategy::Immediate,
         ..Default::default()
     };
-    assert!(BackchannelGate::configured(&opts, Some(detector.clone()), "call".into()).is_none());
+    assert!(
+        BackchannelGate::configured(
+            &opts,
+            Some(Arc::<PhraseBackchannelDetector>::clone(&detector)),
+            "call".into()
+        )
+        .is_none()
+    );
     let opts = InterruptionConfig {
         strategy: InterruptionStrategy::Confirmed,
         ..opts

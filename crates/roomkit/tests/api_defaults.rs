@@ -2120,3 +2120,46 @@ fn pipeline_debug_wav_defaults() {
     // roomkit.voice.pipeline.PipelineDebugTaps.__init__(session_scoped) = True
     assert!(taps.session_scoped);
 }
+
+#[test]
+fn voice_backchannel_defaults() {
+    use roomkit::voice::{
+        InterruptionConfig, InterruptionStrategy, PhraseBackchannelDetectorOptions,
+        pipeline::{AudioPipelineConfig, ENGLISH_BACKCHANNELS, FRENCH_BACKCHANNELS},
+    };
+    // roomkit.VoiceChannel.__init__(interruption) = None
+    assert!(
+        roomkit::VoiceChannelOptions::default()
+            .interruption
+            .is_none()
+    );
+    let pipeline = AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(backchannel_detector) = None
+    assert!(pipeline.backchannel_detector.is_none());
+    // roomkit.voice.AudioPipelineConfig.__init__(interruption) = None
+    assert!(pipeline.interruption.is_none());
+    let policy = InterruptionConfig::default();
+    // roomkit.voice.InterruptionConfig.__init__(strategy) = CONFIRMED
+    assert_eq!(policy.strategy, InterruptionStrategy::Confirmed);
+    // roomkit.voice.InterruptionConfig.__init__(min_speech_ms) = 300
+    assert_eq!(policy.min_speech_ms, 300);
+    // roomkit.voice.InterruptionConfig.__init__(transcript_wait_ms) = 1000
+    assert_eq!(policy.transcript_wait_ms, 1000);
+    // roomkit.voice.InterruptionConfig.__init__(backchannel_detector) = None
+    assert!(policy.backchannel_detector.is_none());
+    let opts = PhraseBackchannelDetectorOptions::default();
+    // roomkit.voice.PhraseBackchannelDetector.__init__(phrases) = English and French vocabularies
+    assert!(
+        opts.phrases
+            .iter()
+            .map(String::as_str)
+            .eq(ENGLISH_BACKCHANNELS
+                .iter()
+                .chain(FRENCH_BACKCHANNELS)
+                .copied())
+    );
+    // roomkit.voice.PhraseBackchannelDetector.__init__(max_words) = 4
+    assert_eq!(opts.max_words, 4);
+    // roomkit.voice.PhraseBackchannelDetector.__init__(cut_without_words) = True
+    assert!(opts.cut_without_words);
+}

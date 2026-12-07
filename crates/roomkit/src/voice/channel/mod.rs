@@ -42,7 +42,7 @@ pub struct VoiceChannelOptions {
     /// Let incoming speech interrupt a response.
     pub enable_barge_in: bool,
     /// Explicit interruption strategy, overriding the pipeline and `enable_barge_in`.
-    pub interruption_config: Option<super::InterruptionConfig>,
+    pub interruption: Option<super::InterruptionConfig>,
     /// TTS voice keyed by the channel that generated the reply.
     pub voice_map: HashMap<String, String>,
     /// Close the speech providers when the channel closes.
@@ -58,7 +58,7 @@ impl Default for VoiceChannelOptions {
             backend: None,
             pipeline: None,
             enable_barge_in: true,
-            interruption_config: None,
+            interruption: None,
             voice_map: HashMap::new(),
             close_providers: true,
         }
@@ -377,7 +377,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let pipeline = o.pipeline.as_ref();
         let interruption = o
-            .interruption_config
+            .interruption
             .as_ref()
             .or_else(|| pipeline?.interruption.as_ref());
         if let Some(detector) = pipeline

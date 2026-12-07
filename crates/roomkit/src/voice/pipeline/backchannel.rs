@@ -85,42 +85,50 @@ pub struct PhraseBackchannelDetector {
     cut_without_words: bool,
 }
 
-impl Default for PhraseBackchannelDetector {
+/// Vocabulary and decisions used by the phrase detector.
+#[derive(Clone, Debug)]
+pub struct PhraseBackchannelDetectorOptions {
+    /// Recognized phrases, in English and French by default.
+    pub phrases: Vec<String>,
+    /// Maximum words in an acknowledgement.
+    pub max_words: usize,
+    /// Whether sustained speech can interrupt before any words are recognized.
+    pub cut_without_words: bool,
+}
+
+impl Default for PhraseBackchannelDetectorOptions {
     fn default() -> Self {
-        Self::new(
-            ENGLISH_BACKCHANNELS
+        Self {
+            phrases: ENGLISH_BACKCHANNELS
                 .iter()
                 .chain(FRENCH_BACKCHANNELS)
-                .copied(),
-            4,
-            true,
-        )
+                .map(|p| (*p).to_owned())
+                .collect(),
+            max_words: 4,
+            cut_without_words: true,
+        }
+    }
+}
+
+impl Default for PhraseBackchannelDetector {
+    fn default() -> Self {
+        Self::new(PhraseBackchannelDetectorOptions::default())
     }
 }
 
 impl PhraseBackchannelDetector {
-    /// Set the vocabulary, maximum utterance length and whether wordless speech can interrupt.
-    pub fn new(
-        phrases: impl IntoIterator<Item = impl AsRef<str>>,
-        max_words: usize,
-        cut_without_words: bool,
-    ) -> Self {
+    /// Build a detector with the selected vocabulary and interruption behavior.
+    pub fn new(options: PhraseBackchannelDetectorOptions) -> Self {
         Self {
-            phrases: phrases
+            phrases: options
+                .phrases
                 .into_iter()
-                .map(|p| words(p.as_ref()))
+                .map(|p| words(&p))
                 .filter(|w| !w.is_empty())
                 .collect(),
-            max_words,
-            cut_without_words,
+            max_words: options.max_words,
+            cut_without_words: options.cut_without_words,
         }
-    }
-
-    /// Choose whether ongoing speech may interrupt before the recognizer returns words.
-    #[must_use]
-    pub fn with_cut_without_words(mut self, enabled: bool) -> Self {
-        self.cut_without_words = enabled;
-        self
     }
 
     fn verdict(&self, context: &BackchannelContext) -> (bool, bool, &'static str) {
@@ -270,7 +278,11 @@ mod tests {
         assert!(classify(&detector, "Ou", false).pending);
         assert!(!classify(&detector, "Ou.", false).pending);
         assert!(!classify(&detector, "Ou", true).pending);
-        let custom = PhraseBackchannelDetector::new(["aye"], 1, false);
+        let custom = PhraseBackchannelDetector::new(PhraseBackchannelDetectorOptions {
+            phrases: vec!["aye".into()],
+            max_words: 1,
+            cut_without_words: false,
+        });
         assert!(classify(&custom, "", true).is_backchannel);
         assert!(classify(&custom, "aye", true).is_backchannel);
         assert!(!classify(&custom, "yeah", true).is_backchannel);

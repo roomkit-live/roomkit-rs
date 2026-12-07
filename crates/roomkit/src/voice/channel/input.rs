@@ -85,7 +85,7 @@ pub(super) fn start<S: ConversationStore>(
     let semantic_enabled = semantic.is_some();
     let pipeline = options.pipeline.as_ref();
     let interruption = options
-        .interruption_config
+        .interruption
         .as_ref()
         .or_else(|| pipeline?.interruption.as_ref());
     let barge_in = interruption.map_or(options.enable_barge_in, |c| {
