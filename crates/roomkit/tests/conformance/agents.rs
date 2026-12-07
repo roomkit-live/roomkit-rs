@@ -1538,8 +1538,6 @@ pub(crate) fn server_instructions(spec: &Value) -> Result<Vec<(String, Option<St
         .collect()
 }
 
-/// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
-/// (README, "Scripted agents").
 fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
     options.capability_prompt = spec
         .get("capability_prompt")
@@ -1551,6 +1549,8 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
     Ok(())
 }
 
+/// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
+/// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
     if let Some(effort) = spec
         .get("reasoning_effort")
