@@ -1,4 +1,5 @@
 //! The same ordered postprocessors serve direct speech and streamed room replies.
+use super::recording::Recording;
 use crate::{
     ChannelError,
     voice::{AudioChunk, AudioPostProcessor, VoiceSession, VoiceSessionState},
@@ -134,10 +135,11 @@ impl OutputStream {
         &self,
         chunk: AudioChunk,
         cancelled: &AtomicBool,
+        recording: Option<&Recording>,
     ) -> Result<AudioChunk, ChannelError> {
         let live = super::lock(&self.live);
         let result = if *live && !self.ended.load(Ordering::Acquire) {
-            self.process_frame(chunk, cancelled)
+            self.process_frame(chunk, cancelled, recording)
         } else {
             Err("voice output stream ended".into())
         };
@@ -155,6 +157,7 @@ impl OutputStream {
         &self,
         mut chunk: AudioChunk,
         cancelled: &AtomicBool,
+        recording: Option<&Recording>,
     ) -> Result<AudioChunk, ChannelError> {
         let mut frame = super::capture::to_frame(&chunk)?;
         for stage in &self.chain.stages {
@@ -173,6 +176,12 @@ impl OutputStream {
                     tracing::warn!(stage = stage.name(), %error, "outbound audio stage failed");
                 }
             }
+        }
+        if cancelled.load(Ordering::Acquire) || self.ended.load(Ordering::Acquire) {
+            return Err("voice playback was interrupted".into());
+        }
+        if let Some(recording) = recording {
+            recording.tap(&frame, true);
         }
         chunk.data = frame.data;
         chunk.channels = frame.channels;
@@ -209,14 +218,22 @@ impl Drop for PlaybackGuard {
     }
 }
 
-pub(super) fn processed<'a>(output: Option<&Arc<OutputStream>>, chunks: Chunks<'a>) -> Chunks<'a> {
-    let Some(output) = output.cloned() else {
+pub(super) fn processed<'a>(
+    output: Option<&Arc<OutputStream>>,
+    recording: Option<&Arc<Recording>>,
+    chunks: Chunks<'a>,
+) -> Chunks<'a> {
+    let recording = recording.filter(|r| r.captures_output());
+    if output.is_none() && recording.is_none() {
         return chunks;
-    };
+    }
+    let output = output.map(Arc::downgrade);
+    let recording = recording.cloned();
     let playback = PlaybackGuard(Arc::default());
     let chunks = super::pcm_chunks::aligned(chunks);
     stream::try_unfold((chunks, None), move |(mut chunks, mut format)| {
-        let output = Arc::downgrade(&output);
+        let output = output.clone();
+        let recording = recording.clone();
         let cancelled = playback.flag();
         async move {
             let Some(mut chunk) = chunks.try_next().await? else {
@@ -230,10 +247,20 @@ pub(super) fn processed<'a>(output: Option<&Arc<OutputStream>>, chunks: Chunks<'
                 }
             } else {
                 chunk = tokio::task::spawn_blocking(move || {
-                    output
-                        .upgrade()
-                        .ok_or("voice output stream ended")?
-                        .process(chunk, &cancelled)
+                    if let Some(output) = output {
+                        output
+                            .upgrade()
+                            .ok_or("voice output stream ended")?
+                            .process(chunk, &cancelled, recording.as_deref())
+                    } else {
+                        if cancelled.load(Ordering::Acquire) {
+                            return Err("voice playback was interrupted".into());
+                        }
+                        if let Some(recording) = recording {
+                            recording.tap(&super::capture::to_frame(&chunk)?, true);
+                        }
+                        Ok(chunk)
+                    }
                 })
                 .await??;
                 format = Some((chunk.sample_rate, chunk.channels));

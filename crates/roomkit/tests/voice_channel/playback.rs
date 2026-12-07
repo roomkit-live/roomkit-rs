@@ -345,3 +345,6 @@ async fn greeting_echo_is_ignored_and_the_callers_first_words_interrupt() -> Res
 
 #[path = "backchannel.rs"]
 mod backchannel;
+
+#[path = "recording.rs"]
+mod recording;

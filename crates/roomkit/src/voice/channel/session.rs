@@ -29,6 +29,13 @@ impl VoiceChannelSession {
             lock(&self.0.audio).clone()
         }
         .ok_or("voice input closed")?;
+        if let Some(recording) = self.0.recording.as_ref().filter(|r| r.accepts_input())
+            && !chunk.data.is_empty()
+        {
+            let frame = super::capture::to_frame(&chunk)?;
+            let recording = Arc::clone(recording);
+            tokio::task::spawn_blocking(move || recording.tap(&frame, false)).await?;
+        }
         Ok(sender
             .send(chunk)
             .await

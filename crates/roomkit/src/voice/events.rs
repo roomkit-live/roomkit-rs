@@ -290,3 +290,39 @@ impl BargeInEvent {
         }
     }
 }
+
+/// A recording has opened. Its first samples wait until consent handlers return.
+#[derive(Clone, Debug)]
+pub struct RecordingStartedEvent {
+    /// Session for a voice recording, absent for a room recording.
+    pub session: Option<Arc<VoiceSession>>,
+    /// Recorder identifier.
+    pub id: String,
+    /// Associated room.
+    pub room_id: String,
+    /// UTC time of the announcement.
+    pub timestamp: Timestamp,
+}
+impl TurnPayload for RecordingStartedEvent {
+    const TRIGGER: HookTrigger = HookTrigger::OnRecordingStarted;
+}
+
+/// The finalized recording, with the location of each artifact.
+#[derive(Clone, Debug)]
+pub struct RecordingStoppedEvent {
+    /// Session for a voice recording, absent for a room recording.
+    pub session: Option<Arc<VoiceSession>>,
+    /// Recorder identifier.
+    pub id: String,
+    /// Completed artifacts.
+    pub urls: Vec<String>,
+    /// Duration reported by the recorder.
+    pub duration_seconds: f64,
+    /// UTC time of the announcement.
+    pub timestamp: Timestamp,
+    /// Associated room.
+    pub room_id: String,
+}
+impl TurnPayload for RecordingStoppedEvent {
+    const TRIGGER: HookTrigger = HookTrigger::OnRecordingStopped;
+}

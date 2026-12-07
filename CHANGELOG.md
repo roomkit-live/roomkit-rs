@@ -13,6 +13,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `session_metadata()` makes the session replay the microphone from just before
   the phrase, so a request said in the same breath is whole.
 
+- Voice session recorders receive microphone input and processed outgoing audio. The start hook can hold capture, and a playback interruption preserves audio already supplied to the transport.
+
 - Voice channels can apply ordered audio postprocessors to synthesized PCM before playback.
 
 - Voice channels can apply automatic microphone gain before denoising. Set `agc_config` for the built-in PCM16 controller or supply an `agc` provider. Backends with native AGC skip this stage.

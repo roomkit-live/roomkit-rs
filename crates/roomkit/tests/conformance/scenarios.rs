@@ -80,6 +80,7 @@ fn four_workers() -> tokio::runtime::Runtime {
 const PROVIDED_FEATURES: &[&str] = &[
     "capture_source",
     "stt_provider",
+    "voice_session_recording",
     "frontmatter_lines",
     "transport_provider",
     "call_recovery",

@@ -83,6 +83,10 @@ pub enum HookTrigger {
     OnTurnIncomplete,
     /// The listener acknowledged a reply during playback.
     OnBackchannel,
+    /// A session recording has opened, before audio is admitted.
+    OnRecordingStarted,
+    /// A session recording has ended and its artifacts are available.
+    OnRecordingStopped,
     /// A different speaker was identified in the audio stream.
     OnSpeakerChange,
     /// Local VAD reported a silence duration.
@@ -254,6 +258,8 @@ impl HookTrigger {
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
             | Self::OnSpeakerChange
+            | Self::OnRecordingStarted
+            | Self::OnRecordingStopped
             | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
@@ -314,6 +320,8 @@ impl HookTrigger {
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
             | Self::OnSpeakerChange
+            | Self::OnRecordingStarted
+            | Self::OnRecordingStopped
             | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
@@ -406,6 +414,8 @@ impl HookTrigger {
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
             | Self::OnSpeakerChange
+            | Self::OnRecordingStarted
+            | Self::OnRecordingStopped
             | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel

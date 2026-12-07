@@ -20,6 +20,11 @@ pub use agc::{AgcConfig, AgcProvider};
 pub use simple_agc::{SimpleAgcProvider, SimpleAgcProviderOptions};
 mod debug_taps;
 mod denoiser;
+mod recorder;
+pub use recorder::{
+    AudioRecorder, RecordingChannelMode, RecordingConfig, RecordingEncryption, RecordingHandle,
+    RecordingMode, RecordingResult, RecordingTrigger,
+};
 mod postprocessor;
 pub use postprocessor::AudioPostProcessor;
 mod diarization;
@@ -47,6 +52,10 @@ pub struct AudioPipelineConfig {
     pub backchannel_detector: Option<Arc<dyn BackchannelDetector>>,
     /// Optional WAV captures at inbound processing boundaries.
     pub debug_taps: Option<PipelineDebugTaps>,
+    /// Optional bidirectional session recorder, active with `recording_config`.
+    pub recorder: Option<Arc<dyn AudioRecorder>>,
+    /// Recording parameters for this channel's sessions.
+    pub recording_config: Option<RecordingConfig>,
     /// Ordered stages applied to synthesized PCM before playback.
     pub postprocessors: Vec<Arc<dyn AudioPostProcessor>>,
     /// Apply gain control before denoising unless the backend supplies native gain.
@@ -74,6 +83,8 @@ impl Default for AudioPipelineConfig {
             backchannel_detector: None,
             debug_taps: None,
             postprocessors: Vec::new(),
+            recorder: None,
+            recording_config: None,
             agc: None,
             agc_config: None,
             denoiser: None,

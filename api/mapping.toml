@@ -1047,7 +1047,7 @@ members = [
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
     "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
     "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF",
-    "ON_RECORDING_STARTED", "ON_RECORDING_STOPPED", "ON_SCREEN_SHARE_STARTED",
+    "ON_SCREEN_SHARE_STARTED",
     "ON_SCREEN_SHARE_STOPPED",
     "ON_TTS_CANCELLED",
     "ON_VIDEO_DETECTION", "ON_VIDEO_SESSION_ENDED", "ON_VIDEO_SESSION_STARTED",
@@ -2486,7 +2486,7 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["aec", "dtmf", "dtmf_redaction", "recorder", "recording_config", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
+params = ["aec", "dtmf", "dtmf_redaction", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
 scope = "media"
 reason = "The local voice pipeline supports gain control, denoising, VAD, diarization and turn detection. Other processing stages and pipeline policies are separate media features."
 

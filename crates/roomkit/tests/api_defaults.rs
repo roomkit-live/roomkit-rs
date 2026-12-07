@@ -2200,3 +2200,29 @@ fn voice_backchannel_defaults() {
     // roomkit.voice.PhraseBackchannelDetector.__init__(cut_without_words) = True
     assert!(opts.cut_without_words);
 }
+
+#[test]
+fn voice_recording_defaults_match_the_pipeline_contract() {
+    use roomkit::voice::pipeline::{
+        AudioPipelineConfig, RecordingChannelMode, RecordingConfig, RecordingMode, RecordingTrigger,
+    };
+    let pipeline = AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(recorder) = None
+    assert!(pipeline.recorder.is_none());
+    // roomkit.voice.AudioPipelineConfig.__init__(recording_config) = None
+    assert!(pipeline.recording_config.is_none());
+    let config = RecordingConfig::default();
+    assert_eq!(config.mode, RecordingMode::Both);
+    for legacy in ["always", "Always", "SPEECH_ONLY"] {
+        assert_eq!(
+            serde_json::from_value::<RecordingMode>(legacy.into()).unwrap(),
+            RecordingMode::Both
+        );
+    }
+    assert_eq!(config.trigger, RecordingTrigger::Always);
+    assert_eq!(config.channels, RecordingChannelMode::Mixed);
+    assert_eq!(config.format, "wav");
+    assert!(config.storage.is_empty() && config.metadata.is_empty());
+    assert!(config.retention_days.is_none() && config.encryption.is_none());
+    assert!(!config.storage_encrypted_at_rest);
+}

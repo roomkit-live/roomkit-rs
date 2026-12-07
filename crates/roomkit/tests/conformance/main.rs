@@ -91,6 +91,7 @@ mod telemetry_calls;
 mod templates;
 mod tool_context;
 mod verification_calls;
+mod voice_recording;
 
 use std::time::Duration;
 

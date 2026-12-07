@@ -677,6 +677,9 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         name if crate::realtime_session::arguments(name).is_some() => {
             crate::realtime_session::arguments(name).unwrap_or_default()
         }
+        name if crate::voice_recording::arguments(name).is_some() => {
+            crate::voice_recording::arguments(name).unwrap_or_default()
+        }
         "stt.transcribe_stream" => &["reply", "language"],
         "register_channel" => &["channel"],
         "unregister_channel" | "acp.close" | "release_channel" => &["channel_id"],

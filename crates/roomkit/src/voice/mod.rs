@@ -12,9 +12,9 @@ pub use capture::{
 mod events;
 pub use events::{
     AudioLevelEvent, BackchannelEvent, BargeInEvent, PartialTranscriptionEvent,
-    PartialTranscriptionEventOptions, SpeechBoundary, TranscriptionEvent,
-    TranscriptionEventOptions, TtsText, TurnCompleteEvent, TurnIncompleteEvent, VadAudioLevelEvent,
-    VadSilenceEvent,
+    PartialTranscriptionEventOptions, RecordingStartedEvent, RecordingStoppedEvent, SpeechBoundary,
+    TranscriptionEvent, TranscriptionEventOptions, TtsText, TurnCompleteEvent, TurnIncompleteEvent,
+    VadAudioLevelEvent, VadSilenceEvent,
 };
 mod channel;
 pub use channel::SpeakerChangeEvent;
@@ -40,10 +40,11 @@ pub use capabilities::{VoiceCapability, VoiceInfo};
 pub use interruption::{InterruptionConfig, InterruptionStrategy};
 #[doc(inline)]
 pub use pipeline::{
-    AgcConfig, AgcProvider, AudioPostProcessor, BackchannelContext, BackchannelDecision,
-    BackchannelDetector, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
-    SimpleAgcProvider, SimpleAgcProviderOptions, TurnContext, TurnDecision, TurnDetector,
-    TurnEntry,
+    AgcConfig, AgcProvider, AudioPostProcessor, AudioRecorder, BackchannelContext,
+    BackchannelDecision, BackchannelDetector, PhraseBackchannelDetector,
+    PhraseBackchannelDetectorOptions, RecordingChannelMode, RecordingConfig, RecordingEncryption,
+    RecordingHandle, RecordingMode, RecordingResult, RecordingTrigger, SimpleAgcProvider,
+    SimpleAgcProviderOptions, TurnContext, TurnDecision, TurnDetector, TurnEntry,
 };
 mod session;
 mod session_span;

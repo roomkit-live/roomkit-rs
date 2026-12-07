@@ -29,6 +29,24 @@ impl<const INPUT: bool> Scripted for AudioLevelEvent<INPUT> {
         Ok(self)
     }
 }
+macro_rules! recording {
+    ($event:ty) => {
+        impl Scripted for $event {
+            const MEMBER: &'static str = "voice";
+            fn record(&self) -> Value {
+                let mut v = self.session.as_deref().map_or_else(|| json!({}), voice);
+                v["id"] = json!(self.id);
+                v
+            }
+            fn patched(self, _: &Value) -> Result<Self, String> {
+                Ok(self)
+            }
+        }
+    };
+}
+recording!(roomkit::voice::RecordingStartedEvent);
+recording!(roomkit::voice::RecordingStoppedEvent);
+
 impl Scripted for BargeInEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -95,6 +113,12 @@ macro_rules! register {
         };
         use roomkit_realtime::{RealtimeDelegationEvent, RealtimeTranscriptionEvent};
         match $trigger {
+            HookTrigger::OnRecordingStarted => Some($apply!(turn_hook_handler::<
+                roomkit::voice::RecordingStartedEvent,
+            >($hook, $run))),
+            HookTrigger::OnRecordingStopped => Some($apply!(turn_hook_handler::<
+                roomkit::voice::RecordingStoppedEvent,
+            >($hook, $run))),
             HookTrigger::OnSpeechStart => Some($apply!(turn_hook_handler::<SpeechBoundary<true>>(
                 $hook, $run
             ))),

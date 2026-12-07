@@ -8,6 +8,7 @@ mod input;
 mod interruption;
 pub(in crate::voice) mod output;
 mod pcm_chunks;
+mod recording;
 mod say;
 mod segmented;
 mod session;
@@ -126,6 +127,7 @@ struct State {
 }
 
 struct Bound {
+    recording: Option<Arc<recording::Recording>>,
     output: Option<Arc<output::OutputStream>>,
     capture: Mutex<capture::CaptureStages>,
     filters_audio: bool,
@@ -264,16 +266,20 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let (audio, rx) = mpsc::channel(128);
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
         let capture = capture::CaptureStages::new(&self.0.options, &session.id);
-        let diarizer = self
-            .0
-            .options
-            .pipeline
-            .as_ref()
-            .and_then(|p| p.diarization.clone());
+        let pipeline = self.0.options.pipeline.as_ref();
+        let diarizer = pipeline.and_then(|p| p.diarization.clone());
         let (native, recognizer) = self.0.options.recognizer_for_binding(vad.is_some())?;
         let naming = self.0.options.pipeline_speakers && !native;
         let dsp = capture.filters_audio();
-        let active = self.0.options.stt.is_some() || vad.is_some() || diarizer.is_some() || dsp;
+        let (stopped, stop_signal) = watch::channel(false);
+        let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
+        let release_stages =
+            self.0.output.is_some() || dsp || diarizer.is_some() || recording.is_some();
+        let active = recognizer.is_some()
+            || vad.is_some()
+            || diarizer.is_some()
+            || dsp
+            || recording.is_some();
         let kit = if active {
             Some(self.0.kit.get().ok_or(
                 "register the voice channel with framework_aware before binding voice input",
@@ -292,11 +298,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 .as_ref()
                 .map(|p| p.for_session(&session))
                 .transpose()?,
-            release_runtime: if self.0.output.is_some() || dsp || diarizer.is_some() {
-                tokio::runtime::Handle::try_current().ok()
-            } else {
-                None
-            },
+            recording,
+            release_runtime: release_stages
+                .then(tokio::runtime::Handle::try_current)
+                .and_then(Result::ok),
             diarization: diarizer
                 .map(|p| Arc::new(diarization::Stage::new(p, &session.id, naming))),
             pipeline_speakers: naming,
@@ -309,7 +314,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             binding: Mutex::new(binding),
             audio: Mutex::new(Some(audio)),
             finished: watch::channel(None).0,
-            stopped: watch::channel(false).0,
+            stopped,
             released: watch::channel(false).0,
             cut: watch::channel(0).0,
             speaker_replies: Mutex::default(),
@@ -333,7 +338,24 @@ impl<S: ConversationStore> VoiceChannel<S> {
         state
             .sessions
             .insert(bound.session.id.clone(), Arc::clone(&bound));
+        drop(state);
+        self.start_recording(&bound, kit);
         Ok(VoiceChannelSession(bound))
+    }
+
+    fn start_recording(&self, bound: &Bound, kit: Option<&WeakRoomKit<S>>) {
+        let Some(recording) = &bound.recording else {
+            return;
+        };
+        let Some(kit) = kit.and_then(WeakRoomKit::upgrade) else {
+            return;
+        };
+        let hooks = kit.inner.wiring().channel_hooks(
+            &bound.session.room_id,
+            &self.0.id,
+            &crate::model::ChannelType::VOICE,
+        );
+        recording.start(bound, hooks);
     }
 
     /// Unbind only this session and cancel its input and playback.
@@ -373,6 +395,20 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 
     fn release(&self, bound: &Bound) {
+        if let Some(result) = bound.recording.as_ref().and_then(|r| r.stop())
+            && let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade)
+        {
+            let hooks = kit.inner.wiring().channel_hooks(
+                &bound.session.room_id,
+                &self.0.id,
+                &crate::model::ChannelType::VOICE,
+            );
+            hooks.clone().spawn(Box::pin(recording::announce_stop(
+                Arc::clone(&bound.session),
+                result,
+                hooks,
+            )));
+        }
         bound.release_stages();
         lock(&self.0.state).sessions.remove(&bound.session.id);
         bound.released.send_replace(true);
@@ -424,6 +460,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             output.close().await;
         }
         let o = &self.0.options;
+        if let Some(provider) = o.pipeline.as_ref().and_then(|p| p.recorder.clone()) {
+            let _closed = tokio::task::spawn_blocking(move || provider.close()).await;
+        }
         if o.close_providers {
             if let Some(stt) = &o.stt
                 && let Err(error) = stt.close().await
