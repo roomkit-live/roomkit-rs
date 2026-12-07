@@ -269,6 +269,8 @@ pub struct AiChannelOptions {
     /// them in its own prompt, and the active skills' instructions are
     /// carried all the same.
     pub skills_in_prompt: bool,
+    /// Optional host catalogue guidance. Enables verified capability updates (RFC §6.4).
+    pub capability_prompt: Option<String>,
     /// Host-owned local script execution (RFC §24.6); absent by default.
     pub script_executor: Option<Arc<dyn ScriptExecutor>>,
     /// Host sandbox commands, policy governed; no executor is supplied by default.
@@ -393,6 +395,7 @@ impl Default for AiChannelOptions {
             evict_threshold_tokens: DEFAULT_EVICT_THRESHOLD_TOKENS,
             skills: None,
             skills_in_prompt: true,
+            capability_prompt: None,
             script_executor: None,
             sandbox: None,
             tool_policy: None,
@@ -518,6 +521,7 @@ pub struct AiChannel<P> {
     /// What configures each turn (RFC Appendix A.9).
     turn_configs: TurnConfigs,
     server_instructions: ServerInstructions,
+    capability_prompt: Option<String>,
     memory: Arc<dyn MemoryProvider>,
     /// How its turns read their authors' media (RFC §6.4).
     media: MediaReading,
@@ -647,6 +651,7 @@ impl<P> Clone for AiChannel<P> {
             response_schema: self.response_schema.clone(),
             turn_configs: self.turn_configs.clone(),
             server_instructions: self.server_instructions.clone(),
+            capability_prompt: self.capability_prompt.clone(),
             memory: Arc::clone(&self.memory),
             media: self.media.clone(),
             skills: self.skills.clone(),
@@ -879,6 +884,7 @@ impl<P: AiProvider> AiChannel<P> {
             response_schema: options.response_schema,
             turn_configs: TurnConfigs::new(options.config_provider),
             server_instructions: instructions,
+            capability_prompt: options.capability_prompt,
             memory: options
                 .memory
                 .unwrap_or_else(|| sliding_window(options.max_context_events)),
@@ -1280,7 +1286,7 @@ impl<P: AiProvider> AiChannel<P> {
         context: &RoomContext,
         (stands_alone, searching, toolbox): (bool, bool, &Toolbox),
         role: Option<&str>,
-    ) -> Result<(ToolPolicy, Option<String>), ChannelError> {
+    ) -> Result<(ToolPolicy, Option<String>, Option<Value>), ChannelError> {
         let policy = self.turn_policy(role)?;
         // An empty one lifts the channel's prompt for the room (RFC
         // Appendix A.9), the turn then sending none.
@@ -1294,6 +1300,13 @@ impl<P: AiProvider> AiChannel<P> {
             None => self.system_prompt(),
         };
         let own = with_turn_instruction(own, binding);
+        let start = own.as_deref().unwrap_or_default().len();
+        let own = match self.capability_prompt.as_deref() {
+            Some(text) if !text.is_empty() => {
+                Some(format!("{}\n\n{text}", own.unwrap_or_default()))
+            }
+            _ => own,
+        };
         let prompt = self.server_instructions.after(own.as_deref());
         let prompt = match skills {
             None => prompt,
@@ -1322,7 +1335,22 @@ impl<P: AiProvider> AiChannel<P> {
         } else {
             prompt
         };
-        Ok((policy, self.with_identity_block(prompt, context)))
+        let end = prompt.as_deref().unwrap_or_default().len();
+        let prompt = self.with_identity_block(prompt, context);
+        let layout = self
+            .capability_prompt
+            .as_ref()
+            .filter(|_| !stands_alone)
+            .map(|_| {
+                use sha2::{Digest, Sha256};
+                use std::fmt::Write as _;
+                let mut digest = String::with_capacity(64);
+                for byte in Sha256::digest(prompt.as_deref().unwrap_or_default().as_bytes()) {
+                    let _ = write!(digest, "{byte:02x}");
+                }
+                serde_json::json!({"start": start, "end": end, "sha256": digest})
+            });
+        Ok((policy, prompt, layout))
     }
 
     /// `prompt`, an [`Agent`](crate::Agent)'s identity block after it, in
@@ -2007,14 +2035,18 @@ impl<P: AiProvider> AiChannel<P> {
                 .after(self.system_prompt().as_deref());
             (self.turn_policy(role)?, prompt, Adopted::default())
         } else {
-            let (policy, prompt) = self.turn_prompt_and_policy(
+            let (policy, prompt, layout) = self.turn_prompt_and_policy(
                 binding,
                 (configured, skills.as_deref()),
                 &context,
                 shown,
                 role,
             )?;
-            (policy, prompt, self.provider_room(&context))
+            let mut adopted = self.provider_room(&context);
+            if let Some(layout) = layout {
+                adopted.metadata.insert("capability_prompt".into(), layout);
+            }
+            (policy, prompt, adopted)
         };
         let mut tools = self.tool_context((event, &context), turn.clone(), stands_alone);
         tools.callbacks = self.channel_callbacks(&context.room.id, turn.as_ref());

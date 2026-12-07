@@ -621,6 +621,10 @@ pub(crate) fn scripted_agent_with_skills(
                 .registry(skills, &spec["skills_requires_match"])?,
         );
     }
+    options.capability_prompt = spec
+        .get("capability_prompt")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     if let Some(listed) = spec.get("skills_in_prompt") {
         options.skills_in_prompt = listed.as_bool().ok_or("skills_in_prompt: not a flag")?;
     }
@@ -2069,6 +2073,7 @@ fn request(request: &AiContext) -> Value {
     json!({
         "messages": messages,
         "tool_results": results,
+        "capability_prompt": request.metadata.get("capability_prompt"),
         "system_prompt": request.system_prompt,
         "temperature": request.temperature,
         "max_tokens": request.max_tokens,

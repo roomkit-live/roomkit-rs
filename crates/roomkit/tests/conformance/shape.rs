@@ -163,6 +163,7 @@ const CHANNEL: &[&str] = &[
     "sandbox",
     "skills_requires_match",
     "skills_in_prompt",
+    "capability_prompt",
     "thinking_budget",
     "enable_thinking",
     "enable_planning",
