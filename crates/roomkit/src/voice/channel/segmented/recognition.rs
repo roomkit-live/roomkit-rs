@@ -12,11 +12,13 @@ use tokio::sync::mpsc;
 
 pub(super) async fn transcribe(
     stt: &dyn SttProvider,
-    segment: Utterance,
+    segment: super::Segment,
     tx: &mpsc::Sender<Recognition>,
     semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
-    let (frame, streamed) = match segment {
+    tx.send(Recognition::LocalRecognitionStarted(segment.window))
+        .await?;
+    let (frame, streamed) = match segment.audio {
         Utterance::Stream(stream) => {
             let Some(result) = streaming_result(stt, stream, tx).await else {
                 return Ok(());

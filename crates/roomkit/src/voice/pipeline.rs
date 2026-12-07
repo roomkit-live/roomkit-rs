@@ -8,6 +8,11 @@ mod duplex;
 pub use duplex::DuplexTurns;
 pub(crate) use duplex::{Recognition, TurnObserver, complete};
 
+pub mod backchannel;
+pub use backchannel::{
+    BackchannelContext, BackchannelDecision, BackchannelDetector, ENGLISH_BACKCHANNELS,
+    FRENCH_BACKCHANNELS, PhraseBackchannelDetector,
+};
 mod debug_taps;
 mod denoiser;
 pub(crate) use debug_taps::DebugTapSession;
@@ -26,6 +31,10 @@ pub use vad::{VadConfig, VadEvent, VadEventType, VadProvider};
 /// Local processing stages on a voice channel’s inbound audio.
 #[derive(Clone, Debug)]
 pub struct AudioPipelineConfig {
+    /// Interruption strategy used when the channel provides no explicit override.
+    pub interruption: Option<super::InterruptionConfig>,
+    /// Prefer this detector over the one in the interruption config.
+    pub backchannel_detector: Option<Arc<dyn BackchannelDetector>>,
     /// Optional WAV captures at inbound processing boundaries.
     pub debug_taps: Option<PipelineDebugTaps>,
     /// Reduce noise before local detection or continuous recognition.
@@ -43,6 +52,8 @@ pub struct AudioPipelineConfig {
 impl Default for AudioPipelineConfig {
     fn default() -> Self {
         Self {
+            interruption: None,
+            backchannel_detector: None,
             debug_taps: None,
             denoiser: None,
             vad: None,

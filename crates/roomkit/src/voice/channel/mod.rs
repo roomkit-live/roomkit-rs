@@ -41,6 +41,8 @@ pub struct VoiceChannelOptions {
     pub pipeline: Option<AudioPipelineConfig>,
     /// Let incoming speech interrupt a response.
     pub enable_barge_in: bool,
+    /// Explicit interruption strategy, overriding the pipeline and legacy barge-in flag.
+    pub interruption_config: Option<super::InterruptionConfig>,
     /// TTS voice keyed by the channel that generated the reply.
     pub voice_map: HashMap<String, String>,
     /// Close the speech providers when the channel closes.
@@ -56,6 +58,7 @@ impl Default for VoiceChannelOptions {
             backend: None,
             pipeline: None,
             enable_barge_in: true,
+            interruption_config: None,
             voice_map: HashMap::new(),
             close_providers: true,
         }
@@ -371,6 +374,17 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         if let Some(d) = o.pipeline.as_ref().and_then(|p| p.denoiser.as_ref()) {
             d.close();
+        }
+        let pipeline = o.pipeline.as_ref();
+        let interruption = o
+            .interruption_config
+            .as_ref()
+            .or_else(|| pipeline?.interruption.as_ref());
+        if let Some(detector) = pipeline
+            .and_then(|p| p.backchannel_detector.as_ref())
+            .or_else(|| interruption?.backchannel_detector.as_ref())
+        {
+            detector.close();
         }
         if let Some(vad) = o.pipeline.as_ref().and_then(|p| p.vad.as_ref()) {
             vad.close();

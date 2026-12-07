@@ -52,6 +52,14 @@ struct Call {
     session: Arc<VoiceSession>,
 }
 async fn open(script: Vec<TranscriptionResult>, barge_in: bool) -> Result<Call, ChannelError> {
+    open_with_pipeline(script, barge_in, None).await
+}
+
+async fn open_with_pipeline(
+    script: Vec<TranscriptionResult>,
+    barge_in: bool,
+    pipeline: Option<roomkit::voice::pipeline::AudioPipelineConfig>,
+) -> Result<Call, ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
     let room = RoomId::new("voice")?;
@@ -66,6 +74,7 @@ async fn open(script: Vec<TranscriptionResult>, barge_in: bool) -> Result<Call, 
             tts: Some(Arc::new(Speech)),
             backend: Some(Arc::<Speaker>::clone(&speaker)),
             enable_barge_in: barge_in,
+            pipeline,
             ..Default::default()
         },
     )?;
@@ -333,3 +342,6 @@ async fn greeting_echo_is_ignored_and_the_callers_first_words_interrupt() -> Res
     call.kit.close().await?;
     Ok(())
 }
+
+#[path = "backchannel.rs"]
+mod backchannel;

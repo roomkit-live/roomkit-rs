@@ -82,7 +82,22 @@ pub(super) fn start<S: ConversationStore>(
         ))
     });
     let semantic_enabled = semantic.is_some();
-    let barge_in = options.enable_barge_in;
+    let pipeline = options.pipeline.as_ref();
+    let interruption = options
+        .interruption_config
+        .as_ref()
+        .or_else(|| pipeline?.interruption.as_ref());
+    let barge_in = interruption.map_or(options.enable_barge_in, |c| {
+        c.strategy != crate::voice::InterruptionStrategy::Disabled
+    });
+    let turns_gate = interruption.and_then(|c| {
+        crate::voice::pipeline::backchannel::BackchannelGate::configured(
+            c,
+            pipeline.and_then(|p| p.backchannel_detector.clone()),
+            bound.session.id.clone(),
+        )
+    });
+    let report_rejections = semantic_enabled || turns_gate.is_some();
     let backend = options.backend.clone();
     tokio::spawn(async move {
         let mut stopped = bound.stopped.subscribe();
@@ -96,7 +111,7 @@ pub(super) fn start<S: ConversationStore>(
                         &bound,
                         audio,
                         tx,
-                        semantic_enabled,
+                        report_rejections,
                     )
                     .await
                 } else {
@@ -105,7 +120,15 @@ pub(super) fn start<S: ConversationStore>(
             };
             tokio::try_join!(
                 input,
-                route(&kit, &bound, rx, barge_in, backend.as_deref(), semantic)
+                route(
+                    &kit,
+                    &bound,
+                    rx,
+                    barge_in,
+                    backend.as_deref(),
+                    semantic,
+                    turns_gate
+                )
             )?;
             Ok::<_, ChannelError>(())
         };
@@ -232,6 +255,21 @@ struct Observer<'a, S: ConversationStore> {
     barge_in: bool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
+    fn playing(&self) -> bool {
+        self.bound.session.playback.active()
+    }
+    fn backchannel(&self, text: String, confidence: f64) -> crate::voice::VoiceFuture<'_> {
+        Box::pin(async move {
+            use crate::voice::BackchannelEvent;
+            tracing::debug!(target: "roomkit::voice::backchannel", "Backchannel acknowledged");
+            turn_hook(self.kit, self.bound, || BackchannelEvent {
+                confidence,
+                ..BackchannelEvent::new(Arc::clone(&self.bound.session), text)
+            })
+            .await;
+            Ok(())
+        })
+    }
     fn caller_spoke(&self) {
         if self.barge_in {
             self.bound.session.playback.interrupt_direct();
@@ -343,10 +381,12 @@ async fn route<S: ConversationStore>(
     barge_in: bool,
     backend: Option<&dyn VoiceBackend>,
     semantic: Option<crate::voice::pipeline::SemanticTurns>,
+    backchannel: Option<crate::voice::pipeline::backchannel::BackchannelGate>,
 ) -> Result<(), ChannelError> {
     let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
     let mut turns = DuplexTurns::from_stream(events.map(Ok).boxed());
     turns.semantic = semantic;
+    turns.backchannel = backchannel;
     turns.observe(Observer {
         kit,
         bound,

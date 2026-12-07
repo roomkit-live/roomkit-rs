@@ -1,6 +1,7 @@
 //! Segment incoming PCM with a per-session VAD while the previous utterance drains.
 mod recognition;
 use super::{Bound, input::boundary_hook, lock};
+use crate::voice::pipeline::backchannel::SpeechWindow;
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
     model::ChannelType,
@@ -9,7 +10,13 @@ use crate::{
         pipeline::{Recognition, VadEvent, VadEventType},
     },
 };
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
+
+struct Segment {
+    audio: Utterance,
+    window: Arc<SpeechWindow>,
+}
 
 enum Utterance {
     Batch(AudioFrame),
@@ -38,7 +45,7 @@ impl Speaking {
 pub(super) async fn listen<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: Option<&dyn SttProvider>,
-    bound: &std::sync::Arc<Bound>,
+    bound: &Arc<Bound>,
     audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
     semantic_enabled: bool,
@@ -51,6 +58,7 @@ pub(super) async fn listen<S: ConversationStore>(
         tx: &tx,
         utterances,
         speaking: None,
+        window: SpeechWindow::new(false),
         semantic_enabled,
     };
     tokio::try_join!(
@@ -64,7 +72,7 @@ async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: Option<&dyn SttProvider>,
     bound: &Bound,
-    mut segments: mpsc::Receiver<Utterance>,
+    mut segments: mpsc::Receiver<Segment>,
     tx: &mpsc::Sender<Recognition>,
     semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
@@ -73,7 +81,10 @@ async fn recognize<S: ConversationStore>(
             && let Err(error) = recognition::transcribe(stt, segment, tx, semantic_enabled).await
         {
             tx.send(Recognition::LocalFinal(
-                crate::voice::TranscriptionResult::new(""),
+                crate::voice::TranscriptionResult {
+                    is_speech_end: true,
+                    ..crate::voice::TranscriptionResult::new("")
+                },
                 None,
             ))
             .await?;
@@ -94,11 +105,12 @@ async fn recognize<S: ConversationStore>(
 
 struct Capture<'a, S: ConversationStore> {
     kit: &'a WeakRoomKit<S>,
-    bound: &'a std::sync::Arc<Bound>,
+    bound: &'a Arc<Bound>,
     stt: Option<&'a dyn SttProvider>,
     tx: &'a mpsc::Sender<Recognition>,
-    utterances: mpsc::Sender<Utterance>,
+    utterances: mpsc::Sender<Segment>,
     speaking: Option<Speaking>,
+    window: Arc<SpeechWindow>,
     semantic_enabled: bool,
 }
 impl<S: ConversationStore> Capture<'_, S> {
@@ -142,16 +154,16 @@ impl<S: ConversationStore> Capture<'_, S> {
             Some(e) if e.r#type == VadEventType::SpeechStart => {
                 tracing::debug!(target: "roomkit::voice::vad", "Local speech start");
                 // The duplex path applies the same playback echo guard as a remote onset.
-                let onset = crate::voice::TranscriptionResult {
-                    is_final: false,
-                    is_speech_start: true,
-                    ..crate::voice::TranscriptionResult::new("")
-                };
-                self.tx.send(Recognition::Words(onset)).await?;
+                self.window.finish();
+                self.window = SpeechWindow::new(self.bound.session.playback.active());
+                self.tx
+                    .send(Recognition::LocalOnset(self.window.overlap))
+                    .await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
                 if self.stt.is_some_and(SttProvider::supports_streaming) {
-                    self.speaking = Some(start(&self.utterances, chunk, e).await?);
+                    self.speaking =
+                        Some(start(&self.utterances, chunk, e, Arc::clone(&self.window)).await?);
                 }
             }
             Some(e) if e.r#type == VadEventType::SpeechEnd => {
@@ -175,6 +187,7 @@ impl<S: ConversationStore> Capture<'_, S> {
         chunk: AudioChunk,
         frame: AudioFrame,
     ) -> Result<(), ChannelError> {
+        self.window.finish();
         self.tx
             .send(Recognition::LocalEnd(
                 e.audio_bytes.is_some() && self.stt.is_some(),
@@ -188,7 +201,12 @@ impl<S: ConversationStore> Capture<'_, S> {
                 active.feed(chunk);
                 let _sent = active.completed.send((frame, active.audio.is_some()));
             } else if self.stt.is_some() {
-                self.utterances.send(Utterance::Batch(frame)).await?;
+                self.utterances
+                    .send(Segment {
+                        audio: Utterance::Batch(frame),
+                        window: Arc::clone(&self.window),
+                    })
+                    .await?;
             }
         } else {
             self.speaking = None;
@@ -198,17 +216,21 @@ impl<S: ConversationStore> Capture<'_, S> {
 }
 
 async fn start(
-    queue: &mpsc::Sender<Utterance>,
+    queue: &mpsc::Sender<Segment>,
     mut first: AudioChunk,
     event: VadEvent,
+    window: Arc<SpeechWindow>,
 ) -> Result<Speaking, ChannelError> {
     let (audio, chunks) = mpsc::channel(128);
     let (done, completed) = oneshot::channel();
     queue
-        .send(Utterance::Stream(StreamingUtterance {
-            audio: chunks,
-            completed,
-        }))
+        .send(Segment {
+            audio: Utterance::Stream(StreamingUtterance {
+                audio: chunks,
+                completed,
+            }),
+            window,
+        })
         .await
         .map_err(|_| "voice recognition stopped")?;
     // The energy detector's pre-roll already includes the onset frame.
@@ -236,7 +258,7 @@ async fn observation<S: ConversationStore>(kit: &WeakRoomKit<S>, bound: &Bound, 
         VadEventType::AudioLevel if hooks.has_turn_hooks::<VadAudioLevelEvent>() => {
             hooks
                 .observe_after_context(&VadAudioLevelEvent::new(
-                    std::sync::Arc::clone(s),
+                    Arc::clone(s),
                     e.level_db.unwrap_or_default(),
                     e.confidence.is_some_and(|c| c > 0.5),
                 ))
@@ -249,10 +271,7 @@ async fn observation<S: ConversationStore>(kit: &WeakRoomKit<S>, bound: &Bound, 
             )]
             let silence_duration_ms = e.duration_ms.unwrap_or_default() as i64;
             hooks
-                .observe_after_context(&VadSilenceEvent::new(
-                    std::sync::Arc::clone(s),
-                    silence_duration_ms,
-                ))
+                .observe_after_context(&VadSilenceEvent::new(Arc::clone(s), silence_duration_ms))
                 .await;
         }
         VadEventType::SpeechStart

@@ -11,6 +11,7 @@ use tokio::time::Instant;
 /// Turn assembly for a cascaded voice session. The same stream stays open during playback.
 pub struct DuplexTurns<'a> {
     pub(crate) semantic: Option<SemanticTurns>,
+    pub(crate) backchannel: Option<super::backchannel::BackchannelGate>,
     input_closed: bool,
     observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<Recognition, ChannelError>>,
@@ -25,14 +26,24 @@ pub struct DuplexTurns<'a> {
 pub(crate) enum Recognition {
     Words(TranscriptionResult),
     LocalEnd(bool),
+    // Local capture can detect the next utterance while the previous STT final is in flight.
+    LocalOnset(bool),
+    LocalRecognitionStarted(std::sync::Arc<super::backchannel::SpeechWindow>),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
     // Stable words can confirm an interruption before the local utterance ends.
     StableEvidence(TranscriptionResult),
+    SpeechTimeout,
     StreamEnded,
 }
 
 pub(crate) trait TurnObserver: Send + Sync {
     fn echo_reference(&self, pending: bool) -> Option<String>;
+    fn playing(&self) -> bool {
+        false
+    }
+    fn backchannel(&self, _text: String, _confidence: f64) -> crate::voice::VoiceFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
     fn caller_spoke(&self) {}
     fn decision(
         &self,
@@ -66,6 +77,7 @@ impl<'a> DuplexTurns<'a> {
     pub(crate) fn from_stream(stream: BoxStream<'a, Result<Recognition, ChannelError>>) -> Self {
         Self {
             semantic: None,
+            backchannel: None,
             input_closed: false,
             observer: None,
             stream,
@@ -195,11 +207,58 @@ impl<'a> DuplexTurns<'a> {
         playing: Option<&str>,
         guard: impl Fn() -> bool,
     ) -> Result<bool, ChannelError> {
-        let Some(result) = self.next_event().await? else {
+        let event = self.next_interruption_event().await?;
+        let Some(result) = event else {
             return Ok(false);
         };
+        let playing_now = self
+            .observer
+            .as_ref()
+            .map_or(playing.is_some(), |o| o.playing());
         let (result, evidence_only, frame) = match result {
+            Recognition::SpeechTimeout => {
+                let cut = playing_now
+                    && self
+                        .backchannel
+                        .as_mut()
+                        .is_some_and(|gate| gate.timed_out(&mut self.segments));
+                if let Some(gate) = self.backchannel.as_mut() {
+                    gate.end_speech();
+                }
+                if cut && let Some(observer) = &self.observer {
+                    observer.caller_spoke();
+                }
+                return Ok(cut);
+            }
+            Recognition::LocalRecognitionStarted(window) => {
+                if let Some(gate) = &mut self.backchannel {
+                    gate.begin_local(window);
+                }
+                return Ok(false);
+            }
+            Recognition::LocalOnset(overlap) => {
+                if let Some(gate) = self.semantic.as_mut() {
+                    gate.start();
+                }
+                if self.backchannel.is_some() {
+                    if !overlap && let Some(observer) = &self.observer {
+                        observer.caller_spoke();
+                    }
+                    return Ok(!overlap);
+                }
+                let onset = TranscriptionResult {
+                    is_speech_start: true,
+                    is_final: false,
+                    ..TranscriptionResult::new("")
+                };
+                (onset, false, None)
+            }
             Recognition::Words(words) => {
+                if words.is_speech_start
+                    && let Some(gate) = self.backchannel.as_mut()
+                {
+                    gate.begin(Some(playing_now));
+                }
                 if let Some(gate) = self.semantic.as_mut() {
                     if words.is_speech_start {
                         gate.start();
@@ -224,6 +283,9 @@ impl<'a> DuplexTurns<'a> {
             }
             Recognition::StableEvidence(words) => (words, true, None),
             Recognition::StreamEnded => {
+                if let Some(gate) = self.backchannel.as_mut() {
+                    gate.begin(None);
+                }
                 if let Some(gate) = self.semantic.as_mut() {
                     gate.end(false);
                 }
@@ -234,6 +296,40 @@ impl<'a> DuplexTurns<'a> {
                 return Ok(false);
             }
         };
+        self.recognized(
+            result,
+            evidence_only,
+            frame,
+            playing_now,
+            playing.filter(|_| guard()),
+        )
+        .await
+    }
+
+    async fn next_interruption_event(&mut self) -> Result<Option<Recognition>, ChannelError> {
+        let deadline = self
+            .backchannel
+            .as_ref()
+            .and_then(super::backchannel::BackchannelGate::deadline);
+        Ok(if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                event = self.next_event() => event?,
+                () = tokio::time::sleep_until(deadline) => Some(Recognition::SpeechTimeout),
+            }
+        } else {
+            self.next_event().await?
+        })
+    }
+
+    async fn recognized(
+        &mut self,
+        result: TranscriptionResult,
+        evidence_only: bool,
+        frame: Option<AudioFrame>,
+        playing_now: bool,
+        guarded_reply: Option<&str>,
+    ) -> Result<bool, ChannelError> {
         let reference = self
             .observer
             .as_ref()
@@ -242,12 +338,46 @@ impl<'a> DuplexTurns<'a> {
             self.pending_echo = false;
             self.echo_segments.clear();
         }
-        let human = self.accept(
-            &result,
-            reference.as_deref().or_else(|| playing.filter(|_| guard())),
-            evidence_only,
-            frame,
-        )?;
+        let reference = reference.as_deref().or(guarded_reply);
+        let mut report = None;
+        let echoed = reference
+            .or_else(|| {
+                self.tail
+                    .as_ref()
+                    .filter(|(_, until)| *until > Instant::now())
+                    .map(|(t, _)| t.as_str())
+            })
+            .is_some_and(|r| echoes(result.text.trim(), r, !result.is_final));
+        let held = self.backchannel.as_mut().is_some_and(|gate| {
+            if echoed {
+                gate.end_speech();
+                if result.is_speech_end {
+                    gate.begin(None);
+                }
+                return false;
+            }
+            gate.hold(
+                &result,
+                playing_now,
+                frame.as_ref(),
+                &mut self.segments,
+                &mut report,
+            )
+        });
+        if held {
+            if result.is_speech_end {
+                self.pending_echo = false;
+                self.echo_segments.clear();
+            }
+            if let Some((text, confidence)) = report
+                && !reference.is_some_and(|r| echoes(&text, r, !result.is_speech_end))
+                && let Some(observer) = &self.observer
+            {
+                observer.backchannel(text, confidence).await?;
+            }
+            return Ok(false);
+        }
+        let human = self.accept(&result, reference, evidence_only, frame)?;
         if human && let Some(observer) = &self.observer {
             observer.caller_spoke();
             if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {

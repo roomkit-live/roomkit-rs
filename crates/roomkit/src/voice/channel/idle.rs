@@ -115,6 +115,10 @@ impl SessionPlayback {
             .is_some_and(|u| u.direct && !u.interrupted.send_replace(true))
     }
 
+    pub(super) fn active(&self) -> bool {
+        self.owner.borrow().is_some()
+    }
+
     fn current(&self) -> Option<watch::Receiver<bool>> {
         self.owner.borrow().as_ref().map(|u| u.finished.subscribe())
     }

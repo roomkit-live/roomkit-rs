@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice channels support semantic interruption with a configurable English and French backchannel detector. Acknowledgements during playback raise `OnBackchannel` and ordinary caller turns can still interrupt.
+
 - Voice channels can use a semantic turn detector after recognition to hold incomplete utterances across pauses. The local VAD continues to detect interruptions during inference.
 
 - A voice channel can apply a stateful `tts_filter` to a spoken reply, including streamed text and direct speech.

@@ -23,7 +23,7 @@ macro_rules! turn_event {
             pub session: Arc<VoiceSession>,
             /// All utterances in this turn.
             pub text: String,
-            /// Confidence in the decision. An expired silence wait has zero confidence.
+            /// Confidence in the decision.
             pub confidence: f64,
             /// When the decision was made.
             pub timestamp: Timestamp,
@@ -53,6 +53,12 @@ turn_event!(
     TurnIncompleteEvent,
     OnTurnIncomplete,
     "The channel is holding a caller's unfinished sentence."
+);
+
+turn_event!(
+    BackchannelEvent,
+    OnBackchannel,
+    "An acknowledgement heard while the assistant is speaking."
 );
 
 /// A period of silence reported by a pipeline VAD (RFC §12.5).

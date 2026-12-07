@@ -10,9 +10,10 @@ pub use capture::{
 };
 mod events;
 pub use events::{
-    AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, PartialTranscriptionEventOptions,
-    SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions, TtsText, TurnCompleteEvent,
-    TurnIncompleteEvent, VadAudioLevelEvent, VadSilenceEvent,
+    AudioLevelEvent, BackchannelEvent, BargeInEvent, PartialTranscriptionEvent,
+    PartialTranscriptionEventOptions, SpeechBoundary, TranscriptionEvent,
+    TranscriptionEventOptions, TtsText, TurnCompleteEvent, TurnIncompleteEvent, VadAudioLevelEvent,
+    VadSilenceEvent,
 };
 mod channel;
 pub use channel::{
@@ -30,10 +31,15 @@ pub use host::{
     InjectionStatus, RealtimeModelHost, SessionInjectTextOptions, VoiceInjectionResult,
     WaitIdleOptions, hosts_realtime_model,
 };
+pub mod interruption;
 pub mod pipeline;
 pub use capabilities::{VoiceCapability, VoiceInfo};
+pub use interruption::{InterruptionConfig, InterruptionStrategy};
 #[doc(inline)]
-pub use pipeline::{TurnContext, TurnDecision, TurnDetector, TurnEntry};
+pub use pipeline::{
+    BackchannelContext, BackchannelDecision, BackchannelDetector, PhraseBackchannelDetector,
+    TurnContext, TurnDecision, TurnDetector, TurnEntry,
+};
 mod session;
 mod session_span;
 mod stt;

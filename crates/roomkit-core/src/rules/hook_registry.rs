@@ -81,6 +81,8 @@ pub enum HookTrigger {
     OnTurnComplete,
     /// A conversational turn is waiting for more speech.
     OnTurnIncomplete,
+    /// The listener acknowledged a reply during playback.
+    OnBackchannel,
     /// Local VAD reported a silence duration.
     OnVadSilence,
     /// Local VAD reported an audio level.
@@ -249,6 +251,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
@@ -307,6 +310,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
@@ -397,6 +401,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
