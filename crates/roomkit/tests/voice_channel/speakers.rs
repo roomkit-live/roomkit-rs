@@ -154,10 +154,13 @@ pub(super) fn scripted_streams(scenario: &Value) -> VecDeque<Vec<TranscriptionRe
                         .unwrap()
                         .iter()
                         .map(|s| {
-                            SpeakerSegment::new(
+                            let mut segment = SpeakerSegment::new(
                                 s["speaker"].as_str().map(str::to_owned),
                                 s["text"].as_str().unwrap(),
-                            )
+                            );
+                            segment.start_ms = s["start_ms"].as_i64();
+                            segment.end_ms = s["end_ms"].as_i64();
+                            segment
                         })
                         .collect();
                     t
