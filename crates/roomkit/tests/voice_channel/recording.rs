@@ -218,7 +218,12 @@ async fn immediately_ended_session_announces_start_and_stop() -> Result<(), Chan
 #[tokio::test]
 async fn an_unreadable_room_cannot_admit_frames_to_its_recording() -> Result<(), ChannelError> {
     let trace = Arc::new(Trace::default());
-    let call = open_with_pipeline(vec![], true, Some(config(&trace, RecordingMode::Both))).await?;
+    let call = open_with_pipeline(
+        vec![partial("")],
+        true,
+        Some(config(&trace, RecordingMode::Both)),
+    )
+    .await?;
     roomkit::testing::idle(&call.kit).await;
     let hook_calls = Arc::new(std::sync::atomic::AtomicUsize::default());
     let called = Arc::clone(&hook_calls);
@@ -249,6 +254,8 @@ async fn an_unreadable_room_cannot_admit_frames_to_its_recording() -> Result<(),
     let input = call.voice.bind_session(session, &room, binding)?;
     roomkit::testing::idle(&call.kit).await;
     input.feed_audio(AudioChunk::new(vec![0, 0].into())).await?;
+    input.finish_input();
+    input.wait().await?;
     assert_eq!(hook_calls.load(Ordering::Relaxed), 0);
     assert!(
         !trace
