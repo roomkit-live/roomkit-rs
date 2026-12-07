@@ -15,7 +15,16 @@ pub(super) struct Recorder {
 
 impl Recorder {
     fn log(&self, call: &str, stream: &str, frame: Option<&AudioFrame>) {
-        let mut row = json!({"stage":"recorder","call":call,"stream":stream});
+        self.log_stage("recorder", call, stream, frame);
+    }
+    pub(super) fn log_stage(
+        &self,
+        stage: &str,
+        call: &str,
+        stream: &str,
+        frame: Option<&AudioFrame>,
+    ) {
+        let mut row = json!({"stage":stage,"call":call,"stream":stream});
         if let Some(f) = frame {
             row["frame"] = json!({"data":STANDARD.encode(&f.data),"sample_rate":f.sample_rate,
                 "channels":f.channels,"sample_width":f.sample_width,"timestamp_ms":f.timestamp_ms,"metadata":f.metadata});
@@ -55,6 +64,7 @@ impl AudioRecorder for Recorder {
 
 #[derive(Debug)]
 pub(super) struct Post {
+    pub(super) recorder: Arc<Recorder>,
     pub(super) name: String,
     pub(super) output: bytes::Bytes,
     pub(super) width: Option<u16>,
@@ -63,7 +73,9 @@ impl AudioPostProcessor for Post {
     fn name(&self) -> &str {
         &self.name
     }
-    fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+    fn process(&self, frame: &AudioFrame, stream: &str) -> Result<AudioFrame, ChannelError> {
+        self.recorder
+            .log_stage(&self.name, "process", stream, Some(frame));
         let mut frame = frame.clone();
         frame.data = self.output.clone();
         frame.sample_width = self.width.unwrap_or(frame.sample_width);
@@ -102,6 +114,7 @@ impl Vad {
 }
 
 pub(super) struct Transport {
+    pub(super) played: echo::Played,
     pub(super) run: std::sync::Weak<Run>,
     pub(super) gates: Mutex<VecDeque<Option<String>>>,
     pub(super) cancel_gate: Option<String>,
@@ -113,14 +126,31 @@ impl roomkit::voice::VoiceBackend for Transport {
     fn name(&self) -> &'static str {
         "playback"
     }
+    fn feeds_aec_reference(&self) -> bool {
+        self.played.feeds_own_reference
+    }
+    fn supports_playback_callback(&self) -> bool {
+        self.played.enabled
+    }
+    fn on_audio_played(
+        &self,
+        callback: roomkit::voice::AudioPlayedCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        *lock(&self.played.callback) = Some(callback);
+        None
+    }
     fn send_audio<'a>(
         &'a self,
         session: &'a VoiceSession,
         audio: roomkit::voice::VoiceAudio<'a>,
     ) -> VoiceFuture<'a> {
         Box::pin(async move {
+            let mut blocks = Vec::new();
             if let roomkit::voice::VoiceAudio::Stream(mut chunks) = audio {
                 while let Some(chunk) = chunks.try_next().await? {
+                    if self.played.enabled && !chunk.data.is_empty() {
+                        blocks.push(echo::Played::block(&chunk)?);
+                    }
                     lock(&self.chunks)
                         .entry(session.id.clone())
                         .or_default()
@@ -130,6 +160,7 @@ impl roomkit::voice::VoiceBackend for Transport {
                         }));
                 }
             }
+            self.played.render(&session.id, &mut blocks);
             let gate = lock(&self.gates).pop_front().flatten();
             if let Some(gate) = gate {
                 let run = self.run.upgrade().ok_or("scenario ended")?;

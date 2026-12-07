@@ -1,4 +1,5 @@
 //! Drive a cascaded channel with the corpus's microphone, recorder and speaker.
+mod echo;
 mod format;
 mod stages;
 use crate::{
@@ -29,6 +30,7 @@ pub(crate) struct Fixture {
     channel: VoiceChannel<crate::Store>,
     sessions: HashMap<String, (Arc<VoiceSession>, VoiceChannelSession)>,
     recorder: Arc<Recorder>,
+    echo: Option<Arc<echo::Echo>>,
     transport: Arc<Transport>,
     stopped: watch::Receiver<Vec<String>>,
 }
@@ -44,6 +46,9 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "tts",
             "contract",
             "postprocessors",
+            "aec",
+            "playback_callback",
+            "feeds_aec_reference",
             "vad",
             "transcripts",
             "playback_gates",
@@ -51,7 +56,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
-        "voice.feed" => &["channel_id", "participant_id", "frames"],
+        "voice.feed" => &["channel_id", "participant_id", "frames", "sample_rate"],
         "voice.leave" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
@@ -89,6 +94,7 @@ fn pipeline(spec: &Value, recorder: &Arc<Recorder>) -> Result<AudioPipelineConfi
     }
     for post in optional::<Vec<Value>>(spec, "postprocessors")?.unwrap_or_default() {
         pipeline.postprocessors.push(Arc::new(Post {
+            recorder: Arc::clone(recorder),
             name: field(&post, "name")?,
             width: optional(&post, "sample_width")?,
             output: STANDARD.decode(field::<String>(&post, "output")?)?.into(),
@@ -106,7 +112,15 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let recorder = Arc::new(Recorder::default());
+    let echo = spec
+        .get("aec")
+        .map(|_| Arc::new(echo::Echo::new(Arc::clone(&recorder))));
     let transport = Arc::new(Transport {
+        played: echo::Played {
+            enabled: optional(spec, "playback_callback")?.unwrap_or(false),
+            feeds_own_reference: optional(spec, "feeds_aec_reference")?.unwrap_or(false),
+            ..Default::default()
+        },
         run: Arc::downgrade(run),
         gates: Mutex::new(optional(spec, "playback_gates")?.unwrap_or_default()),
         cancel_gate: optional(spec, "cancel_audio_gate")?,
@@ -117,7 +131,12 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
         .map(|words| -> Arc<dyn roomkit::voice::SttProvider> { Arc::new(Stt(Mutex::new(words))) });
     let options = VoiceChannelOptions {
-        pipeline: Some(pipeline(spec, &recorder)?),
+        pipeline: Some(AudioPipelineConfig {
+            aec: echo
+                .clone()
+                .map(|e| -> Arc<dyn roomkit::voice::AecProvider> { e }),
+            ..pipeline(spec, &recorder)?
+        }),
         stt,
         tts: Some(Arc::new(Tts)),
         backend: Some(Arc::<Transport>::clone(&transport)),
@@ -150,6 +169,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
             id.clone(),
             VoiceSessionOptions::default(),
         ));
+        lock(&transport.played.sessions).insert(session.id.clone(), Arc::downgrade(&session));
         let input = channel.bind_session(Arc::clone(&session), &room, binding.clone())?;
         sessions.insert(participant, (session, input));
     }
@@ -157,6 +177,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         channel,
         sessions,
         recorder,
+        echo,
         transport,
         stopped,
     };
@@ -224,9 +245,23 @@ impl Fixture {
             }
             "voice.feed" => {
                 for frame in field::<Vec<String>>(spec, "frames")? {
-                    input
-                        .feed_audio(AudioChunk::new(STANDARD.decode(frame)?.into()))
-                        .await?;
+                    let mut observer = self.echo.as_ref().map(|e| e.observed());
+                    let before = observer
+                        .as_ref()
+                        .and_then(|rx| rx.borrow().get(&session.id).copied())
+                        .unwrap_or_default();
+                    let mut chunk = AudioChunk::new(STANDARD.decode(frame)?.into());
+                    chunk.sample_rate = optional(spec, "sample_rate")?.unwrap_or(chunk.sample_rate);
+                    input.feed_audio(chunk).await?;
+                    if let Some(rx) = &mut observer {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            rx.wait_for(|c| {
+                                c.get(&session.id).copied().unwrap_or_default() > before
+                            }),
+                        )
+                        .await??;
+                    }
                 }
             }
             "voice.leave" => {

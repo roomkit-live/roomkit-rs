@@ -1,3 +1,4 @@
+mod echo;
 use super::*;
 use crate::{
     model::{ChannelId, ParticipantId, RoomId},

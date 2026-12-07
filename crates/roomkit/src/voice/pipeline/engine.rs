@@ -1,4 +1,5 @@
 //! Frame processing for applications that own their audio streams.
+mod reference;
 mod streams;
 use super::{
     AudioPipelineConfig, RecordingHandle, RecordingMode, ResamplerProvider, SincResamplerProvider,
@@ -21,6 +22,7 @@ pub struct AudioPipelineOptions {
 
 #[derive(Default)]
 struct Stream {
+    echo: Option<Arc<super::echo::EchoStream>>,
     speaking: bool,
     output: Option<PcmStream>,
     capture: Option<super::capture_stages::CaptureStages>,
@@ -33,6 +35,7 @@ pub struct AudioPipeline {
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
     streams: streams::Streams,
+    echo: Option<Arc<super::echo::EchoRouting>>,
     outbound_resampler: Option<Arc<dyn ResamplerProvider>>,
 }
 
@@ -60,7 +63,13 @@ impl AudioPipeline {
                 .resampler
                 .get_or_insert_with(|| Arc::new(SincResamplerProvider::default()));
         }
+        let echo = super::echo::EchoRouting::configured(
+            &config,
+            options.backend_capabilities,
+            options.backend_feeds_aec_reference,
+        );
         Ok(Self {
+            echo,
             config,
             options,
             streams: streams::Streams::default(),
@@ -82,6 +91,7 @@ impl AudioPipeline {
                 self.finish(&session.id, previous);
             }
             let state = slot.insert(Stream::default());
+            self.ensure_echo(state, &session.id);
             if state.recorder.is_none()
                 && let (Some(recorder), Some(config)) =
                     (&self.config.recorder, &self.config.recording_config)
@@ -103,18 +113,24 @@ impl AudioPipeline {
     ) -> Result<AudioFrame, ChannelError> {
         frame.validate()?;
         self.streams.with(&session.id, |slot, ended| {
-            if ended
+            let status = ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(&session.id)
-                == Some(true)
-            {
+                .get(&session.id);
+            if status == Some(true) {
                 let mut ephemeral = Stream::default();
-                let result = self.output(&mut ephemeral, session, frame);
+                let result = self.output(&mut ephemeral, session, frame, None);
                 self.finish(&session.id, ephemeral);
                 return result;
             }
-            self.output(slot.get_or_insert_with(Stream::default), session, frame)
+            let state = slot.get_or_insert_with(Stream::default);
+            let reference = if status.is_none() {
+                self.ensure_echo(state, &session.id);
+                state.echo.clone()
+            } else {
+                None
+            };
+            self.output(state, session, frame, reference.as_deref())
         })
     }
 
@@ -123,6 +139,7 @@ impl AudioPipeline {
         state: &mut Stream,
         session: &VoiceSession,
         frame: &AudioFrame,
+        reference: Option<&super::echo::EchoStream>,
     ) -> Result<AudioFrame, ChannelError> {
         let frame = outbound::postprocess(
             &self.config.postprocessors,
@@ -139,6 +156,9 @@ impl AudioPipeline {
             && let Err(error) = recorder.tap_outbound(handle, &frame)
         {
             tracing::warn!(%error, "recording standalone pipeline output");
+        }
+        if let Some(echo) = reference {
+            echo.feed(&frame, false);
         }
         let (Some(contract), Some(provider)) = (&self.config.contract, &self.outbound_resampler)
         else {
@@ -219,11 +239,16 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<InboundResult, ChannelError> {
         frame.validate()?;
+        self.ensure_echo(state, stream);
         let capture = state.capture.get_or_insert_with(|| {
             super::capture_stages::CaptureStages::new(
                 Some(&self.config),
                 self.options.backend_capabilities,
                 stream,
+                state
+                    .echo
+                    .clone()
+                    .map(|e| -> Arc<dyn super::echo::EchoCapture> { e }),
             )
         });
         let frame = if self.config.contract.is_some() {
@@ -296,6 +321,9 @@ impl AudioPipeline {
     }
 
     fn finish(&self, key: &str, mut state: Stream) {
+        if let Some(echo) = &state.echo {
+            echo.finish();
+        }
         if let Some(capture) = &mut state.capture {
             capture.finish(key);
         }
@@ -319,6 +347,9 @@ impl AudioPipeline {
     pub fn close(&self) {
         if !self.streams.close(|key, state| self.finish(key, state)) {
             return;
+        }
+        if let Some(route) = &self.echo {
+            route.close();
         }
         if let Some(agc) = &self.config.agc {
             agc.close();

@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice pipelines can cancel echo per audio stream and feed the canceller its reference at playback time in the capture format.
+
 - Cascaded voice channels convert capture to the pipeline format and each reply to the transport PCM format. A channel requires a 16-bit output at construction and logs an incompatible postprocessor when it keeps the preceding PCM16 frame. The standalone pipeline also supports 8- and 32-bit output.
 
 - `WakeWordListener` waits for a phrase on a shared capture source with a local

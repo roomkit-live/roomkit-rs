@@ -66,7 +66,7 @@ impl VoiceChannelOptions {
             .map_or(super::VoiceCapability::NONE, |backend| {
                 backend.capabilities()
             });
-        capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream)
+        capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None)
     }
 
     fn recognizer_for_binding(
@@ -238,20 +238,55 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(detector) = pipeline.and_then(|p| p.turn_detector.as_ref()) {
             detector.warmup()?;
         }
+        let output = pipeline.and_then(|p| {
+            let backend = options.backend.as_deref();
+            let capabilities =
+                backend.map_or(super::VoiceCapability::NONE, VoiceBackend::capabilities);
+            let echo = super::pipeline::echo::EchoRouting::configured(
+                p,
+                capabilities,
+                backend.is_some_and(VoiceBackend::feeds_aec_reference),
+            );
+            output::Output::with_echo(p, echo)
+        });
+        let unsubscribe = output
+            .as_ref()
+            .zip(options.backend.as_deref())
+            .and_then(|(out, backend)| out.subscribe_playback(backend));
         Ok(Self(Arc::new(Inner {
-            output: pipeline.and_then(output::Output::configured),
+            output,
             judgments: Arc::default(),
             id: channel_id,
             options,
             kit: OnceLock::new(),
             recording_reports: recording::Reports::default(),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                unsubscribe: unsubscribe.into_iter().collect(),
+                ..Default::default()
+            }),
         })))
     }
 
     /// Transport shared by this channel's sessions.
     pub fn backend(&self) -> Option<&Arc<dyn VoiceBackend>> {
         self.0.options.backend.as_ref()
+    }
+
+    fn bind_output(
+        &self,
+        session: &VoiceSession,
+        capture: &mut capture::CaptureStages,
+    ) -> Result<Option<Arc<output::OutputStream>>, ChannelError> {
+        let output = self
+            .0
+            .output
+            .as_ref()
+            .map(|p| p.for_session(session))
+            .transpose()?;
+        if let Some(out) = output.as_ref().filter(|out| out.observes_capture()) {
+            capture.set_echo(Arc::<output::OutputStream>::clone(out));
+        }
+        Ok(output)
     }
 
     /// Bind an accepted transport session to its room and start continuous recognition.
@@ -281,12 +316,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let (audio, rx) = mpsc::channel(128);
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
-        let capture = self.0.options.capture_stages(&session.id);
+        let mut capture = self.0.options.capture_stages(&session.id);
         let pipeline = self.0.options.pipeline.as_ref();
         let diarizer = pipeline.and_then(|p| p.diarization.clone());
         let (native, recognizer) = self.0.options.recognizer_for_binding(vad.is_some())?;
         let naming = self.0.options.pipeline_speakers && !native;
-        let dsp = capture.filters_audio();
+        let dsp = capture.filters_audio() || self.0.output.as_ref().is_some_and(|o| o.runs_aec());
         let (stopped, stop_signal) = watch::channel(false);
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
         let release_stages =
@@ -308,13 +343,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(v) = &vad {
             v.reset(&session.id);
         }
+        let output = self.bind_output(&session, &mut capture)?;
         let bound = Arc::new(Bound {
-            output: self
-                .0
-                .output
-                .as_ref()
-                .map(|p| p.for_session(&session))
-                .transpose()?,
+            output,
             recording,
             release_runtime: release_stages
                 .then(tokio::runtime::Handle::try_current)

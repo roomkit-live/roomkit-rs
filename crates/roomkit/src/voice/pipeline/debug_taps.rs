@@ -74,6 +74,7 @@ impl PipelineDebugTaps {
             .filter(|(name, _)| all || self.stages.iter().any(|s| s == name))
             .map(|&(name, label)| Tap {
                 stage: match name {
+                    "post_aec" => CaptureStage::Echo,
                     "post_agc" => CaptureStage::Gain,
                     "post_denoiser" => CaptureStage::Denoised,
                     _ => CaptureStage::Input,
@@ -88,11 +89,17 @@ impl PipelineDebugTaps {
 
 pub(crate) struct DebugTapSession(Vec<Tap>);
 impl DebugTapSession {
-    pub(crate) fn record(&mut self, before: &AudioFrame, gained: &AudioFrame, after: &AudioFrame) {
+    pub(crate) fn record(
+        &mut self,
+        before: &AudioFrame,
+        echo: &AudioFrame,
+        gained: &AudioFrame,
+        after: &AudioFrame,
+    ) {
         if before.data.is_empty() {
             return;
         }
-        if let Err(error) = self.write(before, gained, after) {
+        if let Err(error) = self.write(before, echo, gained, after) {
             tracing::warn!(%error, "disabling microphone WAV capture for this session");
             self.close();
         }
@@ -101,6 +108,7 @@ impl DebugTapSession {
     fn write(
         &mut self,
         before: &AudioFrame,
+        echo: &AudioFrame,
         gained: &AudioFrame,
         after: &AudioFrame,
     ) -> io::Result<()> {
@@ -113,6 +121,7 @@ impl DebugTapSession {
             if let Some(writer) = &mut tap.writer {
                 writer.append(match tap.stage {
                     CaptureStage::Input => before,
+                    CaptureStage::Echo => echo,
                     CaptureStage::Gain => gained,
                     CaptureStage::Denoised => after,
                 })?;
@@ -146,6 +155,7 @@ impl DebugTapSession {
 }
 
 enum CaptureStage {
+    Echo,
     Input,
     Gain,
     Denoised,

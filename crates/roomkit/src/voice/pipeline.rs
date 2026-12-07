@@ -1,4 +1,5 @@
 //! Stream processing shared by voice channels.
+pub(in crate::voice) mod echo;
 mod engine;
 pub(in crate::voice) mod pcm_stream;
 mod resampler;
@@ -71,6 +72,8 @@ pub struct AudioPipelineConfig {
     pub recording_config: Option<RecordingConfig>,
     /// Ordered stages applied to synthesized PCM before playback.
     pub postprocessors: Vec<Arc<dyn AudioPostProcessor>>,
+    /// Cancel acoustic echo unless the transport already cancels it.
+    pub aec: Option<Arc<dyn super::AecProvider>>,
     /// Apply gain control before denoising unless the backend supplies native gain.
     pub agc: Option<Arc<dyn AgcProvider>>,
     /// Settings for the built-in gain controller when no explicit provider is supplied.
@@ -100,6 +103,7 @@ impl Default for AudioPipelineConfig {
             postprocessors: Vec::new(),
             recorder: None,
             recording_config: None,
+            aec: None,
             agc: None,
             agc_config: None,
             denoiser: None,

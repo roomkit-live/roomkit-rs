@@ -2148,7 +2148,7 @@ reason = "language: synchronized accessors return observations held in Python mo
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "on_aec_tap", "on_audio_played", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "supports_playback_callback", "wait_playback"]
+members = ["audio_received_callback", "cancel_audio", "on_aec_tap", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "wait_playback"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
 
@@ -2486,7 +2486,7 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["aec", "dtmf", "dtmf_redaction", "telemetry", "inbound_dsp_threads"]
+params = ["dtmf", "dtmf_redaction", "telemetry", "inbound_dsp_threads"]
 scope = "media"
 reason = "The local voice pipeline supports gain control, denoising, VAD, diarization and turn detection. Other processing stages and pipeline policies are separate media features."
 
@@ -2515,6 +2515,11 @@ reason = "language: the public return type of AudioPipeline.process_inbound_stre
 
 [[missing]]
 python = "roomkit.voice.AudioPipeline"
-members = ["debug_tap", "enable_playback_aec_feed", "feed_aec_reference", "on_dtmf", "on_processed_frame", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "runs_aec", "set_aec_active", "set_parent_span"]
+members = ["debug_tap", "on_dtmf", "on_processed_frame", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "set_aec_active", "set_parent_span"]
 scope = "media"
-reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo-reference routing, stream-ending notifications, debug tap access and telemetry are tracked separately."
+reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo filter activation, stream-ending notifications, debug tap access and telemetry are tracked separately."
+
+[[exception]]
+rust = "roomkit::voice::AudioPlayedCallback"
+approved = "2026-12-07"
+reason = "language: names the shared PCM callback passed to VoiceBackend.on_audio_played."

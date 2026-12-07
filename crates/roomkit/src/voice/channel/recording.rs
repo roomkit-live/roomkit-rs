@@ -1,5 +1,5 @@
 //! A session's recording is visible to the audio path only after its start announcement.
-use super::lock;
+use super::{lock, output::OutputStream};
 use crate::{
     model::Metadata,
     turns::ChannelTurnHooks,
@@ -13,11 +13,19 @@ use crate::{
 };
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+
+#[derive(Debug)]
+struct Handoff {
+    frame: AudioFrame,
+    echo: Option<Weak<OutputStream>>,
+    record: bool,
+    _permit: OwnedSemaphorePermit,
+}
 
 #[derive(Debug)]
 pub(super) struct Recording {
@@ -27,7 +35,7 @@ pub(super) struct Recording {
     start_report: Mutex<Option<oneshot::Receiver<()>>>,
     admitted: AtomicBool,
     output_slot: Arc<Semaphore>,
-    pending_output: Mutex<Option<(AudioFrame, OwnedSemaphorePermit)>>,
+    pending_output: Mutex<Option<Handoff>>,
     stopped: watch::Receiver<bool>,
 }
 
@@ -110,29 +118,45 @@ impl Recording {
         Arc::clone(&self.output_slot).acquire_owned().await.ok()
     }
 
-    pub(super) fn handoff(self: &Arc<Self>, frame: AudioFrame, permit: OwnedSemaphorePermit) {
+    pub(super) fn handoff(
+        self: &Arc<Self>,
+        frame: AudioFrame,
+        permit: OwnedSemaphorePermit,
+        echo: Option<Weak<OutputStream>>,
+    ) {
         let mut next = lock(&self.pending_output);
-        if !self.live() {
+        let record = self.live();
+        if !record && echo.is_none() {
             return;
         }
-        *next = Some((frame, permit));
+        *next = Some(Handoff {
+            frame,
+            echo,
+            record,
+            _permit: permit,
+        });
         drop(next);
         let recording = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            if let Some(handle) = lock(&recording.handle).as_ref() {
-                recording.write_handoff(handle);
-            }
+            let handle = lock(&recording.handle);
+            recording.write_handoff(handle.as_ref());
         });
     }
 
-    // Serialize with stop and inbound writes. Stop can drain the accepted
-    // frame itself even when the blocking pool has yet to schedule its writer.
-    fn write_handoff(&self, handle: &RecordingHandle) {
-        let pending = lock(&self.pending_output).take();
-        if let Some((frame, _permit)) = pending
-            && let Err(error) = self.provider.tap_outbound(handle, &frame)
+    // Stop and the writer serialize on the handle. The slot stays reserved until
+    // both consumers have seen the accepted frame, in pipeline order.
+    fn write_handoff(&self, handle: Option<&RecordingHandle>) {
+        let Some(handoff) = lock(&self.pending_output).take() else {
+            return;
+        };
+        if handoff.record
+            && let Some(handle) = handle
+            && let Err(error) = self.provider.tap_outbound(handle, &handoff.frame)
         {
             tracing::warn!(session = %handle.session_id, %error, "failed to record outbound voice frame");
+        }
+        if let Some(output) = handoff.echo.and_then(|stream| stream.upgrade()) {
+            output.feed_reference(&handoff.frame, false);
         }
     }
 
@@ -156,7 +180,7 @@ impl Recording {
         self.admitted.store(false, Ordering::Release);
         self.output_slot.close();
         let handle = lock(&self.handle).take()?;
-        self.write_handoff(&handle);
+        self.write_handoff(Some(&handle));
         match self.provider.stop(&handle) {
             Ok(result) => Some(Finalized {
                 result,

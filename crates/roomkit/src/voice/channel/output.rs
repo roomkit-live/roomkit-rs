@@ -1,6 +1,10 @@
 //! The same ordered postprocessors serve direct speech and streamed room replies.
+mod handoff;
 use super::recording::Recording;
-use crate::voice::pipeline::pcm_stream::PcmStream;
+use crate::voice::pipeline::{
+    echo::{EchoCapture, EchoRouting, EchoStream},
+    pcm_stream::PcmStream,
+};
 use crate::voice::{AudioFormat, ResamplerProvider, pipeline::AudioPipelineConfig};
 use crate::{
     ChannelError,
@@ -13,12 +17,20 @@ use futures_util::{
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-type ActiveStreams = HashMap<String, Arc<Mutex<bool>>>;
+#[derive(Debug)]
+struct Active {
+    live: RwLock<bool>,
+    processors: Mutex<()>,
+    reference_slot: Option<Arc<tokio::sync::Semaphore>>,
+    echo: Option<Arc<EchoStream>>,
+}
+
+type ActiveStreams = HashMap<String, Arc<Active>>;
 
 type Chunks<'a> = BoxStream<'a, Result<AudioChunk, ChannelError>>;
 
@@ -26,24 +38,66 @@ type Chunks<'a> = BoxStream<'a, Result<AudioChunk, ChannelError>>;
 #[derive(Debug)]
 pub(super) struct Output {
     stages: Vec<Arc<dyn AudioPostProcessor>>,
+    echo: Option<Arc<EchoRouting>>,
     streams: Mutex<Option<ActiveStreams>>,
     conversion: Option<(Arc<dyn ResamplerProvider>, AudioFormat)>,
 }
 
 impl Output {
-    pub(super) fn configured(config: &AudioPipelineConfig) -> Option<Arc<Self>> {
+    pub(super) fn with_echo(
+        config: &AudioPipelineConfig,
+        echo: Option<Arc<EchoRouting>>,
+    ) -> Option<Arc<Self>> {
         let conversion = config
             .contract
             .as_ref()
             .zip(config.resampler.as_ref())
             .map(|(c, provider)| (Arc::clone(provider), c.transport_outbound_format.clone()));
-        (!config.postprocessors.is_empty() || conversion.is_some()).then(|| {
+        (!config.postprocessors.is_empty() || conversion.is_some() || echo.is_some()).then(|| {
             Arc::new(Self {
                 stages: config.postprocessors.clone(),
+                echo,
                 streams: Mutex::new(Some(HashMap::new())),
                 conversion,
             })
         })
+    }
+
+    pub(super) fn runs_aec(&self) -> bool {
+        self.echo.is_some()
+    }
+
+    pub(super) fn subscribe_playback(
+        self: &Arc<Self>,
+        backend: &dyn crate::voice::VoiceBackend,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        let route = self.echo.as_ref()?;
+        if !backend.supports_playback_callback() || backend.feeds_aec_reference() {
+            return None;
+        }
+        route.enable_playback();
+        let chain = Arc::downgrade(self);
+        backend.on_audio_played(Arc::new(move |session, frame| {
+            if frame
+                .metadata
+                .get("capture_paused")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                return;
+            }
+            let current = super::lock(&session.output).clone();
+            if let (Some(stream), Some(chain)) = (current, chain.upgrade())
+                && Arc::ptr_eq(&stream.chain, &chain)
+            {
+                stream.feed_reference(frame, true);
+            }
+        }))
+    }
+
+    #[cfg(test)]
+    fn configured(config: &AudioPipelineConfig) -> Option<Arc<Self>> {
+        Self::with_echo(config, None)
     }
 
     #[cfg(test)]
@@ -65,24 +119,46 @@ impl Output {
         {
             return Ok(Arc::clone(current));
         }
-        let output = self.open(&session.id)?;
+        let output = self.open_for(&session.id, session.state() != VoiceSessionState::Ended)?;
         if session.state() != VoiceSessionState::Ended {
             *slot = Some(Arc::clone(&output));
         }
         Ok(output)
     }
 
+    #[cfg(test)]
     fn open(self: &Arc<Self>, key: &str) -> Result<Arc<OutputStream>, ChannelError> {
+        self.open_for(key, true)
+    }
+
+    fn open_for(
+        self: &Arc<Self>,
+        key: &str,
+        allow_echo: bool,
+    ) -> Result<Arc<OutputStream>, ChannelError> {
         let mut streams = super::lock(&self.streams);
         let streams = streams.as_mut().ok_or("voice output is closed")?;
         if streams.contains_key(key) {
             return Err("voice output id belongs to another session".into());
         }
         self.reset(key);
-        let live = Arc::new(Mutex::new(true));
-        streams.insert(key.into(), Arc::clone(&live));
+        let active = Arc::new(Active {
+            live: RwLock::new(true),
+            processors: Mutex::new(()),
+            reference_slot: self
+                .echo
+                .as_ref()
+                .filter(|r| allow_echo && r.uses_generated_reference())
+                .map(|_| Arc::new(tokio::sync::Semaphore::new(1))),
+            echo: self
+                .echo
+                .as_ref()
+                .filter(|_| allow_echo)
+                .map(|route| route.stream(key)),
+        });
+        streams.insert(key.into(), Arc::clone(&active));
         Ok(Arc::new(OutputStream {
-            live,
+            active,
             chain: Arc::clone(self),
             key: key.into(),
             ended: AtomicBool::default(),
@@ -95,7 +171,11 @@ impl Output {
         }
         if let Some(streams) = super::lock(&self.streams).as_mut() {
             *live = false;
-            streams.remove(key);
+            if let Some(active) = streams.remove(key)
+                && let Some(echo) = &active.echo
+            {
+                echo.finish();
+            }
             self.reset(key);
         }
     }
@@ -117,9 +197,15 @@ impl Output {
         let streams = super::lock(&self.streams).take();
         if let Some(streams) = streams {
             for (key, active) in streams {
-                let mut live = super::lock(&active);
+                let mut live = active.live.write().unwrap_or_else(PoisonError::into_inner);
+                if let Some(echo) = &active.echo {
+                    echo.finish();
+                }
                 *live = false;
                 self.reset(&key);
+            }
+            if let Some(route) = &self.echo {
+                route.close();
             }
             for stage in &self.stages {
                 stage.close();
@@ -131,7 +217,7 @@ impl Output {
 #[derive(Debug)]
 pub(in crate::voice) struct OutputStream {
     chain: Arc<Output>,
-    live: Arc<Mutex<bool>>,
+    active: Arc<Active>,
     key: String,
     ended: AtomicBool,
 }
@@ -143,9 +229,17 @@ impl OutputStream {
         }
         // An in-flight worker releases the stages after unlocking. A synchronous
         // session transition must never wait on DSP running in the blocking pool.
-        if let Ok(mut live) = self.live.try_lock() {
+        self.try_release();
+    }
+
+    fn try_release(&self) {
+        if let Ok(mut live) = self.active.live.try_write() {
             self.chain.release(&self.key, &mut live);
         }
+    }
+
+    pub(super) fn observes_capture(&self) -> bool {
+        self.active.echo.is_some()
     }
 
     fn process(
@@ -154,9 +248,32 @@ impl OutputStream {
         cancelled: &AtomicBool,
         converter: Option<&PcmStream>,
     ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
-        let live = super::lock(&self.live);
-        let result = if *live && !self.ended.load(Ordering::Acquire) {
+        self.while_live(|| {
+            let _exclusive = super::lock(&self.active.processors);
             self.process_frame(chunk, cancelled, converter)
+        })
+    }
+
+    pub(super) fn feed_reference(&self, frame: &AudioFrame, played: bool) {
+        drop(self.while_live(|| {
+            if let Some(echo) = &self.active.echo {
+                echo.feed(frame, played);
+            }
+            Ok(())
+        }));
+    }
+
+    fn while_live<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, ChannelError>,
+    ) -> Result<T, ChannelError> {
+        let live = self
+            .active
+            .live
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let result = if *live && !self.ended.load(Ordering::Acquire) {
+            work()
         } else {
             Err("voice output stream ended".into())
         };
@@ -164,7 +281,7 @@ impl OutputStream {
         // Check after unlocking so finish() either takes the lock itself or
         // leaves cleanup to a worker that will observe the end flag here.
         if self.ended.load(Ordering::Acquire) {
-            self.chain.release(&self.key, &mut super::lock(&self.live));
+            self.try_release();
             return Err("voice output stream ended".into());
         }
         result
@@ -202,6 +319,20 @@ impl OutputStream {
             chunk.timestamp_ms = frame.timestamp_ms.map(|ms| ms as i64);
         }
         Ok((chunk, frame))
+    }
+}
+
+impl EchoCapture for OutputStream {
+    fn capture(&self, frame: &AudioFrame) -> Option<AudioFrame> {
+        self.while_live(|| {
+            Ok(self
+                .active
+                .echo
+                .as_ref()
+                .and_then(|echo| echo.capture(frame)))
+        })
+        .ok()
+        .flatten()
     }
 }
 
@@ -244,22 +375,19 @@ pub(super) fn processed<'a>(
             target.clone(),
         )))
     });
+    let handoff = handoff::Handoff::new(recording, output);
     let output = output.map(Arc::downgrade);
-    let recording = recording.cloned();
     let playback = PlaybackGuard(Arc::default());
     let chunks = super::pcm_chunks::aligned(chunks);
     stream::try_unfold((chunks, None), move |(mut chunks, mut format)| {
         let output = output.clone();
         let converter = converter.clone();
-        let recording = recording.clone();
+        let handoff = handoff.clone();
         let cancelled = playback.flag();
         async move {
             // Reserve space before polling the next frame. Reading the final
             // marker also waits for the preceding accepted tap to finish.
-            let permit = match &recording {
-                Some(recorder) => recorder.reserve_output().await,
-                None => None,
-            };
+            let permit = handoff.reserve().await;
             let Some(mut chunk) = chunks.try_next().await? else {
                 return Ok(None);
             };
@@ -284,9 +412,7 @@ pub(super) fn processed<'a>(
                 chunk = processed;
                 // No await between admitting this frame and yielding it to the
                 // transport. Dropping a suspended processor cannot record it.
-                if let (Some(recording), Some(permit)) = (recording, permit) {
-                    recording.handoff(frame, permit);
-                }
+                handoff.submit(frame, permit);
                 format = Some((chunk.sample_rate, chunk.channels));
             }
             Ok(Some((chunk, (chunks, format))))

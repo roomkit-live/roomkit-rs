@@ -177,6 +177,24 @@ fn direct_utterances_share_only_their_own_session_state() {
     next.finish();
 }
 
+#[derive(Default, Debug)]
+struct ReferenceLog(Mutex<Vec<String>>);
+
+impl crate::voice::AecProvider for ReferenceLog {
+    fn name(&self) -> &'static str {
+        "logged"
+    }
+    fn process(&self, frame: AudioFrame, _stream: &str) -> AudioFrame {
+        frame
+    }
+    fn feed_reference(&self, _frame: &AudioFrame, stream: &str) {
+        self.0.lock().unwrap().push(format!("reference {stream}"));
+    }
+    fn reset(&self, stream: &str) {
+        self.0.lock().unwrap().push(format!("reset {stream}"));
+    }
+}
+
 #[tokio::test]
 async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
     use std::time::Duration;
@@ -204,11 +222,17 @@ async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
     for close_channel in [false, true] {
         let (entered, started) = tokio::sync::oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
-        let chain = Output::new(&[Arc::new(Gate {
-            entered: Mutex::new(Some(entered)),
-            release: Mutex::new(gate),
-        })])
-        .unwrap();
+        let log = Arc::new(ReferenceLog::default());
+        let config = AudioPipelineConfig {
+            aec: Some(Arc::<ReferenceLog>::clone(&log)),
+            postprocessors: vec![Arc::new(Gate {
+                entered: Mutex::new(Some(entered)),
+                release: Mutex::new(gate),
+            })],
+            ..Default::default()
+        };
+        let echo = EchoRouting::configured(&config, crate::voice::VoiceCapability::NONE, false);
+        let chain = Output::with_echo(&config, echo).unwrap();
         let stream = chain.open("listener").unwrap();
         let active = Arc::clone(&stream);
         let processing = tokio::task::spawn_blocking(move || {
@@ -219,6 +243,16 @@ async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
             )
         });
         started.await.unwrap();
+        let frame = AudioFrame::new(
+            vec![7, 0].into(),
+            crate::voice::AudioFrameOptions::default(),
+        )
+        .unwrap();
+        stream.feed_reference(&frame, true);
+        assert_eq!(
+            log.0.lock().unwrap().as_slice(),
+            &["reset listener", "reference listener"]
+        );
         let unlock = tokio::spawn(async move { release.send(()).unwrap() });
         if close_channel {
             chain.close().await;
@@ -310,4 +344,48 @@ async fn an_interrupted_reply_cannot_leak_filter_history_into_the_next_reply() {
         assert_eq!(chunk.data.len(), 320);
         assert!(chunk.data.iter().all(|&byte| byte == 0));
     }
+}
+
+#[tokio::test]
+async fn a_conversion_rejected_by_the_transport_does_not_feed_the_echo_reference() {
+    use crate::voice::pipeline::AudioPipelineContract;
+    #[derive(Debug)]
+    struct WrongWidth;
+    impl ResamplerProvider for WrongWidth {
+        fn name(&self) -> &'static str {
+            "wrong-width"
+        }
+        fn resample(
+            &self,
+            frame: &AudioFrame,
+            _: u32,
+            _: u16,
+            _: u16,
+            _: &str,
+        ) -> Result<AudioFrame, ChannelError> {
+            Ok(AudioFrame {
+                data: vec![0; 4].into(),
+                sample_width: 4,
+                ..frame.clone()
+            })
+        }
+    }
+    let log = Arc::new(ReferenceLog::default());
+    let config = AudioPipelineConfig {
+        aec: Some(Arc::<ReferenceLog>::clone(&log)),
+        resampler: Some(Arc::new(WrongWidth)),
+        contract: Some(AudioPipelineContract::default()),
+        ..Default::default()
+    };
+    let echo = EchoRouting::configured(&config, crate::voice::VoiceCapability::NONE, false);
+    let chain = Output::with_echo(&config, echo).unwrap();
+    let lease = chain.open("speaker").unwrap();
+    let chunks = stream::iter([Ok(AudioChunk::new(vec![10, 0].into()))]).boxed();
+    assert!(
+        processed(Some(&lease), None, chunks)
+            .try_next()
+            .await
+            .is_err()
+    );
+    assert_eq!(log.0.lock().unwrap().as_slice(), &["reset speaker"]);
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 /// Providers and writers for one capture stream. The same lock serializes processing
 /// with reset on disconnect, even when a blocking call outlives its async worker.
 pub(in crate::voice) struct CaptureStages {
+    echo: Option<Arc<dyn super::echo::EchoCapture>>,
     agc: Option<Arc<dyn AgcProvider>>,
     native_gain: bool,
     converter: Option<PcmStream>,
@@ -22,10 +23,12 @@ impl CaptureStages {
         pipeline: Option<&AudioPipelineConfig>,
         capabilities: VoiceCapability,
         stream: &str,
+        echo: Option<Arc<dyn super::echo::EchoCapture>>,
     ) -> Self {
         let agc = pipeline.and_then(|p| p.agc.clone());
         let native_gain = capabilities & VoiceCapability::NATIVE_AGC == VoiceCapability::NATIVE_AGC;
         Self {
+            echo,
             agc,
             native_gain,
             converter: pipeline.and_then(|p| {
@@ -56,8 +59,15 @@ impl CaptureStages {
         converter.convert(&frame)
     }
 
+    pub(in crate::voice) fn set_echo(&mut self, echo: Arc<dyn super::echo::EchoCapture>) {
+        self.echo = Some(echo);
+    }
+
     pub(in crate::voice) fn filters_audio(&self) -> bool {
-        (self.agc.is_some() && !self.native_gain) || self.denoiser.is_some() || self.taps.is_some()
+        self.echo.is_some()
+            || (self.agc.is_some() && !self.native_gain)
+            || self.denoiser.is_some()
+            || self.taps.is_some()
     }
 
     pub(in crate::voice) fn reset(&self, stream: &str) {
@@ -78,20 +88,22 @@ impl CaptureStages {
     }
 
     pub(in crate::voice) fn process(&mut self, stream: &str, input: AudioFrame) -> AudioFrame {
+        let echo = self.echo.as_ref().and_then(|stage| stage.capture(&input));
+        let clean = echo.as_ref().unwrap_or(&input);
         let gained = self
             .agc
             .as_ref()
             .filter(|_| !self.native_gain)
-            .and_then(|agc| filtered("agc", agc.name(), &input, agc.process(&input, stream)));
-        let current = gained.as_ref().unwrap_or(&input);
+            .and_then(|agc| filtered("agc", agc.name(), clean, agc.process(clean, stream)));
+        let current = gained.as_ref().unwrap_or(clean);
         let denoised = self
             .denoiser
             .as_ref()
             .and_then(|d| filtered("denoiser", d.name(), current, d.process(current, stream)));
         if let Some(taps) = &mut self.taps {
-            taps.record(&input, current, denoised.as_ref().unwrap_or(current));
+            taps.record(&input, clean, current, denoised.as_ref().unwrap_or(current));
         }
-        denoised.or(gained).unwrap_or(input)
+        denoised.or(gained).or(echo).unwrap_or(input)
     }
 }
 

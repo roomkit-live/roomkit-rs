@@ -104,6 +104,9 @@ impl std::fmt::Debug for VoiceAudio<'_> {
 pub type AudioReceivedCallback =
     Arc<dyn Fn(Arc<VoiceSession>, Bytes) -> VoiceFuture<'static> + Send + Sync>;
 
+/// A PCM block observed at playback time for its session.
+pub type AudioPlayedCallback = Arc<dyn Fn(Arc<VoiceSession>, &AudioFrame) + Send + Sync>;
+
 /// A notification from a transport whose client disconnected.
 pub type TransportDisconnectCallback = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
@@ -118,6 +121,14 @@ pub trait VoiceBackend: Send + Sync + 'static {
     /// Whether this backend supplies the acoustic echo canceller's rendered reference.
     fn feeds_aec_reference(&self) -> bool {
         false
+    }
+    /// Whether the transport reports the samples its speaker plays.
+    fn supports_playback_callback(&self) -> bool {
+        false
+    }
+    /// Observe rendered blocks. Shared transports may return an unsubscribe operation.
+    fn on_audio_played(&self, _callback: AudioPlayedCallback) -> Option<Box<dyn FnOnce() + Send>> {
+        None
     }
     /// Bind an existing connection to a session.
     fn accept<'a>(
