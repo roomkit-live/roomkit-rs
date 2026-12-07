@@ -8,9 +8,11 @@ mod interruption;
 mod say;
 mod segmented;
 mod session;
+mod speakers;
 pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
+pub use speakers::SpeakerChangeEvent;
 
 use super::pipeline::{AudioPipelineConfig, DebugTapSession, DenoiserProvider, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
@@ -100,6 +102,8 @@ struct State {
 
 struct Bound {
     denoiser: Mutex<Option<Arc<dyn DenoiserProvider>>>,
+    speakers_enabled: bool,
+    speakers: Mutex<speakers::SpeakerTracker>,
     dsp_runtime: Option<tokio::runtime::Handle>,
     taps: Option<Mutex<DebugTapSession>>,
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
@@ -146,7 +150,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     /// Create a voice channel. Devices and providers are used when a session binds.
     ///
     /// # Errors
-    /// Unsegmented input requires streaming STT. Diarized input is not yet supported.
+    /// Unsegmented input requires streaming STT. Speaker labels require a continuous streaming recognizer.
     /// VAD configuration errors are reported before opening the microphone.
     pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Result<Self, ChannelError> {
         let pipeline = options.pipeline.as_ref();
@@ -159,8 +163,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
             taps.validate()?;
         }
         if let Some(stt) = &options.stt {
-            if stt.supports_diarization() {
-                return Err("voice channel does not support diarizing STT".into());
+            if stt.supports_diarization() && (vad.is_some() || !stt.supports_streaming()) {
+                return Err(
+                    "diarizing STT requires continuous streaming without a local VAD".into(),
+                );
             }
             if !stt.supports_streaming() && vad.is_none() {
                 return Err("continuous voice input requires streaming STT".into());
@@ -242,6 +248,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
             v.reset(&session.id);
         }
         let bound = Arc::new(Bound {
+            speakers_enabled: self
+                .0
+                .options
+                .stt
+                .as_ref()
+                .is_some_and(|stt| stt.supports_diarization()),
+            speakers: Mutex::default(),
             vad: Mutex::new(vad),
             taps: taps.map(Mutex::new),
             dsp_runtime: dsp.then(tokio::runtime::Handle::current),

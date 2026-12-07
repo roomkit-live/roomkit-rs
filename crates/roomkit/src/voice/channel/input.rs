@@ -328,6 +328,7 @@ async fn route<S: ConversationStore>(
 ) -> Result<(), ChannelError> {
     let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
     let mut turns = DuplexTurns::from_stream(events.map(Ok).boxed());
+    turns.speaker_epoch = bound.speakers_enabled.then_some(0);
     turns.semantic = semantic;
     turns.backchannel = backchannel;
     turns.observe(Observer {
@@ -397,7 +398,7 @@ async fn uninterrupted<S: ConversationStore>(
 async fn submit<S: ConversationStore>(
     kit: &RoomKit<S>,
     bound: &Bound,
-    words: TranscriptionResult,
+    (epoch, words): (Option<u64>, TranscriptionResult),
 ) -> Result<Option<DeliveryHandle>, ChannelError> {
     let session = &bound.session;
     let hooks = kit.inner.wiring().channel_hooks(
@@ -405,14 +406,12 @@ async fn submit<S: ConversationStore>(
         &session.channel_id,
         &ChannelType::VOICE,
     );
+    let speaker = super::speakers::Attribution::new(&words, epoch);
     let decision = hooks
         .run(crate::voice::TranscriptionEvent::new(
             Arc::clone(session),
             words.text,
-            crate::voice::TranscriptionEventOptions {
-                language: words.language,
-                ..Default::default()
-            },
+            speaker.options(words.language),
         ))
         .await;
     if decision.blocked.is_some() || decision.payload.text.trim().is_empty() {
@@ -420,12 +419,15 @@ async fn submit<S: ConversationStore>(
     }
     let mut message = InboundMessage::new(
         session.channel_id.clone(),
-        session.participant_id.as_str(),
-        TextContent::new(decision.payload.text),
+        speaker.sender(&decision.payload, &session.participant_id),
+        TextContent::new(decision.payload.text.clone()),
     );
     message
         .metadata
         .insert("voice_session_id".into(), session.id.clone().into());
+    if let Some(event) = speaker.apply(bound, &decision.payload, &mut message.metadata) {
+        hooks.observe_after_context(&event).await;
+    }
     let result = crate::voice::within_voice_session(
         Some(Arc::clone(session)),
         kit.process_inbound(

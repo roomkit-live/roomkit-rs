@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Continuous voice channels carry STT speaker labels and stream epochs into transcription hooks and room messages, and emit speaker changes.
+
 - Voice channels support semantic interruption with a configurable English and French backchannel detector. Acknowledgements during playback raise `OnBackchannel` and ordinary caller turns can still interrupt.
 
 - Voice channels can use a semantic turn detector after recognition to hold incomplete utterances across pauses. The local VAD continues to detect interruptions during inference.

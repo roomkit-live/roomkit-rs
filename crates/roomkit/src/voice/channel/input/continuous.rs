@@ -8,7 +8,7 @@ use crate::{
         pipeline::{Recognition, backchannel::SpeechWindow},
     },
 };
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -49,6 +49,7 @@ async fn recognize<S: ConversationStore>(
     semantic_enabled: bool,
     wait: Option<Duration>,
 ) -> Result<(), ChannelError> {
+    let mut consecutive_failures = 0_u32;
     while let Some(first) = audio.recv().await {
         let current = Mutex::new(None::<Arc<SpeechWindow>>);
         let input = stream::once(async { Ok::<_, ChannelError>(first) })
@@ -73,7 +74,23 @@ async fn recognize<S: ConversationStore>(
             Ok(chunk)
         });
         let mut results = stt.transcribe_stream(input.boxed(), None);
-        while let Some(mut result) = results.try_next().await? {
+        while let Some(item) = results.next().await {
+            let mut result = match item {
+                Ok(words) => words,
+                Err(error) if stt.supports_diarization() && consecutive_failures < 3 => {
+                    // The next connection starts a new label namespace. A persistent
+                    // outage must still reach the session owner.
+                    consecutive_failures += 1;
+                    tracing::warn!(attempt = consecutive_failures, %error, "diarizing STT stream failed");
+                    tokio::time::sleep(Duration::from_millis(100 << (consecutive_failures - 1)))
+                        .await;
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            if result.is_final && !result.text.trim().is_empty() {
+                consecutive_failures = 0;
+            }
             if wait.is_some()
                 && (result.is_speech_start
                     || (!result.text.trim().is_empty() && lock(&current).is_none()))

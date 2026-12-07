@@ -16,7 +16,8 @@ pub struct DuplexTurns<'a> {
     observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<Recognition, ChannelError>>,
     segments: Vec<TranscriptionResult>,
-    ready: VecDeque<TranscriptionResult>,
+    ready: VecDeque<(Option<u64>, TranscriptionResult)>,
+    pub(crate) speaker_epoch: Option<u64>,
     ended: bool,
     pending_echo: bool,
     echo_segments: Vec<TranscriptionResult>,
@@ -86,6 +87,7 @@ impl<'a> DuplexTurns<'a> {
             stream,
             segments: Vec::new(),
             ready: VecDeque::new(),
+            speaker_epoch: None,
             ended: false,
             pending_echo: false,
             echo_segments: Vec::new(),
@@ -102,12 +104,12 @@ impl<'a> DuplexTurns<'a> {
     /// # Errors
     /// Recognition failed or the stream ended before its final speech boundary.
     pub async fn next_turn(&mut self) -> Result<Option<String>, ChannelError> {
-        Ok(self.next_transcript().await?.map(|result| result.text))
+        Ok(self.next_transcript().await?.map(|(_, result)| result.text))
     }
 
     pub(crate) async fn next_transcript(
         &mut self,
-    ) -> Result<Option<TranscriptionResult>, ChannelError> {
+    ) -> Result<Option<(Option<u64>, TranscriptionResult)>, ChannelError> {
         loop {
             if let Some(turn) = self.ready.pop_front() {
                 return Ok(Some(turn));
@@ -180,7 +182,7 @@ impl<'a> DuplexTurns<'a> {
                     if let Some((complete, confidence)) = gate.decide(wake?) {
                         let text = gate.words();
                         if complete && let Some(words) = gate.take() {
-                            self.ready.push_back(words);
+                            self.queue_segments(words)?;
                         }
                         if let Some(observer) = &self.observer {
                             observer.decision(complete, text, confidence).await;
@@ -278,6 +280,12 @@ impl<'a> DuplexTurns<'a> {
             }
             Recognition::StableEvidence(words) => (words, true, None),
             Recognition::StreamEnded => {
+                if let Some(epoch) = self.speaker_epoch {
+                    if let Some(words) = self.semantic.as_mut().and_then(SemanticTurns::take) {
+                        self.queue_segments(words)?;
+                    }
+                    self.speaker_epoch = Some(epoch + 1);
+                }
                 if let Some(gate) = self.backchannel.as_mut() {
                     gate.begin(None);
                 }
@@ -375,6 +383,27 @@ impl<'a> DuplexTurns<'a> {
         Ok(human)
     }
 
+    fn queue_segments(&mut self, mut words: TranscriptionResult) -> Result<(), ChannelError> {
+        if self.speaker_epoch.is_some() && !words.segments.is_empty() {
+            for segment in std::mem::take(&mut words.segments) {
+                if segment.text.trim().is_empty() {
+                    continue;
+                }
+                if self.ready.len() >= 16 {
+                    return Err("voice agent could not keep up with incoming turns".into());
+                }
+                let mut turn = TranscriptionResult::new(segment.text.clone());
+                turn.language.clone_from(&words.language);
+                turn.segments.push(segment);
+                turn.is_speech_end = true;
+                self.ready.push_back((self.speaker_epoch, turn));
+            }
+        } else {
+            self.ready.push_back((self.speaker_epoch, words));
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn accept(
         &mut self,
@@ -441,7 +470,7 @@ impl<'a> DuplexTurns<'a> {
             if let Some(gate) = self.semantic.as_mut() {
                 gate.append(words, frame)?;
             } else {
-                self.ready.push_back(words);
+                self.queue_segments(words)?;
             }
         }
         Ok(speech)

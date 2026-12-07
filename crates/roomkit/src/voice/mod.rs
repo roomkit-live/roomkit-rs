@@ -16,6 +16,7 @@ pub use events::{
     VadSilenceEvent,
 };
 mod channel;
+pub use channel::SpeakerChangeEvent;
 pub use channel::{
     VoiceChannel, VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions,
 };

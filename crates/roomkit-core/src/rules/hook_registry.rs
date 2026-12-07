@@ -83,6 +83,8 @@ pub enum HookTrigger {
     OnTurnIncomplete,
     /// The listener acknowledged a reply during playback.
     OnBackchannel,
+    /// A different speaker was identified in the audio stream.
+    OnSpeakerChange,
     /// Local VAD reported a silence duration.
     OnVadSilence,
     /// Local VAD reported an audio level.
@@ -251,6 +253,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnSpeakerChange
             | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
@@ -310,6 +313,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnSpeakerChange
             | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
@@ -401,6 +405,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnSpeakerChange
             | Self::OnBackchannel
             | Self::OnVadSilence
             | Self::OnVadAudioLevel

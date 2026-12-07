@@ -255,7 +255,7 @@ async fn provisional_terminal_words_belong_to_the_completed_turn() -> Result<(),
 mod playback;
 
 #[test]
-fn a_channel_without_speaker_attribution_refuses_a_diarizing_provider() {
+fn a_batch_only_diarizing_provider_requires_continuous_streaming() {
     struct Diarizing;
     impl SttProvider for Diarizing {
         fn supports_diarization(&self) -> bool {
@@ -290,3 +290,6 @@ mod vad;
 
 #[path = "voice_channel/text_filter.rs"]
 mod text_filter;
+
+#[path = "voice_channel/speakers.rs"]
+mod speakers;
