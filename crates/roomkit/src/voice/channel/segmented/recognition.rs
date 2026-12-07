@@ -16,7 +16,7 @@ pub(super) async fn transcribe(
     tx: &mpsc::Sender<Recognition>,
     semantic_enabled: bool,
 ) -> Result<(), ChannelError> {
-    tx.send(Recognition::LocalRecognitionStarted(segment.window))
+    tx.send(Recognition::SegmentStarted(segment.window, true))
         .await?;
     let (frame, streamed) = match segment.audio {
         Utterance::Stream(stream) => {

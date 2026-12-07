@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::voice::PhraseBackchannelDetector;
 
@@ -12,9 +11,9 @@ async fn late_local_words_keep_the_overlap_at_capture() {
     let mut gate =
         BackchannelGate::configured(&config, Some(Arc::new(detector)), "call".into()).unwrap();
     let window = SpeechWindow::new(Some(1));
-    gate.begin_local(Arc::clone(&window));
+    gate.begin_window(Arc::clone(&window), true);
     tokio::time::advance(Duration::from_secs(2)).await;
-    assert!(!gate.timed_out(true, &mut Vec::new()));
+    assert_eq!(window.duration(), Duration::ZERO);
     window.finish();
     let mut report = None;
     let mut ack = TranscriptionResult::new("D’accord.");
@@ -31,19 +30,18 @@ async fn batch_capture_can_interrupt_before_recognition_starts() {
     let first = SpeechWindow::new(Some(1));
     first.finish();
     let next = SpeechWindow::new(Some(1));
-    gate.begin_local(first);
+    gate.begin_window(first, true);
     gate.received_words();
-    let block = AudioFrame::new(vec![0; 640].into(), Default::default()).unwrap();
     let threshold = gate.local_wait(false);
-    assert!(!next.advance(&block, 1, threshold));
+    assert!(!next.advance(20_000, 1, threshold));
     tokio::time::advance(Duration::from_secs(2)).await;
-    assert!(gate.deadline().is_none());
+    assert_eq!(next.duration(), Duration::from_millis(20));
     for _ in 1..14 {
-        assert!(!next.advance(&block, 1, threshold));
+        assert!(!next.advance(20_000, 1, threshold));
     }
-    assert!(next.advance(&block, 1, threshold));
+    assert!(next.advance(20_000, 1, threshold));
     assert!(gate.duration_reached(&next, 1));
-    gate.begin_local(Arc::clone(&next));
+    gate.begin_window(Arc::clone(&next), true);
     let words = TranscriptionResult::new("hello");
     assert!(!gate.hold(&words, true, None, &mut Vec::new(), &mut None));
 }
@@ -53,12 +51,11 @@ fn only_audio_over_the_same_playback_confirms_an_interruption() {
     let gate =
         BackchannelGate::configured(&InterruptionConfig::default(), None, "call".into()).unwrap();
     let window = SpeechWindow::new(None);
-    let frame = AudioFrame::new(vec![0; 3200].into(), Default::default()).unwrap();
     let wait = gate.local_wait(false);
     for id in [1, 1, 2, 2] {
-        assert!(!window.advance(&frame, id, wait));
+        assert!(!window.advance(100_000, id, wait));
     }
-    assert!(window.advance(&frame, 2, wait));
+    assert!(window.advance(100_000, 2, wait));
     assert!(!gate.duration_reached(&window, 1));
     assert!(gate.duration_reached(&window, 2));
 }
@@ -76,13 +73,21 @@ async fn only_the_semantic_strategy_uses_the_detector() {
         ..opts
     };
     let mut gate = BackchannelGate::configured(&opts, Some(detector), "call".into()).unwrap();
-    gate.begin(Some(true));
+    let window = SpeechWindow::new(Some(1));
+    gate.begin_window(Arc::clone(&window), false);
     let stable = TranscriptionResult::new("oui");
     let mut admitted = Vec::new();
     let mut report = None;
     assert!(gate.hold(&stable, true, None, &mut admitted, &mut report));
     assert!(report.is_none());
     tokio::time::advance(Duration::from_millis(300)).await;
-    assert!(gate.timed_out(true, &mut admitted));
+    assert_eq!(window.duration(), Duration::ZERO);
+    assert!(window.advance(300_000, 1, gate.local_wait(true)));
+    assert!(gate.duration_reached(&window, 1));
+    let endpoint = TranscriptionResult {
+        is_speech_end: true,
+        ..TranscriptionResult::new("")
+    };
+    assert!(!gate.hold(&endpoint, true, None, &mut admitted, &mut report));
     assert_eq!(admitted[0].text, "oui");
 }

@@ -123,3 +123,36 @@ async fn an_idle_ack_is_a_turn_and_stop_interrupts_direct_speech() -> Result<(),
     idle.kit.close().await?;
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_continuous_microphone_leaves_playback_running() -> Result<(), ChannelError> {
+    let onset = TranscriptionResult {
+        is_speech_start: true,
+        ..partial("")
+    };
+    let call = open_with_pipeline(vec![onset, partial("")], true, Some(configured())).await?;
+    let greeting = call.voice.say(&call.session, "Welcome", None);
+    let caller = async {
+        call.speaker.started.notified().await;
+        feed(&call).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(call.speaker.is_playing(&call.session));
+        // One second of PCM during the same utterance now confirms the interruption.
+        call.input
+            .feed_audio(AudioChunk {
+                format: "pcm".into(),
+                ..AudioChunk::new(vec![1; 32_000].into())
+            })
+            .await?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(!call.speaker.is_playing(&call.session));
+        call.input.finish_input();
+        call.input.wait().await
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(greeting, caller)
+    })
+    .await??;
+    call.kit.close().await?;
+    Ok(())
+}

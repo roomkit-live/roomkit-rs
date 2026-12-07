@@ -1,4 +1,5 @@
 //! Keep recognition running while the room decides and speaks.
+mod continuous;
 use super::{Bound, VoiceChannel, lock};
 use crate::voice::pipeline::Recognition;
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
         TranscriptionResult, VoiceBackend, pipeline::DuplexTurns,
     },
 };
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -118,7 +119,16 @@ pub(super) fn start<S: ConversationStore>(
                     )
                     .await
                 } else {
-                    continuous(&kit, stt.as_deref(), &bound, audio, tx, semantic_enabled).await
+                    continuous::listen(
+                        &kit,
+                        stt.as_deref(),
+                        &bound,
+                        audio,
+                        tx,
+                        semantic_enabled,
+                        local_wait,
+                    )
+                    .await
                 }
             };
             tokio::try_join!(
@@ -156,79 +166,6 @@ pub(super) fn start<S: ConversationStore>(
             .finished
             .send_replace(Some(outcome.map_err(|e| e.to_string())));
     })
-}
-
-async fn continuous<S: ConversationStore>(
-    kit: &WeakRoomKit<S>,
-    stt: Option<&dyn SttProvider>,
-    bound: &Arc<Bound>,
-    audio: mpsc::Receiver<AudioChunk>,
-    tx: mpsc::Sender<Recognition>,
-    semantic_enabled: bool,
-) -> Result<(), ChannelError> {
-    let listen = |mut input: mpsc::Receiver<AudioChunk>| async move {
-        if let Some(stt) = stt {
-            recognize(kit, stt, bound, input, tx, semantic_enabled).await
-        } else {
-            while input.recv().await.is_some() {}
-            Ok(())
-        }
-    };
-    if bound.dsp_runtime.is_some() {
-        let (out, rx) = mpsc::channel(2);
-        tokio::try_join!(super::denoise::relay(bound, audio, out), listen(rx))?;
-        Ok(())
-    } else {
-        listen(audio).await
-    }
-}
-async fn recognize<S: ConversationStore>(
-    kit: &WeakRoomKit<S>,
-    stt: &dyn SttProvider,
-    bound: &Bound,
-    mut audio: mpsc::Receiver<AudioChunk>,
-    tx: mpsc::Sender<Recognition>,
-    semantic_enabled: bool,
-) -> Result<(), ChannelError> {
-    while let Some(first) = audio.recv().await {
-        let input = stream::once(async { Ok(first) })
-            .chain(stream::unfold(&mut audio, |rx| async move {
-                rx.recv().await.map(|v| (Ok(v), rx))
-            }));
-        let mut results = stt.transcribe_stream(input.boxed(), None);
-        while let Some(mut result) = results.try_next().await? {
-            if result.is_speech_start {
-                // Let a pending endpoint observe the onset before an awaited user hook.
-                if semantic_enabled {
-                    let mut onset = TranscriptionResult::new("");
-                    onset.is_final = false;
-                    onset.is_speech_start = true;
-                    tx.send(Recognition::Words(onset)).await?;
-                    result.is_speech_start = false;
-                }
-                boundary_hook::<S, true>(kit, bound).await;
-            }
-            if result.is_speech_end {
-                boundary_hook::<S, false>(kit, bound).await;
-            }
-            let final_words = result.is_final && !result.text.trim().is_empty();
-            // A continuous recognizer that defines turns by final transcripts ends one here.
-            if !stt.supports_speech_end() && final_words {
-                result.is_speech_end = true;
-            }
-            let boundary = result.is_speech_end;
-            if tx.send(Recognition::Words(result)).await.is_err() {
-                return Ok(());
-            }
-            if boundary && !stt.keeps_stream_across_turns() && !stt.supports_diarization() {
-                break;
-            }
-        }
-        if tx.send(Recognition::StreamEnded).await.is_err() {
-            return Ok(());
-        }
-    }
-    Ok(())
 }
 
 pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(

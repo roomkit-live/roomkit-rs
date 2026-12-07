@@ -28,12 +28,11 @@ pub(crate) enum Recognition {
     LocalEnd(bool),
     // Local capture can detect the next utterance while the previous STT final is in flight.
     LocalOnset(bool),
-    LocalDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
-    LocalRecognitionStarted(std::sync::Arc<super::backchannel::SpeechWindow>),
+    SpeechDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
+    SegmentStarted(std::sync::Arc<super::backchannel::SpeechWindow>, bool),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
     // Stable words can confirm an interruption before the local utterance ends.
     StableEvidence(TranscriptionResult),
-    SpeechTimeout,
     StreamEnded,
 }
 
@@ -211,7 +210,7 @@ impl<'a> DuplexTurns<'a> {
         playing: Option<&str>,
         guard: impl Fn() -> bool,
     ) -> Result<bool, ChannelError> {
-        let event = self.next_interruption_event().await?;
+        let event = self.next_event().await?;
         let Some(result) = event else {
             return Ok(false);
         };
@@ -220,23 +219,13 @@ impl<'a> DuplexTurns<'a> {
             .as_ref()
             .map_or(playing.is_some(), |o| o.playing());
         let (result, evidence_only, frame) = match result {
-            Recognition::SpeechTimeout => {
-                let cut = self
-                    .backchannel
-                    .as_mut()
-                    .is_some_and(|gate| gate.timed_out(playing_now, &mut self.segments));
-                if cut && let Some(observer) = &self.observer {
-                    observer.caller_spoke();
-                }
-                return Ok(cut);
-            }
-            Recognition::LocalRecognitionStarted(window) => {
+            Recognition::SegmentStarted(window, combined_final) => {
                 if let Some(gate) = &mut self.backchannel {
-                    gate.begin_local(window);
+                    gate.begin_window(window, combined_final);
                 }
                 return Ok(false);
             }
-            Recognition::LocalDuration(window, id) => {
+            Recognition::SpeechDuration(window, id) => {
                 let cut = self.observer.as_ref().and_then(|o| o.playback_id()) == Some(id)
                     && self
                         .backchannel
@@ -265,11 +254,6 @@ impl<'a> DuplexTurns<'a> {
                 (onset, false, None)
             }
             Recognition::Words(words) => {
-                if words.is_speech_start
-                    && let Some(gate) = self.backchannel.as_mut()
-                {
-                    gate.begin(Some(playing_now));
-                }
                 if let Some(gate) = self.semantic.as_mut() {
                     if words.is_speech_start {
                         gate.start();
@@ -315,22 +299,6 @@ impl<'a> DuplexTurns<'a> {
             playing.filter(|_| guard()),
         )
         .await
-    }
-
-    async fn next_interruption_event(&mut self) -> Result<Option<Recognition>, ChannelError> {
-        let deadline = self
-            .backchannel
-            .as_ref()
-            .and_then(super::backchannel::BackchannelGate::deadline);
-        Ok(if let Some(deadline) = deadline {
-            tokio::select! {
-                biased;
-                event = self.next_event() => event?,
-                () = tokio::time::sleep_until(deadline) => Some(Recognition::SpeechTimeout),
-            }
-        } else {
-            self.next_event().await?
-        })
     }
 
     async fn recognized(

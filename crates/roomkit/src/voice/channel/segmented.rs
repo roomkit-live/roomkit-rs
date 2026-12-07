@@ -69,7 +69,15 @@ pub(super) async fn listen<S: ConversationStore>(
     };
     tokio::try_join!(
         capture.run(audio),
-        recognize(kit, stt, bound, segments, &tx, semantic_enabled)
+        recognize(
+            kit,
+            stt,
+            bound,
+            segments,
+            &tx,
+            semantic_enabled
+                || (local_wait.is_some() && stt.is_some_and(SttProvider::supports_streaming))
+        )
     )?;
     Ok(())
 }
@@ -194,10 +202,17 @@ impl<S: ConversationStore> Capture<'_, S> {
     async fn measure(&self, frame: &AudioFrame) -> Result<(), ChannelError> {
         if let Some(wait) = self.local_wait
             && let Some(id) = self.bound.session.playback.id()
-            && self.window.advance(frame, id, wait)
+            && self.window.advance(
+                frame.data.len() as u64 * 1_000_000
+                    / (u64::from(frame.sample_rate)
+                        * u64::from(frame.channels)
+                        * u64::from(frame.sample_width)),
+                id,
+                wait,
+            )
         {
             self.tx
-                .send(Recognition::LocalDuration(Arc::clone(&self.window), id))
+                .send(Recognition::SpeechDuration(Arc::clone(&self.window), id))
                 .await?;
         }
         Ok(())

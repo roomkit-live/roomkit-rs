@@ -1,0 +1,120 @@
+//! Observe PCM progress while a continuous recognizer supplies speech boundaries.
+use super::Bound;
+use super::{boundary_hook, lock};
+use crate::{
+    ChannelError, ConversationStore, WeakRoomKit,
+    voice::{
+        AudioChunk, SttProvider, TranscriptionResult,
+        pipeline::{Recognition, backchannel::SpeechWindow},
+    },
+};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::mpsc;
+
+pub(super) async fn listen<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    stt: Option<&dyn SttProvider>,
+    bound: &Arc<Bound>,
+    audio: mpsc::Receiver<AudioChunk>,
+    tx: mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
+    wait: Option<Duration>,
+) -> Result<(), ChannelError> {
+    let listen = |mut input: mpsc::Receiver<AudioChunk>| async move {
+        if let Some(stt) = stt {
+            recognize(kit, stt, bound, input, tx, semantic_enabled, wait).await
+        } else {
+            while input.recv().await.is_some() {}
+            Ok(())
+        }
+    };
+    if bound.dsp_runtime.is_some() {
+        let (out, rx) = mpsc::channel(2);
+        tokio::try_join!(super::super::denoise::relay(bound, audio, out), listen(rx))?;
+        Ok(())
+    } else {
+        listen(audio).await
+    }
+}
+async fn recognize<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    stt: &dyn SttProvider,
+    bound: &Bound,
+    mut audio: mpsc::Receiver<AudioChunk>,
+    tx: mpsc::Sender<Recognition>,
+    semantic_enabled: bool,
+    wait: Option<Duration>,
+) -> Result<(), ChannelError> {
+    while let Some(first) = audio.recv().await {
+        let current = Mutex::new(None::<Arc<SpeechWindow>>);
+        let input = stream::once(async { Ok::<_, ChannelError>(first) })
+            .chain(stream::unfold(&mut audio, |rx| async move {
+                rx.recv().await.map(|v| (Ok(v), rx))
+            }));
+        let input = input.then(|chunk| async {
+            let chunk: AudioChunk = chunk?;
+            let window = wait.and_then(|limit| lock(&current).clone().map(|w| (w, limit)));
+            if let Some((window, limit)) = window
+                && let Some(id) = bound.session.playback.id()
+                && matches!(chunk.format.as_str(), "pcm_s16le" | "pcm")
+                && chunk.sample_rate > 0
+                && chunk.channels > 0
+            {
+                let micros = chunk.data.len() as u64 * 1_000_000
+                    / (u64::from(chunk.sample_rate) * u64::from(chunk.channels) * 2);
+                if window.advance(micros, id, limit) {
+                    tx.send(Recognition::SpeechDuration(window, id)).await?;
+                }
+            }
+            Ok(chunk)
+        });
+        let mut results = stt.transcribe_stream(input.boxed(), None);
+        while let Some(mut result) = results.try_next().await? {
+            if wait.is_some()
+                && (result.is_speech_start
+                    || (!result.text.trim().is_empty() && lock(&current).is_none()))
+            {
+                let window = SpeechWindow::new(bound.session.playback.id());
+                *lock(&current) = Some(Arc::clone(&window));
+                tx.send(Recognition::SegmentStarted(window, false)).await?;
+            }
+            if result.is_speech_start {
+                // Let a pending endpoint observe the onset before an awaited user hook.
+                if semantic_enabled {
+                    let mut onset = TranscriptionResult::new("");
+                    onset.is_final = false;
+                    onset.is_speech_start = true;
+                    tx.send(Recognition::Words(onset)).await?;
+                    result.is_speech_start = false;
+                }
+                boundary_hook::<S, true>(kit, bound).await;
+            }
+            if result.is_speech_end {
+                boundary_hook::<S, false>(kit, bound).await;
+            }
+            let final_words = result.is_final && !result.text.trim().is_empty();
+            // A continuous recognizer that defines turns by final transcripts ends one here.
+            if !stt.supports_speech_end() && final_words {
+                result.is_speech_end = true;
+            }
+            let boundary = result.is_speech_end;
+            if tx.send(Recognition::Words(result)).await.is_err() {
+                return Ok(());
+            }
+            if boundary && let Some(window) = lock(&current).take() {
+                window.finish();
+            }
+            if boundary && !stt.keeps_stream_across_turns() && !stt.supports_diarization() {
+                break;
+            }
+        }
+        if tx.send(Recognition::StreamEnded).await.is_err() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}

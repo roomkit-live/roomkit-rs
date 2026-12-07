@@ -4,7 +4,6 @@ use crate::voice::{AudioFrame, TranscriptionResult};
 use crate::voice::{InterruptionConfig, InterruptionStrategy};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::time::Instant;
 
 /// Capture and STT may work on different utterances. Share the overlap of
 /// this one segment with its transcriber until its delayed final arrives.
@@ -20,6 +19,11 @@ struct Overlap {
 }
 
 impl SpeechWindow {
+    fn state(&self) -> std::sync::MutexGuard<'_, Overlap> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     pub(crate) fn new(playback: Option<u64>) -> Arc<Self> {
         Arc::new(Self(Mutex::new(Overlap {
             playback,
@@ -28,8 +32,8 @@ impl SpeechWindow {
     }
 
     /// A stalled microphone supplies no speech. A new speaker write gets its own clock.
-    pub(crate) fn advance(&self, frame: &AudioFrame, playback: u64, threshold: Duration) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn advance(&self, micros: u64, playback: u64, threshold: Duration) -> bool {
+        let mut state = self.state();
         if state.finished {
             return false;
         }
@@ -39,39 +43,35 @@ impl SpeechWindow {
                 ..Default::default()
             };
         }
-        let bytes_per_second = u64::from(frame.sample_rate)
-            * u64::from(frame.channels)
-            * u64::from(frame.sample_width);
         let before = state.micros;
-        state.micros += frame.data.len() as u64 * 1_000_000 / bytes_per_second;
+        state.micros += micros;
         let limit = threshold.as_micros().max(1);
         u128::from(before) < limit && u128::from(state.micros) >= limit
     }
 
     fn duration(&self) -> Duration {
-        Duration::from_micros(self.0.lock().unwrap_or_else(|e| e.into_inner()).micros)
+        Duration::from_micros(self.state().micros)
     }
 
     fn overlapping(&self) -> bool {
-        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state();
         state.playback.is_some() && !state.interrupted
     }
 
     pub(crate) fn finish(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).finished = true;
+        self.state().finished = true;
     }
 }
 
 pub(crate) struct BackchannelGate {
     detector: Option<Arc<dyn BackchannelDetector>>,
     wait: Duration,
-    deadline: Option<Instant>,
+    combined_final: bool,
     minimum: Duration,
     session_id: String,
     overlap: Option<bool>,
     reported: bool,
-    started: Instant,
-    local: Option<Arc<SpeechWindow>>,
+    window: Option<Arc<SpeechWindow>>,
     // Local recognition supplies one combined final. Continuous STT emits stable
     // segments followed by an endpoint, sometimes with no text in that endpoint.
     held: Vec<TranscriptionResult>,
@@ -99,16 +99,11 @@ impl BackchannelGate {
             overlap: None,
             reported: false,
             wait: Duration::from_millis(u64::from(wait_ms)),
-            deadline: None,
+            combined_final: false,
             minimum: Duration::from_millis(u64::from(c.min_speech_ms)),
-            started: Instant::now(),
-            local: None,
+            window: None,
             held: Vec::new(),
         })
-    }
-
-    pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.deadline
     }
 
     pub(crate) fn local_wait(&self, streaming: bool) -> Duration {
@@ -116,26 +111,21 @@ impl BackchannelGate {
     }
 
     pub(crate) fn received_words(&mut self) {
-        if let Some(window) = &self.local {
-            window
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .heard_words = true;
+        if let Some(window) = &self.window {
+            window.state().heard_words = true;
         }
-        self.deadline = None;
     }
 
     pub(crate) fn duration_reached(&self, window: &SpeechWindow, playback: u64) -> bool {
         let duration = {
-            let state = window.0.lock().unwrap_or_else(|e| e.into_inner());
+            let state = window.state();
             if state.playback != Some(playback) || state.heard_words {
                 return false;
             }
             Duration::from_micros(state.micros)
         };
         let cut = self.cut_without_words(duration);
-        let mut state = window.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = window.state();
         if state.playback != Some(playback) {
             return false;
         }
@@ -156,20 +146,6 @@ impl BackchannelGate {
         })
     }
 
-    pub(crate) fn timed_out(
-        &mut self,
-        playing: bool,
-        admitted: &mut Vec<TranscriptionResult>,
-    ) -> bool {
-        let armed = self.deadline.take().is_some();
-        let cut = armed && playing && self.cut_without_words(self.elapsed());
-        if cut {
-            admitted.append(&mut self.held);
-            self.overlap = Some(false);
-        }
-        cut
-    }
-
     fn context(
         &self,
         words: String,
@@ -187,31 +163,30 @@ impl BackchannelGate {
     }
 
     fn elapsed(&self) -> Duration {
-        self.local
+        self.window
             .as_ref()
-            .map_or_else(|| self.started.elapsed(), |w| w.duration())
+            .map_or(Duration::ZERO, |w| w.duration())
     }
 
-    pub(crate) fn begin_local(&mut self, window: Arc<SpeechWindow>) {
+    pub(crate) fn begin_window(&mut self, window: Arc<SpeechWindow>, combined_final: bool) {
         self.begin(Some(window.overlapping()));
-        self.deadline = None;
-        self.local = Some(window);
+        self.window = Some(window);
+        self.combined_final = combined_final;
     }
 
     pub(crate) fn begin(&mut self, overlap: Option<bool>) {
-        self.local = None;
+        self.window = None;
         self.overlap = overlap;
         self.reported = false;
         self.held.clear();
-        self.started = Instant::now();
-        self.deadline = overlap.filter(|b| *b).map(|_| self.started + self.wait);
+        self.combined_final = false;
     }
 
     pub(crate) fn evidence<'a>(
         &self,
         result: &'a TranscriptionResult,
     ) -> std::borrow::Cow<'a, str> {
-        if self.held.is_empty() || (self.local.is_some() && result.is_speech_end) {
+        if self.held.is_empty() || (self.combined_final && result.is_speech_end) {
             return (&result.text).into();
         }
         let mut words = String::new();
@@ -235,10 +210,13 @@ impl BackchannelGate {
         if self.overlap.is_none() {
             self.begin(Some(playing));
         }
-        if let Some(local) = &self.local {
+        if let Some(local) = &self.window {
             self.overlap = Some(local.overlapping());
         }
         if self.overlap != Some(true) {
+            if !self.combined_final {
+                admitted.append(&mut self.held);
+            }
             if result.is_speech_end {
                 self.begin(None);
             }
@@ -268,19 +246,14 @@ impl BackchannelGate {
             Some(d) => d.pending && !result.is_speech_end,
         };
         if !hold {
-            if self.local.is_none() {
+            if !self.combined_final {
                 admitted.append(&mut self.held);
             }
-            if let Some(window) = &self.local {
-                window
-                    .0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .interrupted = true;
+            if let Some(window) = &self.window {
+                window.state().interrupted = true;
             }
             // A caller who has taken the floor owns it until this utterance ends.
             self.overlap = Some(false);
-            self.deadline = None;
         } else if result.is_final && !result.is_speech_end && !result.text.trim().is_empty() {
             self.held.push(result.clone());
         }
