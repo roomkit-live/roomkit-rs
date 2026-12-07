@@ -181,11 +181,16 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   invalid, as in Python. Resources referencing one another two by two over
   twelve levels, compiled 16,382 times, are refused; related resources
   referencing one another, as customers, their orders and the orders'
-  products, compile each once. roomkit-rs builds jsonschema from the
-  roomkit-live fork, through `[patch.crates-io]`, until upstream releases
-  its compiler fix (Stranger6667/jsonschema#2084): an application building
-  `roomkit-mcp` adds the same entry, or such a schema builds in time
-  quadratic in its compiles.
+  products, compile each once. `unevaluatedProperties` or `unevaluatedItems`
+  nested through `allOf`, `anyOf`, `oneOf` or `if`, which multiply a check by
+  about 2.6 at each level, are refused the same way past what one applies
+  again of those that gather in their turn, 1,000 plus 10 per subschema read:
+  six levels of `{"allOf": [{"$ref": …}], "unevaluatedProperties": false}`
+  above an object of a few properties pass, seven do not (RMK-2599).
+  roomkit-rs builds jsonschema from the roomkit-live fork, through
+  `[patch.crates-io]`, until upstream releases its compiler fix
+  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp` adds
+  the same entry, or such a schema builds in time quadratic in its compiles.
 
 - A result too costly to check fails the call, as in Python (RMK-2336):
   the check counts its own work and fails past 50,000 steps plus 100 per

@@ -532,9 +532,10 @@ impl<'s> Reach<'s> {
     /// the URI it names, resolved: a reference that, through references
     /// and the members that apply to the same value, leads back to itself.
     /// A member applied to an object's member or an array's item steps into
-    /// the result, which ends such a cycle; any other member counts as
-    /// applied to the same value, which may find more of them than the
-    /// dialect applies, never fewer.
+    /// the result, which ends such a cycle, and a definition is applied only
+    /// where a reference reaches it; any other member counts as applied to
+    /// the same value, which may find more of them than the dialect applies,
+    /// never fewer.
     pub(super) fn cycle_sites(
         &self,
         subschemas: &[usize],
@@ -567,12 +568,14 @@ impl<'s> Reach<'s> {
         sites
     }
 
-    /// The depth's graph without the members that step into the result:
-    /// what one place of the result goes through. `subschemas` tells a
-    /// subschema from a container of them.
+    /// The depth's graph without the members that step into the result, nor
+    /// those no dialect applies: what one place of the result goes through.
+    /// `subschemas` tells a subschema from a container of them.
     pub(super) fn same_place_graph(&self, subschemas: &[usize]) -> Graph {
         let applied: HashSet<usize> = subschemas.iter().copied().collect();
-        self.graph_through(|child| !self.steps_in(child, &applied))
+        self.graph_through(|child| {
+            !self.steps_in(child, &applied) && !self.only_written(child, &applied)
+        })
     }
 
     /// How many ways the schema's dynamic references may bind: one, and one
@@ -711,6 +714,34 @@ impl<'s> Reach<'s> {
         }
     }
 
+    /// Whether the member `node` is one a subschema writes and no dialect
+    /// applies, its definitions or its `contentSchema`: only a reference
+    /// applies what it holds. A dependent schema of that name is applied.
+    fn only_written(&self, node: usize, subschemas: &HashSet<usize>) -> bool {
+        const ONLY_WRITTEN: [&str; 3] = ["$defs", "definitions", "contentSchema"];
+        self.nodes
+            .get(node)
+            .and_then(|node| node.parent.as_ref())
+            .is_some_and(|(holder, key)| {
+                subschemas.contains(holder)
+                    && !self.holds_dependents(*holder, subschemas)
+                    && ONLY_WRITTEN.contains(&key.as_str())
+            })
+    }
+
+    /// Whether the member `node` maps dependent schemas, which apply to the
+    /// value of the subschema holding it, whatever each is named: a
+    /// reference may reach it as a subschema too.
+    fn holds_dependents(&self, node: usize, subschemas: &HashSet<usize>) -> bool {
+        self.nodes
+            .get(node)
+            .and_then(|node| node.parent.as_ref())
+            .is_some_and(|(holder, key)| {
+                subschemas.contains(holder)
+                    && ["dependentSchemas", "dependencies"].contains(&key.as_str())
+            })
+    }
+
     /// Whether the member `node` applies to an object's member or an
     /// array's item of the value the subschema holding it applies to: the
     /// schema of a property or of the further properties, of items or of
@@ -730,7 +761,7 @@ impl<'s> Reach<'s> {
         let Some((holder, key)) = self.nodes.get(node).and_then(|node| node.parent.as_ref()) else {
             return false;
         };
-        if subschemas.contains(holder) {
+        if subschemas.contains(holder) && !self.holds_dependents(*holder, subschemas) {
             let is_object = self
                 .nodes
                 .get(node)

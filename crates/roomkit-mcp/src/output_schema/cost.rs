@@ -38,15 +38,20 @@
 //!
 //! The schema is too costly to check when that count passes [`BASE`] plus
 //! [`PER`] for each subschema read, or when a subschema writing either
-//! keyword reaches a cycle in place. Each gathering is counted once, the
-//! landings of one anchor once for every reference to it; the walk stops
-//! past the bound, and counts its own work on dynamic anchors.
+//! keyword reaches a cycle in place; or when what one gathering applies
+//! again at one value passes [`AGAIN`] plus as much ([`again`]). Each
+//! gathering is counted once, the landings of one anchor once for every
+//! reference to it; the walk stops past the bound, and counts its own work
+//! on dynamic anchors.
+
+mod again;
 
 use std::collections::{HashMap, HashSet};
 
 use jsonschema::Draft;
 use serde_json::{Map, Value};
 
+use self::again::{AGAIN, applied_again};
 use super::depth::Components;
 use super::reach::{Reach, Reached};
 use super::walk::{Anchors, Compiled, RECURSIVE, Reference, Step, Subschema, recompiles};
@@ -54,7 +59,7 @@ use super::walk::{Anchors, Compiled, RECURSIVE, Reference, Step, Subschema, reco
 /// What any reading may count.
 pub(super) const BASE: u64 = 10_000;
 
-/// What each subschema read adds to the bound.
+/// What each subschema read adds to either bound.
 pub(super) const PER: u64 = 10;
 
 /// How many values written outside its subschemas weigh as much as
@@ -88,22 +93,30 @@ const IN_PLACE: [&str; 7] = [
     "dependentSchemas",
 ];
 
+/// Where a gathering applies a subschema to the value again, whole, before
+/// it looks into it: what one the value breaks evaluated does not count.
+const TESTED: [&str; 4] = ["allOf", "anyOf", "oneOf", "if"];
+
 /// Why `schema`, read in `draft`, is too costly to check, or `None`.
 pub(super) fn too_costly(draft: Draft, schema: &Value, reach: &Reach<'_>) -> Option<String> {
     let (nodes, compiled) = Reading::of(draft, schema, reach)?;
-    let limit = bound(&nodes);
-    match total(&nodes, &compiled, limit) {
-        Some(total) if total <= limit => None,
-        _ => Some(format!(
-            "it is too costly to check (more than {limit} subschema applications)"
-        )),
+    let limit = bound(BASE, &nodes);
+    if total(&nodes, &compiled, limit).is_none_or(|total| total > limit) {
+        return Some(past(limit));
     }
+    let limit = bound(AGAIN, &nodes);
+    (applied_again(&nodes, limit) > limit).then(|| past(limit))
 }
 
-/// The bound of a reading of `nodes`: [`BASE`] plus [`PER`] for each
-/// subschema read.
-fn bound(nodes: &[Node]) -> u64 {
-    BASE.saturating_add(PER.saturating_mul(read(nodes)))
+/// Why a schema past `limit` is refused.
+fn past(limit: u64) -> String {
+    format!("it is too costly to check (more than {limit} subschema applications)")
+}
+
+/// A bound of a reading of `nodes`: `base` plus [`PER`] for each subschema
+/// read.
+fn bound(base: u64, nodes: &[Node]) -> u64 {
+    base.saturating_add(PER.saturating_mul(read(nodes)))
 }
 
 /// How many of `nodes` are subschemas read: neither landings nor
@@ -365,6 +378,9 @@ fn characters(text: &str) -> u64 {
 /// other than the schema, a reference that resolves nowhere).
 struct Node {
     groups: Vec<Vec<Option<usize>>>,
+    /// Those of its targets a gathering applies again before it looks into
+    /// them ([`TESTED`]).
+    tested: Vec<Option<usize>>,
     /// How many of `unevaluatedProperties` and `unevaluatedItems` it writes.
     gathers: u64,
     /// What compiling it weighs, what it applies aside: one, one for each
@@ -388,6 +404,7 @@ impl Default for Node {
     fn default() -> Self {
         Self {
             groups: Vec::new(),
+            tested: Vec::new(),
             gathers: 0,
             weight: 1,
             landings: false,
@@ -409,6 +426,7 @@ impl Node {
 #[derive(Default)]
 struct Filling {
     groups: Vec<Vec<Option<usize>>>,
+    tested: Vec<Option<usize>>,
     steps: Vec<Step>,
 }
 
@@ -568,6 +586,7 @@ impl<'r, 's> Reading<'r, 's> {
         let located = located(contents, self.reach.pointer_length(at));
         if let Some(filled) = self.nodes.get_mut(node) {
             filled.groups = filling.groups;
+            filled.tested = filling.tested;
             filled.gathers = u64::try_from(gathers).unwrap_or(u64::MAX);
             filled.weight = weight(contents).saturating_add(located);
         }
@@ -600,6 +619,9 @@ impl<'r, 's> Reading<'r, 's> {
             let target = self.target(self.reach.node_of(subschema));
             if IN_PLACE.contains(&keyword) {
                 filling.groups.push(vec![target]);
+            }
+            if TESTED.contains(&keyword) {
+                filling.tested.push(target);
             }
             if !alone && !branch {
                 filling.steps.extend(target.map(Step::Child));
@@ -863,15 +885,8 @@ fn gathered(nodes: &[Node], counts: &[Option<u64>], limit: u64) -> Option<u64> {
 /// for one in or reaching a cycle. Each counted once, after what it
 /// reaches; past `limit`, any count past it.
 fn reached(nodes: &[Node], limit: u64) -> Vec<Option<u64>> {
-    let successors: Vec<Vec<usize>> = nodes.iter().map(|node| node.in_place().collect()).collect();
-    let components = Components::search(nodes.len(), |node, index| {
-        successors
-            .get(node)
-            .and_then(|each| each.get(index))
-            .copied()
-    });
     let mut counts = vec![None; nodes.len()];
-    for members in components.members() {
+    for members in components(nodes).members() {
         if let [node] = members.as_slice() {
             let count = count(nodes, *node, &counts, limit);
             if let Some(slot) = counts.get_mut(*node) {
@@ -880,6 +895,18 @@ fn reached(nodes: &[Node], limit: u64) -> Vec<Option<u64>> {
         }
     }
     counts
+}
+
+/// The strongly connected components of what `nodes` reach in place, each
+/// after every one it reaches.
+fn components(nodes: &[Node]) -> Components {
+    let successors: Vec<Vec<usize>> = nodes.iter().map(|node| node.in_place().collect()).collect();
+    Components::search(nodes.len(), |node, index| {
+        successors
+            .get(node)
+            .and_then(|each| each.get(index))
+            .copied()
+    })
 }
 
 /// What the node `node` reaches in place, path by path, those it reaches
@@ -914,4 +941,13 @@ pub(super) fn counted(draft: Draft, schema: &Value) -> (Option<u64>, u64) {
     let reach = resolved.as_ref().unwrap_or(&listed);
     let (nodes, compiled) = Reading::of(draft, schema, reach).unwrap_or_default();
     (total(&nodes, &compiled, 1 << 62), read(&nodes))
+}
+
+/// The most one gathering of `schema`, read in `draft`, applies again at a
+/// value, unbounded.
+#[cfg(test)]
+pub(super) fn counted_again(draft: Draft, schema: &Value) -> u64 {
+    let reach = Reach::of(draft, schema);
+    let (nodes, _) = Reading::of(draft, schema, &reach).unwrap_or_default();
+    applied_again(&nodes, 1 << 62)
 }

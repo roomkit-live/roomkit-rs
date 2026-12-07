@@ -9,7 +9,7 @@ use jsonschema::Draft;
 use serde_json::{Value, json};
 
 use super::budget::{CAP, limit};
-use super::cost::{BASE, PER, counted, too_costly};
+use super::cost::{BASE, PER, counted, counted_again, too_costly};
 use super::metered::Metered;
 use super::reach::Reach;
 use super::{NoKeyword, OutputSchema};
@@ -1742,6 +1742,223 @@ fn a_reading_at_its_bound_passes_and_one_past_it_fails_the_call() {
                 "{}",
                 aspect.name
             );
+        }
+    }
+}
+
+/// Applies itself, and gathers itself: 2. Python's `_G`.
+fn gathering() -> Value {
+    json!({"unevaluatedProperties": false})
+}
+
+/// Applies itself, 2 and 1, gathers the three and applies 2 again: 9.
+/// Python's `_TWO`.
+fn two() -> Value {
+    json!({"allOf": [gathering(), true], "unevaluatedProperties": false})
+}
+
+/// Each schema, and the most one of its gatherings applies again at one
+/// value. Python's `_AGAIN`.
+fn again() -> Vec<(&'static str, Value, u64)> {
+    let g = gathering();
+    vec![
+        ("no-gathering", json!({"allOf": [{}, {}]}), 0),
+        (
+            "nothing-gathering-in-its-turn",
+            json!({
+                "$defs": {"base": {"allOf": [{}, {"allOf": [{}]}]}},
+                "oneOf": [{"allOf": [{"$ref": "#/$defs/base"}]}, {"$ref": "#/$defs/base"}],
+                "if": {"anyOf": [{}]},
+                "unevaluatedProperties": false,
+            }),
+            0,
+        ),
+        (
+            "each-subschema-of-all-of-any-of-and-one-of",
+            json!({"allOf": [g, {}, true], "anyOf": [g], "oneOf": [g], "unevaluatedProperties": false}),
+            6,
+        ),
+        (
+            "an-if-not-its-then-nor-else",
+            json!({"if": g, "then": g, "else": g, "unevaluatedProperties": false}),
+            2,
+        ),
+        (
+            "not-a-dependent-schema",
+            json!({"dependentSchemas": {"a": g, "b": g}, "unevaluatedProperties": false}),
+            0,
+        ),
+        (
+            "not-a-reference-s-target-but-what-looking-into-it-applies",
+            json!({
+                "$defs": {"x": {"allOf": [g]}},
+                "$ref": "#/$defs/x",
+                "unevaluatedProperties": false,
+            }),
+            2,
+        ),
+        // The inner allOf's subschema applies itself and 2: 3, then those 2.
+        (
+            "what-a-subschema-applies-whole-then-again-inside-it",
+            json!({"allOf": [{"allOf": [g]}], "unevaluatedItems": false}),
+            3 + 2,
+        ),
+        (
+            "a-gathering-applied-whole-then-looked-into",
+            json!({"allOf": [two()], "unevaluatedProperties": false}),
+            9 + 2,
+        ),
+        // An object or an array: one of the two keywords gathers at a value.
+        (
+            "both-keywords-once",
+            json!({
+                "allOf": [with(&two(), &json!({"unevaluatedItems": false}))],
+                "unevaluatedProperties": false,
+            }),
+            9 + 2,
+        ),
+        (
+            "two-gatherings-at-two-values-apart",
+            json!({"properties": {"a": two(), "b": two()}}),
+            2,
+        ),
+        // #n resolves to o, or lands on t: 1 + 7 applied, then 6 again
+        // inside it.
+        (
+            "a-dynamic-ref-its-costliest-landing",
+            json!({
+                "$defs": {
+                    "o": {"$id": "https://schemas.invalid/o", "$dynamicAnchor": "n"},
+                    "t": {
+                        "$id": "https://schemas.invalid/t",
+                        "$dynamicAnchor": "n",
+                        "allOf": [g, g, g],
+                    },
+                },
+                "allOf": [{"$dynamicRef": "https://schemas.invalid/o#n"}],
+                "unevaluatedProperties": false,
+            }),
+            8 + 6,
+        ),
+        // t gathers, o applies more: 1 + 4.
+        (
+            "a-dynamic-ref-one-of-whose-landings-gathers",
+            json!({
+                "$defs": {
+                    "o": {
+                        "$id": "https://schemas.invalid/o",
+                        "$dynamicAnchor": "n",
+                        "allOf": [{}, {}, {}],
+                    },
+                    "t": {
+                        "$id": "https://schemas.invalid/t",
+                        "$dynamicAnchor": "n",
+                        "unevaluatedProperties": false,
+                    },
+                },
+                "allOf": [{"$dynamicRef": "https://schemas.invalid/o#n"}],
+                "unevaluatedProperties": false,
+            }),
+            5,
+        ),
+    ]
+}
+
+#[test]
+fn a_gathering_counts_what_it_applies_again() {
+    for (name, schema, again) in again() {
+        assert_eq!(counted_again(draft(&schema), &schema), again, "{name}");
+    }
+}
+
+/// `number` levels above a record, each gathering, reaching the one below
+/// `through` a keyword. Python's `_levels`.
+fn levels(number: usize, through: impl Fn(Value) -> Value) -> Value {
+    let gathering = json!({"unevaluatedProperties": false});
+    let mut defs = json!({"l0": {"properties": {"id": {"type": "integer"}}}});
+    for level in 1..=number {
+        let below = json!({"$ref": format!("#/$defs/l{}", level - 1)});
+        defs[format!("l{level}")] = with(&through(below), &gathering);
+    }
+    json!({"$defs": defs, "$ref": format!("#/$defs/l{number}")})
+}
+
+/// How a level reaches the one below: the subschema it writes.
+type Through = fn(Value) -> Value;
+
+#[test]
+fn nested_gatherings_fail_every_call_past_what_they_apply_again() {
+    // Each level multiplies a check by about 2.6, in both engines: 6 levels
+    // are checked, and 7 are refused as they are read.
+    let through: [(&str, Through); 4] = [
+        ("allOf", |below| json!({"allOf": [below]})),
+        (
+            "anyOf",
+            |below| json!({"anyOf": [below, {"type": "string"}]}),
+        ),
+        (
+            "oneOf",
+            |below| json!({"oneOf": [below, {"type": "string"}]}),
+        ),
+        ("if", |below| json!({"if": below})),
+    ];
+    let checked =
+        |schema| Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({"id": 1})));
+    for (name, through) in through {
+        assert_eq!(checked(levels(6, through)), Ok(()), "{name}");
+        let refused = checked(levels(7, through)).unwrap_err();
+        assert!(
+            refused.starts_with("Invalid schema for tool count: it is too costly to check"),
+            "{name}: {refused}"
+        );
+    }
+}
+
+/// Levels each naming the next by a `$ref`, and the root by a
+/// `$recursiveRef`: the root holds them as definitions, and applies them
+/// only to a member, so that no reference leads back to itself at one place
+/// of a result. Wrapped as a cycle's, each level's would multiply a check
+/// by about 4.8.
+#[test]
+fn a_definition_is_no_step_of_a_cycle() {
+    let mut defs = json!({"l12": {"type": "object"}});
+    for level in 0..12 {
+        defs[format!("l{level}")] = json!({
+            "$ref": format!("#/$defs/l{}", level + 1),
+            "$recursiveRef": "#",
+            "unevaluatedProperties": false,
+        });
+    }
+    let schema = json!({
+        "$schema": D2019,
+        "$defs": defs,
+        "properties": {"p": {"$ref": "#/$defs/l0"}},
+    });
+    let check =
+        |content| Arc::new(OutputSchema::new(schema.clone())).check_now("count", Some(&content));
+    assert_eq!(check(json!({"p": {}})), Ok(()));
+    assert!(check(json!({"p": {"p": 1}})).is_err());
+}
+
+/// A dependent schema is applied whatever its name, where a reference also
+/// reaches the object holding it as a subschema, which writes a definition,
+/// or the schema of its items, under that name: the cycle through it fails
+/// the result whose check goes round it, as any.
+#[test]
+fn a_dependent_schema_named_as_a_keyword_is_a_step_of_a_cycle() {
+    let named = ["$defs", "definitions", "contentSchema", "items", "other"];
+    for (dialect, keyword) in [(D2020, "dependentSchemas"), (D7, "dependencies")] {
+        for name in named {
+            let schema = json!({
+                "$schema": dialect,
+                keyword: {name: {"$ref": "#"}},
+                "properties": {"x": {"$ref": format!("#/{keyword}")}},
+            });
+            let check = |content| {
+                Arc::new(OutputSchema::new(schema.clone())).check_now("count", Some(&content))
+            };
+            assert_eq!(check(json!({})), Ok(()), "{keyword} {name}");
+            assert!(check(json!({name: 1})).is_err(), "{keyword} {name}");
         }
     }
 }
