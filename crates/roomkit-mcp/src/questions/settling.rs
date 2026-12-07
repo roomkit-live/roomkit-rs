@@ -250,7 +250,7 @@ async fn answer(
 
 /// Refuses `content` when it does not fill in `form`. The error names the
 /// field and the rule, never the value: the person gave it to the server,
-/// and an error is read by others.
+/// not to who reads the error or the log.
 async fn check_form(
     content: &Value,
     form: &Arc<OutputSchema>,
@@ -330,6 +330,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::McpAnswer;
 
     const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -374,6 +375,38 @@ mod tests {
         let (settled, sent) = again(10, Duration::from_millis(250)).await;
         assert!(matches!(settled, Err(McpError::Cancelled)), "{settled:?}");
         assert_eq!(sent, [0, 50, 150, 250]);
+    }
+
+    // Python: tests/tools/test_mcp_questions.py::test_the_request_made_after_an_answer_has_the_whole_bound
+    /// Not what the server's first answer left of it.
+    #[tokio::test(start_paused = true)]
+    async fn the_request_made_after_an_answer_has_the_whole_bound() {
+        let lefts = Mutex::new(Vec::new());
+        let send = |_retry: Retry, left: Duration| {
+            let mut made = lefts.lock().unwrap();
+            made.push(left);
+            let first = made.len() == 1;
+            async move {
+                if !first {
+                    return Ok(Answered::Result("paid"));
+                }
+                tokio::time::sleep(TIMEOUT / 2).await;
+                let question = json!({"method":"elicitation/create",
+                    "params":{"message":"Your pin?","requestedSchema":{"type":"object"}}});
+                let asked = json!({"inputRequests":{"0":question}});
+                Ok(Answered::InputRequired(asked.as_object().cloned().unwrap()))
+            }
+        };
+        let questions = Questions {
+            handler: Some(McpQuestionHandler::new(|_question| async {
+                tokio::time::sleep(TIMEOUT * 2).await;
+                Ok(McpAnswer::decline())
+            })),
+            ..nobody()
+        };
+        let settled = questions.settled(send, &pay(), TIMEOUT).await;
+        assert_eq!(settled.unwrap(), "paid");
+        assert_eq!(lefts.into_inner().unwrap(), [TIMEOUT, TIMEOUT]);
     }
 
     /// The tenth retry's result is taken; a server that asks on after it

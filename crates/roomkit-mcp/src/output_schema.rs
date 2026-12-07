@@ -371,7 +371,7 @@ pub(crate) struct Broken {
     /// The engine's words for the first error it finds, the value in them.
     words: String,
     /// Where the error nearest to the value's root is: the member it is in,
-    /// `None` at the root.
+    /// or the one left out; `None` for the value as a whole.
     pub(crate) member: Option<String>,
     /// The keyword that error breaks.
     pub(crate) keyword: String,
@@ -398,10 +398,14 @@ impl Unfit {
 
 /// The error of a value that tells best how it breaks its schema, its words
 /// aside: the nearest to the root and, among members, the last by name, as
-/// the reference implementation's `best_match` picks it.
+/// the reference implementation's `best_match` picks it. The keyword it
+/// breaks is the engine's first there, and an `anyOf` or a `oneOf` itself,
+/// where the reference implementation may name one of its branches'.
 struct Nearest {
     depth: usize,
     member: Option<String>,
+    /// The member a `required` misses.
+    missing: Option<String>,
     keyword: String,
 }
 
@@ -411,9 +415,15 @@ impl Nearest {
         let member = segments
             .next()
             .map(|first| first.replace("~1", "/").replace("~0", "~"));
+        let missing = if let ValidationErrorKind::Required { property } = error.kind() {
+            property.as_str().map(str::to_owned)
+        } else {
+            None
+        };
         Self {
             depth: usize::from(member.is_some()) + segments.count(),
             member,
+            missing,
             keyword: error.kind().keyword().to_owned(),
         }
     }
@@ -494,7 +504,7 @@ fn checked_within(
         None => Ok(()),
         Some((words, nearest)) => Err(Unfit::Broken(Broken {
             words,
-            member: nearest.member,
+            member: nearest.member.or(nearest.missing),
             keyword: nearest.keyword,
         })),
     }

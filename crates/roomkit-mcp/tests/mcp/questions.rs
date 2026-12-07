@@ -3,16 +3,17 @@
 //! of a refusal, over stdio (RFC §21.2, RMK-2621). Python:
 //! `tests/tools/test_mcp_questions.py`.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pretty_assertions::assert_eq;
 use roomkit::model::Metadata;
 use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
-use roomkit_ai::{ToolError, current_tool_call};
+use roomkit_ai::{AiChannelOptions, ToolError, current_tool_call};
 use roomkit_mcp::{
     AsToolHandlerOptions, CallToolOptions, McpAnswer, McpError, McpQuestion, McpQuestionHandler,
-    McpToolProvider,
+    McpToolProvider, ReadResourceOptions,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -40,7 +41,8 @@ fn done() -> Value {
 }
 
 /// A provider of a 2026-07-28 server serving `pay`, which answers each call
-/// of it with the next of `answers`, `handler` answering what it asks.
+/// of it, or each resource read, with the next of `answers`, `handler`
+/// answering what it asks.
 async fn bank(
     scripted: &Scripted,
     answers: &[Value],
@@ -52,6 +54,7 @@ async fn bank(
         "tools/list": {"result":{"resultType":"complete","ttlMs":60_000,"cacheScope":"private",
             "tools":[{"name":"pay","description":"Pay.","inputSchema":{"type":"object"}}]}},
         "tools/call": {"each": answers},
+        "resources/read": {"each": answers},
     });
     let mut server = scripted.server(&plan);
     if let Some(handler) = handler {
@@ -75,7 +78,7 @@ async fn pay(server: &McpToolProvider) -> Result<String, McpError> {
         .await
 }
 
-/// The person gave the value to the server, and an error is read by others.
+/// The person gave the value to the server, not to who reads the error.
 #[tokio::test]
 async fn a_refused_answer_names_the_field_and_never_its_value() {
     let any = json!({"type":"object"});
@@ -95,13 +98,13 @@ async fn a_refused_answer_names_the_field_and_never_its_value() {
         (
             asks_pin(&form()),
             json!({}),
-            "it breaks the form's schema (required)",
+            "field pin breaks the form's schema (required)",
         ),
         // The whole form's rule is told before a field's, then the last field's.
         (
             asks_pin(&form()),
             json!({"other":"hunter2"}),
-            "it breaks the form's schema (required)",
+            "field pin breaks the form's schema (required)",
         ),
         (
             asks_pin(&two),
@@ -112,6 +115,11 @@ async fn a_refused_answer_names_the_field_and_never_its_value() {
             asks_pin(&json!({"type":"object","properties":{"a/b~c":{"type":"integer"}}})),
             json!({"a/b~c":"hunter2"}),
             "field a/b~c breaks the form's schema (type)",
+        ),
+        (
+            asks_pin(&json!({"type":"object","maxProperties":1})),
+            json!({"pin":1234,"name":"hunter2"}),
+            "it breaks the form's schema (maxProperties)",
         ),
         (asks_pin(&any), json!({"pin":["hunter2",1]}), flat),
         (asks_pin(&any), json!({"pin":{"code":"hunter2"}}), flat),
@@ -238,27 +246,96 @@ impl Drop for Ended {
     }
 }
 
+/// A person who answers once told to, by a refusal.
+#[derive(Clone, Default)]
+struct Person {
+    asked: Arc<Notify>,
+    answers: Arc<Notify>,
+    ended: Arc<Notify>,
+}
+
+impl Person {
+    fn handler(&self) -> McpQuestionHandler {
+        let person = self.clone();
+        McpQuestionHandler::new(move |_question| {
+            let person = person.clone();
+            async move {
+                let _ended = Ended(person.ended);
+                person.asked.notify_one();
+                person.answers.notified().await;
+                Ok(McpAnswer::decline())
+            }
+        })
+    }
+}
+
+/// Waits until `told`, 5 seconds at most.
+async fn soon(told: &Notify) {
+    tokio::time::timeout(Duration::from_secs(5), told.notified())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_call_dropped_while_a_person_is_asked_ends_the_question() {
     let scripted = Scripted::new();
-    let (asked, ended) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let (asking, ending) = (Arc::clone(&asked), Arc::clone(&ended));
-    let handler = McpQuestionHandler::new(move |_question| {
-        let (asking, ending) = (Arc::clone(&asking), Arc::clone(&ending));
-        async move {
-            let _ended = Ended(ending);
-            asking.notify_one();
-            std::future::pending().await
-        }
-    });
-    let server = bank(&scripted, &[asks_pin(&form())], Some(handler)).await;
+    let person = Person::default();
+    let server = bank(&scripted, &[asks_pin(&form())], Some(person.handler())).await;
     let calling = server.clone();
     let call = tokio::spawn(async move { pay(&calling).await });
-    let bound = Duration::from_secs(5);
-    tokio::time::timeout(bound, asked.notified()).await.unwrap();
+    soon(&person.asked).await;
     call.abort();
-    tokio::time::timeout(bound, ended.notified()).await.unwrap();
+    soon(&person.ended).await;
     server.close().await;
+}
+
+#[tokio::test]
+async fn a_provider_closed_while_a_person_is_asked_fails_the_call() {
+    for reads in [false, true] {
+        let scripted = Scripted::new();
+        let person = Person::default();
+        let server = bank(&scripted, &[asks_pin(&form())], Some(person.handler())).await;
+        let calling = server.clone();
+        let call = tokio::spawn(async move {
+            if reads {
+                let options = ReadResourceOptions::default();
+                calling
+                    .read_resource("file:///bill", options)
+                    .await
+                    .map(drop)
+            } else {
+                pay(&calling).await.map(drop)
+            }
+        });
+        soon(&person.asked).await;
+        server.close().await;
+        person.answers.notify_one();
+        let failed = call.await.unwrap().unwrap_err();
+        assert!(matches!(failed, McpError::NotConnected), "{failed:?}");
+    }
+}
+
+/// The bound a channel puts on a tool ends the question with the call.
+#[tokio::test]
+async fn the_channel_s_bound_on_a_tool_covers_the_person_s_time() {
+    let scripted = Scripted::new();
+    let person = Person::default();
+    let server = bank(&scripted, &[asks_pin(&form())], Some(person.handler())).await;
+    let model = ScriptedProvider::new([
+        ScriptedRound::calling("", [("call_1", "pay", "{}")]),
+        ScriptedRound::answering("It takes too long."),
+    ]);
+    let bound = Some(Duration::from_millis(200));
+    let room = Room::with(serving(&model, &server, |options| AiChannelOptions {
+        tool_timeouts: BTreeMap::from([("pay".into(), bound)]),
+        ..options
+    }))
+    .await;
+    room.says("Pay the bill.").await;
+    soon(&person.ended).await;
+    room.kit.close().await.unwrap();
+    server.close().await;
+    assert_eq!(model.requests().len(), 2);
 }
 
 /// The whole way: the model calls, the server asks, the host answers in the

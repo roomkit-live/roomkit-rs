@@ -643,7 +643,9 @@ async closure taking the `McpQuestion` and returning
 `Result<McpAnswer, ToolError>`, the error standing for what Python's handler
 raises; the call fails with it, as `McpError::QuestionHandler`. A question the
 host is not asked is `McpError::InputRequired`, and an answer that is not sent
-`McpError::AnswerRefused`, both Python's `RuntimeError` with its words.
+`McpError::AnswerRefused`, both Python's `RuntimeError` with its words. The rule
+a refused answer names may be another where it breaks several on one field, or
+an `anyOf`, of which Python names a branch's rule: each engine picks its own.
 `McpAnswer::accept(content)` takes `Option<Metadata>`, `None` where Python
 leaves the argument out.
 

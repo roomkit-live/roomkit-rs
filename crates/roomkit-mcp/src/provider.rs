@@ -673,7 +673,14 @@ impl McpToolProvider {
             tool: name.to_owned(),
             after: timeout,
         };
-        let call = |retry, left| within(server.call(name, arguments.clone(), retry), left, late);
+        let call = |retry, left| {
+            let arguments = arguments.clone();
+            async move {
+                // It may have closed while the host was asked.
+                let server = self.connected_server()?;
+                within(server.call(name, arguments, retry), left, late).await
+            }
+        };
         let subject = Subject::Tool(name.to_owned());
         let result = self.questions().settled(call, &subject, timeout).await?;
         checked(&server, name, &result).await?;
