@@ -222,6 +222,8 @@ fn agent_options_defaults_as_python() {
 #[test]
 fn ai_channel_options_defaults_as_python() {
     let defaults = AiChannelOptions::default();
+    // roomkit.AIChannel.__init__(capability_prompt) = None
+    assert!(defaults.capability_prompt.is_none());
     // roomkit.AIChannel.__init__(speak_policy) = None
     assert!(defaults.speak_policy.is_none());
     // roomkit.AIChannel.__init__(speak_timeout) = 2.0

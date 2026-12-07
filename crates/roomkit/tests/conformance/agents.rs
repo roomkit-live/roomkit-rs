@@ -621,13 +621,7 @@ pub(crate) fn scripted_agent_with_skills(
                 .registry(skills, &spec["skills_requires_match"])?,
         );
     }
-    options.capability_prompt = spec
-        .get("capability_prompt")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if let Some(listed) = spec.get("skills_in_prompt") {
-        options.skills_in_prompt = listed.as_bool().ok_or("skills_in_prompt: not a flag")?;
-    }
+    prompt_settings(spec, &mut options)?;
     if let Some(bound) = spec.get("max_author_images") {
         options.max_author_images = if bound.is_null() {
             None
@@ -1546,6 +1540,17 @@ pub(crate) fn server_instructions(spec: &Value) -> Result<Vec<(String, Option<St
 
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
+fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
+    options.capability_prompt = spec
+        .get("capability_prompt")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(listed) = spec.get("skills_in_prompt") {
+        options.skills_in_prompt = listed.as_bool().ok_or("skills_in_prompt: not a flag")?;
+    }
+    Ok(())
+}
+
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
     if let Some(effort) = spec
         .get("reasoning_effort")
