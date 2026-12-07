@@ -214,8 +214,12 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         })
     }
     fn caller_spoke(&self) {
-        if self.barge_in {
-            self.bound.session.playback.interrupt_direct();
+        if self.barge_in
+            && !self.bound.session.playback.interrupt_direct()
+            && self.bound.speakers_enabled
+            && self.bound.session.playback.active()
+        {
+            super::interruption::cut_speaker_reply(self.bound, self.backend);
         }
     }
 
@@ -340,7 +344,7 @@ async fn route<S: ConversationStore>(
         backend,
         barge_in,
     });
-    if !barge_in {
+    if !barge_in || bound.speakers_enabled {
         return uninterrupted(kit, bound, turns).await;
     }
     while let Some(words) = turns.next_transcript().await? {
@@ -348,46 +352,24 @@ async fn route<S: ConversationStore>(
             return Ok(());
         };
         let turn_start = backend.and_then(|b| b.rendered_audio(&bound.session));
-        let batch = std::iter::once(words).chain(turns.queued_siblings());
-        let (handles, superseded) = turns
-            .during_reply(async {
-                let mut handles = Vec::new();
-                for words in batch {
-                    if let Some(handle) = submit(&kit, bound, words).await? {
-                        handles.push(super::interruption::Active(handle));
-                    }
-                }
-                Ok(handles)
-            })
-            .await?;
-        if handles.is_empty() {
+        let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
+        let Some((_, handle)) = handle else {
             continue;
-        }
-        let drain = async {
-            futures_util::future::try_join_all(handles.iter().map(|h| wait(&h.0))).await?;
-            Ok(())
         };
-        if superseded || turns.during_playback("", || false, drain).await? {
+        let _guard = super::interruption::Active(handle.clone());
+        let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
+        if cut {
             let playback = lock(&bound.playing).clone();
             let position = backend.and_then(|b| b.rendered_audio(&bound.session));
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(b) = backend {
                 b.interrupt(&bound.session);
             }
-            for handle in &handles {
-                let (result, _) = turns
-                    .during_reply(async { Ok(handle.0.cancel(CancelOptions::default()).await?) })
-                    .await?;
-                super::interruption::record(
-                    &kit,
-                    bound,
-                    result,
-                    playback.clone(),
-                    position,
-                    turn_start,
-                )
+            let (result, _) = turns
+                .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
                 .await?;
-            }
+            super::interruption::record(&kit, bound, result, playback, position, turn_start)
+                .await?;
         }
     }
     Ok(())
@@ -403,12 +385,17 @@ async fn uninterrupted<S: ConversationStore>(
     loop {
         tokio::select! {
             result = pending.next(), if !pending.is_empty() => { if let Some(result) = result { result?; } },
-            result = turns.next_transcript(), if pending.len() < 16 => {
+            result = turns.next_transcript(), if !bound.speakers_enabled || pending.len() < 16 => {
                 let Some(words) = result? else { break; };
                 let Some(kit) = kit.upgrade() else { break; };
-                if let Some(handle) = submit(&kit,bound,words).await? {
-                    let guard = super::interruption::Active(handle);
-                    pending.push(async move { wait(&guard.0).await });
+                if pending.len() >= 16 { return Err("voice agent could not keep up with incoming turns".into()); }
+                if let Some((id,handle)) = submit(&kit,bound,words).await? {
+                    let receiver = id.as_ref().filter(|_|bound.speakers_enabled).map(|id| {
+                        let (tx,rx)=tokio::sync::oneshot::channel();
+                        lock(&bound.speaker_replies).insert(id.clone(),tx);
+                        rx
+                    });
+                    pending.push(wait_for_reply(kit,bound,id,handle,receiver));
                 }
             }
         }
@@ -419,11 +406,38 @@ async fn uninterrupted<S: ConversationStore>(
     Ok(())
 }
 
+async fn wait_for_reply<S: ConversationStore>(
+    kit: RoomKit<S>,
+    bound: &Bound,
+    id: Option<crate::model::EventId>,
+    handle: DeliveryHandle,
+    cut: Option<tokio::sync::oneshot::Receiver<super::interruption::SpeakerCut>>,
+) -> Result<(), ChannelError> {
+    let guard = super::interruption::Active(handle);
+    let Some(cut) = cut else {
+        return wait(&guard.0).await;
+    };
+    let outcome = tokio::select! {
+        biased;
+        change=cut => {
+            let snapshot=change?;
+            let result=guard.0.cancel(CancelOptions::default()).await?;
+            let start=snapshot.playback.start;
+            super::interruption::record(&kit,bound,result,snapshot.playback,snapshot.position,start).await
+        }
+        result=wait(&guard.0) => result,
+    };
+    if let Some(id) = id {
+        lock(&bound.speaker_replies).remove(&id);
+    }
+    outcome
+}
+
 async fn submit<S: ConversationStore>(
     kit: &RoomKit<S>,
     bound: &Bound,
     (epoch, words): (Option<u64>, TranscriptionResult),
-) -> Result<Option<DeliveryHandle>, ChannelError> {
+) -> Result<Option<(Option<crate::model::EventId>, DeliveryHandle)>, ChannelError> {
     let session = &bound.session;
     let hooks = kit.inner.wiring().channel_hooks(
         &session.room_id,
@@ -470,7 +484,7 @@ async fn submit<S: ConversationStore>(
     if let Some(error) = result.error {
         return Err(error.message.into());
     }
-    Ok(result.delivery)
+    Ok(result.delivery.map(|h| (result.event.map(|e| e.id), h)))
 }
 
 async fn wait(handle: &DeliveryHandle) -> Result<(), ChannelError> {

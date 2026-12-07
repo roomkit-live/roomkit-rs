@@ -11,6 +11,30 @@ use crate::{
 };
 use std::{sync::Arc, time::Duration};
 
+pub(super) struct SpeakerCut {
+    pub(super) playback: Playback,
+    pub(super) position: Option<Duration>,
+}
+
+/// Only cut the reply that owns the speaker. Other diarized turns may still be thinking.
+pub(super) fn cut_speaker_reply(bound: &Bound, backend: Option<&dyn crate::voice::VoiceBackend>) {
+    let playback = super::lock(&bound.playing).clone();
+    let Some((_, Some(id), _)) = &playback.answer else {
+        return;
+    };
+    let Some(sender) = super::lock(&bound.speaker_replies).remove(id) else {
+        return;
+    };
+    let position = backend.and_then(|b| b.rendered_audio(&bound.session));
+    if sender.send(SpeakerCut { playback, position }).is_err() {
+        return;
+    }
+    bound.cut.send_modify(|n| *n = n.wrapping_add(1));
+    if let Some(backend) = backend {
+        backend.interrupt(&bound.session);
+    }
+}
+
 /// A snapshot starts when this session takes the speaker. Text advances only
 /// as the synthesizer consumes it. A direct greeting has no response identity.
 #[derive(Clone, Default)]

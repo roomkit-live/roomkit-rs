@@ -114,6 +114,9 @@ struct Bound {
     stopped: watch::Sender<bool>,
     released: watch::Sender<bool>,
     cut: watch::Sender<u64>,
+    speaker_replies: Mutex<
+        HashMap<crate::model::EventId, tokio::sync::oneshot::Sender<interruption::SpeakerCut>>,
+    >,
     playing: Mutex<interruption::Playback>,
     echo_tail: Mutex<Option<(String, tokio::time::Instant)>>,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -266,6 +269,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             stopped: watch::channel(false).0,
             released: watch::channel(false).0,
             cut: watch::channel(0).0,
+            speaker_replies: Mutex::default(),
             playing: Mutex::default(),
             echo_tail: Mutex::default(),
             worker: Mutex::default(),

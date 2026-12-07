@@ -19,6 +19,7 @@ pub struct DuplexTurns<'a> {
     ready: VecDeque<(Option<u64>, TranscriptionResult)>,
     pub(crate) speaker_epoch: Option<u64>,
     heard_alone: std::collections::HashSet<String>,
+    onset_replies: VecDeque<Option<String>>,
     ended: bool,
     pending_echo: bool,
     echo_segments: Vec<TranscriptionResult>,
@@ -93,6 +94,7 @@ impl<'a> DuplexTurns<'a> {
             ready: VecDeque::new(),
             speaker_epoch: None,
             heard_alone: std::collections::HashSet::new(),
+            onset_replies: VecDeque::new(),
             ended: false,
             pending_echo: false,
             echo_segments: Vec::new(),
@@ -261,6 +263,7 @@ impl<'a> DuplexTurns<'a> {
                 (onset, false, None)
             }
             Recognition::Words(words) => {
+                self.remember_onset(&words, playing_now, playing.filter(|_| guard()))?;
                 if let Some(gate) = self.semantic.as_mut() {
                     if words.is_speech_start {
                         gate.start();
@@ -289,27 +292,53 @@ impl<'a> DuplexTurns<'a> {
                 return Ok(false);
             }
         };
+        let onset_reply =
+            if self.speaker_epoch.is_some() && (result.is_final || result.is_speech_end) {
+                self.onset_replies.pop_front().flatten()
+            } else {
+                self.onset_replies.front().cloned().flatten()
+            };
+        let guarded_reply = onset_reply
+            .as_deref()
+            .or_else(|| playing.filter(|_| guard()));
         if self.speaker_epoch.is_some() && result.is_final && !result.segments.is_empty() {
             return self
-                .diarized_final(result, playing_now, playing.filter(|_| guard()))
+                .diarized_final(result, playing_now, guarded_reply)
                 .await;
         }
-        self.recognized(
-            result,
-            evidence_only,
-            frame,
-            playing_now,
-            playing.filter(|_| guard()),
-        )
-        .await
+        self.recognized(result, evidence_only, frame, playing_now, guarded_reply)
+            .await
     }
 
+    fn remember_onset(
+        &mut self,
+        words: &TranscriptionResult,
+        playing_now: bool,
+        playing: Option<&str>,
+    ) -> Result<(), ChannelError> {
+        if self.speaker_epoch.is_some() && words.is_speech_start {
+            if self.onset_replies.len() >= 256 {
+                return Err("too many diarized utterances without a final".into());
+            }
+            let reference = if playing_now {
+                self.observer
+                    .as_ref()
+                    .and_then(|o| o.overlapping_reply())
+                    .or_else(|| playing.map(str::to_owned))
+            } else {
+                None
+            };
+            self.onset_replies.push_back(reference);
+        }
+        Ok(())
+    }
     fn close_epoch(&mut self) {
         if let Some(epoch) = self.speaker_epoch {
             if let Some(words) = self.semantic.as_mut().and_then(SemanticTurns::take) {
                 self.ready.push_back((self.speaker_epoch, words));
             }
             self.heard_alone.clear();
+            self.onset_replies.clear();
             self.speaker_epoch = Some(epoch + 1);
         }
         if let Some(gate) = self.backchannel.as_mut() {
@@ -446,13 +475,6 @@ impl<'a> DuplexTurns<'a> {
             }
         }
         Ok(human)
-    }
-
-    pub(crate) fn queued_siblings(&mut self) -> Vec<(Option<u64>, TranscriptionResult)> {
-        if self.speaker_epoch.is_some() {
-            return self.ready.drain(..).collect();
-        }
-        Vec::new()
     }
 
     #[cfg(test)]
@@ -620,8 +642,18 @@ mod tests {
         let mut turns = results(vec![words]);
         turns.speaker_epoch = Some(0);
         assert_eq!(turns.next_turn().await?.as_deref(), Some("one"));
-        assert_eq!(turns.queued_siblings().len(), 20);
+        assert_eq!(turns.ready.drain(..).count(), 20);
         assert!(!turns.during_reply(async { Ok(()) }).await?.1);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn a_new_voice_echoing_after_playback_drains_is_still_rejected()
+    -> Result<(), ChannelError> {
+        let reply = "the kitchen lamp or the living room lamp";
+        let mut turns = results(vec![result("", false, true, false), labeled("B", reply)]);
+        turns.speaker_epoch = Some(0);
+        assert!(!turns.receive(Some(reply), || true).await?);
+        assert!(turns.next_turn().await?.is_none());
         Ok(())
     }
     #[tokio::test]
@@ -643,7 +675,7 @@ mod tests {
                 .diarized_final(labeled("A", reply), true, Some(reply))
                 .await?
         );
-        assert_eq!(turns.queued_siblings().len(), 2);
+        assert_eq!(turns.ready.drain(..).count(), 2);
         Ok(())
     }
     #[tokio::test]
