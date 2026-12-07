@@ -194,6 +194,9 @@ impl Loop {
         let served = outcome == ToolCallOutcome::Served && own.as_ref() == Some(&ended.result);
         let shown = self.model_copy(called, &ended.call, &result, served);
         let reported = ended.ended(outcome, result.clone().into_value());
+        // Any call past its gates, whatever its outcome: what it may show is
+        // settled first.
+        let references_tools = asked.is_some() || invalid_arguments;
         let result = if let Some((asked, ran_with)) = asked {
             self.search
                 .settle(&reported.call.id, &reported.call.name, outcome);
@@ -203,7 +206,7 @@ impl Loop {
         } else {
             shown
         };
-        let references = if outcome == ToolCallOutcome::Served || invalid_arguments {
+        let references = if references_tools {
             self.settle_skill(&reported.call, outcome);
             self.reference_shown()
         } else {

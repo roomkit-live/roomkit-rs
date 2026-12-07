@@ -679,6 +679,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- On a provider that holds hidden tools, one a model calls by its name is
+  referenced by its result when the tool fails or an ON_TOOL_CALL hook
+  withholds the result: the model sees the schema and can correct its call (RFC
+  §6.4, RMK-2627).
+
 - The AI tool loop records `truncated` when the provider reaches its output or
   context limit while answering. Any text already delivered stays in the room.
 
