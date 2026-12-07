@@ -1348,7 +1348,7 @@ impl<P: AiProvider> AiChannel<P> {
                 for byte in Sha256::digest(prompt.as_deref().unwrap_or_default().as_bytes()) {
                     let _ = write!(digest, "{byte:02x}");
                 }
-                serde_json::json!({"start": start, "end": end, "sha256": digest})
+                serde_json::json!({"channel": self.channel_id.as_str(), "start": start, "end": end, "sha256": digest})
             });
         Ok((policy, prompt, layout))
     }
