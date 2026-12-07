@@ -50,6 +50,18 @@ async fn the_empty_final_marker_keeps_the_processed_format() {
     assert_eq!(chunks[1].sample_rate, 32000);
     assert!(chunks[1].is_final && chunks[1].data.is_empty());
 }
+#[derive(Debug, Default)]
+struct Count(std::sync::atomic::AtomicUsize);
+impl AudioPostProcessor for Count {
+    fn name(&self) -> &'static str {
+        "count"
+    }
+    fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(frame.clone())
+    }
+}
+
 #[test]
 fn a_cancelled_playback_does_not_process_its_queued_pcm() {
     use futures_util::FutureExt;
@@ -65,18 +77,7 @@ fn a_cancelled_playback_does_not_process_its_queued_pcm() {
             gate.recv().unwrap();
         });
         ready.await.unwrap();
-        #[derive(Debug)]
-        struct Count(std::sync::atomic::AtomicUsize);
-        impl AudioPostProcessor for Count {
-            fn name(&self) -> &'static str {
-                "count"
-            }
-            fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                Ok(frame.clone())
-            }
-        }
-        let calls = Arc::new(Count(Default::default()));
+        let calls = Arc::new(Count::default());
         let chain = Output::new(&[Arc::<Count>::clone(&calls)]).unwrap();
         let lease = chain.open("speaker").unwrap();
         let blocks =
