@@ -71,13 +71,31 @@ impl Output {
         }))
     }
 
+    fn release(&self, key: &str, live: &mut bool) {
+        if !*live {
+            return;
+        }
+        if let Some(streams) = super::lock(&self.streams).as_mut() {
+            *live = false;
+            streams.remove(key);
+            self.reset(key);
+        }
+    }
+
     fn reset(&self, key: &str) {
         for stage in &self.stages {
             stage.reset(key);
         }
     }
 
-    pub(super) fn close(&self) {
+    pub(super) async fn close(self: &Arc<Self>) {
+        let chain = Arc::clone(self);
+        if let Err(error) = tokio::task::spawn_blocking(move || chain.close_streams()).await {
+            tracing::warn!(%error, "closing voice output processors");
+        }
+    }
+
+    fn close_streams(&self) {
         let streams = super::lock(&self.streams).take();
         if let Some(streams) = streams {
             for (key, active) in streams {
@@ -102,28 +120,42 @@ pub(in crate::voice) struct OutputStream {
 
 impl OutputStream {
     pub(in crate::voice) fn finish(&self) {
-        if self.ended.swap(true, Ordering::Relaxed) {
+        if self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut live = super::lock(&self.live);
-        let mut all = super::lock(&self.chain.streams);
-        if let Some(streams) = all.as_mut() {
-            *live = false;
-            streams.remove(&self.key);
-            self.chain.reset(&self.key);
+        // An in-flight worker releases the stages after unlocking. A synchronous
+        // session transition must never wait on DSP running in the blocking pool.
+        if let Ok(mut live) = self.live.try_lock() {
+            self.chain.release(&self.key, &mut live);
         }
     }
 
     fn process(
         &self,
+        chunk: AudioChunk,
+        cancelled: &AtomicBool,
+    ) -> Result<AudioChunk, ChannelError> {
+        let live = super::lock(&self.live);
+        let result = if *live && !self.ended.load(Ordering::Acquire) {
+            self.process_frame(chunk, cancelled)
+        } else {
+            Err("voice output stream ended".into())
+        };
+        drop(live);
+        // Check after unlocking so finish() either takes the lock itself or
+        // leaves cleanup to a worker that will observe the end flag here.
+        if self.ended.load(Ordering::Acquire) {
+            self.chain.release(&self.key, &mut super::lock(&self.live));
+            return Err("voice output stream ended".into());
+        }
+        result
+    }
+
+    fn process_frame(
+        &self,
         mut chunk: AudioChunk,
         cancelled: &AtomicBool,
     ) -> Result<AudioChunk, ChannelError> {
-        // End/reset waits for in-flight DSP, and a cancelled block cannot recreate state.
-        let live = super::lock(&self.live);
-        if !*live || self.ended.load(Ordering::Relaxed) {
-            return Err("voice output stream ended".into());
-        }
         let mut frame = super::capture::to_frame(&chunk)?;
         for stage in &self.chain.stages {
             if cancelled.load(Ordering::Acquire) {

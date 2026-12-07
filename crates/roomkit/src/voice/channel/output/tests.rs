@@ -116,7 +116,7 @@ fn an_ended_generation_cannot_recreate_stream_state() {
         b.process(chunk.clone(), &AtomicBool::default()).unwrap()
     );
     b.finish();
-    chain.close();
+    chain.close_streams();
     assert!(fresh.process(chunk, &AtomicBool::default()).is_err());
     assert!(chain.open("b").is_err());
     drop((a, b, fresh));
@@ -158,4 +158,57 @@ fn direct_utterances_share_only_their_own_session_state() {
         ["listener", "listener", "listener"]
     );
     next.finish();
+}
+
+#[tokio::test]
+async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
+    use std::time::Duration;
+    #[derive(Debug)]
+    struct Gate {
+        entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl AudioPostProcessor for Gate {
+        fn name(&self) -> &'static str {
+            "gate"
+        }
+        fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+            super::super::lock(&self.entered)
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            super::super::lock(&self.release)
+                .recv_timeout(Duration::from_secs(2))
+                .expect("the executor must be able to release the DSP");
+            Ok(frame.clone())
+        }
+    }
+    for close_channel in [false, true] {
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let chain = Output::new(&[Arc::new(Gate {
+            entered: Mutex::new(Some(entered)),
+            release: Mutex::new(gate),
+        })])
+        .unwrap();
+        let stream = chain.open("listener").unwrap();
+        let active = Arc::clone(&stream);
+        let processing = tokio::task::spawn_blocking(move || {
+            active.process(AudioChunk::new(vec![1, 0].into()), &AtomicBool::default())
+        });
+        started.await.unwrap();
+        let unlock = tokio::spawn(async move { release.send(()).unwrap() });
+        if close_channel {
+            chain.close().await;
+        } else {
+            stream.finish();
+        }
+        unlock.await.unwrap();
+        let result = processing.await.unwrap();
+        if !close_channel {
+            assert!(result.is_err());
+            assert!(chain.open("listener").is_ok());
+        }
+    }
 }

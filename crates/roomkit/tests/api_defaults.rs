@@ -2138,6 +2138,13 @@ fn voice_pipeline_denoising_is_opt_in() {
 }
 
 #[test]
+fn pipeline_output_has_no_processors_by_default() {
+    let pipeline = roomkit::voice::pipeline::AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(postprocessors) = <factory>
+    assert!(pipeline.postprocessors.is_empty());
+}
+
+#[test]
 fn pipeline_debug_wav_defaults() {
     let config = roomkit::voice::pipeline::AudioPipelineConfig::default();
     // roomkit.voice.AudioPipelineConfig.__init__(debug_taps) = None

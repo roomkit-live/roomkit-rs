@@ -421,7 +421,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             }
         }
         if let Some(output) = &self.0.output {
-            output.close();
+            output.close().await;
         }
         let o = &self.0.options;
         if o.close_providers {
