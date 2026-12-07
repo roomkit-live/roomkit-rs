@@ -1,6 +1,6 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
+mod capture;
 mod delivery;
-mod denoise;
 mod diarization;
 mod distribution;
 mod idle;
@@ -15,7 +15,7 @@ pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
 pub use speakers::SpeakerChangeEvent;
 
-use super::pipeline::{AudioPipelineConfig, DebugTapSession, DenoiserProvider, VadProvider};
+use super::pipeline::{AudioPipelineConfig, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
@@ -123,14 +123,13 @@ struct State {
 }
 
 struct Bound {
-    denoiser: Mutex<Option<Arc<dyn DenoiserProvider>>>,
-    has_denoiser: bool,
+    capture: Mutex<capture::CaptureStages>,
+    filters_audio: bool,
     diarization: Option<Arc<diarization::Stage>>,
     pipeline_speakers: bool,
     speakers_enabled: bool,
     speakers: Mutex<speakers::SpeakerTracker>,
     release_runtime: Option<tokio::runtime::Handle>,
-    taps: Option<Mutex<DebugTapSession>>,
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
     binding: Mutex<ChannelBinding>,
@@ -149,18 +148,13 @@ struct Bound {
 
 impl Bound {
     fn filters_audio(&self) -> bool {
-        self.taps.is_some() || self.has_denoiser
+        self.filters_audio
     }
     fn release_stages(&self) {
         if let Some(stage) = &self.diarization {
             stage.release(&self.session.id);
         }
-        if let Some(d) = lock(&self.denoiser).take() {
-            d.reset(&self.session.id);
-        }
-        if let Some(taps) = &self.taps {
-            lock(taps).close();
-        }
+        lock(&self.capture).finish(&self.session.id);
         if let Some(vad) = lock(&self.vad).take() {
             vad.reset(&self.session.id);
         }
@@ -186,17 +180,19 @@ impl<S: ConversationStore> VoiceChannel<S> {
     /// # Errors
     /// Unsegmented input requires streaming STT. Speaker labels require a continuous streaming recognizer.
     /// VAD configuration errors are reported before opening the microphone.
-    pub fn new(channel_id: ChannelId, options: VoiceChannelOptions) -> Result<Self, ChannelError> {
+    pub fn new(
+        channel_id: ChannelId,
+        mut options: VoiceChannelOptions,
+    ) -> Result<Self, ChannelError> {
+        if let Some(pipeline) = &mut options.pipeline {
+            pipeline.prepare_gain()?;
+        }
         let pipeline = options.pipeline.as_ref();
         if options.pipeline_speakers && pipeline.is_none_or(|p| p.diarization.is_none()) {
             return Err("pipeline_speakers requires a diarization stage".into());
         }
         let vad = pipeline.and_then(|p| p.vad.as_ref());
-        if let Some(taps) = options
-            .pipeline
-            .as_ref()
-            .and_then(|p| p.debug_taps.as_ref())
-        {
+        if let Some(taps) = pipeline.and_then(|p| p.debug_taps.as_ref()) {
             taps.validate()?;
         }
         if let Some(stt) = &options.stt {
@@ -259,19 +255,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let (audio, rx) = mpsc::channel(128);
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
-        let denoiser = self
-            .0
-            .options
-            .pipeline
-            .as_ref()
-            .and_then(|p| p.denoiser.clone());
-        let taps = self
-            .0
-            .options
-            .pipeline
-            .as_ref()
-            .and_then(|p| p.debug_taps.as_ref())
-            .and_then(|t| t.session(&session.id));
+        let capture = capture::CaptureStages::new(&self.0.options, &session.id);
         let diarizer = self
             .0
             .options
@@ -280,7 +264,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .and_then(|p| p.diarization.clone());
         let (native, recognizer) = self.0.options.recognizer_for_binding(vad.is_some())?;
         let naming = self.0.options.pipeline_speakers && !native;
-        let dsp = denoiser.is_some() || taps.is_some();
+        let dsp = capture.filters_audio();
         let active = self.0.options.stt.is_some() || vad.is_some() || diarizer.is_some() || dsp;
         let kit = if active {
             Some(self.0.kit.get().ok_or(
@@ -289,9 +273,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         } else {
             None
         };
-        if let Some(d) = &denoiser {
-            d.reset(&session.id);
-        }
+        capture.reset(&session.id);
         if let Some(v) = &vad {
             v.reset(&session.id);
         }
@@ -303,10 +285,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             speakers_enabled: native,
             speakers: Mutex::default(),
             vad: Mutex::new(vad),
-            taps: taps.map(Mutex::new),
-
-            has_denoiser: denoiser.is_some(),
-            denoiser: Mutex::new(denoiser),
+            capture: Mutex::new(capture),
+            filters_audio: dsp,
             session,
             binding: Mutex::new(binding),
             audio: Mutex::new(Some(audio)),
@@ -434,6 +414,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             {
                 tracing::warn!(%error, "closing voice TTS");
             }
+        }
+        if let Some(agc) = o.pipeline.as_ref().and_then(|p| p.agc.as_ref()) {
+            agc.close();
         }
         if let Some(d) = o.pipeline.as_ref().and_then(|p| p.denoiser.as_ref()) {
             d.close();

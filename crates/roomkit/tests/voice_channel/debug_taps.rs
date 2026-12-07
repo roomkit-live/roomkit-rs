@@ -1,10 +1,30 @@
 //! Read a paired microphone capture through the public voice channel.
 use super::*;
-use roomkit::voice::pipeline::PipelineDebugTaps;
+use roomkit::voice::pipeline::{AgcProvider, PipelineDebugTaps};
 use std::{fs, path::Path};
 
+#[derive(Debug)]
+struct AddOne;
+impl AgcProvider for AddOne {
+    fn name(&self) -> &'static str {
+        "add_one"
+    }
+    fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+        let mut out = frame.clone();
+        out.data = frame
+            .data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|s| i16::from_le_bytes(*s).saturating_add(1).to_le_bytes())
+            .collect::<Vec<_>>()
+            .into();
+        Ok(out)
+    }
+}
+
 #[tokio::test]
-async fn one_capture_records_both_sides_of_the_denoiser() -> Result<(), ChannelError> {
+async fn one_capture_records_the_input_gain_and_denoising_stages() -> Result<(), ChannelError> {
     let dir = std::env::temp_dir().join(format!("roomkit-mic-wav-{}", std::process::id()));
     fs::create_dir(&dir)?;
     let result = capture(&dir).await;
@@ -15,14 +35,16 @@ async fn one_capture_records_both_sides_of_the_denoiser() -> Result<(), ChannelE
 async fn capture(dir: &Path) -> Result<(), ChannelError> {
     let debug_taps = PipelineDebugTaps {
         output_dir: dir.to_str().unwrap().into(),
-        stages: vec!["raw".into(), "post_denoiser".into()],
+        stages: vec!["raw".into(), "post_agc".into(), "post_denoiser".into()],
         ..Default::default()
     };
     let raw = dir.join("one_01_raw.wav");
+    let gained = dir.join("one_03_post_agc.wav");
     let filtered = dir.join("one_04_post_denoiser.wav");
-    let input = [1i16, 2, 3].map(|s| s.to_le_bytes().to_vec()).to_vec();
+    let input = [0i16, 1, 2].map(|s| s.to_le_bytes().to_vec()).to_vec();
     let config = AudioPipelineConfig {
         debug_taps: Some(debug_taps.clone()),
+        agc: Some(Arc::new(AddOne)),
         denoiser: Some(Arc::new(Filter::default())),
         ..Default::default()
     };
@@ -32,6 +54,7 @@ async fn capture(dir: &Path) -> Result<(), ChannelError> {
     });
     replay_input(Arc::<Recorder>::clone(&stt), Some(config), input.clone()).await?;
     let raw_bytes = fs::read(raw)?;
+    let after_gain = fs::read(gained)?;
     let after = fs::read(filtered)?;
     assert_eq!(raw_bytes.get(..44), after.get(..44));
     assert_eq!(raw_bytes.get(..12), Some(b"RIFF\x2a\0\0\0WAVE".as_slice()));
@@ -44,10 +67,13 @@ async fn capture(dir: &Path) -> Result<(), ChannelError> {
         Some(b"\x10\0data\x06\0\0\0".as_slice())
     );
     assert_eq!(raw_bytes.get(44..), Some(input.concat().as_slice()));
+    let gain_pcm = [1i16, 2, 3].map(i16::to_le_bytes).concat();
+    assert_eq!(after_gain.get(44..), Some(gain_pcm.as_slice()));
+    assert_eq!(after_gain.get(..44), raw_bytes.get(..44));
     let expected = [600i16, 2, 3].map(i16::to_le_bytes).concat();
     assert_eq!(after.get(44..), Some(expected.as_slice()));
     assert_eq!(*stt.streams.lock().unwrap(), [expected]);
-    assert_eq!(fs::read_dir(dir)?.count(), 2);
+    assert_eq!(fs::read_dir(dir)?.count(), 3);
     // Closing the first session released the handles. Diagnostic failures on
     // an occupied path must preserve the old recording and keep STT running.
     let again = Arc::new(Recorder {

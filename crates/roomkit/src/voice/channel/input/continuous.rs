@@ -36,7 +36,7 @@ pub(super) async fn listen<S: ConversationStore>(
     };
     if bound.filters_audio() && bound.diarization.is_none() {
         let (out, rx) = mpsc::channel(2);
-        tokio::try_join!(super::super::denoise::relay(bound, audio, out), listen(rx))?;
+        tokio::try_join!(super::super::capture::relay(bound, audio, out), listen(rx))?;
         Ok(())
     } else {
         listen(audio).await
@@ -50,7 +50,7 @@ async fn stage<S: ConversationStore>(
     if bound.diarization.is_none() || chunk.data.is_empty() {
         return Ok((chunk, None));
     }
-    let frame = super::super::denoise::frame(bound, &chunk).await?;
+    let frame = super::super::capture::frame(bound, &chunk).await?;
     let frame = super::super::diarization::analyze(kit, bound, frame, None).await?;
     chunk.data = frame.data.clone();
     Ok((chunk, Some(frame)))

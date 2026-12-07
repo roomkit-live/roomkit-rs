@@ -73,7 +73,11 @@ impl PipelineDebugTaps {
             .iter()
             .filter(|(name, _)| all || self.stages.iter().any(|s| s == name))
             .map(|&(name, label)| Tap {
-                filtered: name == "post_denoiser",
+                stage: match name {
+                    "post_agc" => CaptureStage::Gain,
+                    "post_denoiser" => CaptureStage::Denoised,
+                    _ => CaptureStage::Input,
+                },
                 path: Path::new(&self.output_dir).join(format!("{prefix}{label}.wav")),
                 writer: None,
             })
@@ -84,17 +88,22 @@ impl PipelineDebugTaps {
 
 pub(crate) struct DebugTapSession(Vec<Tap>);
 impl DebugTapSession {
-    pub(crate) fn record(&mut self, before: &AudioFrame, after: &AudioFrame) {
+    pub(crate) fn record(&mut self, before: &AudioFrame, gained: &AudioFrame, after: &AudioFrame) {
         if before.data.is_empty() {
             return;
         }
-        if let Err(error) = self.write(before, after) {
+        if let Err(error) = self.write(before, gained, after) {
             tracing::warn!(%error, "disabling microphone WAV capture for this session");
             self.close();
         }
     }
 
-    fn write(&mut self, before: &AudioFrame, after: &AudioFrame) -> io::Result<()> {
+    fn write(
+        &mut self,
+        before: &AudioFrame,
+        gained: &AudioFrame,
+        after: &AudioFrame,
+    ) -> io::Result<()> {
         // Reserve the whole take before writing samples. An occupied path
         // leaves neither a new recording nor an unrelated partial pair.
         if self.0.first().is_some_and(|tap| tap.writer.is_none()) {
@@ -102,7 +111,11 @@ impl DebugTapSession {
         }
         for tap in &mut self.0 {
             if let Some(writer) = &mut tap.writer {
-                writer.append(if tap.filtered { after } else { before })?;
+                writer.append(match tap.stage {
+                    CaptureStage::Input => before,
+                    CaptureStage::Gain => gained,
+                    CaptureStage::Denoised => after,
+                })?;
             }
         }
         Ok(())
@@ -132,8 +145,14 @@ impl DebugTapSession {
     }
 }
 
+enum CaptureStage {
+    Input,
+    Gain,
+    Denoised,
+}
+
 struct Tap {
-    filtered: bool,
+    stage: CaptureStage,
     path: PathBuf,
     writer: Option<PcmWav>,
 }

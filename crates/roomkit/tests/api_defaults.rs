@@ -2085,6 +2085,32 @@ fn continuous_voice_channel_defaults() {
 }
 
 #[test]
+fn automatic_gain_defaults() {
+    // roomkit.SimpleAGCProvider.__init__(config) = None
+    assert!(
+        roomkit::SimpleAgcProviderOptions::default()
+            .config
+            .is_none()
+    );
+    let config = roomkit::voice::AgcConfig::default();
+    // roomkit.voice.AGCConfig.__init__(target_level_dbfs) = -3.0
+    assert_eq!(config.target_level_dbfs.to_bits(), (-3.0_f64).to_bits());
+    // roomkit.voice.AGCConfig.__init__(max_gain_db) = 30.0
+    assert_eq!(config.max_gain_db.to_bits(), 30.0_f64.to_bits());
+    // roomkit.voice.AGCConfig.__init__(attack_ms) = 10.0
+    assert_eq!(config.attack_ms.to_bits(), 10.0_f64.to_bits());
+    // roomkit.voice.AGCConfig.__init__(release_ms) = 100.0
+    assert_eq!(config.release_ms.to_bits(), 100.0_f64.to_bits());
+    // roomkit.voice.AGCConfig.__init__(metadata) = <factory>
+    assert!(config.metadata.is_empty());
+    let pipeline = roomkit::voice::pipeline::AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(agc) = None
+    assert!(pipeline.agc.is_none());
+    // roomkit.voice.AudioPipelineConfig.__init__(agc_config) = None
+    assert!(pipeline.agc_config.is_none());
+}
+
+#[test]
 fn local_energy_detector_defaults() {
     let options = roomkit::voice::pipeline::EnergyVadProviderOptions::default();
     // roomkit.voice.EnergyVADProvider.__init__(energy_threshold) = 300.0

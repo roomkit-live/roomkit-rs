@@ -143,7 +143,7 @@ impl<S: ConversationStore> Capture<'_, S> {
             if chunk.data.is_empty() {
                 continue;
             }
-            let frame = super::denoise::frame(self.bound, &chunk).await?;
+            let frame = super::capture::frame(self.bound, &chunk).await?;
             chunk.data = frame.data.clone();
             let current = (frame.sample_rate, frame.channels);
             if *format.get_or_insert(current) != current {

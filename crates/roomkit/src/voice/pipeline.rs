@@ -14,6 +14,10 @@ pub use backchannel::{
     BackchannelContext, BackchannelDecision, BackchannelDetector, ENGLISH_BACKCHANNELS,
     FRENCH_BACKCHANNELS, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
 };
+mod agc;
+mod simple_agc;
+pub use agc::{AgcConfig, AgcProvider};
+pub use simple_agc::{SimpleAgcProvider, SimpleAgcProviderOptions};
 mod debug_taps;
 mod denoiser;
 mod diarization;
@@ -41,6 +45,10 @@ pub struct AudioPipelineConfig {
     pub backchannel_detector: Option<Arc<dyn BackchannelDetector>>,
     /// Optional WAV captures at inbound processing boundaries.
     pub debug_taps: Option<PipelineDebugTaps>,
+    /// Apply gain control before denoising unless the backend supplies native gain.
+    pub agc: Option<Arc<dyn AgcProvider>>,
+    /// Settings for the built-in gain controller when no explicit provider is supplied.
+    pub agc_config: Option<AgcConfig>,
     /// Reduce noise before local detection or continuous recognition.
     pub denoiser: Option<Arc<dyn DenoiserProvider>>,
     /// Optional local speech detector. Without one, streaming STT defines its turns.
@@ -61,6 +69,8 @@ impl Default for AudioPipelineConfig {
             interruption: None,
             backchannel_detector: None,
             debug_taps: None,
+            agc: None,
+            agc_config: None,
             denoiser: None,
             diarization: None,
             vad: None,
@@ -68,5 +78,22 @@ impl Default for AudioPipelineConfig {
             turn_detector: None,
             turn_incomplete_wait_ms: 1500,
         }
+    }
+}
+
+impl AudioPipelineConfig {
+    pub(crate) fn prepare_gain(&mut self) -> Result<(), crate::ChannelError> {
+        if let Some(config) = &self.agc_config {
+            if self.agc.is_some() {
+                config.validate()?;
+            } else {
+                self.agc = Some(Arc::new(SimpleAgcProvider::new(
+                    SimpleAgcProviderOptions {
+                        config: Some(config.clone()),
+                    },
+                )?));
+            }
+        }
+        Ok(())
     }
 }

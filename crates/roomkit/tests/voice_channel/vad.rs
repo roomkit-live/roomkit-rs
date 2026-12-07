@@ -412,3 +412,6 @@ async fn an_incomplete_local_turn_is_released_in_silence() -> Result<(), Channel
     assert_eq!(calls, 1);
     Ok(())
 }
+
+#[path = "agc.rs"]
+mod agc;
