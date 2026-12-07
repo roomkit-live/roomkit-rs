@@ -8,9 +8,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use rmcp::ClientCacheConfig;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientConfig, MetaObject, RequestMetaObject,
-};
+use rmcp::model::{CallToolRequestParams, ClientConfig, MetaObject, RequestMetaObject};
 use rmcp::service::{Peer, RoleClient, RunningService};
 use roomkit::model::Metadata;
 use roomkit_ai::AiTool;
@@ -26,6 +24,7 @@ use crate::process::{ServerProcess, Started, Stderr};
 use crate::protocol::Protocol;
 use crate::questions::settling::{Answered, Retry};
 use crate::raw::Capture;
+use crate::tasks::{Called, Tasks};
 use crate::texts::bounded_message;
 
 /// The largest message the server may send, one line of JSON-RPC, in
@@ -77,6 +76,8 @@ struct Inner {
     tools: RwLock<Arc<Listed>>,
     /// When the listing held is stale (RFC §21.2).
     freshness: Freshness,
+    /// The tasks the server runs for the connection's calls.
+    tasks: Tasks,
     /// One listing taken again at a time: reads at once take one.
     relisting: Mutex<()>,
     /// Which tools of the server the provider keeps.
@@ -170,6 +171,7 @@ impl McpServer {
                 peer: service.peer().clone(),
                 tools: RwLock::new(Arc::new(tools)),
                 freshness,
+                tasks: Tasks::default(),
                 relisting: Mutex::new(()),
                 filter,
                 connect_timeout: command.connect_timeout,
@@ -208,6 +210,7 @@ impl McpServer {
                 peer: service.peer().clone(),
                 tools: RwLock::new(Arc::new(tools)),
                 freshness,
+                tasks: Tasks::default(),
                 relisting: Mutex::new(()),
                 filter: opened.filter,
                 connect_timeout: opened.connect_timeout,
@@ -264,7 +267,9 @@ impl McpServer {
         self.inner
             .closed
             .get_or_init(|| async {
-                // The listen stream first, then the connection it runs on.
+                // The tasks and the listen stream first, then the connection
+                // they run on.
+                self.close_tasks().await;
                 self.inner.freshness.close().await;
                 let connection = self.inner.connection.lock().await.take();
                 let Some(connection) = connection else {
@@ -337,6 +342,7 @@ async fn failed(error: McpError, process: ServerProcess, stderr: Stderr) -> McpE
         | McpError::InputRequired { .. }
         | McpError::AnswerRefused { .. }
         | McpError::QuestionHandler(_)
+        | McpError::Task { .. }
         | McpError::Validation { .. }) => error,
     }
 }
@@ -405,6 +411,11 @@ where
 impl McpServer {
     pub(crate) fn host_capture(&self) -> &Capture {
         &self.inner.capture
+    }
+
+    /// The tasks the server runs for the connection's calls.
+    pub(crate) fn tasks(&self) -> &Tasks {
+        &self.inner.tasks
     }
 
     pub(crate) fn tool_meta(&self) -> std::collections::BTreeMap<String, Metadata> {
@@ -517,13 +528,14 @@ impl McpServer {
 
     /// Calls the tool `name`, as the server names it, with `arguments`, and
     /// with what `retry` carries when the server asked something first: the
-    /// server's result as it sent it, or what it asks.
+    /// server's result as it sent it, the task it runs the call as, or what it
+    /// asks.
     pub(crate) async fn call(
         &self,
         name: &str,
         arguments: Metadata,
         retry: Retry,
-    ) -> Result<Answered<CallToolResult>, McpError> {
+    ) -> Result<Answered<Called>, McpError> {
         let mut params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
         params.input_responses = retry.answers.map(|answers| answers.into_iter().collect());
         params.request_state = retry.state;

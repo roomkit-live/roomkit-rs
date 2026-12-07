@@ -22,6 +22,7 @@ use crate::negotiation::Settled;
 use crate::param_headers::HeaderMap;
 use crate::protocol::SERVER_INFO_META;
 use crate::questions::settling::asks;
+use crate::tasks::gives_a_task;
 
 #[derive(Clone, Default)]
 pub(crate) struct Capture(Arc<Mutex<State>>);
@@ -349,7 +350,7 @@ fn cancelled(message: &ClientJsonRpcMessage) -> Option<&RequestId> {
 /// and the SDK, which would read one on any connection, is not shown it.
 fn show_a_call_s_answer(message: &mut Value, modern: bool) {
     if modern {
-        if carry_what_it_asks(message) {
+        if carry_what_is_no_result(message) {
             return;
         }
     } else if let Some(result) = message.get_mut("result").and_then(Value::as_object_mut) {
@@ -358,24 +359,28 @@ fn show_a_call_s_answer(message: &mut Value, modern: bool) {
     refuse_an_empty_call_result(message);
 }
 
-/// Whether a `tools/call` result is what a 2026-07-28 server asks before it
-/// gives the result: the SDK is then shown one its model reads, whatever the
-/// server wrote, which carries what it wrote as its state ([`carried`]). The
-/// SDK would fail the call on a shape it does not know without saying that
-/// the server asks.
-fn carry_what_it_asks(message: &mut Value) -> bool {
+/// Whether a `tools/call` result is what a 2026-07-28 server gives in the
+/// place of the result: what it asks first, or the task it runs the call as.
+/// The SDK is then shown a question its model reads, whatever the server
+/// wrote, which carries what it wrote as its state ([`carried`]). The SDK
+/// would fail the call on a shape it does not know without saying what the
+/// server gave.
+fn carry_what_is_no_result(message: &mut Value) -> bool {
     let Some(result) = message.get_mut("result") else {
         return false;
     };
-    if !result.as_object().is_some_and(asks) {
+    if !result
+        .as_object()
+        .is_some_and(|result| asks(result) || gives_a_task(result))
+    {
         return false;
     }
     *result = json!({ "resultType": "input_required", "requestState": result.to_string() });
     true
 }
 
-/// The `input_required` result the server sent, which `shown`, the one the
-/// SDK read in its place, carries.
+/// What the server gave in the place of a result, which `shown`, the
+/// question the SDK read in its place, carries.
 pub(crate) fn carried(shown: &InputRequiredResult) -> Option<Metadata> {
     serde_json::from_str(shown.request_state.as_deref()?).ok()
 }

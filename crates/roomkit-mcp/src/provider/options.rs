@@ -56,9 +56,12 @@ pub struct McpToolProviderOptions {
     /// {"mimeTypes": ["text/html;profile=mcp-app"]}}`, so a server offers its
     /// tools with a UI. Declare only what the host handles: the provider
     /// sends the declaration and does nothing else for it. `None` (the
-    /// default) declares none. Taken at construction, which refuses an
-    /// identifier that is not `<reverse-DNS prefix>/<name>` or settings that
-    /// are not an object.
+    /// default) declares none of the host's. The provider declares
+    /// `io.modelcontextprotocol/tasks` itself on a connection of MCP
+    /// 2026-07-28: it follows the task a server gives for a tool call
+    /// ([`crate::McpToolProvider::call_tool_result`]). Taken at construction,
+    /// which refuses an identifier that is not `<reverse-DNS prefix>/<name>`
+    /// or settings that are not an object.
     pub client_extensions: Option<Metadata>,
     /// Answers what a server of MCP 2026-07-28 asks before it gives a tool
     /// call's or a resource read's result (its elicitations): a form to fill

@@ -46,6 +46,10 @@ name = "mcp_question_handler"
 path = "mcp_question_handler.rs"
 
 [[example]]
+name = "mcp_tasks"
+path = "mcp_tasks.rs"
+
+[[example]]
 name = "tool_turn_context"
 path = "tool_turn_context.rs"
 

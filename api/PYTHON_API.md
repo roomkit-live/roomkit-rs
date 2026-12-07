@@ -647,7 +647,9 @@ host is not asked is `McpError::InputRequired`, and an answer that is not sent
 a refused answer names may be another where it breaks several on one field, or
 an `anyOf`, of which Python names a branch's rule: each engine picks its own.
 `McpAnswer::accept(content)` takes `Option<Metadata>`, `None` where Python
-leaves the argument out.
+leaves the argument out. A task the server cancelled, or gives in a shape the
+protocol does not have, is `McpError::Task`, Python's `RuntimeError` with its
+words; one that failed is `McpError::Call`, Python's `MCPError`.
 
 Served-skill entry parsing preserves the reference URI/path spelling, frontmatter
 JSON character bound, resource-list checks and error order. Direct construction

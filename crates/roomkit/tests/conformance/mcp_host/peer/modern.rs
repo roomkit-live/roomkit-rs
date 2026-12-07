@@ -22,10 +22,13 @@ const PROTOCOL_KEYS: [&str; 3] = [
 
 /// The requests whose `Mcp-Name` header names what they act on, by method:
 /// the parameter it repeats.
-const NAME_BEARING: [(&str, &str); 3] = [
+const NAME_BEARING: [(&str, &str); 6] = [
     ("tools/call", "name"),
     ("resources/read", "uri"),
     ("prompts/get", "name"),
+    ("tasks/get", "taskId"),
+    ("tasks/update", "taskId"),
+    ("tasks/cancel", "taskId"),
 ];
 
 /// The arguments each listed tool mirrors into a header, by tool: its

@@ -57,6 +57,7 @@ pub(crate) async fn session(spec: &Value) -> Result<Called, Unreadable> {
     let mut observed = json!({
         "results_json": canonical(&Value::Array(results.clone())),
         "requests_json": canonical(&requests),
+        "client_extensions_json": canonical(&client_extensions),
         "client_elicitation_json": canonical(&client_elicitation),
         "questions_json": canonical(&questions),
         "results": results, "requests": requests,
@@ -127,6 +128,10 @@ async fn observed(provider: &McpToolProvider, op: &Value) -> Result<Value, Unrea
         Err(McpError::Validation { .. }) => json!({"error":"validation_error"}),
         Err(McpError::InputRequired { .. }) => json!({"error":"input_required"}),
         Err(McpError::AnswerRefused { .. }) => json!({"error":"answer_refused"}),
+        Err(McpError::Task { message }) if message.starts_with("The MCP server cancelled ") => {
+            json!({"error":"task_cancelled"})
+        }
+        Err(McpError::Task { .. }) => json!({"error":"task_invalid"}),
         Err(McpError::Call { message }) => json!({"error":"mcp_error","message":message}),
         Err(error) => return Err(format!("unexpected MCP host error: {error}")),
     })

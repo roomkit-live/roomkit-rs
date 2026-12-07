@@ -16,15 +16,15 @@ use crate::output_schema::{OutputSchema, Unfit};
 use crate::texts::bounded_message;
 
 /// How many times a request is made again: what the MCP SDKs allow.
-const MAX_RETRIES: usize = 10;
+pub(crate) const MAX_RETRIES: usize = 10;
 
 /// The wait before a request a server asked nothing for is made again,
 /// doubled each time in a row up to [`PAUSE_LIMIT`], as the MCP SDKs wait.
 const PAUSE: Duration = Duration::from_millis(50);
 const PAUSE_LIMIT: Duration = Duration::from_millis(250);
 
-/// The characters of the method a server asks for an error shows.
-const SHOWN: usize = 200;
+/// The characters of the server's own words an error shows.
+pub(crate) const SHOWN: usize = 200;
 
 /// What a request made again carries beside what it carried at first.
 #[derive(Debug, Default)]
@@ -57,7 +57,7 @@ pub(crate) enum Subject {
 }
 
 impl Subject {
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         let (Self::Tool(name) | Self::Resource(name)) = self;
         name
     }
@@ -68,6 +68,39 @@ impl fmt::Display for Subject {
         match self {
             Self::Tool(name) => write!(f, "tool {name}"),
             Self::Resource(uri) => write!(f, "resource {uri}"),
+        }
+    }
+}
+
+/// How long a server has for what is asked of it, the whole of it again each
+/// time the host answered a question of its.
+#[derive(Debug)]
+pub(crate) struct ServerTime {
+    bound: Duration,
+    started: Instant,
+}
+
+impl ServerTime {
+    pub(crate) fn new(bound: Duration) -> Self {
+        Self {
+            bound,
+            started: Instant::now(),
+        }
+    }
+
+    pub(crate) fn left(&self) -> Duration {
+        self.bound.saturating_sub(self.started.elapsed())
+    }
+
+    pub(crate) fn restart(&mut self) {
+        self.started = Instant::now();
+    }
+
+    /// What a call of `name` fails with once none is left.
+    pub(crate) fn over(&self, name: &str) -> McpError {
+        McpError::CallTimeout {
+            tool: name.to_owned(),
+            after: self.bound,
         }
     }
 }
@@ -84,9 +117,9 @@ impl Questions {
     /// What the server answers at last to the request `send` makes.
     ///
     /// `send` takes what the request carries besides, and how long it has:
-    /// `timeout` for all the requests the server asks nothing between. The
-    /// time the host takes to answer is not counted, and the next request
-    /// has the whole `timeout` again.
+    /// what is left of `time` for all the requests the server asks nothing
+    /// between. The time the host takes to answer is not counted, and the
+    /// next request has the whole of it again.
     ///
     /// # Errors
     ///
@@ -98,14 +131,13 @@ impl Questions {
         &self,
         send: impl Fn(Retry, Duration) -> Sent,
         subject: &Subject,
-        timeout: Duration,
+        time: &mut ServerTime,
     ) -> Result<T, McpError>
     where
         Sent: Future<Output = Result<Answered<T>, McpError>>,
     {
-        let mut started = Instant::now();
         let mut pause = PAUSE;
-        let mut answered = send(Retry::default(), timeout).await?;
+        let mut answered = send(Retry::default(), time.left()).await?;
         for _ in 0..MAX_RETRIES {
             let asked = match answered {
                 Answered::Result(result) => return Ok(result),
@@ -113,17 +145,16 @@ impl Questions {
             };
             let (requests, state) = read(asked, subject)?;
             let answers = if requests.is_empty() {
-                let left = timeout.saturating_sub(started.elapsed());
-                tokio::time::sleep(pause.min(left)).await;
+                tokio::time::sleep(pause.min(time.left())).await;
                 pause = (pause * 2).min(PAUSE_LIMIT);
                 None
             } else {
                 let answers = self.answers(requests, subject).await?;
-                (started, pause) = (Instant::now(), PAUSE);
+                time.restart();
+                pause = PAUSE;
                 Some(answers)
             };
-            let left = timeout.saturating_sub(started.elapsed());
-            answered = send(Retry { answers, state }, left).await?;
+            answered = send(Retry { answers, state }, time.left()).await?;
         }
         match answered {
             Answered::Result(result) => Ok(result),
@@ -135,7 +166,11 @@ impl Questions {
 
     /// The host's answers to `requests`, asked one at a time. Each is read
     /// before the first is asked: nobody answers for a call that fails.
-    async fn answers(&self, requests: Metadata, subject: &Subject) -> Result<Metadata, McpError> {
+    pub(crate) async fn answers(
+        &self,
+        requests: Metadata,
+        subject: &Subject,
+    ) -> Result<Metadata, McpError> {
         let Some(handler) = &self.handler else {
             return Err(unanswered(&format!(
                 "The MCP server asks for input to answer {subject}, and the provider has no \
@@ -299,13 +334,13 @@ fn web_page(url: Option<&Value>) -> Option<String> {
     (matches!(page.scheme(), "http" | "https") && page.host_str().is_some()).then(|| page.into())
 }
 
-fn unanswered(words: &str) -> McpError {
+pub(crate) fn unanswered(words: &str) -> McpError {
     McpError::InputRequired {
         message: bounded_message(words),
     }
 }
 
-fn asked_wrongly(subject: &Subject, why: &str) -> McpError {
+pub(crate) fn asked_wrongly(subject: &Subject, why: &str) -> McpError {
     unanswered(&format!(
         "The MCP server asks wrongly for input to answer {subject}: {why}"
     ))
@@ -362,7 +397,8 @@ mod tests {
             };
             std::future::ready(answered)
         };
-        let settled = nobody().settled(send, &pay(), timeout).await;
+        let mut time = ServerTime::new(timeout);
+        let settled = nobody().settled(send, &pay(), &mut time).await;
         (settled, instants.into_inner().unwrap())
     }
 
@@ -404,7 +440,8 @@ mod tests {
             })),
             ..nobody()
         };
-        let settled = questions.settled(send, &pay(), TIMEOUT).await;
+        let mut time = ServerTime::new(TIMEOUT);
+        let settled = questions.settled(send, &pay(), &mut time).await;
         assert_eq!(settled.unwrap(), "paid");
         assert_eq!(lefts.into_inner().unwrap(), [TIMEOUT, TIMEOUT]);
     }

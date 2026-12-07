@@ -96,14 +96,22 @@ impl Protocol {
     /// What the client says of itself in the handshake, and, when `modern`,
     /// on each request of a 2026-07-28 connection: MCP 2025-11-25, as
     /// Python's SDK opens it, with the extensions it declares. Without any,
-    /// its capabilities are empty, as Python's SDK sends them. A host that
-    /// answers questions is declared to a 2026-07-28 server alone: an earlier
-    /// one asks by requests of its own, which the provider does not answer.
+    /// its capabilities are empty, as Python's SDK sends them. To a 2026-07-28
+    /// server alone it declares that it follows a tool call's task, which an
+    /// earlier revision has not, and whether its host answers questions: an
+    /// earlier server asks by requests of its own, which the provider does not
+    /// answer.
     pub(crate) fn client(&self, modern: bool) -> ClientConfig {
         let mut config =
             ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25);
-        if !self.extensions.is_empty() {
-            config.capabilities.extensions = Some(self.extensions.as_ref().clone());
+        let mut extensions = self.extensions.as_ref().clone();
+        if modern {
+            extensions
+                .entry(crate::tasks::EXTENSION.to_owned())
+                .or_default();
+        }
+        if !extensions.is_empty() {
+            config.capabilities.extensions = Some(extensions);
         }
         if modern && self.answers_questions {
             config.capabilities.elicitation = Some(

@@ -542,7 +542,7 @@ async fn the_raw_result_reaches_a_tool_the_filter_hid_from_the_model() {
 // Python: tests/test_mcp_host_access.py::test_the_server_sees_the_extensions_the_host_declares
 /// `client_extensions` reaches the server's view of the client, through the
 /// discovery and each request of a 2026-07-28 connection, and through the
-/// handshake; without it the client declares none.
+/// handshake. A 2026-07-28 connection declares the Tasks extension beside it.
 #[tokio::test]
 async fn the_server_sees_the_extensions_the_host_declares() {
     let apps = json!({"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}});
@@ -573,8 +573,14 @@ async fn the_server_sees_the_extensions_the_host_declares() {
                     .cloned(),
             })
             .collect();
-        let carriers = if protocol == "legacy" { 1 } else { 2 };
-        let expected = declared.map_or_else(|| json!({}), |apps| json!({"extensions":apps}));
+        let mut extensions = declared.cloned().unwrap_or_else(|| json!({}));
+        let carriers = if protocol == "legacy" {
+            1
+        } else {
+            extensions["io.modelcontextprotocol/tasks"] = json!({});
+            2
+        };
+        let expected = json!({ "extensions": extensions });
         assert!(
             seen.len() == carriers && seen.iter().all(|capabilities| *capabilities == expected),
             "{protocol}: {seen:?}"

@@ -9,7 +9,8 @@ use roomkit::model::Metadata;
 use serde_json::Value;
 
 use crate::provider::within;
-use crate::questions::settling::{Answered, Retry, Subject, asks};
+use crate::questions::settling::{Answered, Retry, ServerTime, Subject, asks};
+use crate::server::McpServer;
 use crate::{McpError, McpToolProvider, texts::bounded_message};
 
 /// Python's `request(*, timeout=30.0)` keyword arguments.
@@ -138,10 +139,8 @@ impl McpToolProvider {
             }
         };
         let subject = Subject::Resource(uri.clone());
-        let result = self
-            .questions()
-            .settled(read, &subject, options.timeout)
-            .await?;
+        let mut time = ServerTime::new(options.timeout);
+        let result = self.questions().settled(read, &subject, &mut time).await?;
         crate::resources::result(result)
     }
 
@@ -156,17 +155,40 @@ impl McpToolProvider {
         (left, timeout): (Duration, Duration),
     ) -> Result<Metadata, McpError> {
         let server = self.connected_server()?;
-        let params = if server.host_capture().propagates() {
+        let late = || McpError::CallTimeout {
+            tool: method.into(),
+            after: timeout,
+        };
+        let params = server.carrying_trace(params);
+        server.asked(method, params, left, late).await
+    }
+}
+
+impl McpServer {
+    /// `params` with the host's trace context, when the connection propagates
+    /// it. Read where the request is made: the context is the caller's.
+    pub(crate) fn carrying_trace(&self, params: Option<Metadata>) -> Option<Metadata> {
+        if self.host_capture().propagates() {
             crate::trace::stamped(params, &crate::trace::host_context())
         } else {
             params
-        };
-        let ticket = server.host_capture().ticket();
+        }
+    }
+
+    /// The server's own result of `method`, sent with `params` as they are,
+    /// within `left`; `late` past it.
+    pub(crate) async fn asked(
+        &self,
+        method: &str,
+        params: Option<Metadata>,
+        left: Duration,
+        late: impl FnOnce() -> McpError,
+    ) -> Result<Metadata, McpError> {
+        let ticket = self.host_capture().ticket();
         let mut request = CustomRequest::new(method, params.clone().map(Value::Object));
         request.extensions.insert(ticket.marker(params));
         let response = async {
-            server
-                .host_request(ClientRequest::CustomRequest(request))
+            self.host_request(ClientRequest::CustomRequest(request))
                 .await
                 .map_err(|error| McpError::Call {
                     message: bounded_message(&if let ServiceError::McpError(error) = &error {
@@ -175,10 +197,6 @@ impl McpToolProvider {
                         error.to_string()
                     }),
                 })
-        };
-        let late = || McpError::CallTimeout {
-            tool: method.into(),
-            after: timeout,
         };
         within(response, left, late).await?;
         ticket
@@ -232,7 +250,7 @@ fn host_params(params: Option<&Metadata>) -> Result<Option<Metadata>, McpError> 
     Ok((!sent.is_empty()).then_some(sent))
 }
 
-fn validate_metadata(result: &Metadata) -> Result<(), McpError> {
+pub(crate) fn validate_metadata(result: &Metadata) -> Result<(), McpError> {
     if result
         .get("_meta")
         .is_some_and(|value| !value.is_null() && !value.is_object())

@@ -17,6 +17,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A call whose server only gives a `requestState` is made again by every
   provider, where it failed with `Unexpected response type`. Example:
   `mcp_question_handler`.
+- A tool call an MCP server of 2026-07-28 answers with a task is followed to its
+  result, where it failed with `Unexpected response type`; a call that ends
+  first has the server told to cancel it (RFC §21.2, RMK-2624). Example:
+  `mcp_tasks`.
 
 - Voice channels can identify speakers with a local diarization stage and attribute plain STT transcripts to the dominant speaker.
 - Continuous voice channels carry STT speaker labels and stream epochs into transcription hooks and room messages, and emit speaker changes.
@@ -460,6 +464,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   caller wrote a trace context of its own there, which goes whole instead.
 
 ### Changed
+
+- A model's call of an MCP tool has its channel's bound and no other, longer
+  than 30 seconds where `tool_timeouts` says so: the provider's handler ended
+  each call after 30 (RFC §21.2, RMK-2623).
 
 - A supervisor review that holds no verdict is logged at WARN with its
   length only, its words at DEBUG and only with content logging enabled,

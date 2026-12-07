@@ -26,9 +26,10 @@ use crate::command::McpCommand;
 use crate::error::McpError;
 use crate::listing::ToolFilter;
 use crate::protocol::Protocol;
-use crate::questions::settling::{Questions, Subject};
+use crate::questions::settling::{Questions, ServerTime, Subject};
 use crate::results;
 use crate::server::{McpServer, check_label};
+use crate::tasks::Called;
 use crate::texts::bounded_message;
 
 /// Python checks the label before any transport-specific option (RFC §21.2).
@@ -474,14 +475,23 @@ impl McpToolProvider {
     /// bounds the server's time, from the call or from the last answer, not
     /// the handler's. An answer that breaks its form is not sent.
     ///
+    /// Such a server may also give a task for the call: the call goes on until
+    /// the task ends, the server asked where it stands at the interval it
+    /// gives, and returns the result the task ends with. `options.timeout`
+    /// covers it: give more to a tool that takes long. A question of the task
+    /// goes to `question_handler` too. A call that ends before its task (its
+    /// bound, a future dropped, a question not answered) has the server told
+    /// to cancel it.
+    ///
     /// # Errors
     ///
     /// Returns [`McpError::NotConnected`] for a provider not connected,
-    /// [`McpError::Call`] when the server answers with an error or the
-    /// connection fails, [`McpError::CallTimeout`] past the bound,
-    /// [`McpError::InputRequired`], [`McpError::AnswerRefused`] or
+    /// [`McpError::Call`] when the server answers with an error, the task it
+    /// gives fails or the connection does, [`McpError::CallTimeout`] past the
+    /// bound, [`McpError::InputRequired`], [`McpError::AnswerRefused`] or
     /// [`McpError::QuestionHandler`] when what the server asks first gets no
-    /// answer, and [`McpError::OutputSchema`] for a successful result that
+    /// answer, [`McpError::Task`] when the server cancelled the task or gives a
+    /// wrong one, and [`McpError::OutputSchema`] for a successful result that
     /// carries no structured content or breaks the output schema its tool was
     /// listed with, or when that schema is invalid.
     pub async fn call_tool_result(
@@ -502,8 +512,8 @@ impl McpToolProvider {
     /// Answers the result's text: one text part as itself, several as a
     /// JSON array, a note for what is not text; a result that says
     /// `isError` answers `{"error": "<its words>"}`. A successful result is
-    /// checked, and what the server asks first answered, as
-    /// [`call_tool_result`](Self::call_tool_result) does.
+    /// checked, what the server asks first answered and the task it gives
+    /// followed, as [`call_tool_result`](Self::call_tool_result) does.
     ///
     /// # Errors
     ///
@@ -647,9 +657,10 @@ impl McpToolProvider {
                 python_repr(name)
             )));
         }
-        let timeout = CallToolOptions::default().timeout;
+        // No bound of its own: the channel's for this tool is the one the
+        // host sets, shorter or longer (RFC §21.6).
         let result = self
-            .call_result(lookup, arguments, timeout)
+            .call_result(lookup, arguments, Duration::MAX)
             .await
             .map_err(|error| raised(&error))?;
         results::read(lookup, &result)
@@ -660,8 +671,9 @@ impl McpToolProvider {
         &self.inner.questions
     }
 
-    /// The server's result of a call of `name`, what it asks first answered,
-    /// its own time bounded by `timeout`.
+    /// The server's result of a call of `name`, what it asks first answered
+    /// and the task it gives followed to its end, its own time bounded by
+    /// `timeout`.
     async fn call_result(
         &self,
         name: &str,
@@ -682,7 +694,16 @@ impl McpToolProvider {
             }
         };
         let subject = Subject::Tool(name.to_owned());
-        let result = self.questions().settled(call, &subject, timeout).await?;
+        let questions = self.questions();
+        let mut time = ServerTime::new(timeout);
+        let result = match questions.settled(call, &subject, &mut time).await? {
+            Called::Result(result) => *result,
+            Called::Task(task) => {
+                server
+                    .task_s_result(task, questions, &subject, &mut time)
+                    .await?
+            }
+        };
         checked(&server, name, &result).await?;
         crate::structured::publish(&result);
         Ok(result)
@@ -777,7 +798,8 @@ fn raised(error: &McpError) -> ToolError {
         | McpError::AlreadyConnected
         | McpError::OutputSchema { .. }
         | McpError::InputRequired { .. }
-        | McpError::AnswerRefused { .. } => "RuntimeError",
+        | McpError::AnswerRefused { .. }
+        | McpError::Task { .. } => "RuntimeError",
         McpError::CallTimeout { .. } => "TimeoutError",
         McpError::Validation { .. } => "ValidationError",
         McpError::Call { .. }

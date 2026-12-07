@@ -20,6 +20,7 @@ mod skill_server;
 mod source;
 mod structured;
 mod support;
+mod tasks;
 mod tool_dicts;
 mod trace;
 // The lines `tracing` emits, for a test that checks one is logged.

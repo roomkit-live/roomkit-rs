@@ -139,6 +139,14 @@ pub enum McpError {
         /// The words, bounded.
         message: String,
     },
+    /// The server cancelled the task it ran a tool call as, or gives one the
+    /// protocol does not have (RFC §21.2): Python's `RuntimeError`, in its
+    /// words.
+    #[error("{message}")]
+    Task {
+        /// The words, bounded.
+        message: String,
+    },
     /// The host's `question_handler` failed, and so did the call: what
     /// Python's handler raises.
     #[error(transparent)]

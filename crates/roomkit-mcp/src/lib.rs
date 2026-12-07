@@ -53,6 +53,10 @@
 //!   answers ([`McpQuestion`], [`McpAnswer`]), and the request is made again
 //!   with its answers (RFC §21.2). Without one, the client declares that no
 //!   one answers, and a server that asks all the same fails the call.
+//! - Such a server may run a long tool call as a task: the provider follows it
+//!   to its result, and has the server told to cancel it when the call ends
+//!   first (RFC §21.2). A model's call lasts as long as its channel lets it
+//!   (`tool_timeouts`), and the provider adds no bound of its own.
 //!
 //! A server's process stops, with the processes it started (its process
 //! group, on Unix), when the host closes the provider, or when the last
@@ -120,6 +124,7 @@ mod server;
 mod skills;
 mod source;
 mod structured;
+mod tasks;
 mod texts;
 mod tool_dicts;
 mod tool_result;
