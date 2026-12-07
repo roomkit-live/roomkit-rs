@@ -84,7 +84,7 @@ async fn recognize<S: ConversationStore>(
                 Err(error)
                     if stt.supports_diarization()
                         && consecutive_failures < 3
-                        && stt.can_retry_stream(&error) =>
+                        && !permanent_refusal(&error) =>
                 {
                     // The next connection starts a new label namespace. A persistent
                     // outage must still reach the session owner.
@@ -143,4 +143,14 @@ async fn recognize<S: ConversationStore>(
         }
     }
     last_failure.map_or(Ok(()), Err)
+}
+
+// Recognizers can surface a permanent service refusal using standard I/O error kinds.
+fn permanent_refusal(error: &ChannelError) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidInput
+        )
+    })
 }
