@@ -109,8 +109,10 @@ pub(crate) use self::marks::{Marks, Unit};
 /// §12.10.4): the Python implementation's `CUT_UNWIND_S`.
 pub(crate) const CUT_UNWIND: Duration = Duration::from_secs(1);
 
-/// What a tracked piece of the kit's work is: what the close's log names
-/// it by, and how the close cuts it.
+/// Shared wait for recording reports after all channels close (RFC §12.10.4).
+pub(crate) const RECORDING_REPORT_GRACE: Duration = Duration::from_secs(5);
+
+/// What a tracked piece of the kit's work is and how the close cuts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     /// An inbound run (RFC §10.1): its driver cuts it as the close tells it
@@ -132,6 +134,8 @@ pub(crate) enum Kind {
     /// An observer hook running after the fact (RFC §9.3): aborted at the
     /// cut.
     Observer,
+    /// A stopped recording whose hook and report share the final shutdown grace.
+    RecordingReport,
     /// A write of the store a run asked for: aborted at the cut, so that
     /// nothing is written once `close()` returned.
     Write,
@@ -146,6 +150,7 @@ impl Kind {
             Self::Hold => "a delegation's hold",
             Self::Turn => "a turn",
             Self::Observer => "an observer hook",
+            Self::RecordingReport => "a recording stop report",
             Self::Write => "a store write",
         }
     }
@@ -319,6 +324,30 @@ impl Tasks {
         )
     }
 
+    pub(crate) fn spawn_recording_report<F>(self: &Arc<Self>, future: F) -> Option<JoinHandle<()>>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.spawn_alone(
+            Kind::RecordingReport,
+            self.observer_starts.in_turn(Box::pin(future)),
+        )
+    }
+
+    pub(crate) async fn recording_reports_done(&self) {
+        let none = Notify::new();
+        self.wait_until(
+            |state| {
+                state
+                    .unspared()
+                    .all(|running| running.kind != Kind::RecordingReport)
+            },
+            || true,
+            &none,
+        )
+        .await;
+    }
+
     /// Runs `future` as a task of `kind` the kit tracks, in a unit of its
     /// own within the units of the current code; `None`, nothing spawned,
     /// once the close's grace ran out, but for work the close spares, and
@@ -415,7 +444,8 @@ impl Tasks {
         let key = {
             let mut state = self.state();
             let phase = *self.phase.borrow();
-            let final_observer = kind == Kind::Observer && state.closing_observers;
+            let final_observer =
+                matches!(kind, Kind::Observer | Kind::RecordingReport) && state.closing_observers;
             if phase == Phase::Sealed
                 || (phase == Phase::Cut && !state.spares_any(&marks) && !final_observer)
             {

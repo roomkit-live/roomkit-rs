@@ -315,13 +315,13 @@ impl crate::turns::ChannelTurnHooks {
     }
 
     /// Observe a session event before advancing the session's audio stream.
-    pub(crate) async fn observe_and_wait<P: TurnPayload>(&self, payload: &P) {
+    pub(crate) async fn observe_and_wait<P: TurnPayload>(&self, payload: &P) -> bool {
         let hooks = self.hooks::<P>();
         if hooks.is_empty() && !self.trigger_registered::<P>() {
-            return;
+            return true;
         }
         let Some(context) = self.context(P::TRIGGER).await else {
-            return;
+            return false;
         };
         let floor = self.host().map_or(0, |host| host.shared.response_depth);
         futures_util::future::join_all(
@@ -334,6 +334,7 @@ impl crate::turns::ChannelTurnHooks {
                 .map(|(s, h)| self.observe_one(s, h, payload, &context, floor)),
         )
         .await;
+        true
     }
 
     fn observe_one<P: TurnPayload>(

@@ -268,6 +268,13 @@ impl<S: ConversationStore> RoomKit<S> {
     async fn close_channels_with_observers(&self) -> shutdown::Ended {
         let _observers = self.inner.tasks.closing_observers();
         let failures = self.inner.close_channels().await;
+        // The exception to the final cut covers the recordings stopped by all
+        // channel closes together, measured after the last close (RFC §12.10.4).
+        let _ = tokio::time::timeout(
+            crate::tasks::RECORDING_REPORT_GRACE,
+            self.inner.tasks.recording_reports_done(),
+        )
+        .await;
         // Subscriptions end with the channels, as in Python's close.
         self.inner.realtime.close().await;
         failures

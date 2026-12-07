@@ -117,6 +117,7 @@ struct Inner<S: ConversationStore> {
     options: VoiceChannelOptions,
     kit: OnceLock<WeakRoomKit<S>>,
     state: Mutex<State>,
+    recording_reports: recording::Reports,
 }
 
 #[derive(Default)]
@@ -229,6 +230,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             id: channel_id,
             options,
             kit: OnceLock::new(),
+            recording_reports: recording::Reports::default(),
             state: Mutex::default(),
         })))
     }
@@ -355,7 +357,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             &self.0.id,
             &crate::model::ChannelType::VOICE,
         );
-        recording.start(bound, hooks);
+        recording.start(bound, hooks, Arc::clone(&kit.inner.tasks));
     }
 
     /// Unbind only this session and cancel its input and playback.
@@ -403,11 +405,17 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 &self.0.id,
                 &crate::model::ChannelType::VOICE,
             );
-            hooks.clone().spawn(Box::pin(recording::announce_stop(
-                Arc::clone(&bound.session),
-                result,
-                hooks,
-            )));
+            if let Some(task) = kit
+                .inner
+                .tasks
+                .spawn_recording_report(recording::announce_stop(
+                    Arc::clone(&bound.session),
+                    result,
+                    hooks,
+                ))
+            {
+                self.0.recording_reports.track(task);
+            }
         }
         bound.release_stages();
         lock(&self.0.state).sessions.remove(&bound.session.id);
@@ -455,6 +463,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
             {
                 let _finished = worker.await;
             }
+        }
+        if self
+            .0
+            .kit
+            .get()
+            .and_then(WeakRoomKit::upgrade)
+            .is_none_or(|kit| !kit.inner.tasks.is_closing())
+        {
+            self.0.recording_reports.finish().await;
         }
         if let Some(output) = &self.0.output {
             output.close().await;

@@ -17,12 +17,16 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 #[derive(Debug)]
 pub(super) struct Recording {
     provider: Arc<dyn AudioRecorder>,
     config: RecordingConfig,
     handle: Mutex<Option<RecordingHandle>>,
     admitted: AtomicBool,
+    output_slot: Arc<Semaphore>,
+    pending_output: Mutex<Option<(AudioFrame, OwnedSemaphorePermit)>>,
     stopped: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -36,11 +40,18 @@ impl Recording {
             config: pipeline.recording_config.clone()?,
             handle: Mutex::default(),
             admitted: AtomicBool::default(),
+            output_slot: Arc::new(Semaphore::new(1)),
+            pending_output: Mutex::default(),
             stopped,
         }))
     }
 
-    pub(super) fn start(self: &Arc<Self>, bound: &super::Bound, hooks: ChannelTurnHooks) {
+    pub(super) fn start(
+        self: &Arc<Self>,
+        bound: &super::Bound,
+        hooks: ChannelTurnHooks,
+        tasks: Arc<crate::tasks::Tasks>,
+    ) {
         // A channel can close between insertion of the binding and start. The
         // per-recording lock orders opening against finalization on that path.
         let mut slot = lock(&self.handle);
@@ -70,8 +81,7 @@ impl Recording {
         let pending = Arc::clone(self);
         let session_id = session.id.clone();
         hooks.clone().spawn(Box::pin(async move {
-            hooks.observe_and_wait(&event).await;
-            if *pending.stopped.borrow() {
+            if !hooks.observe_and_wait(&event).await || tasks.is_sealed() {
                 return;
             }
             hooks
@@ -89,25 +99,45 @@ impl Recording {
         self.config.mode != RecordingMode::InboundOnly
     }
 
-    pub(super) fn tap(&self, frame: &AudioFrame, outbound: bool) {
-        let guard = lock(&self.handle);
+    pub(super) async fn reserve_output(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.output_slot).acquire_owned().await.ok()
+    }
+
+    pub(super) fn handoff(self: &Arc<Self>, frame: AudioFrame, permit: OwnedSemaphorePermit) {
+        let mut next = lock(&self.pending_output);
         if !self.live() {
             return;
         }
-        let Some(handle) = guard.as_ref() else { return };
-        let result = if outbound {
-            if self.config.mode == RecordingMode::InboundOnly {
-                return;
+        *next = Some((frame, permit));
+        drop(next);
+        let recording = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            if let Some(handle) = lock(&recording.handle).as_ref() {
+                recording.write_handoff(handle);
             }
-            self.provider.tap_outbound(handle, frame)
-        } else {
-            if self.config.mode == RecordingMode::OutboundOnly {
-                return;
-            }
-            self.provider.tap_inbound(handle, frame)
-        };
-        if let Err(error) = result {
-            tracing::warn!(session = %handle.session_id, %error, "failed to record voice frame");
+        });
+    }
+
+    // Serialize with stop and inbound writes. Stop can drain the accepted
+    // frame itself even when the blocking pool has yet to schedule its writer.
+    fn write_handoff(&self, handle: &RecordingHandle) {
+        let pending = lock(&self.pending_output).take();
+        if let Some((frame, _permit)) = pending
+            && let Err(error) = self.provider.tap_outbound(handle, &frame)
+        {
+            tracing::warn!(session = %handle.session_id, %error, "failed to record outbound voice frame");
+        }
+    }
+
+    pub(super) fn tap_input(&self, frame: &AudioFrame) {
+        let guard = lock(&self.handle);
+        if !self.accepts_input() {
+            return;
+        }
+        if let Some(handle) = guard.as_ref()
+            && let Err(error) = self.provider.tap_inbound(handle, frame)
+        {
+            tracing::warn!(session = %handle.session_id, %error, "failed to record inbound voice frame");
         }
     }
 
@@ -117,7 +147,9 @@ impl Recording {
 
     pub(super) fn stop(&self) -> Option<RecordingResult> {
         self.admitted.store(false, Ordering::Release);
+        self.output_slot.close();
         let handle = lock(&self.handle).take()?;
+        self.write_handoff(&handle);
         match self.provider.stop(&handle) {
             Ok(result) => Some(result),
             Err(error) => {
@@ -154,4 +186,37 @@ pub(super) async fn announce_stop(
     };
     hooks.observe_and_wait(&event).await;
     hooks.emit("recording_stopped", data).await;
+}
+
+// Closing a single channel waits only for its own recording reports. Kit
+// shutdown gives the reports of all channels a single shared grace period.
+#[derive(Debug, Default)]
+pub(super) struct Reports(Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+impl Reports {
+    pub(super) fn track(&self, task: tokio::task::JoinHandle<()>) {
+        let mut reports = lock(&self.0);
+        reports.retain(|report| !report.is_finished());
+        reports.push(task);
+    }
+
+    pub(super) async fn finish(&self) {
+        let current = tokio::task::try_id();
+        let reports = std::mem::take(&mut *lock(&self.0));
+        let mut reports: Vec<_> = reports
+            .into_iter()
+            .filter(|r| Some(r.id()) != current)
+            .collect();
+        if tokio::time::timeout(
+            crate::tasks::RECORDING_REPORT_GRACE,
+            futures_util::future::join_all(reports.iter_mut()),
+        )
+        .await
+        .is_err()
+        {
+            for report in reports {
+                report.abort();
+            }
+        }
+    }
 }

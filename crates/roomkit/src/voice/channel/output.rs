@@ -2,7 +2,7 @@
 use super::recording::Recording;
 use crate::{
     ChannelError,
-    voice::{AudioChunk, AudioPostProcessor, VoiceSession, VoiceSessionState},
+    voice::{AudioChunk, AudioFrame, AudioPostProcessor, VoiceSession, VoiceSessionState},
 };
 use futures_util::{
     StreamExt, TryStreamExt,
@@ -135,11 +135,10 @@ impl OutputStream {
         &self,
         chunk: AudioChunk,
         cancelled: &AtomicBool,
-        recording: Option<&Recording>,
-    ) -> Result<AudioChunk, ChannelError> {
+    ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
         let live = super::lock(&self.live);
         let result = if *live && !self.ended.load(Ordering::Acquire) {
-            self.process_frame(chunk, cancelled, recording)
+            self.process_frame(chunk, cancelled)
         } else {
             Err("voice output stream ended".into())
         };
@@ -157,8 +156,7 @@ impl OutputStream {
         &self,
         mut chunk: AudioChunk,
         cancelled: &AtomicBool,
-        recording: Option<&Recording>,
-    ) -> Result<AudioChunk, ChannelError> {
+    ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
         let mut frame = super::capture::to_frame(&chunk)?;
         for stage in &self.chain.stages {
             if cancelled.load(Ordering::Acquire) {
@@ -180,10 +178,7 @@ impl OutputStream {
         if cancelled.load(Ordering::Acquire) || self.ended.load(Ordering::Acquire) {
             return Err("voice playback was interrupted".into());
         }
-        if let Some(recording) = recording {
-            recording.tap(&frame, true);
-        }
-        chunk.data = frame.data;
+        chunk.data = frame.data.clone();
         chunk.channels = frame.channels;
         chunk.sample_rate = frame.sample_rate;
         #[expect(
@@ -193,7 +188,7 @@ impl OutputStream {
         {
             chunk.timestamp_ms = frame.timestamp_ms.map(|ms| ms as i64);
         }
-        Ok(chunk)
+        Ok((chunk, frame))
     }
 }
 
@@ -236,33 +231,39 @@ pub(super) fn processed<'a>(
         let recording = recording.clone();
         let cancelled = playback.flag();
         async move {
+            // Reserve space before polling the next frame. Reading the final
+            // marker also waits for the preceding accepted tap to finish.
+            let permit = match &recording {
+                Some(recorder) => recorder.reserve_output().await,
+                None => None,
+            };
             let Some(mut chunk) = chunks.try_next().await? else {
                 return Ok(None);
             };
             if chunk.data.is_empty() {
-                // A transport validates the final marker against the audio it played.
                 if let Some((rate, channels)) = format {
                     chunk.sample_rate = rate;
                     chunk.channels = channels;
                 }
             } else {
-                chunk = tokio::task::spawn_blocking(move || {
-                    if let Some(output) = output {
+                let (processed, frame) = if let Some(output) = output {
+                    tokio::task::spawn_blocking(move || {
                         output
                             .upgrade()
                             .ok_or("voice output stream ended")?
-                            .process(chunk, &cancelled, recording.as_deref())
-                    } else {
-                        if cancelled.load(Ordering::Acquire) {
-                            return Err("voice playback was interrupted".into());
-                        }
-                        if let Some(recording) = recording {
-                            recording.tap(&super::capture::to_frame(&chunk)?, true);
-                        }
-                        Ok(chunk)
-                    }
-                })
-                .await??;
+                            .process(chunk, &cancelled)
+                    })
+                    .await??
+                } else {
+                    let frame = super::capture::to_frame(&chunk)?;
+                    (chunk, frame)
+                };
+                chunk = processed;
+                // No await between admitting this frame and yielding it to the
+                // transport. Dropping a suspended processor cannot record it.
+                if let (Some(recording), Some(permit)) = (recording, permit) {
+                    recording.handoff(frame, permit);
+                }
                 format = Some((chunk.sample_rate, chunk.channels));
             }
             Ok(Some((chunk, (chunks, format))))

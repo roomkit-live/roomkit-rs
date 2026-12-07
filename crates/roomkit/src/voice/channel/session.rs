@@ -34,7 +34,7 @@ impl VoiceChannelSession {
         {
             let frame = super::capture::to_frame(&chunk)?;
             let recording = Arc::clone(recording);
-            tokio::task::spawn_blocking(move || recording.tap(&frame, false)).await?;
+            tokio::task::spawn_blocking(move || recording.tap_input(&frame)).await?;
         }
         Ok(sender
             .send(chunk)

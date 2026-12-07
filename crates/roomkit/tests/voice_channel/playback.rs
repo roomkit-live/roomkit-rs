@@ -9,6 +9,7 @@ struct Speaker {
     started: Notify,
     resume: Notify,
     playing: AtomicBool,
+    delivered: std::sync::atomic::AtomicUsize,
 }
 impl VoiceBackend for Speaker {
     fn name(&self) -> &'static str {
@@ -23,7 +24,11 @@ impl VoiceBackend for Speaker {
     fn send_audio<'a>(&'a self, _: &'a VoiceSession, audio: VoiceAudio<'a>) -> VoiceFuture<'a> {
         Box::pin(async move {
             if let VoiceAudio::Stream(mut chunks) = audio {
-                while chunks.try_next().await?.is_some() {}
+                while let Some(chunk) = chunks.try_next().await? {
+                    if !chunk.data.is_empty() {
+                        self.delivered.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
                 self.playing.store(true, Ordering::Relaxed);
                 self.started.notify_one();
                 self.resume.notified().await;

@@ -105,29 +105,25 @@ fn an_ended_generation_cannot_recreate_stream_state() {
     let chunk = AudioChunk::new(vec![2, 1].into());
     assert_eq!(
         chunk,
-        a.process(chunk.clone(), &AtomicBool::default(), None)
-            .unwrap()
+        a.process(chunk.clone(), &AtomicBool::default()).unwrap().0
     );
     a.finish();
     let fresh = chain.open("a").unwrap();
-    assert!(
-        a.process(chunk.clone(), &AtomicBool::default(), None)
-            .is_err()
-    );
+    assert!(a.process(chunk.clone(), &AtomicBool::default()).is_err());
     assert_eq!(
         chunk,
         fresh
-            .process(chunk.clone(), &AtomicBool::default(), None)
+            .process(chunk.clone(), &AtomicBool::default())
             .unwrap()
+            .0
     );
     assert_eq!(
         chunk,
-        b.process(chunk.clone(), &AtomicBool::default(), None)
-            .unwrap()
+        b.process(chunk.clone(), &AtomicBool::default()).unwrap().0
     );
     b.finish();
     chain.close_streams();
-    assert!(fresh.process(chunk, &AtomicBool::default(), None).is_err());
+    assert!(fresh.process(chunk, &AtomicBool::default()).is_err());
     assert!(chain.open("b").is_err());
     drop((a, b, fresh));
     assert_eq!(
@@ -160,12 +156,8 @@ fn direct_utterances_share_only_their_own_session_state() {
     first.set_state(VoiceSessionState::Ended).unwrap();
     let next = chain.for_session(&other).unwrap();
     assert!(
-        live.process(
-            AudioChunk::new(vec![0, 0].into()),
-            &AtomicBool::default(),
-            None
-        )
-        .is_err()
+        live.process(AudioChunk::new(vec![0, 0].into()), &AtomicBool::default(),)
+            .is_err()
     );
     assert_eq!(
         *super::super::lock(&stage.0),
@@ -209,11 +201,7 @@ async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
         let stream = chain.open("listener").unwrap();
         let active = Arc::clone(&stream);
         let processing = tokio::task::spawn_blocking(move || {
-            active.process(
-                AudioChunk::new(vec![1, 0].into()),
-                &AtomicBool::default(),
-                None,
-            )
+            active.process(AudioChunk::new(vec![1, 0].into()), &AtomicBool::default())
         });
         started.await.unwrap();
         let unlock = tokio::spawn(async move { release.send(()).unwrap() });
