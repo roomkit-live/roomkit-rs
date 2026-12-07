@@ -2226,3 +2226,41 @@ fn voice_recording_defaults_match_the_pipeline_contract() {
     assert!(config.retention_days.is_none() && config.encryption.is_none());
     assert!(!config.storage_encrypted_at_rest);
 }
+
+#[test]
+fn pipeline_resampler_defaults_match_python() {
+    use roomkit::voice::pipeline::{
+        AudioPipelineConfig, AudioPipelineContract, SincResamplerProviderOptions,
+    };
+    let config = AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(resampler) = None
+    assert!(config.resampler.is_none());
+    // roomkit.voice.AudioPipelineConfig.__init__(contract) = None
+    assert!(config.contract.is_none());
+    let contract = AudioPipelineContract::default();
+    for format in [
+        contract.input_format(),
+        contract.output_format(),
+        &contract.internal_format,
+    ] {
+        assert_eq!(
+            (format.sample_rate, format.channels, format.sample_width),
+            (16_000, 1, 2)
+        );
+        assert_eq!(format.codec, "pcm_s16le");
+    }
+    // roomkit.voice.pipeline.resampler.SincResamplerProvider.__init__(taps) = 16
+    assert_eq!(SincResamplerProviderOptions::default().taps, 16);
+}
+
+#[test]
+fn standalone_pipeline_transport_defaults_match_python() {
+    let options = roomkit::voice::AudioPipelineOptions::default();
+    // roomkit.voice.AudioPipeline.__init__(backend_capabilities) = <VoiceCapability.NONE: 0>
+    assert_eq!(
+        options.backend_capabilities,
+        roomkit::voice::VoiceCapability::NONE
+    );
+    // roomkit.voice.AudioPipeline.__init__(backend_feeds_aec_reference) = False
+    assert!(!options.backend_feeds_aec_reference);
+}

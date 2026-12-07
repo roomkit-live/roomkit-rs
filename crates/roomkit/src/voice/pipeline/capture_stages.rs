@@ -1,0 +1,128 @@
+//! Frame stages shared by channel capture and application-owned audio streams.
+use super::{
+    AgcProvider, AudioPipelineConfig, DebugTapSession, DenoiserProvider, pcm_stream::PcmStream,
+};
+use crate::{
+    ChannelError,
+    voice::{AudioFrame, VoiceCapability},
+};
+use std::sync::Arc;
+/// Providers and writers for one capture stream. The same lock serializes processing
+/// with reset on disconnect, even when a blocking call outlives its async worker.
+pub(in crate::voice) struct CaptureStages {
+    agc: Option<Arc<dyn AgcProvider>>,
+    native_gain: bool,
+    converter: Option<PcmStream>,
+    denoiser: Option<Arc<dyn DenoiserProvider>>,
+    taps: Option<DebugTapSession>,
+}
+
+impl CaptureStages {
+    pub(in crate::voice) fn new(
+        pipeline: Option<&AudioPipelineConfig>,
+        capabilities: VoiceCapability,
+        stream: &str,
+    ) -> Self {
+        let agc = pipeline.and_then(|p| p.agc.clone());
+        let native_gain = capabilities & VoiceCapability::NATIVE_AGC == VoiceCapability::NATIVE_AGC;
+        Self {
+            agc,
+            native_gain,
+            converter: pipeline.and_then(|p| {
+                Some(PcmStream::new(
+                    p.resampler.clone()?,
+                    stream.into(),
+                    p.contract.as_ref()?.internal_format.clone(),
+                ))
+            }),
+            denoiser: pipeline.and_then(|p| p.denoiser.clone()),
+            taps: pipeline
+                .and_then(|p| p.debug_taps.as_ref())
+                .and_then(|t| t.session(stream)),
+        }
+    }
+
+    pub(in crate::voice) fn normalize(
+        &self,
+        mut frame: AudioFrame,
+    ) -> Result<AudioFrame, ChannelError> {
+        let converter = self.converter.as_ref().ok_or("capture stream has ended")?;
+        frame
+            .metadata
+            .insert("original_sample_rate".into(), frame.sample_rate.into());
+        frame
+            .metadata
+            .insert("original_channels".into(), frame.channels.into());
+        converter.convert(&frame)
+    }
+
+    pub(in crate::voice) fn filters_audio(&self) -> bool {
+        (self.agc.is_some() && !self.native_gain) || self.denoiser.is_some() || self.taps.is_some()
+    }
+
+    pub(in crate::voice) fn reset(&self, stream: &str) {
+        if let Some(agc) = &self.agc {
+            agc.reset(stream);
+        }
+        if let Some(denoiser) = &self.denoiser {
+            denoiser.reset(stream);
+        }
+    }
+
+    pub(in crate::voice) fn finish(&mut self, stream: &str) {
+        self.reset(stream);
+        self.converter = None;
+        self.agc = None;
+        self.denoiser = None;
+        self.taps = None;
+    }
+
+    pub(in crate::voice) fn process(&mut self, stream: &str, input: AudioFrame) -> AudioFrame {
+        let gained = self
+            .agc
+            .as_ref()
+            .filter(|_| !self.native_gain)
+            .and_then(|agc| filtered("agc", agc.name(), &input, agc.process(&input, stream)));
+        let current = gained.as_ref().unwrap_or(&input);
+        let denoised = self
+            .denoiser
+            .as_ref()
+            .and_then(|d| filtered("denoiser", d.name(), current, d.process(current, stream)));
+        if let Some(taps) = &mut self.taps {
+            taps.record(&input, current, denoised.as_ref().unwrap_or(current));
+        }
+        denoised.or(gained).unwrap_or(input)
+    }
+}
+
+fn filtered(
+    stage: &'static str,
+    provider: &str,
+    frame: &AudioFrame,
+    result: Result<AudioFrame, ChannelError>,
+) -> Option<AudioFrame> {
+    match result {
+        Ok(mut out)
+            if out.sample_rate == frame.sample_rate
+                && out.channels == frame.channels
+                && out.sample_width == frame.sample_width
+                && out.timestamp_ms == frame.timestamp_ms
+                && out.data.len() == frame.data.len() =>
+        {
+            out.metadata.insert(stage.into(), provider.into());
+            Some(out)
+        }
+        Ok(_) => {
+            tracing::warn!(
+                stage,
+                provider,
+                "audio stage changed the frame format or length, forwarding input"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::warn!(stage, provider, %error, "audio stage failed, forwarding input");
+            None
+        }
+    }
+}

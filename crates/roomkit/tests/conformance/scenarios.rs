@@ -81,6 +81,7 @@ const PROVIDED_FEATURES: &[&str] = &[
     "capture_source",
     "stt_provider",
     "voice_session_recording",
+    "voice_pipeline_format",
     "frontmatter_lines",
     "transport_provider",
     "call_recovery",

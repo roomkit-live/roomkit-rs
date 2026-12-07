@@ -1,5 +1,12 @@
 //! Stream processing shared by voice channels.
+mod engine;
+pub(in crate::voice) mod pcm_stream;
+mod resampler;
+pub use engine::{AudioPipeline, AudioPipelineOptions, InboundResult};
 mod sinc;
+pub use resampler::{
+    AudioPipelineContract, ResamplerProvider, SincResamplerProvider, SincResamplerProviderOptions,
+};
 #[doc(hidden)]
 pub use sinc::PcmRateConverter;
 
@@ -15,6 +22,7 @@ pub use backchannel::{
     FRENCH_BACKCHANNELS, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
 };
 mod agc;
+pub(in crate::voice) mod capture_stages;
 mod simple_agc;
 pub use agc::{AgcConfig, AgcProvider};
 pub use simple_agc::{SimpleAgcProvider, SimpleAgcProviderOptions};
@@ -25,6 +33,7 @@ pub use recorder::{
     AudioRecorder, RecordingChannelMode, RecordingConfig, RecordingEncryption, RecordingHandle,
     RecordingMode, RecordingResult, RecordingTrigger,
 };
+pub(in crate::voice) mod outbound;
 mod postprocessor;
 pub use postprocessor::AudioPostProcessor;
 mod diarization;
@@ -35,7 +44,7 @@ pub use diarization::{DiarizationProvider, DiarizationResult};
 mod energy;
 mod semantic;
 mod turn;
-mod vad;
+pub(in crate::voice) mod vad;
 pub use denoiser::DenoiserProvider;
 pub use energy::{EnergyVadProvider, EnergyVadProviderOptions};
 pub(crate) use semantic::SemanticTurns;
@@ -50,6 +59,10 @@ pub struct AudioPipelineConfig {
     pub interruption: Option<super::InterruptionConfig>,
     /// Prefer this detector over the one in the interruption config.
     pub backchannel_detector: Option<Arc<dyn BackchannelDetector>>,
+    /// Format conversion between the transport and the working PCM format.
+    pub contract: Option<AudioPipelineContract>,
+    /// Custom converter shared across streams by stream key.
+    pub resampler: Option<Arc<dyn ResamplerProvider>>,
     /// Optional WAV captures at inbound processing boundaries.
     pub debug_taps: Option<PipelineDebugTaps>,
     /// Optional bidirectional session recorder, active with `recording_config`.
@@ -82,6 +95,8 @@ impl Default for AudioPipelineConfig {
             interruption: None,
             backchannel_detector: None,
             debug_taps: None,
+            contract: None,
+            resampler: None,
             postprocessors: Vec::new(),
             recorder: None,
             recording_config: None,

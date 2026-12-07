@@ -87,6 +87,35 @@ impl VadEvent {
     }
 }
 
+pub(in crate::voice) fn annotate(
+    frame: &mut AudioFrame,
+    speaking: &mut bool,
+    event: Option<&VadEvent>,
+) {
+    if let Some(event) = event {
+        let name = match event.r#type {
+            VadEventType::SpeechStart => {
+                *speaking = true;
+                "speech_start"
+            }
+            VadEventType::SpeechEnd => {
+                *speaking = false;
+                frame.metadata.insert("vad_speech_end".into(), true.into());
+                "speech_end"
+            }
+            VadEventType::AudioLevel => "audio_level",
+            VadEventType::Silence => "silence",
+        };
+        frame.metadata.insert(
+            "vad".into(),
+            serde_json::json!({"type": name, "confidence": event.confidence}),
+        );
+    }
+    if *speaking {
+        frame.metadata.insert("vad_is_speech".into(), true.into());
+    }
+}
+
 /// An inbound frame processor with detection state per stream (RFC §12.3.8).
 pub trait VadProvider: std::fmt::Debug + Send + Sync {
     /// Provider name.

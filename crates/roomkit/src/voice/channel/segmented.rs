@@ -51,7 +51,7 @@ pub(super) async fn listen<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: Option<&dyn SttProvider>,
     bound: &Arc<Bound>,
-    audio: mpsc::Receiver<AudioChunk>,
+    audio: mpsc::Receiver<super::capture::Input>,
     tx: mpsc::Sender<Recognition>,
     semantic_enabled: bool,
     local_wait: Option<std::time::Duration>,
@@ -137,13 +137,17 @@ struct Capture<'a, S: ConversationStore> {
     local_wait: Option<std::time::Duration>,
 }
 impl<S: ConversationStore> Capture<'_, S> {
-    async fn run(mut self, mut audio: mpsc::Receiver<AudioChunk>) -> Result<(), ChannelError> {
+    async fn run(
+        mut self,
+        mut audio: mpsc::Receiver<super::capture::Input>,
+    ) -> Result<(), ChannelError> {
         let mut format = None;
-        while let Some(mut chunk) = audio.recv().await {
-            if chunk.data.is_empty() {
+        while let Some(input) = audio.recv().await {
+            if input.chunk.data.is_empty() {
                 continue;
             }
-            let frame = super::capture::frame(self.bound, &chunk).await?;
+            let frame = super::capture::frame(self.bound, &input).await?;
+            let mut chunk = input.chunk;
             chunk.data = frame.data.clone();
             let current = (frame.sample_rate, frame.channels);
             if *format.get_or_insert(current) != current {
@@ -162,13 +166,8 @@ impl<S: ConversationStore> Capture<'_, S> {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
-            let frame = super::diarization::analyze(
-                self.kit,
-                self.bound,
-                frame,
-                event.as_ref().map(|e| e.r#type),
-            )
-            .await?;
+            let frame =
+                super::diarization::analyze(self.kit, self.bound, frame, event.clone()).await?;
             if let Some(stage) = &self.bound.diarization {
                 stage.delivered(
                     &frame,

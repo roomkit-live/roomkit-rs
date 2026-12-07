@@ -60,7 +60,7 @@ roomkit_ai = ["roomkit.providers.ai", "roomkit", "roomkit.tools", "roomkit.skill
 roomkit_mcp = ["roomkit.tools"]
 roomkit_acp = ["roomkit"]
 "roomkit::voice" = ["roomkit.voice", "roomkit", "roomkit.voice.events"]
-"roomkit::voice::pipeline" = ["roomkit.voice.pipeline", "roomkit.voice.pipeline.vad", "roomkit.voice.pipeline.denoiser", "roomkit.voice"]
+"roomkit::voice::pipeline" = ["roomkit.voice.pipeline", "roomkit.voice.pipeline.vad", "roomkit.voice.pipeline.denoiser", "roomkit.voice.pipeline.resampler", "roomkit.voice"]
 roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
@@ -2486,7 +2486,7 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["aec", "dtmf", "dtmf_redaction", "resampler", "contract", "telemetry", "inbound_dsp_threads"]
+params = ["aec", "dtmf", "dtmf_redaction", "telemetry", "inbound_dsp_threads"]
 scope = "media"
 reason = "The local voice pipeline supports gain control, denoising, VAD, diarization and turn detection. Other processing stages and pipeline policies are separate media features."
 
@@ -2495,3 +2495,26 @@ python = "roomkit.voice.InterruptionConfig.__init__"
 params = ["allow_during_first_ms", "flush_partial_tts", "keep_partial_transcript", "echo_guard_ms"]
 scope = "media"
 reason = "Semantic interruption supports both duration thresholds and the backchannel detector. Configurable playback grace, echo timing and cut-output retention are separate voice policies."
+
+[[exception]]
+rust = "roomkit::voice::ResamplerProvider::reset"
+params = ["_stream"]
+approved = "2026-12-07"
+reason = "language: None resets all streams, as in Python when the optional stream is omitted."
+
+[[exception]]
+rust = "roomkit::voice::pipeline::ResamplerProvider::reset"
+params = ["_stream"]
+approved = "2026-12-07"
+reason = "language: None resets all streams, as in Python when the optional stream is omitted."
+
+[[exception]]
+rust = "roomkit::voice::pipeline::InboundResult"
+approved = "2026-12-07"
+reason = "language: the public return type of AudioPipeline.process_inbound_stream is roomkit.voice.pipeline.engine.InboundResult in Python, outside its package export list. Rust callers can read the same frame and vad_event."
+
+[[missing]]
+python = "roomkit.voice.AudioPipeline"
+members = ["debug_tap", "enable_playback_aec_feed", "feed_aec_reference", "on_dtmf", "on_processed_frame", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "runs_aec", "set_aec_active", "set_parent_span"]
+scope = "media"
+reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo-reference routing, stream-ending notifications, debug tap access and telemetry are tracked separately."

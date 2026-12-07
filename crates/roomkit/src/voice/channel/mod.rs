@@ -3,6 +3,7 @@ mod capture;
 mod delivery;
 mod diarization;
 mod distribution;
+mod formats;
 mod idle;
 mod input;
 mod interruption;
@@ -58,6 +59,16 @@ pub struct VoiceChannelOptions {
 }
 
 impl VoiceChannelOptions {
+    fn capture_stages(&self, stream: &str) -> capture::CaptureStages {
+        let capabilities = self
+            .backend
+            .as_ref()
+            .map_or(super::VoiceCapability::NONE, |backend| {
+                backend.capabilities()
+            });
+        capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream)
+    }
+
     fn recognizer_for_binding(
         &self,
         local: bool,
@@ -132,6 +143,8 @@ struct Bound {
     output: Option<Arc<output::OutputStream>>,
     capture: Mutex<capture::CaptureStages>,
     filters_audio: bool,
+    input_format: Option<super::AudioFormat>,
+    feed_order: tokio::sync::Mutex<()>,
     diarization: Option<Arc<diarization::Stage>>,
     pipeline_speakers: bool,
     speakers_enabled: bool,
@@ -140,7 +153,7 @@ struct Bound {
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
     binding: Mutex<ChannelBinding>,
-    audio: Mutex<Option<mpsc::Sender<super::AudioChunk>>>,
+    audio: Mutex<Option<mpsc::Sender<capture::Input>>>,
     finished: watch::Sender<Option<Result<(), String>>>,
     stopped: watch::Sender<bool>,
     released: watch::Sender<bool>,
@@ -189,12 +202,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
     ///
     /// # Errors
     /// Unsegmented input requires streaming STT. Speaker labels require a continuous streaming recognizer.
-    /// VAD configuration errors are reported before opening the microphone.
+    /// Transport output must be 16-bit PCM. Format and VAD errors are reported before opening the microphone.
     pub fn new(
         channel_id: ChannelId,
         mut options: VoiceChannelOptions,
     ) -> Result<Self, ChannelError> {
         if let Some(pipeline) = &mut options.pipeline {
+            formats::prepare(pipeline)?;
             pipeline.prepare_gain()?;
         }
         let pipeline = options.pipeline.as_ref();
@@ -225,7 +239,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             detector.warmup()?;
         }
         Ok(Self(Arc::new(Inner {
-            output: pipeline.and_then(|p| output::Output::new(&p.postprocessors)),
+            output: pipeline.and_then(output::Output::configured),
             judgments: Arc::default(),
             id: channel_id,
             options,
@@ -267,7 +281,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let (audio, rx) = mpsc::channel(128);
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
-        let capture = capture::CaptureStages::new(&self.0.options, &session.id);
+        let capture = self.0.options.capture_stages(&session.id);
         let pipeline = self.0.options.pipeline.as_ref();
         let diarizer = pipeline.and_then(|p| p.diarization.clone());
         let (native, recognizer) = self.0.options.recognizer_for_binding(vad.is_some())?;
@@ -277,7 +291,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
         let release_stages =
             self.0.output.is_some() || dsp || diarizer.is_some() || recording.is_some();
-        let active = recognizer.is_some()
+        let active = pipeline.is_some_and(|p| p.contract.is_some())
+            || recognizer.is_some()
             || vad.is_some()
             || diarizer.is_some()
             || dsp
@@ -312,6 +327,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
             vad: Mutex::new(vad),
             capture: Mutex::new(capture),
             filters_audio: dsp,
+            input_format: pipeline
+                .and_then(|p| p.contract.as_ref())
+                .map(|c| c.transport_inbound_format.clone()),
+            feed_order: tokio::sync::Mutex::default(),
             session,
             binding: Mutex::new(binding),
             audio: Mutex::new(Some(audio)),
@@ -500,6 +519,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             d.close();
         }
         let pipeline = o.pipeline.as_ref();
+        if let Some(resampler) = pipeline.and_then(|p| p.resampler.as_ref()) {
+            resampler.close();
+        }
         if let Some(stage) = pipeline.and_then(|p| p.diarization.as_ref()) {
             stage.close();
         }

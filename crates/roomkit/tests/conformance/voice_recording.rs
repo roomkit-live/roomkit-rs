@@ -1,4 +1,5 @@
 //! Drive a cascaded channel with the corpus's microphone, recorder and speaker.
+mod format;
 mod stages;
 use crate::{
     calls::{Called, Unreadable, field, optional},
@@ -10,8 +11,9 @@ use roomkit::{
     AttachChannelOptions, ChannelError, VoiceChannel, VoiceChannelOptions, framework_aware,
     model::{ChannelId, ParticipantId, RoomId},
     voice::{
-        AudioChunk, InterruptionConfig, InterruptionStrategy, RecordingConfig, VoiceChannelSession,
-        VoiceFuture, VoiceSession, VoiceSessionOptions, pipeline::AudioPipelineConfig,
+        AudioChunk, AudioFormat, InterruptionConfig, InterruptionStrategy, RecordingConfig,
+        VoiceChannelSession, VoiceFuture, VoiceSession, VoiceSessionOptions,
+        pipeline::{AudioPipelineConfig, AudioPipelineContract},
     },
 };
 use serde_json::{Value, json};
@@ -39,18 +41,31 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "participants",
             "session_ids",
             "recorder",
+            "tts",
+            "contract",
             "postprocessors",
             "vad",
             "transcripts",
             "playback_gates",
             "cancel_audio_gate",
         ],
+        "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
         "voice.feed" => &["channel_id", "participant_id", "frames"],
         "voice.leave" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
         _ => return None,
+    })
+}
+
+fn audio_format(spec: &Value) -> Result<AudioFormat, ChannelError> {
+    let base = AudioFormat::default();
+    Ok(AudioFormat {
+        sample_rate: optional(spec, "sample_rate")?.unwrap_or(base.sample_rate),
+        sample_width: optional(spec, "sample_width")?.unwrap_or(base.sample_width),
+        channels: optional(spec, "channels")?.unwrap_or(base.channels),
+        codec: optional(spec, "codec")?.unwrap_or(base.codec),
     })
 }
 
@@ -65,9 +80,17 @@ fn pipeline(spec: &Value, recorder: &Arc<Recorder>) -> Result<AudioPipelineConfi
         vad: Some(Arc::new(Vad::from_steps(spec.get("vad"))?)),
         ..Default::default()
     };
+    if let Some(contract) = spec.get("contract") {
+        pipeline.contract = Some(AudioPipelineContract {
+            internal_format: audio_format(&contract["internal_format"])?,
+            transport_inbound_format: audio_format(&contract["transport_inbound_format"])?,
+            transport_outbound_format: audio_format(&contract["transport_outbound_format"])?,
+        });
+    }
     for post in optional::<Vec<Value>>(spec, "postprocessors")?.unwrap_or_default() {
         pipeline.postprocessors.push(Arc::new(Post {
             name: field(&post, "name")?,
+            width: optional(&post, "sample_width")?,
             output: STANDARD.decode(field::<String>(&post, "output")?)?.into(),
         }));
     }
@@ -75,6 +98,11 @@ fn pipeline(spec: &Value, recorder: &Arc<Recorder>) -> Result<AudioPipelineConfi
 }
 
 async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
+    if let Some(tts) = spec.get("tts")
+        && tts != &json!({})
+    {
+        return Err("voice format fixture expects the default scripted synthesizer".into());
+    }
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let recorder = Arc::new(Recorder::default());
@@ -83,6 +111,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         gates: Mutex::new(optional(spec, "playback_gates")?.unwrap_or_default()),
         cancel_gate: optional(spec, "cancel_audio_gate")?,
         cancelled: Mutex::default(),
+        chunks: Mutex::default(),
         playing: watch::channel(None).0,
     });
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
@@ -157,7 +186,21 @@ impl Fixture {
             .iter()
             .map(|(who, (s, _))| (who, cut.get(&s.id).copied().unwrap_or(0)))
             .collect();
-        Ok(json!({"stages": rows,"cancel_audio":counts}))
+        let chunks = lock(&self.transport.chunks);
+        let heard: HashMap<_, _> = self
+            .sessions
+            .iter()
+            .map(|(who, (session, _))| {
+                (
+                    who,
+                    chunks
+                        .get(&session.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        Ok(json!({"stages": rows,"cancel_audio":counts,"chunks":heard}))
     }
 
     async fn run(&self, run: &Run, name: &str, spec: &Value) -> Result<Value, ChannelError> {
@@ -199,7 +242,9 @@ impl Fixture {
     }
 }
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
-    let result = if name == "voice.open" {
+    let result = if name == "voice.process_outbound" {
+        format::process(spec)
+    } else if name == "voice.open" {
         open(run, spec).await.map(|()| Value::Null)
     } else {
         let id: String = field(spec, "channel_id")?;
@@ -209,5 +254,14 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
             .ok_or_else(|| format!("unknown voice channel {id}"))?;
         fixture.run(run, name, spec).await
     };
-    result.map(Ok).map_err(|e| e.to_string())
+    match result {
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidInput) =>
+        {
+            Ok(Err(crate::errors::named("invalid_argument")))
+        }
+        other => other.map(Ok).map_err(|e| e.to_string()),
+    }
 }

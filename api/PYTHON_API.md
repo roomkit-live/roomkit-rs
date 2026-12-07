@@ -14,6 +14,7 @@ the mapping and its tests. The check does not generate or update this document.
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
 | `roomkit::VoiceChannel::say`, `roomkit::voice::VoiceChannel::say`, `roomkit::voice::VoiceBackend::send_transcription` | `VoiceChannel.say`, `VoiceBackend.send_transcription` | Pass `None` to use the provider's voice or the transcript's default user role, respectively. |
+| `roomkit::voice::ResamplerProvider::reset`, `roomkit::voice::pipeline::ResamplerProvider::reset` | `ResamplerProvider.reset(stream=None)` | Pass `None` to clear all stream histories, or `Some(stream)` to clear one. |
 | `roomkit::voice::TtsText` | Text passed to `BEFORE_TTS` and `AFTER_TTS` | The const parameter identifies which hook receives the words. |
 | `roomkit::voice::VoiceChannelSession` | `VoiceChannel.bind_session` | An owned handle lets an application feed finite PCM, close the input and await the last room delivery or a recognition error. |
 | `roomkit::voice::VoiceBackend::rendered_audio` | `VoiceBackend.on_audio_played` | A transport may report its cumulative rendered duration. A barge-in then records the audio its listener actually heard. |

@@ -29,15 +29,43 @@ impl VoiceChannelSession {
             lock(&self.0.audio).clone()
         }
         .ok_or("voice input closed")?;
-        if let Some(recording) = self.0.recording.as_ref().filter(|r| r.accepts_input())
-            && !chunk.data.is_empty()
-        {
-            let frame = super::capture::to_frame(&chunk)?;
-            let recording = Arc::clone(recording);
-            tokio::task::spawn_blocking(move || recording.tap_input(&frame)).await?;
+        let bound = &self.0;
+        let normalize = bound.input_format.is_some();
+        let record = bound
+            .recording
+            .as_ref()
+            .filter(|r| r.accepts_input())
+            .cloned();
+        let _order = if normalize {
+            Some(bound.feed_order.lock().await)
+        } else {
+            None
+        };
+        let mut input = super::capture::Input {
+            chunk,
+            normalized: None,
+        };
+        if !input.chunk.data.is_empty() && (normalize || record.is_some()) {
+            let bound = Arc::clone(bound);
+            input = tokio::task::spawn_blocking(move || -> Result<_, ChannelError> {
+                let frame = super::capture::to_frame(&input.chunk)?;
+                let frame = if normalize {
+                    let frame = lock(&bound.capture).normalize(frame)?;
+                    super::formats::write_frame(&mut input.chunk, &frame)?;
+                    input.normalized = Some(frame.clone());
+                    frame
+                } else {
+                    frame
+                };
+                if let Some(recording) = record {
+                    recording.tap_input(&frame);
+                }
+                Ok(input)
+            })
+            .await??;
         }
         Ok(sender
-            .send(chunk)
+            .send(input)
             .await
             .map_err(|_| "voice recognition stopped")?)
     }

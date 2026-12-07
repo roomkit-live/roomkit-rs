@@ -34,12 +34,12 @@ impl Kernel {
         clippy::cast_precision_loss,
         reason = "phase indices and tap offsets fit within the 65536-entry table"
     )]
-    fn build(src: u32, dst: u32) -> Option<Self> {
+    fn build(src: u32, dst: u32, taps: u32) -> Option<Self> {
         let g = gcd(src, dst);
         let (up, down) = (i64::from(dst / g), i64::from(src / g));
         let ratio = f64::from(src.min(dst)) / f64::from(src);
-        let reach = 16.0 / ratio;
-        let half = (16 * i64::from(src)) / i64::from(src.min(dst)) + 1;
+        let reach = f64::from(taps) / ratio;
+        let half = (i64::from(taps) * i64::from(src)) / i64::from(src.min(dst)) + 1;
         if half * 2 > 1024 || up * half * 2 > 65_536 {
             return None;
         }
@@ -103,13 +103,13 @@ impl Stream {
             given: 0,
         }
     }
-    fn push(&mut self, input: impl Iterator<Item = f64>) -> Vec<u8> {
+    fn push(&mut self, input: impl Iterator<Item = f64>) -> Vec<f64> {
         let k = &self.kernel;
         let before = self.history.len();
         self.history.extend(input);
         self.taken += (self.history.len() - before) as i64;
         let end = self.taken * k.up / k.down;
-        let mut output = Vec::with_capacity(((end - self.given) * 2) as usize);
+        let mut output = Vec::with_capacity((end - self.given) as usize);
         for m in self.given - k.delay..end - k.delay {
             let pos = m * k.down;
             let base = (pos.div_euclid(k.up) - k.half + 1 - self.start) as usize;
@@ -119,7 +119,7 @@ impl Stream {
                 .zip(&self.history[base..])
                 .map(|(w, value)| w * value)
                 .sum();
-            output.extend_from_slice(&(sample.round_ties_even() as i16).to_le_bytes());
+            output.push(sample);
         }
         // Rebase at a cycle boundary so counters stay small on long-running calls.
         let cycles = (end - k.delay).div_euclid(k.up);
@@ -130,13 +130,13 @@ impl Stream {
         self.given = end - cycles * k.up;
         output
     }
-    fn flush(mut self) -> Bytes {
+    fn flush(mut self) -> Vec<f64> {
         let k = &self.kernel;
         let owed = (self.taken * k.up + k.down - 1) / k.down - self.given + k.delay;
         let zeros = ((self.given + owed) * k.down + k.up - 1) / k.up - self.taken;
         let mut data = self.push(std::iter::repeat_n(0.0, zeros as usize));
-        data.truncate(owed as usize * 2);
-        data.into()
+        data.truncate(owed as usize);
+        data
     }
 }
 
@@ -147,6 +147,7 @@ pub struct PcmRateConverter {
     dst: u32,
     stream: Option<Stream>,
     linear: bool,
+    taps: u32,
 }
 
 impl PcmRateConverter {
@@ -155,6 +156,10 @@ impl PcmRateConverter {
     /// # Errors
     /// Rejects rates outside the range a voice frame supports.
     pub fn new(src: u32, dst: u32) -> Result<Self, crate::ChannelError> {
+        Self::with_taps(src, dst, 16)
+    }
+
+    pub(super) fn with_taps(src: u32, dst: u32, taps: u32) -> Result<Self, crate::ChannelError> {
         if !(1..=192_000).contains(&src) || !(1..=192_000).contains(&dst) {
             return Err("voice sample rate must be between 1 and 192_000 Hz".into());
         }
@@ -163,6 +168,7 @@ impl PcmRateConverter {
             dst,
             stream: None,
             linear: false,
+            taps,
         })
     }
     /// Convert the next complete block of little-endian samples.
@@ -176,42 +182,75 @@ impl PcmRateConverter {
         if !input.len().is_multiple_of(2) {
             return Err("partial PCM16 sample".into());
         }
+        let (pairs, _) = input.as_chunks::<2>();
+        if let Some(stream) = self.filter() {
+            let mut data = Vec::new();
+            for block in pairs.chunks(4096) {
+                let output = stream.push(block.iter().map(|p| f64::from(i16::from_le_bytes(*p))));
+                data.extend_from_slice(&pcm16(output));
+            }
+            return Ok(data.into());
+        }
+        let samples: Vec<_> = pairs
+            .iter()
+            .map(|p| f64::from(i16::from_le_bytes(*p)))
+            .collect();
+        Ok(pcm16(linear(&samples, self.src, self.dst)?))
+    }
+
+    pub(super) fn convert_samples(
+        &mut self,
+        samples: &[f64],
+    ) -> Result<Vec<f64>, crate::ChannelError> {
+        if self.src == self.dst || samples.is_empty() {
+            return Ok(samples.to_vec());
+        }
+        if let Some(stream) = self.filter() {
+            let mut output = Vec::new();
+            for block in samples.chunks(4096) {
+                output.extend(stream.push(block.iter().copied()));
+            }
+            return Ok(output);
+        }
+        linear(samples, self.src, self.dst)
+    }
+
+    fn filter(&mut self) -> Option<&mut Stream> {
         if self.stream.is_none() && !self.linear {
-            self.stream = Kernel::build(self.src, self.dst).map(Stream::new);
+            self.stream = Kernel::build(self.src, self.dst, self.taps).map(Stream::new);
             self.linear = self.stream.is_none();
         }
-        let (pairs, _) = input.as_chunks::<2>();
-        let decode = |pair: &[u8; 2]| f64::from(i16::from_le_bytes(*pair));
-        if let Some(stream) = self.stream.as_mut() {
-            let mut output = Vec::new();
-            for block in pairs.chunks(4096) {
-                output.extend(stream.push(block.iter().map(decode)));
-            }
-            return Ok(output.into());
-        }
-        linear(
-            &pairs.iter().map(decode).collect::<Vec<_>>(),
-            self.src,
-            self.dst,
-        )
+        self.stream.as_mut()
     }
+
+    pub(super) fn flush_samples(&mut self) -> Vec<f64> {
+        self.stream.take().map_or_else(Vec::new, Stream::flush)
+    }
+
     /// Emit the delayed tail and reset the stream for the next response.
     pub fn flush(&mut self) -> Bytes {
-        self.stream.take().map_or_else(Bytes::new, Stream::flush)
+        pcm16(self.flush_samples())
     }
 }
 
-// The Python fallback for a table that exceeds the tap or phase budget.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "interpolated PCM is saturated and truncated as in the Python fallback"
+    reason = "conversion to PCM rounds and saturates"
 )]
-fn linear(samples: &[f64], src: u32, dst: u32) -> Result<Bytes, crate::ChannelError> {
+fn pcm16(samples: Vec<f64>) -> Bytes {
+    samples
+        .into_iter()
+        .flat_map(|sample| (sample.round_ties_even() as i16).to_le_bytes())
+        .collect()
+}
+
+// The Python fallback for a table that exceeds the tap or phase budget.
+fn linear(samples: &[f64], src: u32, dst: u32) -> Result<Vec<f64>, crate::ChannelError> {
     // Integer sample positions avoid rounding the right-hand index beyond the last input.
     let length = u32::try_from(samples.len())?;
     let count = usize::try_from(u64::from(length) * u64::from(dst) / u64::from(src))?;
     let mut data = Vec::new();
-    data.try_reserve_exact(count.checked_mul(2).ok_or("resampled frame is too large")?)?;
+    data.try_reserve_exact(count)?;
     let denominator = u64::try_from(count.saturating_sub(1).max(1))?;
     for i in 0..count {
         let position = u128::try_from(i)? * u128::from(length.saturating_sub(1));
@@ -226,7 +265,7 @@ fn linear(samples: &[f64], src: u32, dst: u32) -> Result<Bytes, crate::ChannelEr
             .get(index)
             .ok_or("linear resampler position outside its frame")?;
         let b = samples.get(index + 1).copied().unwrap_or(a);
-        data.extend_from_slice(&((a * (1.0 - fraction) + b * fraction) as i16).to_le_bytes());
+        data.push((a * (1.0 - fraction) + b * fraction).trunc());
     }
-    Ok(data.into())
+    Ok(data)
 }

@@ -172,3 +172,75 @@ async fn gain_configuration_alone_changes_the_audio_sent_to_stt() -> Result<(), 
     assert_eq!(pcm.get(640..), Some([0; 640].as_slice()));
     Ok(())
 }
+
+#[tokio::test]
+async fn capture_normalizes_before_denoising_and_keeps_source_annotations()
+-> Result<(), ChannelError> {
+    use roomkit::voice::{AudioFormat, AudioPipelineContract};
+    let probe = Arc::new(Probe::default());
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let backend = Arc::new(MockRealtimeTransport::new());
+    let channel = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::<MockRealtimeTransport>::clone(&backend)),
+            pipeline: Some(AudioPipelineConfig {
+                contract: Some(AudioPipelineContract {
+                    transport_inbound_format: AudioFormat {
+                        channels: 2,
+                        sample_width: 1,
+                        sample_rate: 8_000,
+                        ..Default::default()
+                    },
+                    internal_format: AudioFormat {
+                        sample_width: 4,
+                        sample_rate: 8_000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                denoiser: Some(Arc::<Probe>::clone(&probe)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(channel.clone()))?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    let binding = kit
+        .attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let session = Arc::new(VoiceSession::new(
+        "session".into(),
+        room.clone(),
+        ParticipantId::new("alice")?,
+        id,
+        VoiceSessionOptions::default(),
+    ));
+    let input = channel.bind_session(Arc::clone(&session), &room, binding)?;
+    backend
+        .simulate_client_audio(&session, vec![127, 127, 0, 0].into())
+        .await?;
+    input.finish_input();
+    input.wait().await?;
+    kit.close().await?;
+    let frames = probe.received.lock().unwrap();
+    let [frame] = frames.as_slice() else {
+        panic!("expected one capture frame")
+    };
+    assert_eq!(
+        (frame.sample_rate, frame.channels, frame.sample_width),
+        (8_000, 1, 4)
+    );
+    assert_eq!(
+        frame.data.as_ref(),
+        [i32::MAX.to_le_bytes(), 0_i32.to_le_bytes()].concat()
+    );
+    assert_eq!(frame.metadata["original_channels"], 2);
+    assert_eq!(frame.metadata["original_sample_rate"], 8000);
+    Ok(())
+}

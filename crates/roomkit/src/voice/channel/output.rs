@@ -1,5 +1,7 @@
 //! The same ordered postprocessors serve direct speech and streamed room replies.
 use super::recording::Recording;
+use crate::voice::pipeline::pcm_stream::PcmStream;
+use crate::voice::{AudioFormat, ResamplerProvider, pipeline::AudioPipelineConfig};
 use crate::{
     ChannelError,
     voice::{AudioChunk, AudioFrame, AudioPostProcessor, VoiceSession, VoiceSessionState},
@@ -25,15 +27,30 @@ type Chunks<'a> = BoxStream<'a, Result<AudioChunk, ChannelError>>;
 pub(super) struct Output {
     stages: Vec<Arc<dyn AudioPostProcessor>>,
     streams: Mutex<Option<ActiveStreams>>,
+    conversion: Option<(Arc<dyn ResamplerProvider>, AudioFormat)>,
 }
 
 impl Output {
-    pub(super) fn new(stages: &[Arc<dyn AudioPostProcessor>]) -> Option<Arc<Self>> {
-        (!stages.is_empty()).then(|| {
+    pub(super) fn configured(config: &AudioPipelineConfig) -> Option<Arc<Self>> {
+        let conversion = config
+            .contract
+            .as_ref()
+            .zip(config.resampler.as_ref())
+            .map(|(c, provider)| (Arc::clone(provider), c.transport_outbound_format.clone()));
+        (!config.postprocessors.is_empty() || conversion.is_some()).then(|| {
             Arc::new(Self {
-                stages: stages.to_vec(),
+                stages: config.postprocessors.clone(),
                 streams: Mutex::new(Some(HashMap::new())),
+                conversion,
             })
+        })
+    }
+
+    #[cfg(test)]
+    fn new(stages: &[Arc<dyn AudioPostProcessor>]) -> Option<Arc<Self>> {
+        Self::configured(&AudioPipelineConfig {
+            postprocessors: stages.to_vec(),
+            ..Default::default()
         })
     }
 
@@ -135,10 +152,11 @@ impl OutputStream {
         &self,
         chunk: AudioChunk,
         cancelled: &AtomicBool,
+        converter: Option<&PcmStream>,
     ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
         let live = super::lock(&self.live);
         let result = if *live && !self.ended.load(Ordering::Acquire) {
-            self.process_frame(chunk, cancelled)
+            self.process_frame(chunk, cancelled, converter)
         } else {
             Err("voice output stream ended".into())
         };
@@ -156,27 +174,22 @@ impl OutputStream {
         &self,
         mut chunk: AudioChunk,
         cancelled: &AtomicBool,
+        converter: Option<&PcmStream>,
     ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
-        let mut frame = super::capture::to_frame(&chunk)?;
-        for stage in &self.chain.stages {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("voice playback was interrupted".into());
-            }
-            match stage.process(&frame, &self.key) {
-                Ok(output) if output.sample_width == 2 && output.validate().is_ok() => {
-                    frame = output;
-                }
-                Ok(_) => tracing::warn!(
-                    stage = stage.name(),
-                    "postprocessor returned an invalid PCM16 frame"
-                ),
-                Err(error) => {
-                    tracing::warn!(stage = stage.name(), %error, "outbound audio stage failed");
-                }
-            }
-        }
+        let frame = crate::voice::pipeline::outbound::postprocess(
+            &self.chain.stages,
+            super::capture::to_frame(&chunk)?,
+            &self.key,
+            converter.is_none(),
+            || cancelled.load(Ordering::Acquire),
+        )?;
         if cancelled.load(Ordering::Acquire) || self.ended.load(Ordering::Acquire) {
             return Err("voice playback was interrupted".into());
+        }
+        if let Some(converter) = converter {
+            let transport_frame = converter.convert(&frame)?;
+            super::formats::write_frame(&mut chunk, &transport_frame)?;
+            return Ok((chunk, frame));
         }
         chunk.data = frame.data.clone();
         chunk.channels = frame.channels;
@@ -222,12 +235,22 @@ pub(super) fn processed<'a>(
     if output.is_none() && recording.is_none() {
         return chunks;
     }
+    let converter = output.and_then(|out| {
+        let (provider, target) = out.chain.conversion.as_ref()?;
+        let key = format!("{}:reply:{}", out.key, uuid::Uuid::new_v4());
+        Some(Arc::new(PcmStream::new(
+            Arc::clone(provider),
+            key,
+            target.clone(),
+        )))
+    });
     let output = output.map(Arc::downgrade);
     let recording = recording.cloned();
     let playback = PlaybackGuard(Arc::default());
     let chunks = super::pcm_chunks::aligned(chunks);
     stream::try_unfold((chunks, None), move |(mut chunks, mut format)| {
         let output = output.clone();
+        let converter = converter.clone();
         let recording = recording.clone();
         let cancelled = playback.flag();
         async move {
@@ -251,7 +274,7 @@ pub(super) fn processed<'a>(
                         output
                             .upgrade()
                             .ok_or("voice output stream ended")?
-                            .process(chunk, &cancelled)
+                            .process(chunk, &cancelled, converter.as_deref())
                     })
                     .await??
                 } else {

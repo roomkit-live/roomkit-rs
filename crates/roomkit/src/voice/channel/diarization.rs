@@ -6,7 +6,7 @@ use crate::{
     model::ChannelType,
     voice::{
         AudioFrame,
-        pipeline::{DiarizationProvider, PipelineSpeaker as Speaker, VadEventType},
+        pipeline::{DiarizationProvider, PipelineSpeaker as Speaker, VadEvent},
     },
 };
 use std::sync::{Arc, Mutex};
@@ -106,25 +106,13 @@ impl Stage {
         &self,
         bound: &Bound,
         frame: &mut AudioFrame,
-        boundary: Option<VadEventType>,
+        boundary: Option<&VadEvent>,
     ) -> Result<Option<SpeakerChangeEvent>, ChannelError> {
         let mut s = lock(&self.state);
         let Some(provider) = s.provider.clone() else {
             return Ok(None);
         };
-        match boundary {
-            Some(VadEventType::SpeechStart) => {
-                s.speaking = true;
-            }
-            Some(VadEventType::SpeechEnd) => {
-                s.speaking = false;
-                frame.metadata.insert("vad_speech_end".into(), true.into());
-            }
-            _ => {}
-        }
-        if s.speaking {
-            frame.metadata.insert("vad_is_speech".into(), true.into());
-        }
+        crate::voice::pipeline::vad::annotate(frame, &mut s.speaking, boundary);
         let result = provider.process(frame, &bound.session.id)?;
         frame.metadata.shift_remove("diarization");
         let Some(result) = result else {
@@ -185,14 +173,14 @@ pub(super) async fn analyze<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Arc<Bound>,
     mut frame: AudioFrame,
-    boundary: Option<VadEventType>,
+    boundary: Option<VadEvent>,
 ) -> Result<AudioFrame, ChannelError> {
     let Some(stage) = bound.diarization.clone() else {
         return Ok(frame);
     };
     let worker = Arc::clone(bound);
     let (frame, changed) = tokio::task::spawn_blocking(move || {
-        let changed = stage.process(&worker, &mut frame, boundary)?;
+        let changed = stage.process(&worker, &mut frame, boundary.as_ref())?;
         Ok::<_, ChannelError>((frame, changed))
     })
     .await??;

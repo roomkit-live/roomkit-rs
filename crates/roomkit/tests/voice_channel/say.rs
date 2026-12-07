@@ -412,3 +412,69 @@ fn an_output_only_session_can_bind_before_the_async_runtime_starts() -> Result<(
     channel.unbind_session(&session);
     Ok(())
 }
+
+#[tokio::test]
+async fn say_converts_pcm_for_the_transport_without_wire_encoding() -> Result<(), ChannelError> {
+    use roomkit::voice::{AudioFormat, AudioPipelineContract, pipeline::AudioPipelineConfig};
+    let id = ChannelId::new("phone")?;
+    let session = caller(&id, RoomId::new("r1")?, "alice")?;
+    let speaker = Arc::new(Transport::default());
+    let channel: VoiceChannel = VoiceChannel::new(
+        id,
+        VoiceChannelOptions {
+            backend: Some(Arc::<Transport>::clone(&speaker)),
+            tts: Some(Arc::new(Synthesizer::default())),
+            pipeline: Some(AudioPipelineConfig {
+                contract: Some(AudioPipelineContract {
+                    transport_outbound_format: AudioFormat {
+                        channels: 2,
+                        codec: "opus".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    channel.say(&session, "a", None).await?;
+    let expected: Vec<_> = b"mock-audio-a"
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|sample| sample.repeat(2))
+        .collect();
+    let chunks = speaker.chunks.lock().unwrap();
+    assert_eq!(chunks[0][1]["data"], STANDARD.encode(expected));
+    assert_eq!(chunks[0][1]["format"], "pcm_s16le");
+    Ok(())
+}
+
+#[test]
+fn channel_configuration_identifies_the_unsupported_transport_width() -> Result<(), ChannelError> {
+    use roomkit::voice::{AudioFormat, AudioPipelineContract, pipeline::AudioPipelineConfig};
+    for width in [1, 4] {
+        let options = VoiceChannelOptions {
+            pipeline: Some(AudioPipelineConfig {
+                contract: Some(AudioPipelineContract {
+                    transport_outbound_format: AudioFormat {
+                        sample_width: width,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result: Result<VoiceChannel, _> = VoiceChannel::new(ChannelId::new("voice")?, options);
+        let error = result
+            .err()
+            .ok_or("non-PCM16 channel configuration was accepted")?
+            .to_string();
+        assert!(error.contains("16-bit PCM"));
+        assert!(error.contains(&format!("got sample_width={width}")));
+    }
+    Ok(())
+}

@@ -57,6 +57,7 @@ impl AudioRecorder for Recorder {
 pub(super) struct Post {
     pub(super) name: String,
     pub(super) output: bytes::Bytes,
+    pub(super) width: Option<u16>,
 }
 impl AudioPostProcessor for Post {
     fn name(&self) -> &str {
@@ -65,6 +66,7 @@ impl AudioPostProcessor for Post {
     fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
         let mut frame = frame.clone();
         frame.data = self.output.clone();
+        frame.sample_width = self.width.unwrap_or(frame.sample_width);
         Ok(frame)
     }
 }
@@ -104,6 +106,7 @@ pub(super) struct Transport {
     pub(super) gates: Mutex<VecDeque<Option<String>>>,
     pub(super) cancel_gate: Option<String>,
     pub(super) cancelled: Mutex<HashMap<String, usize>>,
+    pub(super) chunks: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) playing: watch::Sender<Option<String>>,
 }
 impl roomkit::voice::VoiceBackend for Transport {
@@ -117,7 +120,15 @@ impl roomkit::voice::VoiceBackend for Transport {
     ) -> VoiceFuture<'a> {
         Box::pin(async move {
             if let roomkit::voice::VoiceAudio::Stream(mut chunks) = audio {
-                while chunks.try_next().await?.is_some() {}
+                while let Some(chunk) = chunks.try_next().await? {
+                    lock(&self.chunks)
+                        .entry(session.id.clone())
+                        .or_default()
+                        .push(json!({
+                            "data": STANDARD.encode(chunk.data), "sample_rate": chunk.sample_rate,
+                            "channels": chunk.channels, "format": chunk.format
+                        }));
+                }
             }
             let gate = lock(&self.gates).pop_front().flatten();
             if let Some(gate) = gate {

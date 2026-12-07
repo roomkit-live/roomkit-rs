@@ -36,6 +36,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     return Ok(());
                 }
                 let mut chunk = AudioChunk::new(bytes);
+                if let Some(format) = &bound.input_format {
+                    chunk.sample_rate = format.sample_rate;
+                    chunk.channels = format.channels;
+                    chunk.format = super::formats::encoding(format.sample_width)?.into();
+                }
                 if let Some(rate) = lock(&session.metadata)
                     .get("transport_sample_rate")
                     .and_then(serde_json::Value::as_u64)
@@ -70,7 +75,7 @@ pub(super) fn start<S: ConversationStore>(
     options: &super::VoiceChannelOptions,
     stt: Option<Arc<dyn SttProvider>>,
     bound: Arc<Bound>,
-    audio: mpsc::Receiver<AudioChunk>,
+    audio: mpsc::Receiver<super::capture::Input>,
     judgments: Arc<tokio::sync::RwLock<()>>,
 ) -> tokio::task::JoinHandle<()> {
     let local = lock(&bound.vad).is_some();

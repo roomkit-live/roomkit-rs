@@ -1,4 +1,5 @@
 //! Observe PCM progress while a continuous recognizer supplies speech boundaries.
+use super::super::capture::Input;
 use super::Bound;
 use super::{boundary_hook, lock};
 use crate::{
@@ -19,12 +20,12 @@ pub(super) async fn listen<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: Option<&dyn SttProvider>,
     bound: &Arc<Bound>,
-    audio: mpsc::Receiver<AudioChunk>,
+    audio: mpsc::Receiver<Input>,
     tx: mpsc::Sender<Recognition>,
     semantic_enabled: bool,
     wait: Option<Duration>,
 ) -> Result<(), ChannelError> {
-    let listen = |mut input: mpsc::Receiver<AudioChunk>| async move {
+    let listen = |mut input: mpsc::Receiver<Input>| async move {
         if let Some(stt) = stt {
             recognize(kit, stt, bound, input, tx, semantic_enabled, wait).await
         } else {
@@ -45,12 +46,13 @@ pub(super) async fn listen<S: ConversationStore>(
 async fn stage<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Arc<Bound>,
-    mut chunk: AudioChunk,
+    input: Input,
 ) -> Result<(AudioChunk, Option<AudioFrame>), ChannelError> {
-    if bound.diarization.is_none() || chunk.data.is_empty() {
-        return Ok((chunk, None));
+    if input.chunk.data.is_empty() || bound.diarization.is_none() {
+        return Ok((input.chunk, None));
     }
-    let frame = super::super::capture::frame(bound, &chunk).await?;
+    let frame = super::super::capture::frame(bound, &input).await?;
+    let mut chunk = input.chunk;
     let frame = super::super::diarization::analyze(kit, bound, frame, None).await?;
     chunk.data = frame.data.clone();
     Ok((chunk, Some(frame)))
@@ -59,7 +61,7 @@ async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: &dyn SttProvider,
     bound: &Arc<Bound>,
-    mut audio: mpsc::Receiver<AudioChunk>,
+    mut audio: mpsc::Receiver<Input>,
     tx: mpsc::Sender<Recognition>,
     semantic_enabled: bool,
     wait: Option<Duration>,
@@ -186,12 +188,12 @@ async fn measure(
     let window = wait.and_then(|limit| lock(current).clone().map(|w| (w, limit)));
     if let Some((window, limit)) = window
         && let Some(id) = bound.session.playback.id()
-        && matches!(chunk.format.as_str(), "pcm_s16le" | "pcm")
+        && let Some(width) = super::super::formats::sample_width(&chunk.format)
         && chunk.sample_rate > 0
         && chunk.channels > 0
     {
         let micros = chunk.data.len() as u64 * 1_000_000
-            / (u64::from(chunk.sample_rate) * u64::from(chunk.channels) * 2);
+            / (u64::from(chunk.sample_rate) * u64::from(chunk.channels) * u64::from(width));
         if window.advance(micros, id, limit) {
             tx.send(Recognition::SpeechDuration(window, id)).await?;
         }

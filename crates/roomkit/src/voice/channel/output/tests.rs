@@ -105,25 +105,32 @@ fn an_ended_generation_cannot_recreate_stream_state() {
     let chunk = AudioChunk::new(vec![2, 1].into());
     assert_eq!(
         chunk,
-        a.process(chunk.clone(), &AtomicBool::default()).unwrap().0
+        a.process(chunk.clone(), &AtomicBool::default(), None)
+            .unwrap()
+            .0
     );
     a.finish();
     let fresh = chain.open("a").unwrap();
-    assert!(a.process(chunk.clone(), &AtomicBool::default()).is_err());
+    assert!(
+        a.process(chunk.clone(), &AtomicBool::default(), None)
+            .is_err()
+    );
     assert_eq!(
         chunk,
         fresh
-            .process(chunk.clone(), &AtomicBool::default())
+            .process(chunk.clone(), &AtomicBool::default(), None)
             .unwrap()
             .0
     );
     assert_eq!(
         chunk,
-        b.process(chunk.clone(), &AtomicBool::default()).unwrap().0
+        b.process(chunk.clone(), &AtomicBool::default(), None)
+            .unwrap()
+            .0
     );
     b.finish();
     chain.close_streams();
-    assert!(fresh.process(chunk, &AtomicBool::default()).is_err());
+    assert!(fresh.process(chunk, &AtomicBool::default(), None).is_err());
     assert!(chain.open("b").is_err());
     drop((a, b, fresh));
     assert_eq!(
@@ -156,8 +163,12 @@ fn direct_utterances_share_only_their_own_session_state() {
     first.set_state(VoiceSessionState::Ended).unwrap();
     let next = chain.for_session(&other).unwrap();
     assert!(
-        live.process(AudioChunk::new(vec![0, 0].into()), &AtomicBool::default(),)
-            .is_err()
+        live.process(
+            AudioChunk::new(vec![0, 0].into()),
+            &AtomicBool::default(),
+            None
+        )
+        .is_err()
     );
     assert_eq!(
         *super::super::lock(&stage.0),
@@ -201,7 +212,11 @@ async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
         let stream = chain.open("listener").unwrap();
         let active = Arc::clone(&stream);
         let processing = tokio::task::spawn_blocking(move || {
-            active.process(AudioChunk::new(vec![1, 0].into()), &AtomicBool::default())
+            active.process(
+                AudioChunk::new(vec![1, 0].into()),
+                &AtomicBool::default(),
+                None,
+            )
         });
         started.await.unwrap();
         let unlock = tokio::spawn(async move { release.send(()).unwrap() });
@@ -216,5 +231,83 @@ async fn ending_a_stream_or_closing_a_channel_leaves_the_executor_free() {
             assert!(result.is_err());
             assert!(chain.open("listener").is_ok());
         }
+    }
+}
+
+#[tokio::test]
+async fn intermediate_32_bit_audio_reaches_the_pcm16_transport() {
+    use crate::voice::pipeline::{AudioPipelineContract, SincResamplerProvider};
+    #[derive(Debug)]
+    struct FullScale;
+    impl AudioPostProcessor for FullScale {
+        fn name(&self) -> &'static str {
+            "full_scale"
+        }
+        fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+            Ok(AudioFrame {
+                data: i32::MAX.to_le_bytes().to_vec().into(),
+                sample_width: 4,
+                ..frame.clone()
+            })
+        }
+    }
+    for (configured, expected) in [(true, i16::MAX), (false, 0)] {
+        let chain = Output::configured(&AudioPipelineConfig {
+            contract: configured.then(AudioPipelineContract::default),
+            resampler: configured.then(|| -> Arc<dyn ResamplerProvider> {
+                Arc::new(SincResamplerProvider::default())
+            }),
+            postprocessors: vec![Arc::new(FullScale)],
+            ..Default::default()
+        })
+        .unwrap();
+        let lease = chain.open("speaker").unwrap();
+        let chunks = stream::iter([Ok(AudioChunk::new(vec![0, 0].into()))]).boxed();
+        let output = processed(Some(&lease), None, chunks)
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(output[0].format, "pcm_s16le");
+        assert_eq!(output[0].data.as_ref(), expected.to_le_bytes());
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_reply_cannot_leak_filter_history_into_the_next_reply() {
+    use crate::voice::pipeline::{AudioPipelineContract, SincResamplerProvider};
+    let chain = Output::configured(&AudioPipelineConfig {
+        contract: Some(AudioPipelineContract {
+            transport_outbound_format: AudioFormat {
+                sample_rate: 8_000,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        resampler: Some(Arc::new(SincResamplerProvider::default())),
+        ..Default::default()
+    })
+    .unwrap();
+    let lease = chain.open("phone").unwrap();
+    let block = |value: i16| AudioChunk::new(value.to_le_bytes().repeat(320).into());
+    let loud = stream::iter([Ok(block(i16::MAX)), Ok(block(i16::MAX))]).boxed();
+    let mut old = processed(Some(&lease), None, loud);
+    assert!(
+        old.try_next()
+            .await
+            .unwrap()
+            .unwrap()
+            .data
+            .iter()
+            .any(|&byte| byte != 0)
+    );
+    let silent = stream::iter([Ok(block(0)), Ok(block(0))]).boxed();
+    let mut next = processed(Some(&lease), None, silent);
+    let opening = next.try_next().await.unwrap().unwrap();
+    drop(old);
+    let rest = next.try_next().await.unwrap().unwrap();
+    for chunk in [opening, rest] {
+        assert_eq!(chunk.sample_rate, 8_000);
+        assert_eq!(chunk.data.len(), 320);
+        assert!(chunk.data.iter().all(|&byte| byte == 0));
     }
 }
