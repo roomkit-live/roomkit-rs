@@ -125,7 +125,7 @@ async fn speak(
             if let Some(bound) = bound {
                 delivery::send(bound, backend, None, text, audio).await
             } else {
-                let lease = output.map(|chain| chain.open(&session.id)).transpose()?;
+                let lease = output.map(|chain| chain.for_session(session)).transpose()?;
                 let processed = super::output::processed(lease.as_ref(), audio);
                 backend
                     .send_audio(session, VoiceAudio::Stream(processed))

@@ -6,7 +6,7 @@ mod distribution;
 mod idle;
 mod input;
 mod interruption;
-mod output;
+pub(in crate::voice) mod output;
 mod pcm_chunks;
 mod say;
 mod segmented;
@@ -290,7 +290,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 .0
                 .output
                 .as_ref()
-                .map(|p| p.open(&session.id))
+                .map(|p| p.for_session(&session))
                 .transpose()?,
             release_runtime: if self.0.output.is_some() || dsp || diarizer.is_some() {
                 tokio::runtime::Handle::try_current().ok()

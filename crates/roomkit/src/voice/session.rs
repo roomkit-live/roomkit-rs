@@ -1,8 +1,8 @@
-use super::channel::SessionPlayback;
+use super::channel::{SessionPlayback, output::OutputStream};
 use crate::model::{ChannelId, Metadata, ParticipantId, RoomId, Timestamp};
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
 /// The state of a participant's voice connection (RFC §12.2).
@@ -55,6 +55,7 @@ pub struct VoiceSession {
     /// Application and transport metadata of this session.
     pub metadata: Mutex<Metadata>,
     pub(super) playback: SessionPlayback,
+    pub(super) output: Mutex<Option<Arc<OutputStream>>>,
     state: Mutex<VoiceSessionState>,
     last_usage: Mutex<Metadata>,
     pub(super) span: Mutex<Option<crate::telemetry::OpenSpan>>,
@@ -101,6 +102,7 @@ impl VoiceSession {
             provider_session_id: Mutex::new(options.provider_session_id),
             metadata: Mutex::new(options.metadata),
             playback: SessionPlayback::default(),
+            output: Mutex::default(),
             state: Mutex::new(options.state),
             last_usage: Mutex::default(),
             span: Mutex::default(),
@@ -148,6 +150,16 @@ impl VoiceSession {
             tracing::warn!(session = %self.id, from = ?*state, to = ?next, "undocumented voice session transition");
         }
         *state = next;
+        drop(state);
+        if next == Ended
+            && let Some(output) = self
+                .output
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        {
+            output.finish();
+        }
         Ok(())
     }
 

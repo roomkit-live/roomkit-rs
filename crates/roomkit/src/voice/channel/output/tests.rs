@@ -1,0 +1,161 @@
+//! Outbound stream isolation, cancellation and end markers.
+use super::*;
+use crate::voice::AudioFrame;
+use std::sync::Mutex;
+
+#[derive(Debug, Default)]
+struct Broken(Mutex<Vec<String>>);
+impl AudioPostProcessor for Broken {
+    fn name(&self) -> &'static str {
+        "broken"
+    }
+    fn process(&self, _: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+        Err("fault".into())
+    }
+    fn reset(&self, key: &str) {
+        super::super::lock(&self.0).push(key.into());
+    }
+    fn close(&self) {
+        super::super::lock(&self.0).push("closed".into());
+    }
+}
+#[tokio::test]
+async fn the_empty_final_marker_keeps_the_processed_format() {
+    #[derive(Debug)]
+    struct DoubleRate;
+    impl AudioPostProcessor for DoubleRate {
+        fn name(&self) -> &'static str {
+            "rate"
+        }
+        fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+            Ok(AudioFrame {
+                sample_rate: frame.sample_rate * 2,
+                ..frame.clone()
+            })
+        }
+    }
+    let chain = Output::new(&[Arc::new(DoubleRate)]).unwrap();
+    let source = chain.open("listener").unwrap();
+    let data = AudioChunk::new(vec![1, 0].into());
+    let end = AudioChunk {
+        is_final: true,
+        ..AudioChunk::new(bytes::Bytes::new())
+    };
+    let chunks = processed(Some(&source), stream::iter([Ok(data), Ok(end)]).boxed())
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].sample_rate, 32000);
+    assert_eq!(chunks[1].sample_rate, 32000);
+    assert!(chunks[1].is_final && chunks[1].data.is_empty());
+}
+#[test]
+fn a_cancelled_playback_does_not_process_its_queued_pcm() {
+    use futures_util::FutureExt;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, gate) = std::sync::mpsc::channel();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let held = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            gate.recv().unwrap();
+        });
+        ready.await.unwrap();
+        #[derive(Debug)]
+        struct Count(std::sync::atomic::AtomicUsize);
+        impl AudioPostProcessor for Count {
+            fn name(&self) -> &'static str {
+                "count"
+            }
+            fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(frame.clone())
+            }
+        }
+        let calls = Arc::new(Count(Default::default()));
+        let chain = Output::new(&[Arc::<Count>::clone(&calls)]).unwrap();
+        let lease = chain.open("speaker").unwrap();
+        let blocks =
+            || stream::iter([Ok(AudioChunk::new(bytes::Bytes::from_static(&[1, 0])))]).boxed();
+        let mut old = processed(Some(&lease), blocks());
+        assert!(old.next().now_or_never().is_none());
+        drop(old);
+        release.send(()).unwrap();
+        held.await.unwrap();
+        let mut fresh = processed(Some(&lease), blocks());
+        assert!(fresh.try_next().await.unwrap().is_some());
+        assert_eq!(calls.0.load(Ordering::SeqCst), 1);
+    });
+}
+#[test]
+fn an_ended_generation_cannot_recreate_stream_state() {
+    let broken = Arc::new(Broken::default());
+    let chain = Output::new(&[Arc::<Broken>::clone(&broken)]).unwrap();
+    let a = chain.open("a").unwrap();
+    let b = chain.open("b").unwrap();
+    let chunk = AudioChunk::new(vec![2, 1].into());
+    assert_eq!(
+        chunk,
+        a.process(chunk.clone(), &AtomicBool::default()).unwrap()
+    );
+    a.finish();
+    let fresh = chain.open("a").unwrap();
+    assert!(a.process(chunk.clone(), &AtomicBool::default()).is_err());
+    assert_eq!(
+        chunk,
+        fresh
+            .process(chunk.clone(), &AtomicBool::default())
+            .unwrap()
+    );
+    assert_eq!(
+        chunk,
+        b.process(chunk.clone(), &AtomicBool::default()).unwrap()
+    );
+    b.finish();
+    chain.close();
+    assert!(fresh.process(chunk, &AtomicBool::default()).is_err());
+    assert!(chain.open("b").is_err());
+    drop((a, b, fresh));
+    assert_eq!(
+        *super::super::lock(&broken.0),
+        ["a", "b", "a", "a", "b", "a", "closed"]
+    );
+}
+
+#[test]
+fn direct_utterances_share_only_their_own_session_state() {
+    use crate::model::{ChannelId, ParticipantId, RoomId};
+    use crate::voice::VoiceSessionOptions;
+    let session = || {
+        VoiceSession::new(
+            "listener".into(),
+            RoomId::new("room").unwrap(),
+            ParticipantId::new("speaker").unwrap(),
+            ChannelId::new("phone").unwrap(),
+            VoiceSessionOptions::default(),
+        )
+    };
+    let first = session();
+    let other = session();
+    let stage = Arc::new(Broken::default());
+    let chain = Output::new(&[Arc::<Broken>::clone(&stage)]).unwrap();
+    drop(chain.for_session(&first).unwrap());
+    let live = chain.for_session(&first).unwrap();
+    assert!(chain.for_session(&other).is_err());
+    assert_eq!(*super::super::lock(&stage.0), ["listener"]);
+    first.set_state(VoiceSessionState::Ended).unwrap();
+    let next = chain.for_session(&other).unwrap();
+    assert!(
+        live.process(AudioChunk::new(vec![0, 0].into()), &AtomicBool::default())
+            .is_err()
+    );
+    assert_eq!(
+        *super::super::lock(&stage.0),
+        ["listener", "listener", "listener"]
+    );
+    next.finish();
+}
