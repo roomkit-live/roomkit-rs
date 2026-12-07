@@ -66,6 +66,7 @@ pub(crate) fn encode_end_item(end: ToolCallContent, start: Option<u64>) -> Item 
         outcome: end.outcome,
         refused_but_ran: end.refused_but_ran,
         intent: end.intent,
+        references: end.references,
     }
 }
 
@@ -83,6 +84,7 @@ pub(crate) fn encode_end(end: ToolCallContent) -> ToolEnd {
         outcome: end.outcome,
         refused_but_ran: end.refused_but_ran,
         intent: end.intent,
+        references: end.references,
     }
 }
 
@@ -115,6 +117,7 @@ pub(crate) fn decode_end(end: ToolEnd) -> ToolCallContent {
     row.outcome = end.outcome;
     row.refused_but_ran = end.refused_but_ran;
     row.intent = end.intent;
+    row.references = end.references;
     row
 }
 

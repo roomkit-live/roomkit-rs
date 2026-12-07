@@ -512,6 +512,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the member does not take (a text or `null`, an object for `extra`) fails
   the write.
 
+- **BREAKING — `ToolCallContent` has a new public field, `references`** (RFC
+  §6.4, RMK-2630): the held tools an end row's result made callable, written
+  only when there are any. A literal without `..ToolCallContent::new(…)` names
+  it. The wire types `turns::wire::ToolEnd` and `Item::ToolEnd` have it too.
+
 - **BREAKING — `ChannelCapabilities` has a new public field,
   `caption_max_length`**: a media's caption is cut to the smaller of it and
   `max_length`, as in Python (RFC §5.8, §6.6, RMK-2383). The Telegram
@@ -691,6 +696,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `roomkit`.
 
 ### Fixed
+
+- On a provider that holds tools unseen, a room's later turns add no call the
+  model did not make (RFC §6.4, RMK-2630): they wrote a `find_tools` call of
+  their own before the person's message, to open again the tools an earlier turn
+  had found, and a model could answer about it. They replay the call the model
+  made, with the tools its result opened, and send the same tool list after a
+  restart or on another executor.
 
 - On a provider that holds hidden tools, one a model calls by its name is
   referenced by its result when the tool fails or an ON_TOOL_CALL hook

@@ -731,6 +731,7 @@ mod tests {
             outcome: None,
             refused_but_ran: false,
             intent: None,
+            references: Vec::new(),
         });
         assert_eq!(transcode(&content, &text_only()), content);
     }

@@ -523,7 +523,7 @@ fn content(message: &Message, name: &str, kept: Option<&ToolResult>) -> AiMessag
             is_error: message.is_error,
             structured_content: None,
             outcome: message.outcome,
-            references: Vec::new(),
+            references: message.references.clone(),
         })]);
     }
     if message.parts.is_empty() && message.images.is_empty() && message.tool_calls.is_empty() {

@@ -1,18 +1,13 @@
-//! Deferred declarations, reveal references, and reopening a room's tools.
-//! Mirrors Python's `_ai_policy` and `_tool_reopen` (RFC §6.4).
+//! Deferred declarations and reveal references, which a later turn's history
+//! replays. Mirrors Python's `_ai_policy` (RFC §6.4).
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
 use roomkit_core::rules::transcript::Message;
-use serde_json::json;
 
 use super::Loop;
 use crate::loop_events::{DeclaredTool, FromToolOptions};
-use crate::provider::{
-    AiContentPart, AiContext, AiMessage, AiMessageContent, AiRole, AiToolCallPart,
-    AiToolResultPart, CallIds,
-};
-use crate::tool_search::render_find_payload;
+use crate::provider::{AiContentPart, AiContext, AiMessage, AiMessageContent, AiToolResultPart};
 use crate::tools::AiTool;
 
 #[derive(Debug, Default)]
@@ -64,75 +59,68 @@ impl Loop {
         }
     }
 
-    /// Fix the ordinary declarations before a generation can reveal anything.
-    pub(super) fn open_declaration(&mut self, messages: &[Message]) {
-        self.find_turn_input(messages, self.system_prompt.clone());
+    /// Fix what the turn shows from its first round on: its toolset, but the
+    /// tools its history's results reference, held as the turn that opened
+    /// them held them.
+    ///
+    /// The declaration, the head of the prefix a provider caches, is then the
+    /// same from one turn to the next, whichever process serves the room: it
+    /// reads off the history. A tool whose result left the history is shown.
+    /// Python's `_open_turn_declaration`.
+    pub(super) fn open_declaration(&mut self, messages: &mut [Message]) {
+        let first = self
+            .round_context(messages, self.system_prompt.clone())
+            .messages;
+        self.find_turn_input(&first);
         if !self.provider.dyn_supports_deferred_tools() {
             return;
         }
-        let shown = self.first_declaration();
-        let names: HashSet<String> = shown.iter().map(|tool| tool.name.clone()).collect();
-        let mut first = names.clone();
-        if !self.context.stands_alone {
-            if let Some(kept) = self.tool_usage.declaration(&self.context.room_id) {
-                let never = self.search.never_held();
-                first.retain(|name| kept.contains(name) || never.contains(name));
-            }
-            let opened: Vec<&AiTool> = shown
-                .iter()
-                .filter(|tool| !first.contains(&tool.name))
-                .collect();
-            if !opened.is_empty() && self.reopen(messages, &first, &opened) {
-                self.record_tools(shown.iter().filter(|tool| first.contains(&tool.name)));
-                self.record_tools(opened.iter().copied());
-                self.deferred
-                    .referenced
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend(opened.iter().map(|tool| tool.name.clone()));
-            } else {
-                first = names;
-            }
-            self.tool_usage
-                .keep_declaration(&self.context.room_id, first.clone());
+        let opened = self.replayed_tools(references(&first), messages);
+        let mut shown = self.first_declaration();
+        shown.retain(|tool| !opened.contains(&tool.name));
+        self.deferred.first = Some(shown.iter().map(|tool| tool.name.clone()).collect());
+        if opened.is_empty() {
+            return;
         }
-        self.deferred.first = Some(first);
+        for name in &opened {
+            self.search.retain(name);
+        }
+        // The round's own declaration first, then what the history opened.
+        self.record_tools(&shown);
+        let held = self.declared();
+        self.record_tools(held.iter().filter(|tool| opened.contains(&tool.name)));
+        self.deferred
+            .referenced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(opened);
     }
 
-    fn reopen(
+    /// The tools the turn holds among those its history's results reference,
+    /// `referenced`. The references to what the turn cannot call (the policy
+    /// denies it, its skill closed) leave the history: they would show it to
+    /// the model. Python's `_replayed_tools`.
+    fn replayed_tools(
         &mut self,
-        messages: &[Message],
-        first: &HashSet<String>,
-        opened: &[&AiTool],
-    ) -> bool {
-        let Some(at) = self
-            .adopted
-            .turn_input
-            .filter(|_| first.contains("find_tools"))
-        else {
-            return false;
-        };
-        let mut context = self.round_context(messages, self.system_prompt.clone());
-        let exchanges = reopening(opened);
-        if at >= context.messages.len() {
-            return false;
+        mut referenced: HashSet<String>,
+        messages: &mut [Message],
+    ) -> HashSet<String> {
+        if referenced.is_empty() {
+            return referenced;
         }
-        let count = exchanges.len();
-        context.messages.splice(at..at, exchanges);
-        self.adopted.messages = Some((context.messages, self.shown(messages).len()));
-        self.adopted.turn_input = Some(at + count);
-        if let Some(prefix) = self.adopted.protected_prefix.as_mut().filter(|n| **n >= at) {
-            *prefix += count;
+        let callable: HashSet<String> = self.reachable().into_iter().map(|t| t.name).collect();
+        if !referenced.is_subset(&callable) {
+            for message in messages {
+                message.references.retain(|name| callable.contains(name));
+            }
+            retain_references(&mut self.remembered, |name| callable.contains(name));
+            if let Some((given, _)) = &mut self.adopted.messages {
+                retain_references(given, |name| callable.contains(name));
+            }
         }
-        if let Some(input) = self
-            .adopted
-            .answered_input
-            .as_mut()
-            .filter(|input| **input >= at)
-        {
-            *input += count;
-        }
-        true
+        let never = self.search.never_held();
+        referenced.retain(|name| callable.contains(name) && !never.contains(name));
+        referenced
     }
 
     /// Held definitions remain in their initial order as references reveal them.
@@ -193,24 +181,6 @@ impl Loop {
     }
 }
 
-fn reopening(opened: &[&AiTool]) -> Vec<AiMessage> {
-    let name = "find_tools";
-    let id = CallIds::new().call("", name);
-    let mut call = AiToolCallPart::new(id.clone(), name);
-    call.arguments
-        .insert("query".into(), "tools this conversation can call".into());
-    let mut result = AiToolResultPart::new(id, name, render_find_payload(opened, None, &[]));
-    result.references = opened.iter().map(|tool| tool.name.clone()).collect();
-    let mut messages = vec![
-        AiMessage::new(AiRole::Assistant, vec![AiContentPart::ToolCall(call)]),
-        AiMessage::new(AiRole::Tool, vec![AiContentPart::ToolResult(result)]),
-    ];
-    for message in &mut messages {
-        message.metadata.insert("reopening".into(), json!(true));
-    }
-    messages
-}
-
 pub(super) fn references(messages: &[AiMessage]) -> HashSet<String> {
     messages
         .iter()
@@ -240,9 +210,6 @@ pub(super) fn declared_for(supports_deferred: bool, context: &AiContext) -> AiCo
     for tool in &mut context.tools {
         tool.defer_loading = false;
     }
-    context
-        .messages
-        .retain(|message| message.metadata.get("reopening") != Some(&json!(true)));
     retain_references(&mut context.messages, |_| false);
     context
 }

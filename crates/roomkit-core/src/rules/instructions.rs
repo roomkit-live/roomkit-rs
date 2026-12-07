@@ -764,6 +764,7 @@ mod tests {
                     outcome: None,
                     refused_but_ran: false,
                     intent: None,
+                    references: Vec::new(),
                 })
             };
             let notice = || EventContent::System(SystemContent::new("Call transferred."));

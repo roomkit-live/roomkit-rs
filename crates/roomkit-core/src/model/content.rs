@@ -823,6 +823,11 @@ pub struct ToolCallContent {
     /// no `intent` key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<String>,
+    /// The tools an end row's result made callable, on a provider that holds
+    /// them unseen: a later turn replays the result with them (RFC §6.4).
+    /// Written only when there are any, as `intent` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
 }
 
 impl ToolCallContent {
@@ -854,6 +859,7 @@ impl ToolCallContent {
             outcome: None,
             refused_but_ran: false,
             intent: None,
+            references: Vec::new(),
         }
     }
 }
@@ -950,6 +956,7 @@ mod tests {
                 outcome: None,
                 refused_but_ran: false,
                 intent: None,
+                references: Vec::new(),
             }),
         ];
         let tags: Vec<String> = contents.iter().map(tag_of).collect();

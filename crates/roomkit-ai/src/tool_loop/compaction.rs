@@ -49,12 +49,11 @@ impl Loop {
         self.adopted.answered_input = Some(asked.len() - shown.len() + self.shown(before).len());
     }
 
-    /// Keeps where the turn's input is among the messages of its first
-    /// round, `messages` its conversation: the last one when it is a
-    /// user's, what a compaction keeps whole (Python's `turn_input`, set
-    /// once the hooks left the context).
-    pub(super) fn find_turn_input(&mut self, messages: &[Message], system_prompt: Option<String>) {
-        let first = self.round_context(messages, system_prompt).messages;
+    /// Keeps where the turn's input is among `first`, the messages its first
+    /// round is asked on: the last one when it is a user's, what a
+    /// compaction keeps whole (Python's `turn_input`, set once the hooks
+    /// left the context).
+    pub(super) fn find_turn_input(&mut self, first: &[AiMessage]) {
         self.adopted.turn_input = first
             .last()
             .filter(|last| last.role == AiRole::User)

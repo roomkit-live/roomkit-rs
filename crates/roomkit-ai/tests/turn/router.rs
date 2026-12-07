@@ -263,7 +263,7 @@ async fn a_close_leaves_open_the_provider_or_router_the_channel_was_handed() {
 }
 
 /// A scripted model that holds tools unseen, as Anthropic's does.
-struct Holding(ScriptedProvider);
+pub(super) struct Holding(pub(super) ScriptedProvider);
 
 impl AiProvider for Holding {
     fn model_name(&self) -> &'static str {
@@ -280,7 +280,7 @@ impl AiProvider for Holding {
 }
 
 /// `lookup_order` and `track_shipment`, each answering `ok`.
-fn shop() -> Tools {
+pub(super) fn shop() -> Tools {
     ["lookup_order", "track_shipment"]
         .into_iter()
         .fold(Tools::new(), |tools, name| {

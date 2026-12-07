@@ -173,6 +173,9 @@ pub struct Message {
     /// The recorded result's outcome (RFC §6.7), independent of its error
     /// status; absent when the row records none and on other messages.
     pub outcome: Option<crate::model::ToolCallOutcome>,
+    /// The tools a recorded result made callable, which a provider that holds
+    /// them unseen reads as references (RFC §6.4); none on any other message.
+    pub references: Vec<String>,
     /// The context's speaker label and provider-owned data carried within
     /// the current tool loop (RFC §6.4, §6.7, `AIMessage.metadata`), separate
     /// from visible text and room history.
@@ -191,6 +194,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             outcome: None,
+            references: Vec::new(),
             metadata: crate::model::Metadata::new(),
         }
     }

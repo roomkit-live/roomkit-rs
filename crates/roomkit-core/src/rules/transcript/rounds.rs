@@ -14,7 +14,8 @@
 //! cache keeps it (RMK-1370): the arguments it wrote (the start row's, never
 //! a `BEFORE_TOOL_USE` rewrite, which may hold the very value a hook kept
 //! from it) and the result it read (the end row's, an `ON_TOOL_CALL` rewrite
-//! included), whole, under the id the model gave it. Every call the turn
+//! included), whole, with the held tools it made callable
+//! (`ToolCallContent::references`), under the id the model gave it. Every call the turn
 //! ended is replayed, whatever its tool or its outcome, but a call cancelled
 //! before it answered, whose result no model read, and a refused call under
 //! a name vendors do not take, which only a call the model invented carries
@@ -234,7 +235,10 @@ fn replayed_round(calls: &[Call<'_>], resolves: &dyn Fn(&str) -> bool) -> Option
         message.is_error = call
             .end
             .is_some_and(|end| end.status == ToolCallStatus::Failed);
-        message.outcome = call.end.and_then(|end| end.outcome);
+        if let Some(end) = call.end {
+            message.outcome = end.outcome;
+            message.references.clone_from(&end.references);
+        }
         message
     }));
     Some(ToolRound {

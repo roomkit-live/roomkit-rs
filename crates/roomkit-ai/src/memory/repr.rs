@@ -2,6 +2,7 @@
 //! a content that carries no text (a location, a tool call, an edit), which
 //! still costs tokens (Python's `extract_event_text`).
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use roomkit::model::EventContent;
@@ -69,6 +70,7 @@ fn fields(kind: &str) -> (&'static str, &'static [&'static str]) {
                 "outcome",
                 "refused_but_ran",
                 "intent",
+                "references",
             ],
         ),
         _ => ("Content", &[]),
@@ -82,6 +84,15 @@ fn enum_class(kind: &str, field: &str) -> Option<&'static str> {
         ("edit", "edit_source") => Some("EditSource"),
         ("delete", "delete_type") => Some("DeleteType"),
         _ => None,
+    }
+}
+
+/// What Python holds in `field` when the content's written form leaves it out:
+/// an empty list for the tools a result opened, else nothing.
+fn unwritten(field: &str) -> Value {
+    match field {
+        "references" => Value::Array(Vec::new()),
+        _ => Value::Null,
     }
 }
 
@@ -102,8 +113,10 @@ fn members_written(members: &Map<String, Value>, separator: &str) -> String {
     let (_, names) = fields(kind);
     let mut written = vec![format!("type={}", quoted_name(kind))];
     for name in names {
-        let value = members.get(*name).unwrap_or(&Value::Null);
-        let shown = match (enum_class(kind, name), value) {
+        let value = members
+            .get(*name)
+            .map_or_else(|| Cow::Owned(unwritten(name)), Cow::Borrowed);
+        let shown = match (enum_class(kind, name), &*value) {
             (Some(class), Value::String(member)) => {
                 format!(
                     "<{class}.{}: {}>",
@@ -111,8 +124,8 @@ fn members_written(members: &Map<String, Value>, separator: &str) -> String {
                     quoted_name(member)
                 )
             }
-            _ if *name == "new_content" => model_repr(value),
-            _ => repr(value),
+            _ if *name == "new_content" => model_repr(&value),
+            _ => repr(&value),
         };
         written.push(format!("{name}={shown}"));
     }
@@ -251,7 +264,7 @@ mod tests {
             python_str(&EventContent::ToolCall(call)),
             "type='tool_call' tool_name='lookup' tool_id='c1' arguments={'q': 'a'} result=None \
              status='pending' duration_ms=None error=None structured_content=None outcome=None \
-             refused_but_ran=False intent=None"
+             refused_but_ran=False intent=None references=[]"
         );
     }
 }

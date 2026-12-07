@@ -95,6 +95,9 @@ pub struct ToolEnd {
     /// Purpose attached to this tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<String>,
+    /// Held tools the call's result made callable (RFC §6.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<String>,
 }
 
 /// One item of a turn's stream (RFC §10.6.3 `item`), named by its `kind`.
@@ -161,6 +164,9 @@ pub enum Item {
         /// Purpose attached to this tool call.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         intent: Option<String>,
+        /// Held tools the call's result made callable (RFC §6.4).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        references: Vec<String>,
     },
     /// The loop goes on after a round that ended without a call.
     SegmentBreak,

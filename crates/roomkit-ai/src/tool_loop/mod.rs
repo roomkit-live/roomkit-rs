@@ -387,7 +387,7 @@ impl Loop {
         let mut prefix = String::new();
         let mut limits = Limits::starting(&self.bounds, self.budget.clone());
         let mut nudged = false;
-        self.open_declaration(&messages);
+        self.open_declaration(&mut messages);
         if steering.read(&mut messages, &mut system_prompt) {
             let ending = (&limits, &steering, &out);
             return self.end(LoopEndReason::Cancelled, 0, spent, ending).await;

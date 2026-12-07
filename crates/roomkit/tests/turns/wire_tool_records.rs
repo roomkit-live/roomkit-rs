@@ -36,6 +36,26 @@ fn an_old_tool_end_omits_intent_and_keeps_required_nullable_fields() {
     }
 }
 
+// Python: tests/test_turns_backend.py::test_every_stream_item_crosses_as_a_new_equal_object
+#[test]
+fn a_tool_end_carries_the_tools_its_result_opened_only_when_there_are_any() {
+    let mut end = json!({"tool_name":"find_tools","tool_id":"call","arguments":{},
+        "result":{"value":"ok"},"status":"completed","duration_ms":0,
+        "error":null,"structured_content":null,"outcome":"served","refused_but_ran":false});
+    let crossed = |end: &Value| {
+        tool_ended_frames(end.clone())
+            .map(|body| serde_json::to_value(serde_json::from_value::<Frame>(body).unwrap()))
+            .map(Result::unwrap)
+    };
+    for body in crossed(&end) {
+        assert!(!body.to_string().contains("references"), "{body}");
+    }
+    end["references"] = json!(["track_shipment"]);
+    let [update, item] = crossed(&end);
+    assert_eq!(update["end"]["references"], end["references"]);
+    assert_eq!(item["item"]["references"], end["references"]);
+}
+
 #[test]
 fn a_tool_start_can_omit_intent_but_preserves_the_recorded_arguments_and_gate() {
     let start = json!({"kind":"tool_start","tool_name":"lookup","tool_id":"call","arguments":{},"ran_with":null});

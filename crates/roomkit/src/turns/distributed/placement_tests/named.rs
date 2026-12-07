@@ -231,8 +231,7 @@ async fn a_process_that_refuses_the_hand_over_fails_it_unhanded_and_the_holder_s
         serde_json::from_str(&super::super::shutdown_tests::request(id)).unwrap()
     };
     // a takes the room's first turn and holds it.
-    let first = owner
-        .submit_to(request("first"), named("a", Some(&a)))
+    let first = Box::pin(owner.submit_to(request("first"), named("a", Some(&a))))
         .await
         .unwrap();
     let held = holder(&owner).await;
@@ -242,8 +241,7 @@ async fn a_process_that_refuses_the_hand_over_fails_it_unhanded_and_the_holder_s
     // The registry lists ghost in b's process, which refuses its request.
     let second = request("second");
     let witness = second.clone();
-    let refusal = owner
-        .submit_to(second, named("ghost", Some(&b)))
+    let refusal = Box::pin(owner.submit_to(second, named("ghost", Some(&b))))
         .await
         .err();
     assert!(

@@ -275,6 +275,7 @@ pub(crate) fn end_row(end: ToolEnd) -> ToolCallContent {
         ToolCallStatus::Failed
     };
     row.outcome = Some(end.outcome);
+    row.references = end.references;
     if end.announced_only {
         row.duration_ms = Some(0);
         row.error = Some("cancelled".to_owned());

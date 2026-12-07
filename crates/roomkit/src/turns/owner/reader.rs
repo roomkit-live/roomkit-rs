@@ -260,6 +260,7 @@ impl OwnerTurn {
                 outcome,
                 refused_but_ran,
                 intent,
+                references,
             } => {
                 self.window.read_other();
                 self.close_start(start, &tool_id);
@@ -275,6 +276,7 @@ impl OwnerTurn {
                     outcome,
                     refused_but_ran,
                     intent,
+                    references,
                 });
                 Read::Item(RemoteItem::Item(ResponseItem::ToolCallEnd(end)))
             }
