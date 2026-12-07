@@ -1,6 +1,7 @@
 //! Shared raw audio capture, independent of the voice-session lifetime (RFC §12.12).
 mod buffer;
 mod mock;
+mod wake;
 
 use super::{AudioFrame, AudioFrameOptions};
 use crate::ChannelError;
@@ -8,6 +9,9 @@ pub use buffer::{CaptureBuffer, CaptureSubscription};
 pub use mock::MockCaptureSource;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+pub use wake::{
+    WakeWord, WakeWordDetection, WakeWordDetector, WakeWordListener, WakeWordListenerOptions,
+};
 
 /// Application callback on the capture or replay thread. Enqueue work and return promptly.
 pub type CaptureFrameCallback = Arc<dyn Fn(&AudioFrame) + Send + Sync>;

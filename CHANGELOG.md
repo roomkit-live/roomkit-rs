@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `WakeWordListener` waits for a phrase on a shared capture source with a local
+  `WakeWordDetector`, then detaches it (RFC §12.12). It returns a `WakeWord` whose
+  `session_metadata()` makes the session replay the microphone from just before
+  the phrase, so a request said in the same breath is whole.
+
 - Voice channels can apply ordered audio postprocessors to synthesized PCM before playback.
 
 - Voice channels can apply automatic microphone gain before denoising. Set `agc_config` for the built-in PCM16 controller or supply an `agc` provider. Backends with native AGC skip this stage.

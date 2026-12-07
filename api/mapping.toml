@@ -2281,6 +2281,36 @@ approved = "2026-12-02"
 reason = "language: keyword arguments of the report_call callback retain their defaults."
 
 [[exception]]
+rust = "roomkit::voice::WakeWord"
+approved = "2026-12-07"
+until = "roomkit.voice.WakeWord"
+reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
+
+[[exception]]
+rust = "roomkit::voice::WakeWordDetection"
+approved = "2026-12-07"
+until = "roomkit.voice.WakeWordDetection"
+reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
+
+[[exception]]
+rust = "roomkit::voice::WakeWordDetector"
+approved = "2026-12-07"
+until = "roomkit.voice.WakeWordDetector"
+reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
+
+[[exception]]
+rust = "roomkit::voice::WakeWordListener"
+approved = "2026-12-07"
+until = "roomkit.voice.WakeWordListener"
+reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
+
+[[exception]]
+rust = "roomkit::voice::WakeWordListenerOptions"
+approved = "2026-12-07"
+until = "roomkit.voice.WakeWordListener"
+reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
+
+[[exception]]
 rust = "roomkit::voice::CaptureBuffer"
 approved = "2026-12-02"
 reason = "language: Reusable backlog and fan-out state shared by implementations of the Python abstract source."

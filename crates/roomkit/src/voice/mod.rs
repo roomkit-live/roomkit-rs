@@ -6,7 +6,8 @@ mod audio;
 mod capture;
 pub use capture::{
     AudioCaptureSource, CaptureBuffer, CaptureFrameCallback, CaptureMark, CaptureOptions,
-    CaptureSubscribeOptions, CaptureSubscription, FeedBlocksOptions, MockCaptureSource,
+    CaptureSubscribeOptions, CaptureSubscription, FeedBlocksOptions, MockCaptureSource, WakeWord,
+    WakeWordDetection, WakeWordDetector, WakeWordListener, WakeWordListenerOptions,
 };
 mod events;
 pub use events::{
