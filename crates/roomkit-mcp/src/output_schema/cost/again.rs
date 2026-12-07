@@ -1,9 +1,9 @@
 //! What a gathering applies again at one value (RFC §21.2, RMK-2599).
 //!
-//! Before it looks into a subschema of `allOf`, `anyOf`, `oneOf` or `if`, a
-//! gathering applies it to the value, whole, the gatherings written in it
-//! included. Nested gatherings that each go through one multiply a check by
-//! about 2.6 at each level, in both engines, while what they reach only
+//! Before it looks into a subschema of `allOf`, `anyOf`, `oneOf` or `if`,
+//! this engine's gathering applies it to the value, whole, the gatherings
+//! written in it included. Nested gatherings that each go through one
+//! multiply a check by about 2.6 at each level, while what they reach only
 //! adds. So each subschema writing `unevaluatedProperties` or
 //! `unevaluatedItems` counts what its gathering applies again at one value,
 //! in place, where that gathers in its turn: the reference implementation's
@@ -14,9 +14,8 @@
 use super::{Node, components, reached};
 
 /// What one gathering may apply again, at one value: six nested ones above
-/// an object stay under it. Seven pass it, and checking a result of some ten
-/// members against them spends a check's budget in the reference
-/// implementation.
+/// an object stay under it, seven pass it. From ten, checking any result
+/// against them spends a check's budget.
 pub(super) const AGAIN: u64 = 1_000;
 
 /// What a node counts, after what it reaches in place.

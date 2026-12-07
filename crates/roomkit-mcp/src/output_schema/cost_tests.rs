@@ -1888,8 +1888,8 @@ type Through = fn(Value) -> Value;
 
 #[test]
 fn nested_gatherings_fail_every_call_past_what_they_apply_again() {
-    // Each level multiplies a check by about 2.6, in both engines: 6 levels
-    // are checked, and 7 are refused as they are read.
+    // Each level multiplies a check by about 2.6: 6 levels are checked, and
+    // 7 are refused as they are read.
     let through: [(&str, Through); 4] = [
         ("allOf", |below| json!({"allOf": [below]})),
         (
