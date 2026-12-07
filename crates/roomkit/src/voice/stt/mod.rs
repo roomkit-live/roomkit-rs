@@ -45,6 +45,20 @@ pub trait SttProvider: Send + Sync {
         false
     }
 
+    /// Whether a fresh recognizer can retain speaker labels across local VAD passages.
+    fn supports_segmented_diarization(&self) -> bool {
+        false
+    }
+
+    /// Create an isolated label space for one binding. The channel calls only
+    /// `transcribe`, serially, with complete passages, and drops it on unbind.
+    ///
+    /// # Errors
+    /// This provider cannot open a session-scoped diarizing recognizer.
+    fn open_diarization_session(&self) -> Result<std::sync::Arc<dyn SttProvider>, ChannelError> {
+        Err("segmented diarization is unsupported".into())
+    }
+
     /// Whether the recognizer marks complete utterances with `is_speech_end`.
     /// Otherwise a final nonempty result is a turn in continuous mode.
     fn supports_speech_end(&self) -> bool {

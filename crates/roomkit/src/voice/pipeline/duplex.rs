@@ -327,7 +327,7 @@ impl<'a> DuplexTurns<'a> {
             .or_else(|| playing.filter(|_| guard()));
         if self.speaker_epoch.is_some() && result.is_final && !result.segments.is_empty() {
             return self
-                .diarized_final(result, playing_now, guarded_reply)
+                .diarized_final(result, frame, playing_now, guarded_reply)
                 .await;
         }
         self.recognized(result, evidence_only, frame, playing_now, guarded_reply)
@@ -384,6 +384,7 @@ impl<'a> DuplexTurns<'a> {
     async fn diarized_final(
         &mut self,
         result: TranscriptionResult,
+        frame: Option<AudioFrame>,
         playing_now: bool,
         guarded_reply: Option<&str>,
     ) -> Result<bool, ChannelError> {
@@ -392,6 +393,8 @@ impl<'a> DuplexTurns<'a> {
         if self.ready.len() >= 16 {
             return Err("voice agent could not keep up with incoming turns".into());
         }
+        // The mono mix is usable as one utterance only before splitting speakers.
+        let mut audio = frame.filter(|_| result.segments.len() == 1);
         let mut spoke = false;
         for segment in result.segments {
             if segment.text.trim().is_empty() {
@@ -403,7 +406,7 @@ impl<'a> DuplexTurns<'a> {
             words.segments.push(segment);
             words.is_speech_end = true;
             spoke |= self
-                .recognized(words, false, None, playing_now, guarded_reply)
+                .recognized(words, false, audio.take(), playing_now, guarded_reply)
                 .await?;
         }
         Ok(spoke)
@@ -674,17 +677,17 @@ mod tests {
         let mut turns = results(vec![]);
         turns.speaker_epoch = Some(0);
         turns
-            .diarized_final(labeled("A", "hello"), false, None)
+            .diarized_final(labeled("A", "hello"), None, false, None)
             .await?;
         let reply = "the kitchen lamp or the living room lamp";
         assert!(
             !turns
-                .diarized_final(labeled("B", reply), true, Some(reply))
+                .diarized_final(labeled("B", reply), None, true, Some(reply))
                 .await?
         );
         assert!(
             turns
-                .diarized_final(labeled("A", reply), true, Some(reply))
+                .diarized_final(labeled("A", reply), None, true, Some(reply))
                 .await?
         );
         assert_eq!(turns.ready.drain(..).count(), 2);

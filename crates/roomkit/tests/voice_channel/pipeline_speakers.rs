@@ -105,7 +105,9 @@ async fn check_case(name: &str) -> Result<(), ChannelError> {
         .join(format!("{name}.json"));
     let mut fixture: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     check_fixture(&fixture).await?;
-    if fixture.pointer("/steps/0/stt/supports_diarization") == Some(&Value::Bool(true)) {
+    if fixture.pointer("/steps/0/stt/supports_diarization") == Some(&Value::Bool(true))
+        && fixture.pointer("/steps/0/speakers").is_some()
+    {
         fixture["steps"][0]["pipeline_speakers"] = true.into();
         check_fixture(&fixture).await?;
     }
@@ -115,7 +117,9 @@ async fn check_case(name: &str) -> Result<(), ChannelError> {
 async fn check_fixture(fixture: &Value) -> Result<(), ChannelError> {
     let open = &fixture["steps"][0];
     let options = VoiceChannelOptions {
-        stt: if open["stt"]["supports_diarization"] == true {
+        stt: if open["stt"]["supports_segmented_diarization"] == true {
+            Some(Arc::new(Passages(speakers::scripted_streams(fixture))))
+        } else if open["stt"]["supports_diarization"] == true {
             Some(Arc::new(speakers::Streams(Mutex::new(
                 speakers::scripted_streams(fixture),
             ))))
@@ -125,7 +129,11 @@ async fn check_fixture(fixture: &Value) -> Result<(), ChannelError> {
                 .map(|_| -> Arc<dyn SttProvider> { Arc::new(Scripted::new(&open["transcripts"])) })
         },
         pipeline: Some(AudioPipelineConfig {
-            diarization: Some(Arc::new(Scripted::new(&open["speakers"]))),
+            diarization: open["speakers"]
+                .as_array()
+                .map(|_| -> Arc<dyn DiarizationProvider> {
+                    Arc::new(Scripted::new(&open["speakers"]))
+                }),
             vad: open["vad"]
                 .as_array()
                 .map(|_| -> Arc<dyn VadProvider> { Arc::new(Scripted::new(&open["vad"])) }),
@@ -137,6 +145,22 @@ async fn check_fixture(fixture: &Value) -> Result<(), ChannelError> {
     check_timeline(fixture, options).await
 }
 
+async fn feed_step(
+    handle: &roomkit::voice::VoiceChannelSession,
+    step: &Value,
+) -> Result<(), ChannelError> {
+    if let Some(frames) = step["frames"].as_array() {
+        for b in frames {
+            handle
+                .feed_audio(AudioChunk::new(
+                    STANDARD.decode(b.as_str().unwrap())?.into(),
+                ))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn check_timeline(fixture: &Value, options: VoiceChannelOptions) -> Result<(), ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
@@ -145,9 +169,25 @@ async fn check_timeline(fixture: &Value, options: VoiceChannelOptions) -> Result
     let changes = Arc::new(Mutex::new(vec![]));
     let observed = Arc::clone(&changes);
     kit.hook(HookTrigger::OnSpeakerChange, move |e: SpeakerChangeEvent,_:RoomContext| {
-        observed.lock().unwrap().push(json!({"voice":{"speaker_id":e.speaker_id,"source":e.source,"confidence":e.confidence,"participant_id":e.session.participant_id.as_str()}}));
+        observed.lock().unwrap().push(json!({"voice":{"speaker_id":e.speaker_id,"source":e.source,"speaker_epoch":e.speaker_epoch,"is_new_speaker":e.is_new_speaker,"confidence":e.confidence,"participant_id":e.session.participant_id.as_str()}}));
         async {}
     },HookOptions { execution: HookExecution::Async,..HookOptions::default() })?;
+    let ends = Arc::new(Mutex::new(Vec::new()));
+    let heard_ends = Arc::clone(&ends);
+    kit.hook(
+        HookTrigger::OnSpeechEnd,
+        move |e: roomkit::voice::SpeechBoundary<false>, _: RoomContext| {
+            heard_ends
+                .lock()
+                .unwrap()
+                .push(json!({"voice":{"participant_id":e.0.participant_id.as_str()}}));
+            async {}
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
     let rename = fixture
         .pointer("/setup/hooks/0/reactions/0/result/event/sender_name")
         .and_then(Value::as_str)
@@ -167,23 +207,31 @@ async fn check_timeline(fixture: &Value, options: VoiceChannelOptions) -> Result
         .attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
         .await?;
     let session = Arc::new(VoiceSession::new(
-        "stream".into(),
+        "s-alice".into(),
         room.clone(),
         ParticipantId::new("alice")?,
         id.clone(),
         VoiceSessionOptions::default(),
     ));
-    let handle = channel.bind_session(session, &room, binding)?;
+    let mut session = session;
+    let mut handle = channel.bind_session(Arc::clone(&session), &room, binding.clone())?;
     for step in fixture["steps"].as_array().unwrap() {
-        if let Some(frames) = step["frames"].as_array() {
-            for b in frames {
-                handle
-                    .feed_audio(AudioChunk::new(
-                        STANDARD.decode(b.as_str().unwrap())?.into(),
-                    ))
-                    .await?;
-            }
+        if step["call"] == "voice.leave" {
+            handle.finish_input();
+            handle.wait().await?;
+            channel.unbind_session(&session);
         }
+        if step["call"] == "voice.join" {
+            session = Arc::new(VoiceSession::new(
+                step["session_id"].as_str().unwrap().into(),
+                room.clone(),
+                ParticipantId::new(step["participant_id"].as_str().unwrap())?,
+                id.clone(),
+                VoiceSessionOptions::default(),
+            ));
+            handle = channel.bind_session(Arc::clone(&session), &room, binding.clone())?;
+        }
+        feed_step(&handle, step).await?;
     }
     handle.finish_input();
     handle.wait().await?;
@@ -201,11 +249,46 @@ async fn check_timeline(fixture: &Value, options: VoiceChannelOptions) -> Result
     let change = changes.lock().unwrap().clone();
     let tx = transcriptions.lock().unwrap().clone();
     assert_members(
-        &json!({"timeline":{"r1":timeline},"hooks":{"observer":change,"change":change,"tx":tx}}),
+        &json!({"timeline":{"r1":timeline},"hooks":{"observer":change,"change":change,"tx":tx,"end":*ends.lock().unwrap()}}),
         &fixture["expect"],
     );
     kit.close().await?;
     Ok(())
+}
+
+struct Passages(VecDeque<Vec<TranscriptionResult>>);
+impl SttProvider for Passages {
+    fn supports_diarization(&self) -> bool {
+        true
+    }
+    fn supports_segmented_diarization(&self) -> bool {
+        true
+    }
+    fn open_diarization_session(&self) -> Result<Arc<dyn SttProvider>, ChannelError> {
+        Ok(Arc::new(PassageSession(Mutex::new(self.0.clone()))))
+    }
+    fn transcribe<'a>(
+        &'a self,
+        _: SttAudio,
+        _: Option<&'a str>,
+    ) -> VoiceFuture<'a, TranscriptionResult> {
+        unreachable!("the shared provider has no binding-scoped labels")
+    }
+}
+struct PassageSession(Mutex<VecDeque<Vec<TranscriptionResult>>>);
+impl SttProvider for PassageSession {
+    fn transcribe<'a>(
+        &'a self,
+        _: SttAudio,
+        _: Option<&'a str>,
+    ) -> VoiceFuture<'a, TranscriptionResult> {
+        Box::pin(async { Ok(self.0.lock().unwrap().pop_front().unwrap().pop().unwrap()) })
+    }
+}
+
+#[tokio::test]
+async fn scoped_recognizer_keeps_speakers_across_vad_passages() -> Result<(), ChannelError> {
+    check_case("a-scoped-recognizer-keeps-speakers-across-vad-passages").await
 }
 
 #[tokio::test]

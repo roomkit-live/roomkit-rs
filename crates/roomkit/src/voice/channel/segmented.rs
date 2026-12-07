@@ -80,8 +80,9 @@ pub(super) async fn listen<S: ConversationStore>(
             bound,
             segments,
             &tx,
-            semantic_enabled
-                || (local_wait.is_some() && stt.is_some_and(SttProvider::supports_streaming))
+            !bound.speakers_enabled
+                && (semantic_enabled
+                    || (local_wait.is_some() && stt.is_some_and(SttProvider::supports_streaming)))
         )
     )?;
     Ok(())
@@ -200,7 +201,9 @@ impl<S: ConversationStore> Capture<'_, S> {
                 self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
-                if self.stt.is_some_and(SttProvider::supports_streaming) {
+                if !self.bound.speakers_enabled
+                    && self.stt.is_some_and(SttProvider::supports_streaming)
+                {
                     self.speaking =
                         Some(start(&self.utterances, chunk, e, Arc::clone(&self.window)).await?);
                 }

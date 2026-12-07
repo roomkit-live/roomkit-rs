@@ -54,6 +54,24 @@ pub struct VoiceChannelOptions {
     pub close_providers: bool,
 }
 
+impl VoiceChannelOptions {
+    fn recognizer_for_binding(
+        &self,
+        local: bool,
+    ) -> Result<(bool, Option<Arc<dyn SttProvider>>), ChannelError> {
+        let Some(stt) = &self.stt else {
+            return Ok((false, None));
+        };
+        let native = stt.supports_diarization();
+        let recognizer = if local && native {
+            stt.open_diarization_session()?
+        } else {
+            Arc::clone(stt)
+        };
+        Ok((native, Some(recognizer)))
+    }
+}
+
 impl Default for VoiceChannelOptions {
     fn default() -> Self {
         Self {
@@ -182,9 +200,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
             taps.validate()?;
         }
         if let Some(stt) = &options.stt {
-            if stt.supports_diarization() && (vad.is_some() || !stt.supports_streaming()) {
+            if stt.supports_diarization()
+                && ((vad.is_some() && !stt.supports_segmented_diarization())
+                    || (vad.is_none() && !stt.supports_streaming()))
+            {
                 return Err(
-                    "diarizing STT requires continuous streaming without a local VAD".into(),
+                    "diarizing STT requires continuous streaming or session-scoped recognition with a local VAD".into(),
                 );
             }
             if !stt.supports_streaming() && vad.is_none() {
@@ -257,12 +278,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .pipeline
             .as_ref()
             .and_then(|p| p.diarization.clone());
-        let native = self
-            .0
-            .options
-            .stt
-            .as_ref()
-            .is_some_and(|s| s.supports_diarization());
+        let (native, recognizer) = self.0.options.recognizer_for_binding(vad.is_some())?;
         let naming = self.0.options.pipeline_speakers && !native;
         let dsp = denoiser.is_some() || taps.is_some();
         let active = self.0.options.stt.is_some() || vad.is_some() || diarizer.is_some() || dsp;
@@ -307,6 +323,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             let worker = input::start(
                 kit.clone(),
                 &self.0.options,
+                recognizer,
                 Arc::clone(&bound),
                 rx,
                 Arc::clone(&self.0.judgments),
