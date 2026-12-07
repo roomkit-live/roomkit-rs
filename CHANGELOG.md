@@ -1304,6 +1304,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- `serde_json` 1.0.157 at least: an earlier one could overflow the stack on
+  JSON a peer wrote, an MCP server's message included (RUSTSEC-2026-0650,
+  RUSTSEC-2026-0649, RMK-2622).
+
 - **BREAKING — a local skill's `allowed_tools` or `requires` value or item
   that YAML reads as a key refuses the skill**, as in Python (RFC §24.1,
   RMK-2194): `Parsing failed for <skill>: the frontmatter's allowed_tools

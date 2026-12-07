@@ -59,7 +59,7 @@ url = "2.5.9"
 # An object keeps its members in the order they were written, as Python's
 # dict does (RMK-1198): a tool's JSON result, a call's arguments, a
 # metadata map read and written alike.
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # The SSE parser used by rmcp, for the optional bounded HTTP backend.
 sse-stream = "~0.2"
 # Served frontmatter events; local skill parsing remains independent.
