@@ -20,6 +20,8 @@ pub use agc::{AgcConfig, AgcProvider};
 pub use simple_agc::{SimpleAgcProvider, SimpleAgcProviderOptions};
 mod debug_taps;
 mod denoiser;
+mod postprocessor;
+pub use postprocessor::AudioPostProcessor;
 mod diarization;
 pub(crate) use debug_taps::DebugTapSession;
 pub use debug_taps::PipelineDebugTaps;
@@ -36,7 +38,7 @@ use std::sync::Arc;
 pub use turn::{TurnContext, TurnDecision, TurnDetector, TurnEntry};
 pub use vad::{VadConfig, VadEvent, VadEventType, VadProvider};
 
-/// Local processing stages on a voice channel’s inbound audio.
+/// Processing stages on a voice channel’s incoming and outgoing audio.
 #[derive(Clone, Debug)]
 pub struct AudioPipelineConfig {
     /// Interruption strategy used when the channel provides no explicit override.
@@ -45,6 +47,8 @@ pub struct AudioPipelineConfig {
     pub backchannel_detector: Option<Arc<dyn BackchannelDetector>>,
     /// Optional WAV captures at inbound processing boundaries.
     pub debug_taps: Option<PipelineDebugTaps>,
+    /// Ordered stages applied to synthesized PCM before playback.
+    pub postprocessors: Vec<Arc<dyn AudioPostProcessor>>,
     /// Apply gain control before denoising unless the backend supplies native gain.
     pub agc: Option<Arc<dyn AgcProvider>>,
     /// Settings for the built-in gain controller when no explicit provider is supplied.
@@ -69,6 +73,7 @@ impl Default for AudioPipelineConfig {
             interruption: None,
             backchannel_detector: None,
             debug_taps: None,
+            postprocessors: Vec::new(),
             agc: None,
             agc_config: None,
             denoiser: None,

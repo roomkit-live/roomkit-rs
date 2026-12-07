@@ -283,3 +283,132 @@ async fn a_failed_synthesis_reports_once_and_the_next_utterance_can_play()
     kit.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn postprocessors_receive_the_previous_output_and_the_session_key() -> Result<(), ChannelError>
+{
+    use roomkit::voice::{AudioFrame, AudioPostProcessor, pipeline::AudioPipelineConfig};
+    #[derive(Debug)]
+    struct Stage {
+        name: String,
+        input: Mutex<Vec<(String, Vec<u8>)>>,
+        output: Vec<u8>,
+    }
+    impl AudioPostProcessor for Stage {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn process(&self, frame: &AudioFrame, stream: &str) -> Result<AudioFrame, ChannelError> {
+            self.input
+                .lock()
+                .unwrap()
+                .push((stream.to_owned(), frame.data.to_vec()));
+            Ok(AudioFrame {
+                data: self.output.clone().into(),
+                ..frame.clone()
+            })
+        }
+    }
+    let case: Value = serde_json::from_str(include_str!(
+        "../../../../conformance/scenarios/voice/a-reply-walks-the-outbound-stages-in-their-order.json"
+    ))?;
+    let steps = &case["steps"];
+    let mut stages = Vec::new();
+    for stage in steps[0]["postprocessors"].as_array().unwrap() {
+        stages.push(Arc::new(Stage {
+            name: stage["name"].as_str().unwrap().into(),
+            input: Mutex::default(),
+            output: STANDARD.decode(stage["output"].as_str().unwrap())?,
+        }));
+    }
+    let transport = Arc::new(Transport::default());
+    let id = ChannelId::new("phone")?;
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    let session = caller(&id, room.clone(), "s-alice")?;
+    let voice: VoiceChannel = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            tts: Some(Arc::new(Synthesizer::default())),
+            backend: Some(Arc::<Transport>::clone(&transport)),
+            pipeline: Some(AudioPipelineConfig {
+                postprocessors: stages
+                    .iter()
+                    .cloned()
+                    .map(|s| -> Arc<dyn AudioPostProcessor> { s })
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let binding = kit
+        .attach_channel(&room, &id, AttachChannelOptions::default())
+        .await?;
+    voice.bind_session(Arc::clone(&session), &room, binding)?;
+    voice
+        .say(&session, steps[2]["text"].as_str().unwrap(), None)
+        .await?;
+    for stage in &stages {
+        let expected: Vec<_> = steps[4]["expect"]["result"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["stage"] == stage.name)
+            .map(|s| {
+                (
+                    s["stream"].as_str().unwrap().to_owned(),
+                    STANDARD
+                        .decode(s["frame"]["data"].as_str().unwrap())
+                        .unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(*stage.input.lock().unwrap(), expected);
+    }
+    assert_eq!(transport.chunks.lock().unwrap().len(), 2);
+    for chunk in transport.chunks.lock().unwrap().iter() {
+        assert_eq!(chunk[1]["data"], steps[0]["postprocessors"][1]["output"]);
+    }
+    kit.close().await?;
+    Ok(())
+}
+
+#[test]
+fn an_output_only_session_can_bind_before_the_async_runtime_starts() -> Result<(), ChannelError> {
+    use roomkit::{
+        model::{ChannelBinding, ChannelType},
+        voice::{AudioFrame, AudioPostProcessor, pipeline::AudioPipelineConfig},
+    };
+    #[derive(Debug)]
+    struct Pass;
+    impl AudioPostProcessor for Pass {
+        fn name(&self) -> &'static str {
+            "pass"
+        }
+        fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+            Ok(frame.clone())
+        }
+    }
+    let id = ChannelId::new("headset")?;
+    let room = RoomId::new("room")?;
+    let session = caller(&id, room.clone(), "listener")?;
+    let channel: VoiceChannel = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            pipeline: Some(AudioPipelineConfig {
+                postprocessors: vec![Arc::new(Pass)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    let binding = ChannelBinding::new(id, room.clone(), ChannelType::VOICE);
+    channel.bind_session(Arc::clone(&session), &room, binding)?;
+    channel.unbind_session(&session);
+    Ok(())
+}

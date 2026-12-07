@@ -6,6 +6,8 @@ mod distribution;
 mod idle;
 mod input;
 mod interruption;
+mod output;
+mod pcm_chunks;
 mod say;
 mod segmented;
 mod session;
@@ -40,7 +42,7 @@ pub struct VoiceChannelOptions {
     pub tts_filter: Option<Arc<dyn super::TtsStreamFilter>>,
     /// Transport for microphone input and speaker output.
     pub backend: Option<Arc<dyn VoiceBackend>>,
-    /// Optional inbound audio processing (RFC §12.3). A VAD supplies local speech boundaries.
+    /// Optional audio processing (RFC §12.3). A VAD supplies local speech boundaries.
     pub pipeline: Option<AudioPipelineConfig>,
     /// Name plain STT transcripts from the dominant pipeline speaker (RFC §12.2.3).
     pub pipeline_speakers: bool,
@@ -108,6 +110,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct VoiceChannel<S: ConversationStore = InMemoryStore>(Arc<Inner<S>>);
 
 struct Inner<S: ConversationStore> {
+    output: Option<Arc<output::Output>>,
     judgments: Arc<tokio::sync::RwLock<()>>,
     id: ChannelId,
     options: VoiceChannelOptions,
@@ -123,6 +126,7 @@ struct State {
 }
 
 struct Bound {
+    output: Option<Arc<output::OutputStream>>,
     capture: Mutex<capture::CaptureStages>,
     filters_audio: bool,
     diarization: Option<Arc<diarization::Stage>>,
@@ -153,6 +157,9 @@ impl Bound {
     fn release_stages(&self) {
         if let Some(stage) = &self.diarization {
             stage.release(&self.session.id);
+        }
+        if let Some(output) = &self.output {
+            output.finish();
         }
         lock(&self.capture).finish(&self.session.id);
         if let Some(vad) = lock(&self.vad).take() {
@@ -215,6 +222,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             detector.warmup()?;
         }
         Ok(Self(Arc::new(Inner {
+            output: pipeline.and_then(|p| output::Output::new(&p.postprocessors)),
             judgments: Arc::default(),
             id: channel_id,
             options,
@@ -278,7 +286,17 @@ impl<S: ConversationStore> VoiceChannel<S> {
             v.reset(&session.id);
         }
         let bound = Arc::new(Bound {
-            release_runtime: (dsp || diarizer.is_some()).then(tokio::runtime::Handle::current),
+            output: self
+                .0
+                .output
+                .as_ref()
+                .map(|p| p.open(&session.id))
+                .transpose()?,
+            release_runtime: if self.0.output.is_some() || dsp || diarizer.is_some() {
+                tokio::runtime::Handle::try_current().ok()
+            } else {
+                None
+            },
             diarization: diarizer
                 .map(|p| Arc::new(diarization::Stage::new(p, &session.id, naming))),
             pipeline_speakers: naming,
@@ -401,6 +419,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             {
                 let _finished = worker.await;
             }
+        }
+        if let Some(output) = &self.0.output {
+            output.close();
         }
         let o = &self.0.options;
         if o.close_providers {

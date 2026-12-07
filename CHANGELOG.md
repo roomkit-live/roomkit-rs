@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice channels can apply ordered audio postprocessors to synthesized PCM before playback.
+
 - Voice channels can apply automatic microphone gain before denoising. Set `agc_config` for the built-in PCM16 controller or supply an `agc` provider. Backends with native AGC skip this stage.
 
 - An MCP server of 2026-07-28 that needs something before it answers a tool

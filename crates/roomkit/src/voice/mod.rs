@@ -39,9 +39,10 @@ pub use capabilities::{VoiceCapability, VoiceInfo};
 pub use interruption::{InterruptionConfig, InterruptionStrategy};
 #[doc(inline)]
 pub use pipeline::{
-    AgcConfig, AgcProvider, BackchannelContext, BackchannelDecision, BackchannelDetector,
-    PhraseBackchannelDetector, PhraseBackchannelDetectorOptions, SimpleAgcProvider,
-    SimpleAgcProviderOptions, TurnContext, TurnDecision, TurnDetector, TurnEntry,
+    AgcConfig, AgcProvider, AudioPostProcessor, BackchannelContext, BackchannelDecision,
+    BackchannelDetector, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
+    SimpleAgcProvider, SimpleAgcProviderOptions, TurnContext, TurnDecision, TurnDetector,
+    TurnEntry,
 };
 mod session;
 mod session_span;

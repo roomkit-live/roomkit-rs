@@ -56,7 +56,17 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 return Ok(());
             }
         }
-        if let Err(error) = speak(session, bound.as_deref(), tts, backend, &text, voice).await {
+        if let Err(error) = speak(
+            session,
+            bound.as_deref(),
+            self.0.output.as_ref(),
+            tts,
+            backend,
+            &text,
+            voice,
+        )
+        .await
+        {
             tracing::warn!(session = %session.id, provider = tts.name(), %error, "voice synthesis failed");
             if let Some(hooks) = &hooks {
                 hooks
@@ -99,6 +109,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
 async fn speak(
     session: &VoiceSession,
     bound: Option<&Bound>,
+    output: Option<&std::sync::Arc<super::output::Output>>,
     tts: &dyn TtsProvider,
     backend: &dyn VoiceBackend,
     text: &str,
@@ -111,9 +122,14 @@ async fn speak(
                 .send_transcription(session, text, Some("assistant"))
                 .await?;
             let audio = tts.synthesize_stream(text, voice, None);
-            match bound {
-                Some(bound) => delivery::send(bound, backend, None, text, audio).await,
-                None => backend.send_audio(session, VoiceAudio::Stream(audio)).await,
+            if let Some(bound) = bound {
+                delivery::send(bound, backend, None, text, audio).await
+            } else {
+                let lease = output.map(|chain| chain.open(&session.id)).transpose()?;
+                let processed = super::output::processed(lease.as_ref(), audio);
+                backend
+                    .send_audio(session, VoiceAudio::Stream(processed))
+                    .await
             }
         });
     if let Some(bound) = bound {

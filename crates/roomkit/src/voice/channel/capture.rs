@@ -143,7 +143,7 @@ fn filtered(
         }
     }
 }
-fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {
+pub(super) fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {
     if !matches!(chunk.format.as_str(), "pcm_s16le" | "pcm") {
         return Err("local audio processing expects PCM16 audio".into());
     }

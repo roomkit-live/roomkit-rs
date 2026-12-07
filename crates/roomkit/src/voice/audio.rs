@@ -111,28 +111,35 @@ impl AudioFrame {
     /// # Errors
     /// Returns an error for an invalid format or a partial sample frame.
     pub fn new(data: Bytes, options: AudioFrameOptions) -> Result<Self, AudioFrameError> {
-        if !(1..=192_000).contains(&options.sample_rate) {
-            return Err(AudioFrameError("sample rate"));
-        }
-        if !matches!(options.channels, 1 | 2) {
-            return Err(AudioFrameError("channel count"));
-        }
-        if !matches!(options.sample_width, 1 | 2 | 4) {
-            return Err(AudioFrameError("sample width"));
-        }
-        if !data
-            .len()
-            .is_multiple_of(usize::from(options.channels * options.sample_width))
-        {
-            return Err(AudioFrameError("unaligned data"));
-        }
-        Ok(Self {
+        let frame = Self {
             data,
             sample_rate: options.sample_rate,
             channels: options.channels,
             sample_width: options.sample_width,
             timestamp_ms: options.timestamp_ms,
             metadata: options.metadata,
-        })
+        };
+        frame.validate()?;
+        Ok(frame)
+    }
+
+    pub(super) fn validate(&self) -> Result<(), AudioFrameError> {
+        if !(1..=192_000).contains(&self.sample_rate) {
+            return Err(AudioFrameError("sample rate"));
+        }
+        if !matches!(self.channels, 1 | 2) {
+            return Err(AudioFrameError("channel count"));
+        }
+        if !matches!(self.sample_width, 1 | 2 | 4) {
+            return Err(AudioFrameError("sample width"));
+        }
+        if !self
+            .data
+            .len()
+            .is_multiple_of(usize::from(self.channels * self.sample_width))
+        {
+            return Err(AudioFrameError("unaligned data"));
+        }
+        Ok(())
     }
 }
