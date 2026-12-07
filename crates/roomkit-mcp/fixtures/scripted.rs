@@ -4,9 +4,11 @@
 //! members (`{"result": ...}` or `{"error": ...}`), `"silent"` for none, or
 //! `{"late": {...}}` for an answer sent only after the next request's, or
 //! `{"by_name": {...}}` for an answer by the name its parameters give (a
-//! call's tool); a method it does not plan, or a name it does not, is never
-//! answered.
+//! call's tool), or `{"each": [...]}` for the next of these at each request,
+//! the last one from then on; a method it does not plan, or a name it does
+//! not, is never answered.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 
@@ -20,6 +22,7 @@ pub(super) fn serve(log: &str, plan: &str) {
         return;
     };
     let mut held: Vec<Value> = Vec::new();
+    let mut asked: HashMap<String, usize> = HashMap::new();
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         if writeln!(log, "{line}").and_then(|()| log.flush()).is_err() {
             return;
@@ -40,6 +43,15 @@ pub(super) fn serve(log: &str, plan: &str) {
                 continue;
             };
             answer = named;
+        }
+        if let Some(each) = answer.get("each").and_then(Value::as_array) {
+            let at = asked.entry(method.to_owned()).or_default();
+            let next = each.get(*at).or(each.last()).and_then(Value::as_object);
+            *at += 1;
+            let Some(next) = next else {
+                continue;
+            };
+            answer = next;
         }
         let reply = |members: &Map<String, Value>| {
             let mut reply = json!({"jsonrpc": "2.0", "id": id});

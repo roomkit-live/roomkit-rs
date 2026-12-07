@@ -54,6 +54,8 @@ fn from_command_options_defaults_as_python() {
     assert!(!defaults.propagate_trace_context);
     // roomkit.tools.MCPToolProvider.from_command(client_extensions) = None
     assert!(defaults.client_extensions.is_none());
+    // roomkit.tools.MCPToolProvider.from_command(question_handler) = None
+    assert!(defaults.question_handler.is_none());
 }
 
 #[cfg(feature = "http")]
@@ -78,6 +80,8 @@ fn from_url_options_defaults_as_python() {
     assert!(!defaults.propagate_trace_context);
     // roomkit.tools.MCPToolProvider.from_url(client_extensions) = None
     assert!(defaults.client_extensions.is_none());
+    // roomkit.tools.MCPToolProvider.from_url(question_handler) = None
+    assert!(defaults.question_handler.is_none());
 }
 
 #[test]
@@ -111,6 +115,8 @@ fn common_constructor_options_default_as_python() {
     assert!(!defaults.propagate_trace_context);
     // roomkit.tools.MCPToolProvider.__init__(client_extensions) = None
     assert!(defaults.client_extensions.is_none());
+    // roomkit.tools.MCPToolProvider.__init__(question_handler) = None
+    assert!(defaults.question_handler.is_none());
 }
 
 #[test]

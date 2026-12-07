@@ -320,6 +320,8 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit_mcp::McpToolProvider` | `roomkit.tools.MCPToolProvider` | `request(method, params: Option<&Metadata>, RequestOptions)`, `read_resource(uri, ReadResourceOptions)`; timeout defaults to 30 s. Host snapshots are owned values returned by methods (HITL 70a4bdc7). |
 | `roomkit_mcp::McpToolProvider::call_tool_result` | `MCPToolProvider.call_tool_result` | Returns `Metadata`, the JSON of the SDK's `CallToolResult` model, as `model_dump(by_alias=True, mode="json")` writes it: each member the model has, those the server left out at the model's defaults, those it does not have left out; a part's annotation `priority`, which rmcp reads as an `f32`, is that `f32`'s shortest decimal, so a priority of more than 7 significant digits is rounded; Python's `RuntimeError` for a result its output schema refuses is `McpError::OutputSchema`, in the same words (HITL 9727e774, RMK-1732). |
 | `roomkit_mcp::McpToolProvider::read_resource` | `MCPToolProvider.read_resource` | `Metadata` keeps the SDK model's complete resource JSON, including extensions and explicit nulls; URI validation/normalization is preserved (HITL 3de23e53). |
+| `roomkit_mcp::McpAnswerAction` | `MCPAnswer(action=)` | Enum of the `Literal`'s `"accept"`, `"decline"` and `"cancel"`. |
+| `roomkit_mcp::McpAnswer::accept` | `MCPAnswer.accept(content=None)` | Explicit `Option<Metadata>`, `None` for Python's omitted content (HITL a28c971d). |
 | `roomkit_mcp::McpToolProvider::current_tools` | `MCPToolProvider.current_tools` | `async fn` returning `Result<Vec<AiTool>, McpError>`, `McpError::NotConnected` where Python raises `RuntimeError` (RMK-2318). |
 | `roomkit_ai::ToolSource`, `roomkit_ai::ToolEntry::Source` | `roomkit.ToolSource`, a source among `AIChannel(tools=)` | Two-method trait, no constructor: `current_tools` returns a boxed future of `Result<Vec<AiTool>, ChannelError>`, `as_tool_handler` a `Result<ToolHandler, ChannelError>`, where Python's raise; a channel's `tools` hold it as `ToolEntry::Source(Arc<dyn ToolSource>)`. `McpToolProvider` implements it with its handler's defaults (RMK-2318). |
 | `roomkit_ai::MockAiProvider` | — | `calls` |
@@ -635,6 +637,15 @@ provider's `inject_context`, roomkit-rs having no OpenTelemetry context of its
 own (HITL 8dff5e28). The existing serde and url versions are direct
 dependencies for lossless serialization and URI parsing (HITL 04bbf03c).
 No arbitrary request is replayed after a timeout or session loss.
+
+`question_handler` is an `Option<McpQuestionHandler>`: a shared handle over an
+async closure taking the `McpQuestion` and returning
+`Result<McpAnswer, ToolError>`, the error standing for what Python's handler
+raises; the call fails with it, as `McpError::QuestionHandler`. A question the
+host is not asked is `McpError::InputRequired`, and an answer that is not sent
+`McpError::AnswerRefused`, both Python's `RuntimeError` with its words.
+`McpAnswer::accept(content)` takes `Option<Metadata>`, `None` where Python
+leaves the argument out.
 
 Served-skill entry parsing preserves the reference URI/path spelling, frontmatter
 JSON character bound, resource-list checks and error order. Direct construction

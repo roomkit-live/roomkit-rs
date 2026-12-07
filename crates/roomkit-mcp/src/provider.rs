@@ -26,6 +26,7 @@ use crate::command::McpCommand;
 use crate::error::McpError;
 use crate::listing::ToolFilter;
 use crate::protocol::Protocol;
+use crate::questions::settling::{Questions, Subject};
 use crate::results;
 use crate::server::{McpServer, check_label};
 use crate::texts::bounded_message;
@@ -127,6 +128,8 @@ struct Inner {
     server: RwLock<Option<McpServer>>,
     discover: bool,
     protocol: Protocol,
+    /// Who answers what the server asks before it gives a result.
+    questions: Questions,
 }
 
 impl McpToolProvider {
@@ -169,6 +172,7 @@ impl McpToolProvider {
                 protocol: options.protocol,
                 propagate_trace_context: options.propagate_trace_context,
                 client_extensions: options.client_extensions,
+                question_handler: options.question_handler,
                 ..Default::default()
             },
         )
@@ -206,6 +210,7 @@ impl McpToolProvider {
                 protocol: options.protocol,
                 propagate_trace_context: options.propagate_trace_context,
                 client_extensions: options.client_extensions,
+                question_handler: options.question_handler,
                 ..Default::default()
             },
         )
@@ -224,8 +229,13 @@ impl McpToolProvider {
         check_provider_label(options.label.as_deref())?;
         let (target, protocol) = construction::target(url, &options)?;
         // Python checks the extensions last, a copy kept (RFC §21.2).
-        let protocol =
-            protocol.declaring(construction::client_extensions(options.client_extensions)?);
+        let protocol = protocol
+            .declaring(construction::client_extensions(options.client_extensions)?)
+            .answering(options.question_handler.is_some());
+        let questions = Questions {
+            server: construction::named(options.label.as_deref(), &target),
+            handler: options.question_handler,
+        };
         Ok(Self {
             inner: Arc::new(Inner {
                 target,
@@ -234,6 +244,7 @@ impl McpToolProvider {
                 server: RwLock::new(None),
                 discover: options.discover,
                 protocol,
+                questions,
             }),
         })
     }
@@ -457,14 +468,22 @@ impl McpToolProvider {
     /// server's tools, and a provider connected without discovery checks
     /// none.
     ///
+    /// A server of MCP 2026-07-28 may ask something before it gives the
+    /// result: the provider's `question_handler` answers, and the call is
+    /// made again with its answers, ten times at most. `options.timeout`
+    /// bounds the server's time, from the call or from the last answer, not
+    /// the handler's. An answer that breaks its form is not sent.
+    ///
     /// # Errors
     ///
     /// Returns [`McpError::NotConnected`] for a provider not connected,
     /// [`McpError::Call`] when the server answers with an error or the
-    /// connection fails, [`McpError::CallTimeout`] past the bound, and
-    /// [`McpError::OutputSchema`] for a successful result that carries no
-    /// structured content or breaks the output schema its tool was listed
-    /// with, or when that schema is invalid.
+    /// connection fails, [`McpError::CallTimeout`] past the bound,
+    /// [`McpError::InputRequired`], [`McpError::AnswerRefused`] or
+    /// [`McpError::QuestionHandler`] when what the server asks first gets no
+    /// answer, and [`McpError::OutputSchema`] for a successful result that
+    /// carries no structured content or breaks the output schema its tool was
+    /// listed with, or when that schema is invalid.
     pub async fn call_tool_result(
         &self,
         name: &str,
@@ -483,15 +502,15 @@ impl McpToolProvider {
     /// Answers the result's text: one text part as itself, several as a
     /// JSON array, a note for what is not text; a result that says
     /// `isError` answers `{"error": "<its words>"}`. A successful result is
-    /// checked as [`call_tool_result`](Self::call_tool_result) checks it.
+    /// checked, and what the server asks first answered, as
+    /// [`call_tool_result`](Self::call_tool_result) does.
     ///
     /// # Errors
     ///
     /// Returns [`McpError::NotConnected`] for a provider not connected,
     /// [`McpError::Call`] when the server answers with an error or the
-    /// connection fails, [`McpError::CallTimeout`] past the bound, and
-    /// [`McpError::OutputSchema`] as
-    /// [`call_tool_result`](Self::call_tool_result) returns it.
+    /// connection fails, [`McpError::CallTimeout`] past the bound, and the
+    /// others as [`call_tool_result`](Self::call_tool_result) returns them.
     pub async fn call_tool(
         &self,
         name: &str,
@@ -576,6 +595,7 @@ impl McpToolProvider {
             server,
             discover,
             protocol,
+            questions,
         } = inner;
         Self {
             inner: Arc::new(Inner {
@@ -585,6 +605,7 @@ impl McpToolProvider {
                 server,
                 discover,
                 protocol,
+                questions,
             }),
         }
     }
@@ -634,7 +655,13 @@ impl McpToolProvider {
         results::read(lookup, &result)
     }
 
-    /// The server's answer to a call of `name`, within `timeout`.
+    /// Who answers what the server asks before it gives a result.
+    pub(crate) fn questions(&self) -> &Questions {
+        &self.inner.questions
+    }
+
+    /// The server's result of a call of `name`, what it asks first answered,
+    /// its own time bounded by `timeout`.
     async fn call_result(
         &self,
         name: &str,
@@ -642,26 +669,16 @@ impl McpToolProvider {
         timeout: Duration,
     ) -> Result<CallToolResult, McpError> {
         let server = self.connected_server()?;
-        if timeout.is_zero() {
-            // No time at all: the call never starts, so neither it nor its
-            // cancellation goes out, as with Python's provider.
-            return Err(McpError::CallTimeout {
-                tool: name.to_owned(),
-                after: timeout,
-            });
-        }
-        match tokio::time::timeout(timeout, server.call(name, arguments)).await {
-            Ok(Ok(answered)) => {
-                checked(&server, name, &answered).await?;
-                crate::structured::publish(&answered);
-                Ok(answered)
-            }
-            Ok(Err(error)) => Err(error),
-            Err(_elapsed) => Err(McpError::CallTimeout {
-                tool: name.to_owned(),
-                after: timeout,
-            }),
-        }
+        let late = || McpError::CallTimeout {
+            tool: name.to_owned(),
+            after: timeout,
+        };
+        let call = |retry, left| within(server.call(name, arguments.clone(), retry), left, late);
+        let subject = Subject::Tool(name.to_owned());
+        let result = self.questions().settled(call, &subject, timeout).await?;
+        checked(&server, name, &result).await?;
+        crate::structured::publish(&result);
+        Ok(result)
     }
 
     /// Whether the connection listed `name` and the filter admits it, the
@@ -705,6 +722,23 @@ impl McpToolProvider {
     }
 }
 
+/// What `exchange`, one request and its answer, gives within `left`; `late`
+/// past it. With no time at all it never starts: neither the request nor its
+/// cancellation goes out, as with Python's provider.
+pub(crate) async fn within<T>(
+    exchange: impl Future<Output = Result<T, McpError>>,
+    left: Duration,
+    late: impl FnOnce() -> McpError,
+) -> Result<T, McpError> {
+    if left.is_zero() {
+        return Err(late());
+    }
+    match tokio::time::timeout(left, exchange).await {
+        Ok(answered) => answered,
+        Err(_elapsed) => Err(late()),
+    }
+}
+
 /// Checks `result`, the server's answer to a call of `name`, against the
 /// output schema the listing `server` holds gave the tool, when it gave
 /// one and the result is a success (RFC §21.2, RK-21.2-030): Python's
@@ -726,13 +760,17 @@ async fn checked(server: &McpServer, name: &str, result: &CallToolResult) -> Res
 }
 
 /// `error` as the tool handler raises it, of the kind Python's raises:
-/// `RuntimeError` for a provider not connected, `TimeoutError` past the
-/// bound, the SDK's `McpError` otherwise.
+/// `RuntimeError` for a provider not connected, a server's question not
+/// answered or an output schema broken, `TimeoutError` past the bound, the
+/// question handler's own as it is, the SDK's `McpError` otherwise.
 fn raised(error: &McpError) -> ToolError {
     let kind = match error {
-        McpError::NotConnected | McpError::AlreadyConnected | McpError::OutputSchema { .. } => {
-            "RuntimeError"
-        }
+        McpError::QuestionHandler(raised) => return raised.clone(),
+        McpError::NotConnected
+        | McpError::AlreadyConnected
+        | McpError::OutputSchema { .. }
+        | McpError::InputRequired { .. }
+        | McpError::AnswerRefused { .. } => "RuntimeError",
         McpError::CallTimeout { .. } => "TimeoutError",
         McpError::Validation { .. } => "ValidationError",
         McpError::Call { .. }

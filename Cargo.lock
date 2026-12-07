@@ -1956,6 +1956,7 @@ dependencies = [
  "roomkit",
  "roomkit-acp",
  "roomkit-ai",
+ "roomkit-mcp",
  "roomkit-realtime",
  "serde",
  "serde_json",

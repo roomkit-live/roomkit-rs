@@ -24,6 +24,7 @@ use crate::listing::{self, Listed, ToolFilter};
 use crate::output_schema::OutputSchema;
 use crate::process::{ServerProcess, Started, Stderr};
 use crate::protocol::Protocol;
+use crate::questions::settling::{Answered, Retry};
 use crate::raw::Capture;
 use crate::texts::bounded_message;
 
@@ -93,6 +94,7 @@ struct Inner {
 
 /// What a connection keeps of how it was opened: the program it names in
 /// what it logs, the filter of its listing and its bound.
+#[cfg(feature = "http")]
 pub(crate) struct Opened {
     pub(crate) program: String,
     pub(crate) filter: Option<ToolFilter>,
@@ -332,6 +334,9 @@ async fn failed(error: McpError, process: ServerProcess, stderr: Stderr) -> McpE
         | McpError::Call { .. }
         | McpError::CallTimeout { .. }
         | McpError::OutputSchema { .. }
+        | McpError::InputRequired { .. }
+        | McpError::AnswerRefused { .. }
+        | McpError::QuestionHandler(_)
         | McpError::Validation { .. }) => error,
     }
 }
@@ -358,13 +363,13 @@ where
         message: bounded_message(&error),
     };
     let mut transport = crate::raw_stdio::transport(output, input, capture.clone());
-    let client = protocol.client();
     if protocol.probe {
-        let settled = crate::negotiation::negotiate_auto(&mut transport, &client)
+        let settled = crate::negotiation::negotiate_auto(&mut transport, protocol)
             .await
             .map_err(refused)?;
         capture.settle(&settled);
     }
+    let client = protocol.client(capture.modern());
     let service = crate::protocol::serve(transport, capture.modern(), client)
         .await
         .map_err(refused)?;
@@ -510,14 +515,18 @@ impl McpServer {
         );
     }
 
-    /// Calls the tool `name`, as the server names it, with `arguments`: the
-    /// server's result as it sent it.
+    /// Calls the tool `name`, as the server names it, with `arguments`, and
+    /// with what `retry` carries when the server asked something first: the
+    /// server's result as it sent it, or what it asks.
     pub(crate) async fn call(
         &self,
         name: &str,
         arguments: Metadata,
-    ) -> Result<CallToolResult, McpError> {
+        retry: Retry,
+    ) -> Result<Answered<CallToolResult>, McpError> {
         let mut params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
+        params.input_responses = retry.answers.map(|answers| answers.into_iter().collect());
+        params.request_state = retry.state;
         if self.inner.capture.propagates() {
             let trace = crate::trace::host_context();
             if !trace.is_empty() {

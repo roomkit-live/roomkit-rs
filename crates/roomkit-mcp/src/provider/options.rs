@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use roomkit::model::Metadata;
 
-use crate::{McpEnvironment, McpHeaders};
+use crate::{McpEnvironment, McpHeaders, McpQuestionHandler};
 
 /// Python's common `MCPToolProvider` constructor, before connecting (RFC §21.2).
 /// Only the chosen transport's options may be supplied. Environment and
@@ -60,6 +60,18 @@ pub struct McpToolProviderOptions {
     /// identifier that is not `<reverse-DNS prefix>/<name>` or settings that
     /// are not an object.
     pub client_extensions: Option<Metadata>,
+    /// Answers what a server of MCP 2026-07-28 asks before it gives a tool
+    /// call's or a resource read's result (its elicitations): a form to fill
+    /// in, or a page to open. It runs in the call:
+    /// [`roomkit_ai::current_tool_call`] says whose call it is, and a call
+    /// dropped drops it. Its time is not counted in the call's `timeout`,
+    /// which bounds the server's, but it is in the channel's bounds for a
+    /// tool (`tool_timeouts`, 30 seconds by default) and for a turn's tools
+    /// (`tool_loop_timeout`, 300 seconds): raise both for a tool that asks a
+    /// person. An error it returns fails the call. `None` (the default)
+    /// declares to the server that no one answers; one that asks all the same
+    /// fails the call.
+    pub question_handler: Option<McpQuestionHandler>,
 }
 
 impl Default for McpToolProviderOptions {
@@ -78,6 +90,7 @@ impl Default for McpToolProviderOptions {
             protocol: "auto".to_owned(),
             propagate_trace_context: false,
             client_extensions: None,
+            question_handler: None,
         }
     }
 }
@@ -97,6 +110,7 @@ impl fmt::Debug for McpToolProviderOptions {
             .field("protocol", &self.protocol)
             .field("propagate_trace_context", &self.propagate_trace_context)
             .field("client_extensions", &self.client_extensions)
+            .field("question_handler", &self.question_handler)
             .finish_non_exhaustive()
     }
 }
@@ -104,7 +118,7 @@ impl fmt::Debug for McpToolProviderOptions {
 /// What [`crate::McpToolProvider::from_command`] takes beside the command:
 /// Python's `args=(), *, env=None, cwd=None, tool_filter=None, label=None,
 /// connect_timeout=60.0, protocol="auto", propagate_trace_context=False,
-/// client_extensions=None`.
+/// client_extensions=None, question_handler=None`.
 #[derive(Clone)]
 pub struct FromCommandOptions {
     /// The command's arguments.
@@ -136,6 +150,9 @@ pub struct FromCommandOptions {
     /// The MCP extensions the client declares; see
     /// [`McpToolProviderOptions::client_extensions`].
     pub client_extensions: Option<Metadata>,
+    /// Answers what the server asks before it gives a result; see
+    /// [`McpToolProviderOptions::question_handler`].
+    pub question_handler: Option<McpQuestionHandler>,
 }
 
 impl Default for FromCommandOptions {
@@ -151,6 +168,7 @@ impl Default for FromCommandOptions {
             protocol: "auto".to_owned(),
             propagate_trace_context: false,
             client_extensions: None,
+            question_handler: None,
         }
     }
 }
@@ -169,6 +187,7 @@ impl fmt::Debug for FromCommandOptions {
             .field("protocol", &self.protocol)
             .field("propagate_trace_context", &self.propagate_trace_context)
             .field("client_extensions", &self.client_extensions)
+            .field("question_handler", &self.question_handler)
             .finish_non_exhaustive()
     }
 }
@@ -176,7 +195,8 @@ impl fmt::Debug for FromCommandOptions {
 /// What [`crate::McpToolProvider::from_url`] takes beside the URL: Python's
 /// `*, transport="streamable_http", tool_filter=None, headers=None, label=None,
 /// connect_timeout=60.0, protocol="auto", propagate_trace_context=False,
-/// client_extensions=None`, over Streamable HTTP or legacy SSE.
+/// client_extensions=None, question_handler=None`, over Streamable HTTP or
+/// legacy SSE.
 #[cfg(feature = "http")]
 #[derive(Clone)]
 pub struct FromUrlOptions {
@@ -207,6 +227,9 @@ pub struct FromUrlOptions {
     /// The MCP extensions the client declares; see
     /// [`McpToolProviderOptions::client_extensions`].
     pub client_extensions: Option<Metadata>,
+    /// Answers what the server asks before it gives a result; see
+    /// [`McpToolProviderOptions::question_handler`].
+    pub question_handler: Option<McpQuestionHandler>,
 }
 
 #[cfg(feature = "http")]
@@ -222,6 +245,7 @@ impl Default for FromUrlOptions {
             protocol: "auto".to_owned(),
             propagate_trace_context: false,
             client_extensions: None,
+            question_handler: None,
         }
     }
 }
@@ -238,6 +262,7 @@ impl fmt::Debug for FromUrlOptions {
             .field("protocol", &self.protocol)
             .field("propagate_trace_context", &self.propagate_trace_context)
             .field("client_extensions", &self.client_extensions)
+            .field("question_handler", &self.question_handler)
             .finish_non_exhaustive()
     }
 }

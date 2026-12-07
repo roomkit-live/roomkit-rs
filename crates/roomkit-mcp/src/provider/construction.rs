@@ -130,15 +130,7 @@ fn http(url: Option<&str>, options: &McpToolProviderOptions) -> Result<Target, M
 
 fn endpoint(value: &str) -> Result<(), McpError> {
     let parsed = url::Url::parse(value).map_err(|_| invalid("invalid endpoint URL"))?;
-    let clean: String = value
-        .trim_start_matches(|character: char| character <= ' ')
-        .chars()
-        .filter(|character| !matches!(character, '\t' | '\r' | '\n'))
-        .collect();
-    let authority = clean
-        .split_once("://")
-        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
-        .unwrap_or_default();
+    let authority = authority(value);
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
         || authority.is_empty()
@@ -150,6 +142,33 @@ fn endpoint(value: &str) -> Result<(), McpError> {
         ));
     }
     Ok(())
+}
+
+/// The host and the port of the URL `value`, as written: Python's
+/// `urlsplit(value).netloc`.
+fn authority(value: &str) -> String {
+    let clean: String = value
+        .trim_start_matches(|character: char| character <= ' ')
+        .chars()
+        .filter(|character| !matches!(character, '\t' | '\r' | '\n'))
+        .collect();
+    clean
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The server `target` reaches, as a person the host asks reads it: the
+/// host's `label` for it, or where it is reached. The URL's host alone, as
+/// its path and its query may hold secrets too.
+pub(super) fn named(label: Option<&str>, target: &Target) -> String {
+    match (label, target) {
+        (Some(label), _) => label.to_owned(),
+        (None, Target::Command { command, .. }) => command.program(),
+        #[cfg(feature = "http")]
+        (None, Target::Url { url, .. }) => authority(url),
+    }
 }
 
 fn check_headers(headers: &[(String, String)]) -> Result<(), McpError> {
@@ -261,6 +280,25 @@ fn invalid(reason: &'static str) -> McpError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Python: tests/tools/test_mcp_questions.py::test_a_server_without_a_label_is_named_by_its_host_alone
+    /// A person reads who asks: the host as written, not the URL's path or
+    /// query, which may hold a key.
+    #[cfg(feature = "http")]
+    #[test]
+    fn a_server_without_a_label_is_named_by_its_host_alone() {
+        for (url, host) in [
+            (
+                "https://Bank.example:443/mcp?key=secret",
+                "Bank.example:443",
+            ),
+            ("http://127.0.0.1:8080?key=secret", "127.0.0.1:8080"),
+        ] {
+            let target = http(Some(url), &McpToolProviderOptions::default()).unwrap();
+            assert_eq!(named(None, &target), host);
+            assert_eq!(named(Some("bank"), &target), "bank");
+        }
+    }
 
     // Python: tools/_mcp_wire.py's _EXTENSION_ID, the grammar it fully matches.
     #[test]

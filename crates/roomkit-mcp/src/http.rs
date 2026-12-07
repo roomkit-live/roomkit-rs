@@ -132,7 +132,7 @@ impl McpHttp {
             if protocol.probe {
                 let settled = crate::negotiation::negotiate_auto(
                     &mut client.negotiating(Arc::clone(&url)),
-                    &protocol.client(),
+                    &protocol,
                 )
                 .await
                 .map_err(|_| failure.error("MCP handshake failed"))?;
@@ -142,7 +142,7 @@ impl McpHttp {
                 failure.clear();
             }
             drop(client);
-            let client = protocol.client();
+            let client = protocol.client(capture.modern());
             session::open(
                 transport,
                 &failure,

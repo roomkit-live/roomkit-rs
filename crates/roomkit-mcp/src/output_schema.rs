@@ -49,7 +49,9 @@
 //!
 //! A tool's schema is read once per listing, at its first result, and the
 //! validator kept with the listing: nothing is built again per call, the
-//! visit of a placeholder being recorded per validation, on its thread. The
+//! visit of a placeholder being recorded per validation, on its thread. A
+//! form a server asks the host to fill in is read and checked the same way
+//! (`crate::questions`), its schema read before the form is asked. The
 //! engine reads by recursion: every build and check runs on a thread of its
 //! own, with a stack sized from what the schema and the result hold, which
 //! the caller awaits; a schema it would go too deep in is invalid
@@ -205,29 +207,65 @@ impl OutputSchema {
                 "Tool {name} has an output schema but did not return structured content"
             ));
         };
-        let invalid = |why: &str| format!("Invalid schema for tool {name}: {why}");
-        let ready = match self.plan.get_or_init(|| plan::plan(name, &self.schema)) {
-            Plan::Invalid(why) => return Err(invalid(why)),
-            Plan::Ready(ready) => ready,
-        };
-        self.built(ready).await.map_err(|why| invalid(&why))?;
+        self.fits(name, structured, "result")
+            .await
+            .map_err(|unfit| unfit.of_result(name))
+    }
+
+    /// Reads the schema now, for `name` (a tool, or what a server's question
+    /// is about), as its first check would.
+    ///
+    /// # Errors
+    ///
+    /// Why the schema is invalid.
+    pub(crate) async fn read(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        self.ready(name).await.map(drop)
+    }
+
+    /// Checks `value`, which an error calls a `checked`, against this
+    /// schema, read for `name`: as [`check`](Self::check) runs it, without
+    /// its words.
+    ///
+    /// # Errors
+    ///
+    /// How `value` does not pass the schema.
+    pub(crate) async fn fits(
+        self: &Arc<Self>,
+        name: &str,
+        value: &Value,
+        checked: &'static str,
+    ) -> Result<(), Unfit> {
+        let ready = self.ready(name).await.map_err(Unfit::Invalid)?;
         let stack = ready
             .depth
-            .check_stack(structured)
-            .ok_or_else(|| invalid(TOO_DEEP))?;
-        let permit = depth::reader().await.map_err(|why| unread(name, why))?;
+            .check_stack(value)
+            .ok_or_else(|| Unfit::Invalid(TOO_DEEP.to_owned()))?;
+        let permit = depth::reader().await.map_err(Unfit::unread)?;
         let (sender, receiver) = oneshot::channel();
-        let (this, name_owned, structured) =
-            (Arc::clone(self), name.to_owned(), structured.clone());
+        let (this, value) = (Arc::clone(self), value.clone());
         depth::spawn(stack, move || {
-            let checked = this.check_here(&name_owned, &structured);
+            let outcome = this.check_here(&value, checked);
             drop(permit);
-            drop(sender.send(checked));
+            drop(sender.send(outcome));
         })
-        .map_err(|why| unread(name, why))?;
+        .map_err(Unfit::unread)?;
         receiver
             .await
-            .unwrap_or_else(|_| Err(unread(name, Unread::Panicked)))
+            .unwrap_or_else(|_| Err(Unfit::unread(Unread::Panicked)))
+    }
+
+    /// The schema made ready, its validator built.
+    ///
+    /// # Errors
+    ///
+    /// Why the schema is invalid, or could not be read.
+    async fn ready(self: &Arc<Self>, name: &str) -> Result<&Ready, String> {
+        let ready = match self.plan.get_or_init(|| plan::plan(name, &self.schema)) {
+            Plan::Invalid(why) => return Err(why.clone()),
+            Plan::Ready(ready) => ready,
+        };
+        self.built(ready).await?;
+        Ok(ready)
     }
 
     /// Waits until the validator is built, building it if no call is: the
@@ -307,20 +345,83 @@ impl OutputSchema {
         });
     }
 
-    /// Checks `structured` on this thread against the validator built.
-    fn check_here(&self, name: &str, structured: &Value) -> Result<(), String> {
+    /// Checks `value`, a `checked`, on this thread against the validator
+    /// built.
+    fn check_here(&self, value: &Value, checked: &str) -> Result<(), Unfit> {
         match self.validator.get() {
-            Some(Ok(validator)) => checked(name, validator, structured),
-            Some(Err(why)) => Err(format!("Invalid schema for tool {name}: {why}")),
-            None => Err(format!("Invalid schema for tool {name}: {UNREAD}")),
+            Some(Ok(validator)) => checked_within(validator, value, checked, budget::limit(value)),
+            Some(Err(why)) => Err(Unfit::Invalid(why.clone())),
+            None => Err(Unfit::Invalid(UNREAD.to_owned())),
         }
     }
 }
 
-/// What a call says of a reading of the tool `name`'s schema that did not
-/// run to its end.
-fn unread(name: &str, why: Unread) -> String {
-    format!("Invalid schema for tool {name}: {UNREAD}: {}", why.words())
+/// How a value does not pass a schema.
+#[derive(Debug)]
+pub(crate) enum Unfit {
+    /// The schema is invalid, or cannot be applied to the value: why.
+    Invalid(String),
+    /// The value breaks the schema.
+    Broken(Broken),
+}
+
+/// How a value breaks a schema.
+#[derive(Debug)]
+pub(crate) struct Broken {
+    /// The engine's words for the first error it finds, the value in them.
+    words: String,
+    /// Where the error nearest to the value's root is: the member it is in,
+    /// `None` at the root.
+    pub(crate) member: Option<String>,
+    /// The keyword that error breaks.
+    pub(crate) keyword: String,
+}
+
+impl Unfit {
+    /// A reading that did not run to its end.
+    fn unread(why: Unread) -> Self {
+        Self::Invalid(format!("{UNREAD}: {}", why.words()))
+    }
+
+    /// The words of the MCP SDK's `RuntimeError` for the structured content
+    /// of a result of the tool `name`.
+    fn of_result(self, name: &str) -> String {
+        match self {
+            Self::Invalid(why) => format!("Invalid schema for tool {name}: {why}"),
+            Self::Broken(broken) => format!(
+                "Invalid structured content returned by tool {name}: {}",
+                broken.words
+            ),
+        }
+    }
+}
+
+/// The error of a value that tells best how it breaks its schema, its words
+/// aside: the nearest to the root and, among members, the last by name, as
+/// the reference implementation's `best_match` picks it.
+struct Nearest {
+    depth: usize,
+    member: Option<String>,
+    keyword: String,
+}
+
+impl Nearest {
+    fn of(error: &ValidationError<'_>) -> Self {
+        let mut segments = error.instance_path().as_str().split('/').skip(1);
+        let member = segments
+            .next()
+            .map(|first| first.replace("~1", "/").replace("~0", "~"));
+        Self {
+            depth: usize::from(member.is_some()) + segments.count(),
+            member,
+            keyword: error.kind().keyword().to_owned(),
+        }
+    }
+
+    /// Whether it tells better than `other`.
+    fn beats(&self, other: &Self) -> bool {
+        (other.depth, &self.member) > (self.depth, &other.member)
+    }
 }
 
 #[cfg(test)]
@@ -339,45 +440,44 @@ impl OutputSchema {
     }
 }
 
-/// `structured` checked against `validator`, every error of it read: a
-/// document not held that it reaches makes the schema invalid for it,
-/// whatever else it breaks, as the reference implementation's reading
-/// fails as it reaches one; so does a check that goes round a cycle of
-/// references ([`cycle`]), and one that runs past its budget ([`budget`]).
-fn checked(name: &str, validator: &Validator<Metered>, structured: &Value) -> Result<(), String> {
-    checked_within(name, validator, structured, budget::limit(structured))
-}
-
-/// [`checked`] within `limit` steps.
+/// `value`, which an error calls a `checked`, checked against `validator`
+/// within `limit` steps, every error of it read: a document not held that it
+/// reaches makes the schema invalid for it, whatever else it breaks, as the
+/// reference implementation's reading fails as it reaches one; so does a
+/// check that goes round a cycle of references ([`cycle`]), and one that runs
+/// past its budget ([`budget`]).
 fn checked_within(
-    name: &str,
     validator: &Validator<Metered>,
-    structured: &Value,
+    value: &Value,
+    checked: &str,
     limit: u64,
-) -> Result<(), String> {
+) -> Result<(), Unfit> {
     let mut first = None;
+    let mut nearest: Option<Nearest> = None;
     let mut round = false;
     let mut reached = None;
     let within = budget::within(limit, || {
         reached = unresolvable::watching(|| {
             round = cycle::watching(|| {
-                for error in validator.iter_errors(Instance(structured)) {
+                for error in validator.iter_errors(Instance(value)) {
                     first.get_or_insert_with(|| words(&error));
+                    let found = Nearest::of(&error);
+                    if nearest.as_ref().is_none_or(|held| found.beats(held)) {
+                        nearest = Some(found);
+                    }
                 }
             });
         });
     });
     if within.is_none() {
-        return Err(format!(
-            "Invalid schema for tool {name}: checking this result is too costly (more than \
-             {limit} validation steps)"
-        ));
+        return Err(Unfit::Invalid(format!(
+            "checking this {checked} is too costly (more than {limit} validation steps)"
+        )));
     }
     if round {
-        return Err(format!(
-            "Invalid schema for tool {name}: a cycle of references comes back to the same place \
-             of the result"
-        ));
+        return Err(Unfit::Invalid(format!(
+            "a cycle of references comes back to the same place of the {checked}"
+        )));
     }
     if let Some(document) = reached {
         // A schema naming no base URI: its reference as the reference
@@ -385,16 +485,18 @@ fn checked_within(
         let document = document
             .strip_prefix(reach::DEFAULT_BASE)
             .unwrap_or(&document);
-        return Err(format!(
-            "Invalid schema for tool {name}: a reference names a document not held ({})",
+        return Err(Unfit::Invalid(format!(
+            "a reference names a document not held ({})",
             shown(document)
-        ));
+        )));
     }
-    match first {
+    match first.zip(nearest) {
         None => Ok(()),
-        Some(error) => Err(format!(
-            "Invalid structured content returned by tool {name}: {error}"
-        )),
+        Some((words, nearest)) => Err(Unfit::Broken(Broken {
+            words,
+            member: nearest.member,
+            keyword: nearest.keyword,
+        })),
     }
 }
 

@@ -8,6 +8,8 @@ use rmcp::service::ServiceError;
 use roomkit::model::Metadata;
 use serde_json::Value;
 
+use crate::provider::within;
+use crate::questions::settling::{Answered, Retry, Subject, asks};
 use crate::{McpError, McpToolProvider, texts::bounded_message};
 
 /// Python's `request(*, timeout=30.0)` keyword arguments.
@@ -92,7 +94,11 @@ impl McpToolProvider {
     ) -> Result<Metadata, McpError> {
         self.connected_server()?;
         let mut result = self
-            .host_request(method, host_params(params)?, options.timeout)
+            .host_request(
+                method,
+                host_params(params)?,
+                (options.timeout, options.timeout),
+            )
             .await?;
         validate_metadata(&result)?;
         // Python's generic Result.model_dump(exclude_none=True) removes null
@@ -103,41 +109,53 @@ impl McpToolProvider {
 
     /// Read a resource as JSON, including ordered contents, explicit nulls and
     /// server extension fields that the SDK's concrete result cannot represent.
+    /// What a server of MCP 2026-07-28 asks first is answered as in
+    /// [`call_tool_result`](Self::call_tool_result).
     ///
     /// # Errors
-    /// As `request`; an invalid URI or result is a `Validation` error.
+    /// As `request`; an invalid URI or result is a `Validation` error. What
+    /// the server asks first and gets no answer to is an `InputRequired`, an
+    /// `AnswerRefused` or a `QuestionHandler` error.
     pub async fn read_resource(
         &self,
         uri: &str,
         options: ReadResourceOptions,
     ) -> Result<Metadata, McpError> {
-        self.connected_server()?;
-        let params = [("uri".into(), Value::String(crate::resources::uri(uri)?))]
-            .into_iter()
-            .collect();
+        let modern = self.connected_server()?.host_capture().modern();
+        let uri = crate::resources::uri(uri)?;
+        let read = |retry: Retry, left| {
+            let params = read_params(&uri, retry);
+            async move {
+                let bounds = (left, options.timeout);
+                let result = self
+                    .host_request("resources/read", Some(params), bounds)
+                    .await?;
+                Ok(if modern && asks(&result) {
+                    Answered::InputRequired(result)
+                } else {
+                    Answered::Result(result)
+                })
+            }
+        };
+        let subject = Subject::Resource(uri.clone());
         let result = self
-            .host_request("resources/read", Some(params), options.timeout)
+            .questions()
+            .settled(read, &subject, options.timeout)
             .await?;
         crate::resources::result(result)
     }
 
     /// Send `method` with `params` written as given, the host's trace
     /// context added when the provider propagates it: `None` writes no
-    /// `params` member.
+    /// `params` member. It has `left` of the caller's `timeout`, which the
+    /// error past it names.
     async fn host_request(
         &self,
         method: &str,
         params: Option<Metadata>,
-        timeout: Duration,
+        (left, timeout): (Duration, Duration),
     ) -> Result<Metadata, McpError> {
         let server = self.connected_server()?;
-        if timeout.is_zero() {
-            // No time at all: nothing goes out, as with Python's provider.
-            return Err(McpError::CallTimeout {
-                tool: method.into(),
-                after: timeout,
-            });
-        }
         let params = if server.host_capture().propagates() {
             crate::trace::stamped(params, &crate::trace::host_context())
         } else {
@@ -146,20 +164,23 @@ impl McpToolProvider {
         let ticket = server.host_capture().ticket();
         let mut request = CustomRequest::new(method, params.clone().map(Value::Object));
         request.extensions.insert(ticket.marker(params));
-        let response = server.host_request(ClientRequest::CustomRequest(request));
-        tokio::time::timeout(timeout, response)
-            .await
-            .map_err(|_| McpError::CallTimeout {
-                tool: method.into(),
-                after: timeout,
-            })?
-            .map_err(|error| McpError::Call {
-                message: bounded_message(&if let ServiceError::McpError(error) = &error {
-                    error.message.to_string()
-                } else {
-                    error.to_string()
-                }),
-            })?;
+        let response = async {
+            server
+                .host_request(ClientRequest::CustomRequest(request))
+                .await
+                .map_err(|error| McpError::Call {
+                    message: bounded_message(&if let ServiceError::McpError(error) = &error {
+                        error.message.to_string()
+                    } else {
+                        error.to_string()
+                    }),
+                })
+        };
+        let late = || McpError::CallTimeout {
+            tool: method.into(),
+            after: timeout,
+        };
+        within(response, left, late).await?;
         ticket
             .take()
             .and_then(|value| value.as_object().cloned())
@@ -167,6 +188,19 @@ impl McpToolProvider {
                 message: "expected an MCP result object".into(),
             })
     }
+}
+
+/// The parameters of a read of `uri`, with what `retry` carries when the
+/// server asked something first.
+fn read_params(uri: &str, retry: Retry) -> Metadata {
+    let mut params = Metadata::from_iter([("uri".to_owned(), Value::from(uri))]);
+    if let Some(answers) = retry.answers {
+        params.insert("inputResponses".to_owned(), Value::Object(answers));
+    }
+    if let Some(state) = retry.state {
+        params.insert("requestState".to_owned(), Value::String(state));
+    }
+    params
 }
 
 /// A host request's parameters as they go out (RFC §21.2, RK-21.2-046): as

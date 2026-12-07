@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use rmcp::model::{
-    ClientJsonRpcMessage, ClientNotification, ClientRequest, GetExtensions, GetMeta, RequestId,
+    ClientJsonRpcMessage, ClientNotification, ClientRequest, GetExtensions, GetMeta,
+    InputRequiredResult, RequestId,
 };
 use roomkit::model::Metadata;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use serde_json::{Value, json};
 use crate::negotiation::Settled;
 use crate::param_headers::HeaderMap;
 use crate::protocol::SERVER_INFO_META;
+use crate::questions::settling::asks;
 
 #[derive(Clone, Default)]
 pub(crate) struct Capture(Arc<Mutex<State>>);
@@ -287,7 +289,7 @@ impl Capture {
             crate::protocol::compatible_handshake(&mut message);
         }
         if state.calls.remove(&id) {
-            refuse_an_empty_call_result(&mut message);
+            show_a_call_s_answer(&mut message, state.modern);
         }
         if let Some(slot) = state.pending.remove(&id).and_then(|weak| weak.upgrade())
             && let Some(result) = message.get_mut("result")
@@ -340,6 +342,42 @@ fn cancelled(message: &ClientJsonRpcMessage) -> Option<&RequestId> {
         return None;
     };
     cancelled.params.request_id.as_ref()
+}
+
+/// Makes of the answer to a `tools/call` what the SDK reads. An earlier
+/// revision has no `resultType`: a member of that name is no question there,
+/// and the SDK, which would read one on any connection, is not shown it.
+fn show_a_call_s_answer(message: &mut Value, modern: bool) {
+    if modern {
+        if carry_what_it_asks(message) {
+            return;
+        }
+    } else if let Some(result) = message.get_mut("result").and_then(Value::as_object_mut) {
+        result.shift_remove("resultType");
+    }
+    refuse_an_empty_call_result(message);
+}
+
+/// Whether a `tools/call` result is what a 2026-07-28 server asks before it
+/// gives the result: the SDK is then shown one its model reads, whatever the
+/// server wrote, which carries what it wrote as its state ([`carried`]). The
+/// SDK would fail the call on a shape it does not know without saying that
+/// the server asks.
+fn carry_what_it_asks(message: &mut Value) -> bool {
+    let Some(result) = message.get_mut("result") else {
+        return false;
+    };
+    if !result.as_object().is_some_and(asks) {
+        return false;
+    }
+    *result = json!({ "resultType": "input_required", "requestState": result.to_string() });
+    true
+}
+
+/// The `input_required` result the server sent, which `shown`, the one the
+/// SDK read in its place, carries.
+pub(crate) fn carried(shown: &InputRequiredResult) -> Option<Metadata> {
+    serde_json::from_str(shown.request_state.as_deref()?).ok()
 }
 
 /// A `tools/call` result with none of [`CALL_RESULT_FIELDS`] fails the

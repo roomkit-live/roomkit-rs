@@ -8,6 +8,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- An MCP server of 2026-07-28 that needs something before it answers a tool
+  call or a resource read gets it (RFC §21.2, RMK-2621). `question_handler`, on
+  the three option structs of `McpToolProvider`, is asked each form or page
+  (`McpQuestion`) and returns an `McpAnswer`: `accept`, `decline` or `cancel`.
+  A call whose server only gives a `requestState` is made again by every
+  provider, where it failed with `Unexpected response type`. Example:
+  `mcp_question_handler`.
+
 - Voice channels can identify speakers with a local diarization stage and attribute plain STT transcripts to the dominant speaker.
 - Continuous voice channels carry STT speaker labels and stream epochs into transcription hooks and room messages, and emit speaker changes.
 

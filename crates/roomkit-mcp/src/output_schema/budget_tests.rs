@@ -377,7 +377,8 @@ pub(super) fn measured(schema: &Value, result: &Value, limit: Option<u64>) -> Me
             let build = started.elapsed();
             let limit = limit.unwrap_or_else(|| budget::limit(&result));
             let started = std::time::Instant::now();
-            let outcome = checked_within("count", &validator, &result, limit);
+            let outcome = checked_within(&validator, &result, "result", limit)
+                .map_err(|unfit| unfit.of_result("count"));
             let check = started.elapsed();
             Measured {
                 outcome,

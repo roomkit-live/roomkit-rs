@@ -21,7 +21,7 @@ use rmcp::model::{
 use rmcp::service::ClientInitializeError;
 use serde_json::Value;
 
-use crate::protocol::{HANDSHAKE_VERSIONS, MODERN};
+use crate::protocol::{HANDSHAKE_VERSIONS, MODERN, Protocol};
 
 /// How long each probe may go unanswered before the handshake is tried, as
 /// Python's SDK bounds it (`DISCOVER_TIMEOUT_SECONDS`).
@@ -84,20 +84,21 @@ pub(crate) fn is_ours(id: &NumberOrString) -> bool {
 /// revision falls back to the handshake, unless a `-32022` names only
 /// revisions neither knows; a handshake refused with `-32022` naming
 /// 2026-07-28 probes once more. Each request says of the client what
-/// `client` says.
+/// `protocol` says of it to a server of its revision.
 ///
 /// # Errors
 /// Returns why the negotiation failed, as rmcp words it: the transport, a
 /// refusal of the handshake, or no revision in common.
 pub(crate) async fn negotiate_auto(
     link: &mut impl Link,
-    client: &ClientConfig,
+    protocol: &Protocol,
 ) -> Result<Settled, String> {
+    let (client, earlier) = (protocol.client(true), protocol.client(false));
     let mut sent = 0;
     for attempt in 0..2 {
         sent += 1;
         let probe = link
-            .exchange(discover(sent, client), Some(PROBE_BOUND))
+            .exchange(discover(sent, &client), Some(PROBE_BOUND))
             .await?;
         let refusal = match &probe {
             None => Some(Value::Null),
@@ -111,7 +112,7 @@ pub(crate) async fn negotiate_auto(
             // A discovery that agrees on no revision both speak is an
             // earlier revision's advertisement.
             sent += 1;
-            return handshake(link, sent, client).await.map(Settled::Legacy);
+            return handshake(link, sent, &earlier).await.map(Settled::Legacy);
         };
         if code(&refusal) == Some(UNSUPPORTED_PROTOCOL_VERSION) {
             let supported = supported_versions(refusal.get("data"));
@@ -124,7 +125,7 @@ pub(crate) async fn negotiate_auto(
         }
         sent += 1;
         let answer = link
-            .exchange(initialize(sent, client), None)
+            .exchange(initialize(sent, &earlier), None)
             .await?
             .unwrap_or_default();
         let Some(refused) = answer.get("error") else {
@@ -376,10 +377,8 @@ mod tests {
                 answers: answers.into(),
                 sent: Vec::new(),
             };
-            let client = crate::protocol::Protocol::new("auto", false)
-                .unwrap()
-                .client();
-            let outcome = negotiate_auto(&mut link, &client).await;
+            let protocol = Protocol::new("auto", false).unwrap();
+            let outcome = negotiate_auto(&mut link, &protocol).await;
             let ended_as = match &outcome {
                 Ok(Settled::Modern(_)) => "modern",
                 Ok(Settled::Legacy(_)) => "legacy",

@@ -24,6 +24,7 @@ tokio.workspace = true
 [dev-dependencies]
 roomkit-realtime.workspace = true
 roomkit-acp.workspace = true
+roomkit-mcp.workspace = true
 # The stream a scripted model answers in (close_with_work_in_flight.rs).
 futures-util.workspace = true
 
@@ -39,6 +40,10 @@ workspace = true
 [[example]]
 name = "acp_external_handler"
 path = "acp_external_handler.rs"
+
+[[example]]
+name = "mcp_question_handler"
+path = "mcp_question_handler.rs"
 
 [[example]]
 name = "tool_turn_context"

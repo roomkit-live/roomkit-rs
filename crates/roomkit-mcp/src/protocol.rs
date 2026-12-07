@@ -6,7 +6,10 @@
 //! transport, go straight to the handshake.
 use std::sync::Arc;
 
-use rmcp::model::{ClientConfig, ExtensionCapabilities, ProtocolVersion};
+use rmcp::model::{
+    ClientConfig, ElicitationCapability, ExtensionCapabilities, FormElicitationCapability,
+    ProtocolVersion, UrlElicitationCapability,
+};
 use rmcp::service::RunningService;
 use rmcp::transport::IntoTransport;
 use rmcp::{ClientLifecycleMode, ClientServiceExt, RoleClient};
@@ -35,7 +38,7 @@ pub(crate) const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
 
 /// How a connection agrees on the MCP revision, and what its requests
 /// carry: Python's `protocol`, `propagate_trace_context` and
-/// `client_extensions` (RFC §21.2).
+/// `client_extensions`, and whether it has a `question_handler` (RFC §21.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Protocol {
     /// Probe the server's discovery first (`"auto"`), or go straight to the
@@ -45,6 +48,8 @@ pub(crate) struct Protocol {
     pub(crate) propagate_trace_context: bool,
     /// The extensions the client declares in its capabilities, checked.
     extensions: Arc<ExtensionCapabilities>,
+    /// Whether the host answers a server's questions.
+    answers_questions: bool,
 }
 
 impl Protocol {
@@ -67,6 +72,7 @@ impl Protocol {
             probe,
             propagate_trace_context,
             extensions: Arc::default(),
+            answers_questions: false,
         })
     }
 
@@ -78,15 +84,33 @@ impl Protocol {
         }
     }
 
-    /// What the client says of itself in the handshake, and on each request
-    /// of a 2026-07-28 connection: MCP 2025-11-25, as Python's SDK opens it,
-    /// with the extensions it declares. Without any, its capabilities are
-    /// empty, as Python's SDK sends them.
-    pub(crate) fn client(&self) -> ClientConfig {
+    /// The same, its client declaring that the host answers a server's
+    /// questions when `answers`.
+    pub(crate) fn answering(self, answers: bool) -> Self {
+        Self {
+            answers_questions: answers,
+            ..self
+        }
+    }
+
+    /// What the client says of itself in the handshake, and, when `modern`,
+    /// on each request of a 2026-07-28 connection: MCP 2025-11-25, as
+    /// Python's SDK opens it, with the extensions it declares. Without any,
+    /// its capabilities are empty, as Python's SDK sends them. A host that
+    /// answers questions is declared to a 2026-07-28 server alone: an earlier
+    /// one asks by requests of its own, which the provider does not answer.
+    pub(crate) fn client(&self, modern: bool) -> ClientConfig {
         let mut config =
             ClientConfig::default().with_protocol_version(ProtocolVersion::V_2025_11_25);
         if !self.extensions.is_empty() {
             config.capabilities.extensions = Some(self.extensions.as_ref().clone());
+        }
+        if modern && self.answers_questions {
+            config.capabilities.elicitation = Some(
+                ElicitationCapability::new()
+                    .with_form(FormElicitationCapability::default())
+                    .with_url(UrlElicitationCapability::default()),
+            );
         }
         config
     }

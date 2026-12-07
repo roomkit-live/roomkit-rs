@@ -19,7 +19,9 @@ use roomkit::{
 };
 use roomkit_ai::testing::ScriptedProvider;
 use roomkit_ai::{AiChannel, AiChannelOptions};
-use roomkit_mcp::{AsToolHandlerOptions, FromCommandOptions, McpError, McpToolProvider};
+use roomkit_mcp::{
+    AsToolHandlerOptions, FromCommandOptions, McpError, McpQuestionHandler, McpToolProvider,
+};
 
 /// The stand-in server (`fixtures/fake_server.rs`).
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-mcp-server");
@@ -86,6 +88,12 @@ impl Fake {
     /// identifier, with their settings.
     pub(crate) fn client_extensions(mut self, declared: &serde_json::Value) -> Self {
         self.options.client_extensions = declared.as_object().cloned();
+        self
+    }
+
+    /// The same server, `handler` answering what it asks.
+    pub(crate) fn question_handler(mut self, handler: McpQuestionHandler) -> Self {
+        self.options.question_handler = Some(handler);
         self
     }
 

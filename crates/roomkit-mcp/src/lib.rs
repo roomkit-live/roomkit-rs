@@ -47,6 +47,12 @@
 //!   nested `$schema`, a subschema or an embedded resource naming another
 //!   dialect than the root's, and whether a document not held is reached
 //!   under `not`, `anyOf` or `contains`.
+//! - A server of MCP 2026-07-28 may ask something before it gives a tool
+//!   call's or a resource read's result: a form to fill in, a page to open.
+//!   The provider's [`question_handler`](FromCommandOptions::question_handler)
+//!   answers ([`McpQuestion`], [`McpAnswer`]), and the request is made again
+//!   with its answers (RFC §21.2). Without one, the client declares that no
+//!   one answers, and a server that asks all the same fails the call.
 //!
 //! A server's process stops, with the processes it started (its process
 //! group, on Unix), when the host closes the provider, or when the last
@@ -105,6 +111,7 @@ mod param_headers;
 mod process;
 mod protocol;
 mod provider;
+mod questions;
 mod raw;
 mod raw_stdio;
 mod resources;
@@ -129,3 +136,4 @@ pub use self::provider::{
 };
 
 pub use self::host::{ReadResourceOptions, RequestOptions};
+pub use self::questions::{McpAnswer, McpAnswerAction, McpQuestion, McpQuestionHandler};

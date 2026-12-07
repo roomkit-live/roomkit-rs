@@ -44,7 +44,7 @@ pub(super) async fn connect(
         filter: filter.clone(),
         connect_timeout: timeout.unwrap_or(std::time::Duration::from_secs(60)),
     };
-    let config = protocol.client();
+    let config = protocol.client(false);
     let (client, finished, failure) = Client::new(capture.clone())?;
     let interrupted = Arc::new(Notify::new());
     let writer_stop = Arc::clone(&interrupted);

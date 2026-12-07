@@ -121,6 +121,28 @@ pub enum McpError {
         /// The words, bounded.
         message: String,
     },
+    /// Before it gives a tool call's or a resource read's result, the server
+    /// asks for what the host does not answer (no `question_handler`, or
+    /// neither a form nor a page), wrongly, or without end (RFC §21.2):
+    /// Python's `RuntimeError`, in its words.
+    #[error("{message}")]
+    InputRequired {
+        /// The words, bounded.
+        message: String,
+    },
+    /// The host's answer to a server's question is not sent: it breaks the
+    /// form's schema, or fills in a page to open (RFC §21.2). Python's
+    /// `RuntimeError`, in its words, which name the field and the rule, never
+    /// the value.
+    #[error("{message}")]
+    AnswerRefused {
+        /// The words, bounded.
+        message: String,
+    },
+    /// The host's `question_handler` failed, and so did the call: what
+    /// Python's handler raises.
+    #[error(transparent)]
+    QuestionHandler(roomkit_ai::ToolError),
     /// A host request's parameters or result, or a resource value, violate
     /// the public model: Python's Pydantic `ValidationError`. No server
     /// payload is included.
