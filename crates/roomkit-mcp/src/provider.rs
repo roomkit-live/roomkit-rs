@@ -415,6 +415,10 @@ impl McpToolProvider {
     /// The handler serving the provider's tools, for an AI channel's
     /// `tool_handler`: Python's `as_tool_handler()`.
     ///
+    /// It has no bound of its own: a channel bounds each call
+    /// (`tool_timeouts`, 30 seconds by default for an AI channel). Code that
+    /// calls it outside a channel bounds it itself.
+    ///
     /// An MCP alias `mcp__<server>__<tool>` runs `<tool>`. A provider with
     /// a label serves only the aliases naming it, and declines one naming
     /// another server ([`ToolError::UnservedToolCall`]), for the next
@@ -698,9 +702,9 @@ impl McpToolProvider {
         let mut time = ServerTime::new(timeout);
         let result = match questions.settled(call, &subject, &mut time).await? {
             Called::Result(result) => *result,
-            Called::Task(task) => {
+            Called::Task { server, given } => {
                 server
-                    .task_s_result(task, questions, &subject, &mut time)
+                    .task_s_result(given, questions, &subject, &mut time)
                     .await?
             }
         };

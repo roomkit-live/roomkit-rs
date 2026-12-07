@@ -11,7 +11,9 @@ use pretty_assertions::assert_eq;
 use roomkit::model::Metadata;
 use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
 use roomkit_ai::{AiChannelOptions, ToolError};
-use roomkit_mcp::{CallToolOptions, McpError, McpQuestionHandler, McpToolProvider, RequestOptions};
+use roomkit_mcp::{
+    CallToolOptions, McpAnswer, McpError, McpQuestionHandler, McpToolProvider, RequestOptions,
+};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -124,6 +126,26 @@ async fn a_dropped_call_s_task_is_cancelled() {
     assert_eq!(cancel["params"]["taskId"], "t");
 }
 
+/// Its runtime sends the cancellation, whoever drops the call.
+#[test]
+fn a_call_dropped_outside_its_runtime_cancels_its_task() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let scripted = Scripted::new();
+    let server = runtime.block_on(office(&scripted, 1, &json!("silent"), None));
+    let mut call = Box::pin(called(&server, "report"));
+    let ended = runtime.block_on(async {
+        tokio::select! {
+            ended = &mut call => Some(ended),
+            () = asked_for(&scripted, "tasks/get") => None,
+        }
+    });
+    assert!(ended.is_none(), "{ended:?}");
+    drop(call);
+    runtime.block_on(asked_for(&scripted, "tasks/cancel"));
+    runtime.block_on(server.close());
+    assert_eq!(times(&scripted, "tasks/cancel"), 1);
+}
+
 #[tokio::test]
 async fn a_call_dropped_while_a_person_is_asked_cancels_its_task() {
     let scripted = Scripted::new();
@@ -183,6 +205,40 @@ async fn a_provider_that_closes_cancels_the_tasks_it_follows() {
     assert_eq!(times(&scripted, "tasks/get"), 1);
 }
 
+/// The provider is closed and connected again while a person answers: the
+/// connection that takes the answer gives the task.
+#[tokio::test]
+async fn a_task_is_followed_on_the_connection_that_gave_it() {
+    let scripted = Scripted::new();
+    let mut plan = plan(1, &completed());
+    let question = asking()["result"]["inputRequests"].clone();
+    let asks = json!({"result":{"resultType":"input_required","inputRequests":question}});
+    // Each connection's server asks at its first call.
+    plan["tools/call"] = json!({"each":[asks, plan["tools/call"]]});
+    let (asked, entered) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let person = (Arc::clone(&asked), Arc::clone(&entered));
+    let handler = McpQuestionHandler::new(move |_question| {
+        let (asked, entered) = person.clone();
+        async move {
+            asked.notify_one();
+            entered.notified().await;
+            Ok(McpAnswer::decline())
+        }
+    });
+    let server = scripted.server(&plan).question_handler(handler);
+    let server = server.connect().await.unwrap();
+    let call = calling(&server);
+    asked.notified().await;
+    server.close().await;
+    server.connect().await.unwrap();
+    entered.notify_one();
+    asked.notified().await;
+    entered.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), call).await;
+    server.close().await;
+    assert_eq!(result.unwrap().unwrap().unwrap(), "42 pages");
+}
+
 #[tokio::test]
 async fn a_server_silent_about_a_cancel_does_not_hold_the_closing() {
     let scripted = Scripted::new();
@@ -195,13 +251,12 @@ async fn a_server_silent_about_a_cancel_does_not_hold_the_closing() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let closing = tokio::spawn(async move { server.close().await });
     asked_for(&scripted, "tasks/cancel").await;
-    // Two seconds at most: the clock, paused, moves on to what is waited for.
+    // Two seconds at most are waited, then the server is stopped.
     tokio::time::pause();
-    let waited = tokio::time::Instant::now();
-    closing.await.unwrap();
-    let waited = waited.elapsed();
+    tokio::time::advance(Duration::from_secs(2)).await;
     tokio::time::resume();
-    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    let closed = tokio::time::timeout(Duration::from_secs(1), closing).await;
+    assert!(closed.is_ok(), "the closing waits longer");
     assert!(matches!(call.await.unwrap(), Err(McpError::NotConnected)));
 }
 
@@ -300,7 +355,7 @@ async fn an_agent_s_call_lasts_as_long_as_its_channel_lets_it() {
 async fn the_channel_s_bound_on_a_tool_cancels_its_task() {
     let scripted = Scripted::new();
     let server = office(&scripted, HOUR, &completed(), None).await;
-    let (model, agent) = reporting(&server, Duration::from_millis(50));
+    let (model, agent) = reporting(&server, Duration::from_millis(300));
     let room = Room::with(agent).await;
     room.says("Write the report.").await;
     asked_for(&scripted, "tasks/cancel").await;

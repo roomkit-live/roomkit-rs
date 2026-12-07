@@ -50,8 +50,13 @@ const CANCEL_TIME: Duration = Duration::from_secs(2);
 pub(crate) enum Called {
     /// Its result.
     Result(Box<CallToolResult>),
-    /// The task it runs the call as: its `task` result, as it sent it.
-    Task(Metadata),
+    /// The task it runs the call as.
+    Task {
+        /// Its connection: no other knows the task.
+        server: McpServer,
+        /// Its `task` result, as it sent it.
+        given: Metadata,
+    },
 }
 
 /// Whether `result` is a task a server gives in the place of its result.
@@ -88,6 +93,8 @@ impl Tasks {
 struct Followed<'a> {
     server: &'a McpServer,
     task_id: String,
+    /// Where the call runs: its future may be dropped elsewhere.
+    runtime: Option<Handle>,
 }
 
 impl Followed<'_> {
@@ -99,7 +106,8 @@ impl Followed<'_> {
 
 impl Drop for Followed<'_> {
     fn drop(&mut self) {
-        self.server.cancel_task(&self.task_id);
+        self.server
+            .cancel_task(&self.task_id, self.runtime.as_ref());
     }
 }
 
@@ -126,6 +134,7 @@ impl McpServer {
         let followed = Followed {
             server: self,
             task_id: task_id.to_owned(),
+            runtime: Handle::try_current().ok(),
         };
         lock(&self.tasks().running).insert(followed.task_id.clone());
         let ended = self
@@ -148,16 +157,16 @@ impl McpServer {
         let mut rounds = 0;
         // A task given as anything but at work has more to say at once.
         let mut due = text(&given, "status") != Some("working");
-        let mut task = given;
+        let mut every = interval(&given, PAUSE);
         loop {
             if !due {
-                let pause = interval(&task).min(time.left());
-                self.tasks().pause(pause).await;
+                self.tasks().pause(every.min(time.left())).await;
             }
             due = false;
-            task = self
+            let task = self
                 .ask_of_a_task("tasks/get", &named, subject, time)
                 .await?;
+            every = interval(&task, every);
             match text(&task, "status") {
                 Some("working") => continue,
                 Some("completed" | "failed" | "cancelled") => {
@@ -213,14 +222,13 @@ impl McpServer {
 
     /// Tells the server nobody waits for the task any more, unless it ended
     /// or was told already. The caller does not wait for the server.
-    fn cancel_task(&self, task_id: &str) {
+    fn cancel_task(&self, task_id: &str, runtime: Option<&Handle>) {
+        let Some(runtime) = runtime else {
+            return;
+        };
         if !lock(&self.tasks().running).remove(task_id) {
             return;
         }
-        // Outside a runtime nothing can be sent, and no connection lives.
-        let Ok(runtime) = Handle::try_current() else {
-            return;
-        };
         let named = Metadata::from_iter([("taskId".to_owned(), json!(task_id))]);
         let params = self.carrying_trace(Some(named));
         let server = self.clone();
@@ -242,8 +250,9 @@ impl McpServer {
     pub(crate) async fn close_tasks(&self) {
         self.tasks().closing.send_replace(true);
         let running: Vec<String> = lock(&self.tasks().running).iter().cloned().collect();
+        let runtime = Handle::try_current().ok();
         for task_id in running {
-            self.cancel_task(&task_id);
+            self.cancel_task(&task_id, runtime.as_ref());
         }
         let cancels = std::mem::take(&mut *lock(&self.tasks().cancels));
         let sent = async {
@@ -259,10 +268,11 @@ fn text<'a>(task: &'a Metadata, member: &str) -> Option<&'a str> {
     task.get(member).and_then(Value::as_str)
 }
 
-/// The wait before the server is asked again, as `task` says.
-fn interval(task: &Metadata) -> Duration {
+/// The wait before the server is asked again: the one `task` gives, or else
+/// the one `before`.
+fn interval(task: &Metadata, before: Duration) -> Duration {
     let Some(milliseconds) = task.get("pollIntervalMs").and_then(Value::as_f64) else {
-        return PAUSE;
+        return before;
     };
     let seconds = (milliseconds / 1000.0).max(LEAST_PAUSE.as_secs_f64());
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
@@ -339,10 +349,11 @@ mod tests {
             (json!({"pollIntervalMs":"5"}), 1000),
             (json!({"pollIntervalMs":true}), 1000),
         ] {
-            let waited = interval(given.as_object().unwrap());
+            let waited = interval(given.as_object().unwrap(), PAUSE);
             assert_eq!(waited, Duration::from_millis(milliseconds), "{given}");
         }
         let endless = json!({"pollIntervalMs":1e300});
-        assert_eq!(interval(endless.as_object().unwrap()), Duration::MAX);
+        let waited = interval(endless.as_object().unwrap(), PAUSE);
+        assert_eq!(waited, Duration::MAX);
     }
 }

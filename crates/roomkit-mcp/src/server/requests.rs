@@ -44,7 +44,8 @@ impl McpServer {
         };
         let given = given.ok_or(ServiceError::UnexpectedResponse)?;
         Ok(if gives_a_task(&given) {
-            Answered::Result(Called::Task(given))
+            let server = self.clone();
+            Answered::Result(Called::Task { server, given })
         } else {
             Answered::InputRequired(given)
         })
