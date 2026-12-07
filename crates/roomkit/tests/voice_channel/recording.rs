@@ -281,7 +281,7 @@ async fn a_session_closed_during_its_start_hook_announces_start_then_stop()
     call.kit.hook(
         roomkit::HookTrigger::OnRecordingStarted,
         move |_: roomkit::voice::RecordingStartedEvent, _: roomkit::model::RoomContext| {
-            let gate = gate.clone();
+            let gate = Arc::clone(&gate);
             async move {
                 gate.0.notify_one();
                 gate.1.notified().await;
@@ -292,19 +292,28 @@ async fn a_session_closed_during_its_start_hook_announces_start_then_stop()
             ..Default::default()
         },
     )?;
+    let finalized = Arc::new(Notify::new());
+    let finished = Arc::clone(&finalized);
+    call.kit.hook(
+        roomkit::HookTrigger::OnRecordingStopped,
+        move |_: roomkit::voice::RecordingStoppedEvent, _: roomkit::model::RoomContext| {
+            finished.notify_one();
+            async {}
+        },
+        roomkit::HookOptions {
+            execution: roomkit::HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let stopped = Arc::new(Notify::new());
-    let started = Arc::new(Notify::new());
     for name in ["recording_started", "recording_stopped"] {
         let seen = Arc::clone(&seen);
         let stopped = Arc::clone(&stopped);
-        let started = Arc::clone(&started);
         call.kit.on(name, move |_| {
             seen.lock().unwrap().push(name);
             if name == "recording_stopped" {
                 stopped.notify_one();
-            } else {
-                started.notify_one();
             }
             async {}
         })?;
@@ -325,9 +334,10 @@ async fn a_session_closed_during_its_start_hook_announces_start_then_stop()
         .bind_session(Arc::clone(&session), &call.room, binding)?;
     progress.0.notified().await;
     call.voice.unbind_session(&session);
-    let _ = tokio::time::timeout(Duration::from_millis(60), stopped.notified()).await;
+    tokio::time::timeout(Duration::from_secs(2), finalized.notified()).await?;
+    assert!(seen.lock().unwrap().is_empty());
     progress.1.notify_one();
-    tokio::time::timeout(Duration::from_secs(1), started.notified()).await?;
+    tokio::time::timeout(Duration::from_secs(2), stopped.notified()).await?;
     roomkit::testing::idle(&call.kit).await;
     let announcements = seen.lock().unwrap().clone();
     call.kit.close().await?;
