@@ -683,6 +683,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   referenced by its result when the tool fails or an ON_TOOL_CALL hook
   withholds the result: the model sees the schema and can correct its call (RFC
   §6.4, RMK-2627).
+- A tool a hook withdraws is no longer referenced by the results of the turn,
+  which made the provider refuse the next request (RFC §6.4, RMK-2627).
 
 - The AI tool loop records `truncated` when the provider reaches its output or
   context limit while answering. Any text already delivered stays in the room.

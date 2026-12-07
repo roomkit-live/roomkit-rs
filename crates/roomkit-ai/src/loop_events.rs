@@ -227,7 +227,8 @@ pub enum ToolDeclarationOrigin {
     Always,
     /// Admitted by the channel's pinned tools.
     Pinned,
-    /// Called or found by the room in an earlier turn.
+    /// Called or found by the room in an earlier turn, or called by its name in
+    /// this one.
     Sticky,
     /// Revealed by `find_tools` in this turn.
     Revealed,

@@ -219,10 +219,15 @@ pub(super) fn references(messages: &[AiMessage]) -> HashSet<String> {
         .collect()
 }
 
-/// Adapt a turn to a fallback or gateway that cannot consume references.
+/// The turn as its provider can take it: without the references to the tools
+/// it no longer declares, or, for a fallback or gateway that cannot consume
+/// references, with the referenced tools declared plainly.
 pub(super) fn declared_for(supports_deferred: bool, context: &AiContext) -> AiContext {
     let mut context = context.clone();
     if supports_deferred {
+        // A vendor refuses a request that references a tool a hook withdrew.
+        let declared: HashSet<&str> = context.tools.iter().map(|t| t.name.as_str()).collect();
+        retain_references(&mut context.messages, |name| declared.contains(name));
         return context;
     }
     let referenced = references(&context.messages);
@@ -238,14 +243,18 @@ pub(super) fn declared_for(supports_deferred: bool, context: &AiContext) -> AiCo
     context
         .messages
         .retain(|message| message.metadata.get("reopening") != Some(&json!(true)));
-    for message in &mut context.messages {
+    retain_references(&mut context.messages, |_| false);
+    context
+}
+
+fn retain_references(messages: &mut [AiMessage], kept: impl Fn(&str) -> bool) {
+    for message in messages {
         if let AiMessageContent::Parts(parts) = &mut message.content {
             for part in parts {
                 if let AiContentPart::ToolResult(result) = part {
-                    result.references.clear();
+                    result.references.retain(|name| kept(name));
                 }
             }
         }
     }
-    context
 }

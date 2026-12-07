@@ -391,7 +391,8 @@ pub struct AiToolResultPart {
     /// How the call ended (RFC §6.7), carried without inferring it from
     /// result text. A result may have no recorded outcome.
     pub outcome: Option<ToolCallOutcome>,
-    /// Deferred tools made callable by this result, in declaration order.
+    /// Deferred tools made callable by this result, in declaration order. A
+    /// failed result may carry some: the called tool itself.
     pub references: Vec<String>,
 }
 
