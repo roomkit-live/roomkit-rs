@@ -197,8 +197,16 @@ impl SemanticTurns {
             .collect::<Vec<_>>()
             .join(" ")
     }
+    pub(super) fn speaker_changed(&self, next: &TranscriptionResult) -> bool {
+        self.parts
+            .last()
+            .is_some_and(|part| part.speaker() != next.speaker())
+    }
     pub(super) fn take(&mut self) -> Option<TranscriptionResult> {
         self.deadline = None;
+        if let Some(job) = self.job.take() {
+            job.abort();
+        }
         self.context.conversation_history.clear();
         self.context.audio_bytes = None;
         self.context.transcript.clear();

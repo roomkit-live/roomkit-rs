@@ -43,6 +43,8 @@
 pub mod addresses;
 pub mod attachment;
 pub(crate) mod authors;
+#[doc(hidden)]
+pub use authors::named_on;
 pub mod chain_depth;
 pub mod discussion;
 pub mod edits;

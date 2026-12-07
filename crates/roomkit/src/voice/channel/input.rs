@@ -244,6 +244,9 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         })
     }
 
+    fn overlapping_reply(&self) -> Option<String> {
+        Some(lock(&self.bound.playing).words.clone())
+    }
     fn echo_reference(&self, pending: bool) -> Option<String> {
         let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
         let position = backend.rendered_audio(&self.bound.session);
@@ -345,24 +348,46 @@ async fn route<S: ConversationStore>(
             return Ok(());
         };
         let turn_start = backend.and_then(|b| b.rendered_audio(&bound.session));
-        let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
-        let Some(handle) = handle else {
+        let batch = std::iter::once(words).chain(turns.queued_siblings());
+        let (handles, superseded) = turns
+            .during_reply(async {
+                let mut handles = Vec::new();
+                for words in batch {
+                    if let Some(handle) = submit(&kit, bound, words).await? {
+                        handles.push(super::interruption::Active(handle));
+                    }
+                }
+                Ok(handles)
+            })
+            .await?;
+        if handles.is_empty() {
             continue;
+        }
+        let drain = async {
+            futures_util::future::try_join_all(handles.iter().map(|h| wait(&h.0))).await?;
+            Ok(())
         };
-        let _guard = super::interruption::Active(handle.clone());
-        let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
-        if cut {
+        if superseded || turns.during_playback("", || false, drain).await? {
             let playback = lock(&bound.playing).clone();
             let position = backend.and_then(|b| b.rendered_audio(&bound.session));
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
             if let Some(b) = backend {
                 b.interrupt(&bound.session);
             }
-            let (result, _) = turns
-                .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
+            for handle in &handles {
+                let (result, _) = turns
+                    .during_reply(async { Ok(handle.0.cancel(CancelOptions::default()).await?) })
+                    .await?;
+                super::interruption::record(
+                    &kit,
+                    bound,
+                    result,
+                    playback.clone(),
+                    position,
+                    turn_start,
+                )
                 .await?;
-            super::interruption::record(&kit, bound, result, playback, position, turn_start)
-                .await?;
+            }
         }
     }
     Ok(())
@@ -378,10 +403,9 @@ async fn uninterrupted<S: ConversationStore>(
     loop {
         tokio::select! {
             result = pending.next(), if !pending.is_empty() => { if let Some(result) = result { result?; } },
-            result = turns.next_transcript() => {
+            result = turns.next_transcript(), if pending.len() < 16 => {
                 let Some(words) = result? else { break; };
                 let Some(kit) = kit.upgrade() else { break; };
-                if pending.len() >= 16 { return Err("voice agent could not keep up with incoming turns".into()); }
                 if let Some(handle) = submit(&kit,bound,words).await? {
                     let guard = super::interruption::Active(handle);
                     pending.push(async move { wait(&guard.0).await });
@@ -407,7 +431,7 @@ async fn submit<S: ConversationStore>(
         &ChannelType::VOICE,
     );
     let speaker = super::speakers::Attribution::new(&words, epoch);
-    let decision = hooks
+    let mut decision = hooks
         .run(crate::voice::TranscriptionEvent::new(
             Arc::clone(session),
             words.text,
@@ -417,6 +441,9 @@ async fn submit<S: ConversationStore>(
     if decision.blocked.is_some() || decision.payload.text.trim().is_empty() {
         return Ok(None);
     }
+    speaker
+        .check_participant(kit, session, &mut decision.payload)
+        .await?;
     let mut message = InboundMessage::new(
         session.channel_id.clone(),
         speaker.sender(&decision.payload, &session.participant_id),

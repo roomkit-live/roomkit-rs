@@ -222,7 +222,7 @@ impl<'a> People<'a> {
 /// (RFC §5.5, §11.2), as Python's `People.named_on` reads it: the record of
 /// that id, else of that identity, reached through the channel, else the
 /// sender's own record the id names there.
-pub(crate) fn named_on<'a>(
+pub fn named_on<'a>(
     participants: &'a [Participant],
     participant_id: &str,
     channel_id: &str,

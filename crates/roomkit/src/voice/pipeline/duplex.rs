@@ -18,6 +18,7 @@ pub struct DuplexTurns<'a> {
     segments: Vec<TranscriptionResult>,
     ready: VecDeque<(Option<u64>, TranscriptionResult)>,
     pub(crate) speaker_epoch: Option<u64>,
+    heard_alone: std::collections::HashSet<String>,
     ended: bool,
     pending_echo: bool,
     echo_segments: Vec<TranscriptionResult>,
@@ -39,6 +40,9 @@ pub(crate) enum Recognition {
 
 pub(crate) trait TurnObserver: Send + Sync {
     fn echo_reference(&self, pending: bool) -> Option<String>;
+    fn overlapping_reply(&self) -> Option<String> {
+        None
+    }
     fn playback_id(&self) -> Option<u64> {
         None
     }
@@ -88,6 +92,7 @@ impl<'a> DuplexTurns<'a> {
             segments: Vec::new(),
             ready: VecDeque::new(),
             speaker_epoch: None,
+            heard_alone: std::collections::HashSet::new(),
             ended: false,
             pending_echo: false,
             echo_segments: Vec::new(),
@@ -182,7 +187,7 @@ impl<'a> DuplexTurns<'a> {
                     if let Some((complete, confidence)) = gate.decide(wake?) {
                         let text = gate.words();
                         if complete && let Some(words) = gate.take() {
-                            self.queue_segments(words)?;
+                            self.ready.push_back((self.speaker_epoch, words));
                         }
                         if let Some(observer) = &self.observer {
                             observer.decision(complete, text, confidence).await;
@@ -280,25 +285,15 @@ impl<'a> DuplexTurns<'a> {
             }
             Recognition::StableEvidence(words) => (words, true, None),
             Recognition::StreamEnded => {
-                if let Some(epoch) = self.speaker_epoch {
-                    if let Some(words) = self.semantic.as_mut().and_then(SemanticTurns::take) {
-                        self.queue_segments(words)?;
-                    }
-                    self.speaker_epoch = Some(epoch + 1);
-                }
-                if let Some(gate) = self.backchannel.as_mut() {
-                    gate.begin(None);
-                }
-                if let Some(gate) = self.semantic.as_mut() {
-                    gate.end(false);
-                }
-                self.pending_echo = false;
-                self.echo_segments.clear();
-                self.segments.clear();
-                self.tail = None;
+                self.close_epoch();
                 return Ok(false);
             }
         };
+        if self.speaker_epoch.is_some() && result.is_final && !result.segments.is_empty() {
+            return self
+                .diarized_final(result, playing_now, playing.filter(|_| guard()))
+                .await;
+        }
         self.recognized(
             result,
             evidence_only,
@@ -307,6 +302,54 @@ impl<'a> DuplexTurns<'a> {
             playing.filter(|_| guard()),
         )
         .await
+    }
+
+    fn close_epoch(&mut self) {
+        if let Some(epoch) = self.speaker_epoch {
+            if let Some(words) = self.semantic.as_mut().and_then(SemanticTurns::take) {
+                self.ready.push_back((self.speaker_epoch, words));
+            }
+            self.heard_alone.clear();
+            self.speaker_epoch = Some(epoch + 1);
+        }
+        if let Some(gate) = self.backchannel.as_mut() {
+            gate.begin(None);
+        }
+        if let Some(gate) = self.semantic.as_mut() {
+            gate.end(false);
+        }
+        self.pending_echo = false;
+        self.echo_segments.clear();
+        self.segments.clear();
+        self.tail = None;
+    }
+
+    async fn diarized_final(
+        &mut self,
+        result: TranscriptionResult,
+        playing_now: bool,
+        guarded_reply: Option<&str>,
+    ) -> Result<bool, ChannelError> {
+        // A single final can contain multiple speakers. Each segment must pass the
+        // echo and turn detectors with its own words before reaching the room.
+        if self.ready.len() >= 16 {
+            return Err("voice agent could not keep up with incoming turns".into());
+        }
+        let mut spoke = false;
+        for segment in result.segments {
+            if segment.text.trim().is_empty() {
+                continue;
+            }
+            let mut words = TranscriptionResult::new(segment.text.clone());
+            words.language.clone_from(&result.language);
+            words.confidence = result.confidence;
+            words.segments.push(segment);
+            words.is_speech_end = true;
+            spoke |= self
+                .recognized(words, false, None, playing_now, guarded_reply)
+                .await?;
+        }
+        Ok(spoke)
     }
 
     async fn recognized(
@@ -326,18 +369,40 @@ impl<'a> DuplexTurns<'a> {
             self.echo_segments.clear();
         }
         let reference = reference.as_deref().or(guarded_reply);
+        let diarized_reply = if self.speaker_epoch.is_some() && playing_now {
+            self.observer.as_ref().and_then(|o| o.overlapping_reply())
+        } else {
+            None
+        };
+        let reference = reference.or(diarized_reply.as_deref());
         let mut report = None;
         let evidence = self.backchannel.as_ref().map(|gate| gate.evidence(&result));
         let combined = matches!(evidence, Some(std::borrow::Cow::Owned(_)));
         let echo_text = evidence.as_deref().unwrap_or(&result.text);
-        let echoed = reference
-            .or_else(|| {
-                self.tail
-                    .as_ref()
-                    .filter(|(_, until)| *until > Instant::now())
-                    .map(|(t, _)| t.as_str())
-            })
-            .is_some_and(|r| echoes(echo_text.trim(), r, !result.is_final));
+        let label = self
+            .speaker_epoch
+            .and(result.speaker())
+            .filter(|_| result.is_final);
+        if let Some(label) = label
+            && !playing_now
+            && reference.is_none()
+            && !self.pending_echo
+        {
+            self.heard_alone.insert(label.to_owned());
+        }
+        let known_voice = label.is_some_and(|l| self.heard_alone.contains(l));
+        let echoed = !known_voice
+            && reference
+                .or_else(|| {
+                    self.tail
+                        .as_ref()
+                        .filter(|(_, until)| *until > Instant::now())
+                        .map(|(t, _)| t.as_str())
+                })
+                .is_some_and(|r| {
+                    echoes(echo_text.trim(), r, !result.is_final)
+                        || (label.is_some() && echoes_nearly(echo_text, r))
+                });
         let held = self.backchannel.as_mut().is_some_and(|gate| {
             if echoed {
                 gate.received_words();
@@ -372,7 +437,7 @@ impl<'a> DuplexTurns<'a> {
             reference,
             evidence_only,
             frame,
-            combined.then_some(echoed),
+            (combined || label.is_some()).then_some(echoed),
         )?;
         if human && let Some(observer) = &self.observer {
             observer.caller_spoke();
@@ -383,25 +448,11 @@ impl<'a> DuplexTurns<'a> {
         Ok(human)
     }
 
-    fn queue_segments(&mut self, mut words: TranscriptionResult) -> Result<(), ChannelError> {
-        if self.speaker_epoch.is_some() && !words.segments.is_empty() {
-            for segment in std::mem::take(&mut words.segments) {
-                if segment.text.trim().is_empty() {
-                    continue;
-                }
-                if self.ready.len() >= 16 {
-                    return Err("voice agent could not keep up with incoming turns".into());
-                }
-                let mut turn = TranscriptionResult::new(segment.text.clone());
-                turn.language.clone_from(&words.language);
-                turn.segments.push(segment);
-                turn.is_speech_end = true;
-                self.ready.push_back((self.speaker_epoch, turn));
-            }
-        } else {
-            self.ready.push_back((self.speaker_epoch, words));
+    pub(crate) fn queued_siblings(&mut self) -> Vec<(Option<u64>, TranscriptionResult)> {
+        if self.speaker_epoch.is_some() {
+            return self.ready.drain(..).collect();
         }
-        Ok(())
+        Vec::new()
     }
 
     #[cfg(test)]
@@ -463,14 +514,20 @@ impl<'a> DuplexTurns<'a> {
             self.echo_segments.clear();
         }
         if result.is_speech_end && !self.segments.is_empty() {
-            if self.ready.len() >= 16 {
+            if self.speaker_epoch.is_none() && self.ready.len() >= 16 {
                 return Err("voice agent could not keep up with incoming turns".into());
             }
             let words = complete(std::mem::take(&mut self.segments));
             if let Some(gate) = self.semantic.as_mut() {
+                if self.speaker_epoch.is_some()
+                    && gate.speaker_changed(&words)
+                    && let Some(previous) = gate.take()
+                {
+                    self.ready.push_back((self.speaker_epoch, previous));
+                }
                 gate.append(words, frame)?;
             } else {
-                self.queue_segments(words)?;
+                self.ready.push_back((self.speaker_epoch, words));
             }
         }
         Ok(speech)
@@ -495,19 +552,27 @@ pub(crate) fn complete(parts: Vec<TranscriptionResult>) -> TranscriptionResult {
     result
 }
 
+fn words(text: &str) -> Vec<String> {
+    use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
+    let folded: String = roomkit_core::rules::casefold(text)
+        .nfkd()
+        .filter(|&c| canonical_combining_class(c) == 0)
+        .collect();
+    folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+fn echoes_nearly(heard: &str, reply: &str) -> bool {
+    let heard = words(heard);
+    heard.len() >= 3
+        && words(reply).windows(heard.len()).any(|part| {
+            let matched = part.iter().zip(&heard).filter(|(a, b)| a == b).count();
+            matched >= 3 && heard.len() - matched <= 1
+        })
+}
 fn echoes(heard: &str, reply: &str, interim: bool) -> bool {
-    fn words(text: &str) -> Vec<String> {
-        use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
-        let folded: String = roomkit_core::rules::casefold(text)
-            .nfkd()
-            .filter(|&c| canonical_combining_class(c) == 0)
-            .collect();
-        folded
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_owned)
-            .collect()
-    }
     let heard = words(heard);
     let Some((last, prefix)) = heard.split_last() else {
         return false;
@@ -536,6 +601,50 @@ mod tests {
             is_speech_end: end,
             ..TranscriptionResult::new(text)
         }
+    }
+    fn labeled(speaker: &str, text: &str) -> TranscriptionResult {
+        let mut r = result(text, true, false, true);
+        r.segments.push(crate::voice::SpeakerSegment::new(
+            Some(speaker.into()),
+            text,
+        ));
+        r
+    }
+    #[tokio::test]
+    async fn a_large_final_keeps_all_siblings_without_interrupting_their_replies()
+    -> Result<(), ChannelError> {
+        let mut words = labeled("A", "one");
+        for _ in 0..20 {
+            words.segments.extend(labeled("B", "two").segments);
+        }
+        let mut turns = results(vec![words]);
+        turns.speaker_epoch = Some(0);
+        assert_eq!(turns.next_turn().await?.as_deref(), Some("one"));
+        assert_eq!(turns.queued_siblings().len(), 20);
+        assert!(!turns.during_reply(async { Ok(()) }).await?.1);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn a_voice_heard_alone_may_repeat_the_reply_but_an_unknown_echo_is_discarded()
+    -> Result<(), ChannelError> {
+        let mut turns = results(vec![]);
+        turns.speaker_epoch = Some(0);
+        turns
+            .diarized_final(labeled("A", "hello"), false, None)
+            .await?;
+        let reply = "the kitchen lamp or the living room lamp";
+        assert!(
+            !turns
+                .diarized_final(labeled("B", reply), true, Some(reply))
+                .await?
+        );
+        assert!(
+            turns
+                .diarized_final(labeled("A", reply), true, Some(reply))
+                .await?
+        );
+        assert_eq!(turns.queued_siblings().len(), 2);
+        Ok(())
     }
     #[tokio::test]
     async fn a_caller_cuts_playback_before_the_endpoint_and_keeps_the_first_words() {

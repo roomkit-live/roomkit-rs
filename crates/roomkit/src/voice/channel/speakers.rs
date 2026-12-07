@@ -26,6 +26,25 @@ pub struct SpeakerChangeEvent {
     /// Index of the continuous STT stream.
     pub speaker_epoch: Option<u64>,
 }
+impl SpeakerChangeEvent {
+    /// Timestamp a change reported by the pipeline, before optional STT attribution.
+    pub fn new(
+        session: Arc<VoiceSession>,
+        speaker_id: String,
+        confidence: Option<f64>,
+        is_new_speaker: bool,
+    ) -> Self {
+        Self {
+            session,
+            speaker_id,
+            confidence,
+            is_new_speaker,
+            timestamp: SystemEnvironment.now(),
+            source: "pipeline".into(),
+            speaker_epoch: None,
+        }
+    }
+}
 impl TurnPayload for SpeakerChangeEvent {
     const TRIGGER: HookTrigger = HookTrigger::OnSpeakerChange;
 }
@@ -76,6 +95,21 @@ impl Attribution {
             ..Default::default()
         }
     }
+    pub(super) async fn check_participant<S: crate::ConversationStore>(
+        &self,
+        kit: &crate::RoomKit<S>,
+        session: &VoiceSession,
+        event: &mut TranscriptionEvent,
+    ) -> Result<(), crate::ChannelError> {
+        if let Some(id) = self.epoch.and(event.participant_id.as_deref()) {
+            let people = kit.store().list_participants(&session.room_id).await?;
+            if roomkit_core::rules::named_on(&people, id, session.channel_id.as_str()).is_none() {
+                tracing::warn!("transcription hook named a participant outside the voice channel");
+                event.participant_id = None;
+            }
+        }
+        Ok(())
+    }
     pub(super) fn sender<'a>(
         &self,
         event: &'a TranscriptionEvent,
@@ -113,13 +147,14 @@ impl Attribution {
         meta.insert("speaker_label".into(), label.clone().into());
         let is_new_speaker = lock(&bound.speakers).change(label, epoch)?;
         Some(SpeakerChangeEvent {
-            session: Arc::clone(&bound.session),
-            speaker_id: label.clone(),
-            confidence: None,
-            is_new_speaker,
-            timestamp: SystemEnvironment.now(),
             source: "stt".into(),
             speaker_epoch: Some(epoch),
+            ..SpeakerChangeEvent::new(
+                Arc::clone(&bound.session),
+                label.clone(),
+                None,
+                is_new_speaker,
+            )
         })
     }
 }

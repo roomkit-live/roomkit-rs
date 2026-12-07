@@ -50,6 +50,7 @@ async fn recognize<S: ConversationStore>(
     wait: Option<Duration>,
 ) -> Result<(), ChannelError> {
     let mut consecutive_failures = 0_u32;
+    let mut last_failure = None;
     while let Some(first) = audio.recv().await {
         let current = Mutex::new(None::<Arc<SpeechWindow>>);
         let input = stream::once(async { Ok::<_, ChannelError>(first) })
@@ -76,14 +77,22 @@ async fn recognize<S: ConversationStore>(
         let mut results = stt.transcribe_stream(input.boxed(), None);
         while let Some(item) = results.next().await {
             let mut result = match item {
-                Ok(words) => words,
-                Err(error) if stt.supports_diarization() && consecutive_failures < 3 => {
+                Ok(words) => {
+                    last_failure = None;
+                    words
+                }
+                Err(error)
+                    if stt.supports_diarization()
+                        && consecutive_failures < 3
+                        && stt.can_retry_stream(&error) =>
+                {
                     // The next connection starts a new label namespace. A persistent
                     // outage must still reach the session owner.
                     consecutive_failures += 1;
                     tracing::warn!(attempt = consecutive_failures, %error, "diarizing STT stream failed");
                     tokio::time::sleep(Duration::from_millis(100 << (consecutive_failures - 1)))
                         .await;
+                    last_failure = Some(error);
                     break;
                 }
                 Err(error) => return Err(error),
@@ -110,15 +119,15 @@ async fn recognize<S: ConversationStore>(
                 }
                 boundary_hook::<S, true>(kit, bound).await;
             }
-            if result.is_speech_end {
-                boundary_hook::<S, false>(kit, bound).await;
-            }
             let final_words = result.is_final && !result.text.trim().is_empty();
             // A continuous recognizer that defines turns by final transcripts ends one here.
             if !stt.supports_speech_end() && final_words {
                 result.is_speech_end = true;
             }
             let boundary = result.is_speech_end;
+            if boundary {
+                boundary_hook::<S, false>(kit, bound).await;
+            }
             if tx.send(Recognition::Words(result)).await.is_err() {
                 return Ok(());
             }
@@ -133,5 +142,5 @@ async fn recognize<S: ConversationStore>(
             return Ok(());
         }
     }
-    Ok(())
+    last_failure.map_or(Ok(()), Err)
 }

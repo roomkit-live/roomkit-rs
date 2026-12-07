@@ -44,6 +44,7 @@ async fn diarized_messages_and_changes_follow_the_shared_stream_epoch_scenario()
         "../../../../conformance/scenarios/voice/a-diarizing-stream-lasts-until-its-provider-ends-it-and-labels-start-a-new-epoch.json"
     ))?;
     let streams = scripted_streams(&scenario);
+    let expected_ends: usize = streams.iter().map(Vec::len).sum();
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let mic = ChannelId::new("voice")?;
     let chan = VoiceChannel::new(
@@ -60,6 +61,19 @@ async fn diarized_messages_and_changes_follow_the_shared_stream_epoch_scenario()
         observed.lock().unwrap().push(json!({"voice":{"speaker_id":event.speaker_id,"is_new_speaker":event.is_new_speaker,"speaker_epoch":event.speaker_epoch}}));
         async {}
     },HookOptions{execution:HookExecution::Async,..Default::default()})?;
+    let ends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&ends);
+    kit.hook(
+        HookTrigger::OnSpeechEnd,
+        move |_: roomkit::voice::SpeechBoundary<false>, _: RoomContext| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async {}
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
     let room = kit
         .create_room(roomkit::CreateRoomOptions::default())
         .await?
@@ -80,6 +94,10 @@ async fn diarized_messages_and_changes_follow_the_shared_stream_epoch_scenario()
     }
     input.finish_input();
     input.wait().await?;
+    assert_eq!(
+        ends.load(std::sync::atomic::Ordering::Relaxed),
+        expected_ends
+    );
     assert_eq!(
         *changes.lock().unwrap(),
         scenario["expect"]["hooks"]["change"]

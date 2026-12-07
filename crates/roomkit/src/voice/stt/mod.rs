@@ -45,6 +45,11 @@ pub trait SttProvider: Send + Sync {
         false
     }
 
+    /// Whether a failed continuous stream may be reopened with the same configuration.
+    fn can_retry_stream(&self, _error: &ChannelError) -> bool {
+        true
+    }
+
     /// Whether the recognizer marks complete utterances with `is_speech_end`.
     /// Otherwise a final nonempty result is a turn in continuous mode.
     fn supports_speech_end(&self) -> bool {
