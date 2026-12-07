@@ -1,5 +1,7 @@
 //! Public MCP host operations against a bounded, scripted loopback peer.
 
+#[path = "mcp_host/answers.rs"]
+mod answers;
 #[path = "mcp_host/construction.rs"]
 mod construction;
 #[path = "mcp_host/peer.rs"]
@@ -29,7 +31,10 @@ pub(crate) async fn session(spec: &Value) -> Result<Called, Unreadable> {
     // A URL of the scenario's own, in place of the peer's (README, "MCP
     // host sessions"): the peer still runs, and is never reached from it.
     let url = spec["url"].as_str().unwrap_or(&peer.url).to_owned();
-    let provider = match construction::construct(&url, spec) {
+    let answers = spec["answers"]
+        .as_array()
+        .map(|script| answers::ScriptedAnswers::new(script));
+    let provider = match construction::construct(&url, spec, answers.as_ref()) {
         Ok(provider) => provider,
         // Public construction refused its arguments: the call's
         // invalid_argument, and no operation runs.
@@ -45,13 +50,18 @@ pub(crate) async fn session(spec: &Value) -> Result<Called, Unreadable> {
     let http = peer.http(spec);
     let posted = peer.posted();
     let client_extensions = peer.client_extensions();
+    let client_elicitation = peer.client_elicitation();
     let requests = peer.finish().await?;
     let results = results?;
+    let questions = asked(answers.as_ref())?;
     let mut observed = json!({
         "results_json": canonical(&Value::Array(results.clone())),
         "requests_json": canonical(&requests),
+        "client_elicitation_json": canonical(&client_elicitation),
+        "questions_json": canonical(&questions),
         "results": results, "requests": requests,
         "client_extensions": client_extensions,
+        "client_elicitation": client_elicitation, "questions": questions,
     });
     if let Some(http) = http {
         observed["http_json"] = json!(canonical(&http));
@@ -61,6 +71,20 @@ pub(crate) async fn session(spec: &Value) -> Result<Called, Unreadable> {
         observed["messages"] = posted;
     }
     Ok(Ok(observed))
+}
+
+/// What the host was asked, `[]` for a provider without a handler; its
+/// script left unused, or run out, is a fixture error.
+fn asked(answers: Option<&answers::ScriptedAnswers>) -> Result<Value, Unreadable> {
+    let Some(answers) = answers else {
+        return Ok(json!([]));
+    };
+    let problems = answers.problems();
+    if problems.is_empty() {
+        Ok(answers.questions())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 async fn observations(
@@ -101,6 +125,8 @@ async fn observed(provider: &McpToolProvider, op: &Value) -> Result<Value, Unrea
             | McpError::CallTimeout { .. },
         ) => json!({"error":"timeout"}),
         Err(McpError::Validation { .. }) => json!({"error":"validation_error"}),
+        Err(McpError::InputRequired { .. }) => json!({"error":"input_required"}),
+        Err(McpError::AnswerRefused { .. }) => json!({"error":"answer_refused"}),
         Err(McpError::Call { message }) => json!({"error":"mcp_error","message":message}),
         Err(error) => return Err(format!("unexpected MCP host error: {error}")),
     })
@@ -243,6 +269,36 @@ mod tests {
             observed["results"],
             json!([{"result":null},{"result":["routed","odd"]},{"result":"eu"},{"result":null}])
         );
+    }
+
+    // Python: test_mcp_host_fixture.py::test_answers_that_do_not_match_the_questions_are_a_fixture_failure
+    #[tokio::test]
+    async fn answers_that_do_not_match_the_questions_are_a_fixture_failure() {
+        for (answers, given) in [
+            (json!([]), "cancel"),
+            (
+                json!([{"action":"decline"},{"action":"decline"}]),
+                "decline",
+            ),
+        ] {
+            let asked = json!({"resultType":"input_required","inputRequests":{"sure":{
+                "method":"elicitation/create","params":{"message":"Sure?",
+                    "requestedSchema":{"type":"object","properties":{}}}}}});
+            let spec = json!({
+                "discover":false,"answers":answers,
+                "peer":{"era":"2026-07-28","replies":[
+                    {"method":"tools/call","params":{"name":"deploy","arguments":{}},
+                        "result":asked},
+                    {"method":"tools/call","params":{"name":"deploy","arguments":{},
+                        "inputResponses":{"sure":{"action":given}}},
+                        "result":{"resultType":"complete",
+                            "content":[{"type":"text","text":"done"}]}},
+                ]},
+                "operations":[{"method":"connect"},{"method":"call_tool","name":"deploy"}],
+            });
+            let problem = session(&spec).await.unwrap_err();
+            assert!(problem.contains("scripted answers"), "{problem}");
+        }
     }
 
     #[tokio::test]

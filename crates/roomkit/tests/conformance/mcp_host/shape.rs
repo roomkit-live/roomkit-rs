@@ -17,6 +17,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "url",
             "connect_timeout_ms",
             "client_extensions",
+            "answers",
         ]);
     }
     None
@@ -73,6 +74,30 @@ fn replies(value: &Value, path: &str, found: &mut Vec<String>) {
             && (!error["code"].is_i64() || !error["message"].is_string())
         {
             found.push(format!("{path}: invalid protocol error"));
+        }
+    }
+}
+
+fn answers(value: &Value, path: &str, found: &mut Vec<String>) {
+    let Some(answers) = value.as_array() else {
+        found.push(format!("{path}: expected answers"));
+        return;
+    };
+    for (i, answer) in answers.iter().enumerate() {
+        let path = format!("{path}[{i}]");
+        if !object(answer, &["action", "content", "after_ms"], &path, found) {
+            continue;
+        }
+        let action = answer["action"].as_str();
+        if !matches!(action, Some("accept" | "decline" | "cancel"))
+            || answer
+                .get("content")
+                .is_some_and(|content| action != Some("accept") || !content.is_object())
+            || answer
+                .get("after_ms")
+                .is_some_and(|after| after.as_u64().is_none())
+        {
+            found.push(format!("{path}: invalid answer"));
         }
     }
 }
@@ -186,6 +211,9 @@ fn operation(op: &Value, path: &str, found: &mut Vec<String>) {
 pub(crate) fn validate(spec: &Value, path: &str, found: &mut Vec<String>) {
     peer(&spec["peer"], path, found);
     construction(spec, path, found);
+    if let Some(given) = spec.get("answers") {
+        answers(given, path, found);
+    }
     if let Some(ops) = spec["operations"].as_array().filter(|v| !v.is_empty()) {
         for op in ops {
             operation(op, path, found);
@@ -259,7 +287,8 @@ mod tests {
             "operations":[{"method":"connect"}],"discover":false,"tool_filter":["echo"],
             "constructor":"direct","transport":"sse","headers":{"X-Test":"one"},
             "headers_after_construction":{"X-Test":"two"},"label":"server","connect_timeout_ms":50,
-            "client_extensions":{"io.modelcontextprotocol/ui":{}}});
+            "client_extensions":{"io.modelcontextprotocol/ui":{}},
+            "answers":[{"action":"accept","content":{},"after_ms":5},{"action":"decline"}]});
         assert_eq!(
             crate::shape::unknown_members(&json!({"steps":[call.clone()]})),
             Vec::<String>::new()
@@ -318,6 +347,11 @@ mod tests {
             json!({"peer":{"replies":[],"endpoint_on_connections":[]},"transport":"sse"}),
             json!({"peer":{"replies":[],"endpoint_on_connections":[1]},"transport":"sse"}),
             json!({"peer":{"replies":[],"endpoint_on_connections":[true]}}),
+            json!({"answers":null}),
+            json!({"answers":[{}]}),
+            json!({"answers":[{"action":"accept","content":[]}]}),
+            json!({"answers":[{"action":"decline","content":{}}]}),
+            json!({"answers":[{"action":"cancel","after_ms":-1}]}),
             json!({"operations":[{"method":"call_tool"}]}),
             json!({"operations":[{"method":"call_tool","name":"echo","arguments":[]}]}),
         ] {

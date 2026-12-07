@@ -26,6 +26,8 @@ struct State {
     mirrored: modern::Mirrored,
     /// The extensions the client declares in its capabilities.
     client_extensions: Option<Value>,
+    /// The elicitation it declares there, null for none.
+    client_elicitation: Value,
 }
 
 pub(super) struct Peer {
@@ -55,6 +57,7 @@ impl Peer {
             problems: vec![],
             mirrored: modern::Mirrored::default(),
             client_extensions: None,
+            client_elicitation: Value::Null,
         }));
         let shared = Arc::clone(&state);
         let (stop, mut stopped) = oneshot::channel();
@@ -107,6 +110,12 @@ impl Peer {
     pub(super) fn client_extensions(&self) -> Value {
         let state = self.state.lock().unwrap();
         state.client_extensions.clone().unwrap_or_else(|| json!({}))
+    }
+
+    /// The elicitation the client declared in its capabilities, null when it
+    /// declared none.
+    pub(super) fn client_elicitation(&self) -> Value {
+        self.state.lock().unwrap().client_elicitation.clone()
     }
 
     pub(super) fn operation(&self, discovery: bool, tool_call: bool) {
@@ -253,19 +262,28 @@ impl State {
     }
 
     /// Keeps the extensions the client declares in `capabilities` (none:
-    /// `{}`); a 2026-07-28 client declares the same on each request.
+    /// `{}`) and its elicitation (none: null); a 2026-07-28 client declares
+    /// the same on each request.
     fn declared(&mut self, method: &str, capabilities: Option<&Value>) {
-        let declared = capabilities
-            .and_then(|capabilities| capabilities.get("extensions"))
+        let of = |name| capabilities.and_then(|capabilities| capabilities.get(name));
+        let extensions = of("extensions")
             .filter(|extensions| extensions.is_object())
             .cloned()
             .unwrap_or_else(|| json!({}));
-        match &self.client_extensions {
-            None => self.client_extensions = Some(declared),
-            Some(first) if *first != declared => self.problems.push(format!(
+        let elicitation = of("elicitation").cloned().unwrap_or_default();
+        let Some(first) = &self.client_extensions else {
+            self.client_extensions = Some(extensions);
+            self.client_elicitation = elicitation;
+            return;
+        };
+        if *first != extensions {
+            self.problems.push(format!(
                 "MCP request {method} declares other client extensions"
-            )),
-            Some(_) => {}
+            ));
+        }
+        if self.client_elicitation != elicitation {
+            self.problems
+                .push(format!("MCP request {method} declares another elicitation"));
         }
     }
 
@@ -428,6 +446,7 @@ mod tests {
             problems: vec![],
             mirrored: modern::Mirrored::default(),
             client_extensions: None,
+            client_elicitation: Value::Null,
         }
     }
 

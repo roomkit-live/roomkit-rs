@@ -7,8 +7,15 @@ use std::time::Duration;
 use roomkit_mcp::{FromUrlOptions, McpError, McpHeaders, McpToolProvider, McpToolProviderOptions};
 use serde_json::Value;
 
-/// The provider public construction builds on `url`, or its refusal.
-pub(super) fn construct(url: &str, spec: &Value) -> Result<McpToolProvider, McpError> {
+use super::answers::ScriptedAnswers;
+
+/// The provider public construction builds on `url`, `answers` its question
+/// handler's when it has one, or its refusal.
+pub(super) fn construct(
+    url: &str,
+    spec: &Value,
+    answers: Option<&ScriptedAnswers>,
+) -> Result<McpToolProvider, McpError> {
     let headers = spec
         .get("headers")
         .map(|value| McpHeaders::new(entries(value)));
@@ -31,6 +38,7 @@ pub(super) fn construct(url: &str, spec: &Value) -> Result<McpToolProvider, McpE
             filter
         }),
         client_extensions: spec["client_extensions"].as_object().cloned(),
+        question_handler: answers.map(ScriptedAnswers::handler),
         ..Default::default()
     };
     let provider = if spec["constructor"] == "direct" {
@@ -50,6 +58,7 @@ pub(super) fn construct(url: &str, spec: &Value) -> Result<McpToolProvider, McpE
                 protocol: options.protocol,
                 propagate_trace_context: options.propagate_trace_context,
                 client_extensions: options.client_extensions,
+                question_handler: options.question_handler,
             },
         )
     }?;
