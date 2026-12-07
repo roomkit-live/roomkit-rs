@@ -65,8 +65,11 @@ pub(crate) fn gives_a_task(result: &Metadata) -> bool {
 }
 
 /// The tasks the server of one connection runs for its calls.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Tasks {
+    /// Where the connection runs: a call may be dropped outside of it, its
+    /// own runtime gone.
+    runtime: Handle,
     /// Those followed, until they end or the server is told to stop.
     running: Mutex<HashSet<String>>,
     /// The `tasks/cancel` going out.
@@ -80,6 +83,16 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Tasks {
+    /// Those of the connection opened in the current runtime.
+    pub(crate) fn new() -> Self {
+        Self {
+            runtime: Handle::current(),
+            running: Mutex::default(),
+            cancels: Mutex::default(),
+            closing: watch::Sender::default(),
+        }
+    }
+
     /// Waits `time`, or until the connection closes: the request made next
     /// then says that the provider is not connected.
     async fn pause(&self, time: Duration) {
@@ -93,8 +106,6 @@ impl Tasks {
 struct Followed<'a> {
     server: &'a McpServer,
     task_id: String,
-    /// Where the call runs: its future may be dropped elsewhere.
-    runtime: Option<Handle>,
 }
 
 impl Followed<'_> {
@@ -106,8 +117,7 @@ impl Followed<'_> {
 
 impl Drop for Followed<'_> {
     fn drop(&mut self) {
-        self.server
-            .cancel_task(&self.task_id, self.runtime.as_ref());
+        self.server.cancel_task(&self.task_id);
     }
 }
 
@@ -134,7 +144,6 @@ impl McpServer {
         let followed = Followed {
             server: self,
             task_id: task_id.to_owned(),
-            runtime: Handle::try_current().ok(),
         };
         lock(&self.tasks().running).insert(followed.task_id.clone());
         let ended = self
@@ -222,17 +231,14 @@ impl McpServer {
 
     /// Tells the server nobody waits for the task any more, unless it ended
     /// or was told already. The caller does not wait for the server.
-    fn cancel_task(&self, task_id: &str, runtime: Option<&Handle>) {
-        let Some(runtime) = runtime else {
-            return;
-        };
+    fn cancel_task(&self, task_id: &str) {
         if !lock(&self.tasks().running).remove(task_id) {
             return;
         }
         let named = Metadata::from_iter([("taskId".to_owned(), json!(task_id))]);
         let params = self.carrying_trace(Some(named));
         let server = self.clone();
-        let cancel = runtime.spawn(async move {
+        let cancel = self.tasks().runtime.spawn(async move {
             let late = || ServerTime::new(CANCEL_TIME).over("tasks/cancel");
             let sent = server.asked("tasks/cancel", params, CANCEL_TIME, late);
             if sent.await.is_err() {
@@ -250,9 +256,8 @@ impl McpServer {
     pub(crate) async fn close_tasks(&self) {
         self.tasks().closing.send_replace(true);
         let running: Vec<String> = lock(&self.tasks().running).iter().cloned().collect();
-        let runtime = Handle::try_current().ok();
         for task_id in running {
-            self.cancel_task(&task_id, runtime.as_ref());
+            self.cancel_task(&task_id);
         }
         let cancels = std::mem::take(&mut *lock(&self.tasks().cancels));
         let sent = async {

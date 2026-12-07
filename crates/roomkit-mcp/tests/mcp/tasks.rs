@@ -126,20 +126,26 @@ async fn a_dropped_call_s_task_is_cancelled() {
     assert_eq!(cancel["params"]["taskId"], "t");
 }
 
-/// Its runtime sends the cancellation, whoever drops the call.
+/// The connection's runtime sends the cancellation: the call's own is gone,
+/// as when a blocking host runs one call on it.
 #[test]
 fn a_call_dropped_outside_its_runtime_cancels_its_task() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    let calling = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let scripted = Scripted::new();
     let server = runtime.block_on(office(&scripted, 1, &json!("silent"), None));
     let mut call = Box::pin(called(&server, "report"));
-    let ended = runtime.block_on(async {
+    let ended = calling.block_on(async {
         tokio::select! {
             ended = &mut call => Some(ended),
             () = asked_for(&scripted, "tasks/get") => None,
         }
     });
     assert!(ended.is_none(), "{ended:?}");
+    drop(calling);
     drop(call);
     runtime.block_on(asked_for(&scripted, "tasks/cancel"));
     runtime.block_on(server.close());
