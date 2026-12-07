@@ -49,6 +49,7 @@ pub(super) async fn listen<S: ConversationStore>(
     audio: mpsc::Receiver<AudioChunk>,
     tx: mpsc::Sender<Recognition>,
     semantic_enabled: bool,
+    local_wait: Option<std::time::Duration>,
 ) -> Result<(), ChannelError> {
     let (utterances, segments) = mpsc::channel(32);
     let capture = Capture {
@@ -58,8 +59,13 @@ pub(super) async fn listen<S: ConversationStore>(
         tx: &tx,
         utterances,
         speaking: None,
-        window: SpeechWindow::new(false),
-        semantic_enabled,
+        window: {
+            let window = SpeechWindow::new(None);
+            window.finish();
+            window
+        },
+        semantic_enabled: semantic_enabled || local_wait.is_some(),
+        local_wait,
     };
     tokio::try_join!(
         capture.run(audio),
@@ -112,6 +118,7 @@ struct Capture<'a, S: ConversationStore> {
     speaking: Option<Speaking>,
     window: Arc<SpeechWindow>,
     semantic_enabled: bool,
+    local_wait: Option<std::time::Duration>,
 }
 impl<S: ConversationStore> Capture<'_, S> {
     async fn run(mut self, mut audio: mpsc::Receiver<AudioChunk>) -> Result<(), ChannelError> {
@@ -155,10 +162,12 @@ impl<S: ConversationStore> Capture<'_, S> {
                 tracing::debug!(target: "roomkit::voice::vad", "Local speech start");
                 // The duplex path applies the same playback echo guard as a remote onset.
                 self.window.finish();
-                self.window = SpeechWindow::new(self.bound.session.playback.active());
+                let playback = self.bound.session.playback.id();
+                self.window = SpeechWindow::new(playback);
                 self.tx
-                    .send(Recognition::LocalOnset(self.window.overlap))
+                    .send(Recognition::LocalOnset(playback.is_some()))
                     .await?;
+                self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
                 if self.stt.is_some_and(SttProvider::supports_streaming) {
@@ -170,6 +179,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 self.end(e, chunk, frame).await?;
             }
             event => {
+                self.measure(&frame).await?;
                 if let Some(e) = event {
                     observation(self.kit, self.bound, &e).await;
                 }
@@ -177,6 +187,18 @@ impl<S: ConversationStore> Capture<'_, S> {
                     active.feed(chunk);
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn measure(&self, frame: &AudioFrame) -> Result<(), ChannelError> {
+        if let Some(wait) = self.local_wait
+            && let Some(id) = self.bound.session.playback.id()
+            && self.window.advance(frame, id, wait)
+        {
+            self.tx
+                .send(Recognition::LocalDuration(Arc::clone(&self.window), id))
+                .await?;
         }
         Ok(())
     }

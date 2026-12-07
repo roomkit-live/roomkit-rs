@@ -97,7 +97,9 @@ pub(super) fn start<S: ConversationStore>(
             bound.session.id.clone(),
         )
     });
-    let report_rejections = semantic_enabled || turns_gate.is_some();
+    let local_wait = turns_gate
+        .as_ref()
+        .map(|gate| gate.local_wait(stt.as_deref().is_some_and(SttProvider::supports_streaming)));
     let backend = options.backend.clone();
     tokio::spawn(async move {
         let mut stopped = bound.stopped.subscribe();
@@ -111,7 +113,8 @@ pub(super) fn start<S: ConversationStore>(
                         &bound,
                         audio,
                         tx,
-                        report_rejections,
+                        semantic_enabled,
+                        local_wait,
                     )
                     .await
                 } else {
@@ -255,6 +258,9 @@ struct Observer<'a, S: ConversationStore> {
     barge_in: bool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
+    fn playback_id(&self) -> Option<u64> {
+        self.bound.session.playback.id()
+    }
     fn playing(&self) -> bool {
         self.bound.session.playback.active()
     }

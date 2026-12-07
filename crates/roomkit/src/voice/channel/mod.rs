@@ -41,7 +41,7 @@ pub struct VoiceChannelOptions {
     pub pipeline: Option<AudioPipelineConfig>,
     /// Let incoming speech interrupt a response.
     pub enable_barge_in: bool,
-    /// Explicit interruption strategy, overriding the pipeline and legacy barge-in flag.
+    /// Explicit interruption strategy, overriding the pipeline and `enable_barge_in`.
     pub interruption_config: Option<super::InterruptionConfig>,
     /// TTS voice keyed by the channel that generated the reply.
     pub voice_map: HashMap<String, String>,

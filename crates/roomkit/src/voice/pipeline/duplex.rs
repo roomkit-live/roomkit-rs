@@ -28,6 +28,7 @@ pub(crate) enum Recognition {
     LocalEnd(bool),
     // Local capture can detect the next utterance while the previous STT final is in flight.
     LocalOnset(bool),
+    LocalDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
     LocalRecognitionStarted(std::sync::Arc<super::backchannel::SpeechWindow>),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
     // Stable words can confirm an interruption before the local utterance ends.
@@ -38,6 +39,9 @@ pub(crate) enum Recognition {
 
 pub(crate) trait TurnObserver: Send + Sync {
     fn echo_reference(&self, pending: bool) -> Option<String>;
+    fn playback_id(&self) -> Option<u64> {
+        None
+    }
     fn playing(&self) -> bool {
         false
     }
@@ -217,14 +221,10 @@ impl<'a> DuplexTurns<'a> {
             .map_or(playing.is_some(), |o| o.playing());
         let (result, evidence_only, frame) = match result {
             Recognition::SpeechTimeout => {
-                let cut = playing_now
-                    && self
-                        .backchannel
-                        .as_mut()
-                        .is_some_and(|gate| gate.timed_out(&mut self.segments));
-                if let Some(gate) = self.backchannel.as_mut() {
-                    gate.end_speech();
-                }
+                let cut = self
+                    .backchannel
+                    .as_mut()
+                    .is_some_and(|gate| gate.timed_out(playing_now, &mut self.segments));
                 if cut && let Some(observer) = &self.observer {
                     observer.caller_spoke();
                 }
@@ -235,6 +235,17 @@ impl<'a> DuplexTurns<'a> {
                     gate.begin_local(window);
                 }
                 return Ok(false);
+            }
+            Recognition::LocalDuration(window, id) => {
+                let cut = self.observer.as_ref().and_then(|o| o.playback_id()) == Some(id)
+                    && self
+                        .backchannel
+                        .as_ref()
+                        .is_some_and(|gate| gate.duration_reached(&window, id));
+                if cut && let Some(o) = &self.observer {
+                    o.caller_spoke();
+                }
+                return Ok(cut);
             }
             Recognition::LocalOnset(overlap) => {
                 if let Some(gate) = self.semantic.as_mut() {
@@ -340,6 +351,9 @@ impl<'a> DuplexTurns<'a> {
         }
         let reference = reference.as_deref().or(guarded_reply);
         let mut report = None;
+        let evidence = self.backchannel.as_ref().map(|gate| gate.evidence(&result));
+        let combined = matches!(evidence, Some(std::borrow::Cow::Owned(_)));
+        let echo_text = evidence.as_deref().unwrap_or(&result.text);
         let echoed = reference
             .or_else(|| {
                 self.tail
@@ -347,10 +361,10 @@ impl<'a> DuplexTurns<'a> {
                     .filter(|(_, until)| *until > Instant::now())
                     .map(|(t, _)| t.as_str())
             })
-            .is_some_and(|r| echoes(result.text.trim(), r, !result.is_final));
+            .is_some_and(|r| echoes(echo_text.trim(), r, !result.is_final));
         let held = self.backchannel.as_mut().is_some_and(|gate| {
             if echoed {
-                gate.end_speech();
+                gate.received_words();
                 if result.is_speech_end {
                     gate.begin(None);
                 }
@@ -377,7 +391,13 @@ impl<'a> DuplexTurns<'a> {
             }
             return Ok(false);
         }
-        let human = self.accept(&result, reference, evidence_only, frame)?;
+        let human = self.accept_with_echo(
+            &result,
+            reference,
+            evidence_only,
+            frame,
+            combined.then_some(echoed),
+        )?;
         if human && let Some(observer) = &self.observer {
             observer.caller_spoke();
             if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
@@ -387,12 +407,24 @@ impl<'a> DuplexTurns<'a> {
         Ok(human)
     }
 
+    #[cfg(test)]
     fn accept(
         &mut self,
         result: &TranscriptionResult,
         playing: Option<&str>,
         evidence_only: bool,
         frame: Option<AudioFrame>,
+    ) -> Result<bool, ChannelError> {
+        self.accept_with_echo(result, playing, evidence_only, frame, None)
+    }
+
+    fn accept_with_echo(
+        &mut self,
+        result: &TranscriptionResult,
+        playing: Option<&str>,
+        evidence_only: bool,
+        frame: Option<AudioFrame>,
+        known_echo: Option<bool>,
     ) -> Result<bool, ChannelError> {
         let text = result.text.trim();
         if result.is_speech_start {
@@ -409,7 +441,9 @@ impl<'a> DuplexTurns<'a> {
             self.tail = None;
         }
         let reference = playing.or_else(|| self.tail.as_ref().map(|(s, _)| s.as_str()));
-        let echoed = reference.is_some_and(|reply| echoes(text, reply, !result.is_final));
+        let echoed = known_echo.unwrap_or_else(|| {
+            reference.is_some_and(|reply| echoes(text, reply, !result.is_final))
+        });
         let speech =
             (!text.is_empty() && !echoed) || (result.is_speech_start && reference.is_none());
         if echoed {
@@ -606,6 +640,33 @@ mod tests {
         assert_eq!(
             turns.next_turn().await.unwrap().as_deref(),
             Some("oui mais attends")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_ack_and_a_final_matching_part_of_the_reply_form_one_interruption() {
+        use crate::voice::{InterruptionConfig, InterruptionStrategy, PhraseBackchannelDetector};
+        let mut turns = results(vec![
+            result("Okay", true, false, false),
+            result("the window", true, false, true),
+        ]);
+        turns.backchannel = super::super::backchannel::BackchannelGate::configured(
+            &InterruptionConfig {
+                strategy: InterruptionStrategy::Semantic,
+                ..Default::default()
+            },
+            Some(std::sync::Arc::new(PhraseBackchannelDetector::default())),
+            "call".into(),
+        );
+        assert!(
+            turns
+                .during_playback("Open the window", || true, std::future::pending())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            turns.next_turn().await.unwrap().as_deref(),
+            Some("Okay the window")
         );
     }
 

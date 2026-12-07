@@ -24,12 +24,14 @@ impl Default for WaitPlaybackDoneOptions {
 #[derive(Default, Debug)]
 pub(in crate::voice) struct SessionPlayback {
     owner: watch::Sender<Option<Arc<Utterance>>>,
+    next: std::sync::atomic::AtomicU64,
     replies: Mutex<()>,
     writer: Mutex<()>,
 }
 
 #[derive(Default, Debug)]
 struct Utterance {
+    id: u64,
     direct: bool,
     interrupted: watch::Sender<bool>,
     finished: watch::Sender<bool>,
@@ -59,6 +61,7 @@ impl Drop for Claim<'_> {
 impl SessionPlayback {
     async fn claim(&self, direct: bool) -> Claim<'_> {
         let utterance = Arc::new(Utterance {
+            id: self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             direct,
             ..Default::default()
         });
@@ -113,6 +116,10 @@ impl SessionPlayback {
             .borrow()
             .as_ref()
             .is_some_and(|u| u.direct && !u.interrupted.send_replace(true))
+    }
+
+    pub(super) fn id(&self) -> Option<u64> {
+        self.owner.borrow().as_ref().map(|u| u.id)
     }
 
     pub(super) fn active(&self) -> bool {
