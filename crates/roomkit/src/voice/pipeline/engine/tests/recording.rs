@@ -69,7 +69,7 @@ fn setup() -> (Arc<AudioPipeline>, Arc<Recorder>, Arc<VoiceSession>) {
     let recorder = Arc::new(Recorder::default());
     let p = AudioPipeline::new(
         AudioPipelineConfig {
-            recorder: Some(recorder.clone()),
+            recorder: Some(Arc::<Recorder>::clone(&recorder)),
             recording_config: Some(RecordingConfig::default()),
             ..Default::default()
         },
@@ -94,7 +94,7 @@ fn a_start_callback_can_end_its_session_without_audio_or_reordered_notifications
         None
     });
     let stops = Arc::clone(&events);
-    let original = s.clone();
+    let original = Arc::clone(&s);
     p.on_recording_stopped(move |s, r| {
         assert!(Arc::ptr_eq(&original, &s));
         assert_eq!(r.urls, ["0.wav"]);
@@ -129,7 +129,7 @@ async fn a_late_start_cannot_admit_or_stop_the_new_recording() {
     ];
     let callbacks = gates.clone();
     p.on_recording_started(move |_, h| {
-        let gate = callbacks[h.id.parse::<usize>().unwrap()].clone();
+        let gate = Arc::clone(&callbacks[h.id.parse::<usize>().unwrap()]);
         Some(Box::pin(async move {
             gate.notified().await;
             Ok(())
@@ -153,7 +153,7 @@ async fn a_late_start_cannot_admit_or_stop_the_new_recording() {
 fn a_stop_listener_can_reopen_the_same_session_id() {
     let (p, recorder, old) = setup();
     let new = Arc::new(session(&old.id));
-    let next = new.clone();
+    let next = Arc::clone(&new);
     let weak = Arc::downgrade(&p);
     p.on_recording_stopped(move |_, result| {
         if result.id == "0" {
@@ -190,9 +190,9 @@ fn borrowed_activation_still_records_and_reports_a_missing_shared_session_before
 fn a_recording_opened_after_its_session_ended_is_discarded() {
     let (p, recorder, s) = setup();
     let gate = Arc::new(std::sync::Barrier::new(2));
-    *recorder.opening.lock().unwrap() = Some(gate.clone());
+    *recorder.opening.lock().unwrap() = Some(Arc::clone(&gate));
     let notices = Arc::new(Mutex::new(Vec::new()));
-    let observed = notices.clone();
+    let observed = Arc::clone(&notices);
     p.on_recording_started(move |_, h| {
         observed.lock().unwrap().push(h.id);
         None
@@ -214,7 +214,7 @@ fn a_recording_opened_after_its_session_ended_is_discarded() {
 fn a_refused_recording_finishes_before_the_provider_closes() {
     let (p, recorder, s) = setup();
     let gate = Arc::new(std::sync::Barrier::new(2));
-    *recorder.stopping.lock().unwrap() = Some(gate.clone());
+    *recorder.stopping.lock().unwrap() = Some(Arc::clone(&gate));
     p.on_recording_started(|_, _| Some(Box::pin(async { Ok(()) })));
     std::thread::scope(|scope| {
         let refusal = scope.spawn(|| p.on_session_active(&s));
