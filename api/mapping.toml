@@ -2523,3 +2523,15 @@ reason = "Standalone PCM processing supports capture and output. Pipeline callba
 rust = "roomkit::voice::AudioPlayedCallback"
 approved = "2026-12-07"
 reason = "language: names the shared PCM callback passed to VoiceBackend.on_audio_played."
+
+[[exception]]
+rust = "roomkit::voice::AudioPipeline"
+members = ["process_inbound_from_worker"]
+approved = "2026-12-08"
+reason = "language: an audio worker retains an Arc to the session until the runtime delivers queued callbacks. Python detects the worker automatically. Approved in 45760ca7-5632-4f80-8a04-01798469dd1c."
+
+[[exception]]
+rust = "roomkit::voice::pipeline::AudioPipeline"
+members = ["process_inbound_from_worker"]
+approved = "2026-12-08"
+reason = "language: the same worker entry point is also exported under the pipeline module."
