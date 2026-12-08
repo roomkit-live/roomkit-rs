@@ -319,7 +319,7 @@ fn reset_revokes_a_frame_blocked_in_an_outbound_postprocessor() {
     #[derive(Debug)]
     struct Post(std::sync::Barrier);
     impl crate::voice::AudioPostProcessor for Post {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "blocked output"
         }
         fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
