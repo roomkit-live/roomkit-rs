@@ -10,6 +10,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Standalone audio pipelines can observe session VAD events, speech frames and accumulated speech audio.
 
+- `AudioCaptureSource::backlog_seconds`, `WakeWord::new` and `WakeWordDetection::new`, as in Python.
+
 - A realtime voice channel ends a session nobody uses any more with
   `RealtimeVoiceChannelOptions::session_ending` (RFC §12.2): after a silence,
   after speech the assistant does not answer, or at a longest duration. Silence

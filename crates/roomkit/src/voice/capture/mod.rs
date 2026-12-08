@@ -110,6 +110,10 @@ pub trait AudioCaptureSource: Send + Sync {
     fn block_duration_ms(&self) -> u32 {
         self.buffer().options().block_duration_ms
     }
+    /// How much audio this source retains for replay, at most.
+    fn backlog_seconds(&self) -> f64 {
+        self.buffer().options().backlog_seconds
+    }
     /// Device input latency when available.
     fn input_latency_ms(&self) -> Option<f64> {
         None

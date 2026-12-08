@@ -24,6 +24,16 @@ pub struct WakeWordDetection {
     /// Audio from the start of the phrase to the end of the last frame processed.
     pub elapsed_ms: f64,
 }
+impl WakeWordDetection {
+    /// A phrase whose confidence was not measured.
+    pub fn new(phrase: impl Into<String>, elapsed_ms: f64) -> Self {
+        Self {
+            phrase: phrase.into(),
+            confidence: None,
+            elapsed_ms,
+        }
+    }
+}
 
 /// A local recognizer of wake phrases with independent state per stream.
 pub trait WakeWordDetector: std::fmt::Debug + Send + Sync {
@@ -72,6 +82,14 @@ pub struct WakeWord {
     pub mark: CaptureMark,
 }
 impl WakeWord {
+    /// A phrase whose confidence was not measured.
+    pub fn new(phrase: impl Into<String>, mark: CaptureMark) -> Self {
+        Self {
+            phrase: phrase.into(),
+            confidence: None,
+            mark,
+        }
+    }
     /// Session metadata that makes a capture-aware transport replay from the phrase.
     pub fn session_metadata(&self) -> Metadata {
         Metadata::from_iter([("capture_since".into(), serde_json::json!(self.mark))])
@@ -121,7 +139,7 @@ impl WakeWordListener {
         let first = self.source.mark();
         let (attachment, mut frames) = self.attach(first)?;
         let stream = Arc::new(Stream::new(Arc::clone(&self.detector), &self.options.name));
-        let mut history = History::new(self.source.buffer().options().backlog_seconds);
+        let mut history = History::new(self.source.backlog_seconds());
         loop {
             let batch = attachment.next(&mut frames).await?;
             let heard = Arc::clone(&stream);
@@ -151,7 +169,7 @@ impl WakeWordListener {
     ) -> Result<(Attachment, mpsc::Receiver<Captured>), ChannelError> {
         // Room for the whole backlog: audio older than that cannot be replayed.
         let block = f64::from(self.source.block_duration_ms()) / 1000.0;
-        let blocks = self.source.buffer().options().backlog_seconds / block;
+        let blocks = self.source.backlog_seconds() / block;
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,

@@ -2059,6 +2059,18 @@ fn capture_defaults() {
 }
 
 #[test]
+fn wake_word_listener_defaults() {
+    let options = roomkit::voice::WakeWordListenerOptions::default();
+    // roomkit.voice.WakeWordListener.__init__(pre_roll_ms) = 500
+    assert_eq!(options.pre_roll_ms, 500);
+    // roomkit.voice.WakeWordListener.__init__(name) = 'wake-word'
+    assert_eq!(options.name, "wake-word");
+    // roomkit.voice.WakeWordDetection.__init__(confidence) = None
+    let detection = roomkit::voice::WakeWordDetection::new("salut marcel", 900.0);
+    assert!(detection.confidence.is_none());
+}
+
+#[test]
 fn continuous_voice_channel_defaults() {
     let wait = roomkit::WaitPlaybackDoneOptions::default();
     // roomkit.VoiceChannel.wait_playback_done(timeout) = 15.0
