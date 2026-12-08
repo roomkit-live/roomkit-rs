@@ -65,15 +65,13 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<(), ChannelError> {
         let step = self.with_stream(&session.id, |slot, ended| {
-            if ended
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&session.id)
-                .is_some()
-            {
+            let mut admission = ended.lock().unwrap_or_else(PoisonError::into_inner);
+            if admission.get(&session.id).is_some() {
                 return Ok(None);
             }
             let state = slot.get_or_insert_with(Stream::default);
+            admission.observe(&session.id, &state.ended);
+            drop(admission);
             let step = self.session_input(state, &session.id, frame)?;
             Ok(Some((Arc::clone(&state.ended), step)))
         })?;

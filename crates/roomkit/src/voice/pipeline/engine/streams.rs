@@ -4,7 +4,10 @@ use super::Stream;
 use crate::ChannelError;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, atomic::Ordering},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 type Slot = Arc<Mutex<Option<Stream>>>;
@@ -21,12 +24,26 @@ pub(super) struct Ended {
     order: VecDeque<String>,
     released: HashMap<String, bool>,
     pending: HashMap<String, bool>,
+    active: HashMap<String, Arc<AtomicBool>>,
 }
 
 impl Ended {
     pub(super) fn forget(&mut self, key: &str) {
+        self.invalidate(key);
         self.pending.remove(key);
         self.forget_history(key);
+    }
+
+    pub(super) fn observe(&mut self, id: &str, generation: &Arc<AtomicBool>) {
+        if !self.active.contains_key(id) {
+            self.active.insert(id.to_owned(), Arc::clone(generation));
+        }
+    }
+
+    fn invalidate(&mut self, key: &str) {
+        if let Some(generation) = self.active.remove(key) {
+            generation.store(true, Ordering::Release);
+        }
     }
 
     fn forget_history(&mut self, key: &str) {
@@ -36,6 +53,7 @@ impl Ended {
     }
 
     fn mark(&mut self, key: &str, released: bool) {
+        self.invalidate(key);
         self.forget_history(key);
         self.order.push_back(key.to_owned());
         self.released.insert(key.to_owned(), released);
@@ -74,7 +92,15 @@ impl Streams {
         let result = action(&mut state, &self.ended);
         drop(state);
         self.drain(id, &slot, &finish);
+        self.release_slot(id, slot);
         result
+    }
+
+    pub(super) fn invalidate(&self, id: &str) {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .invalidate(id);
     }
 
     /// A stage can end its own session while the capture path owns its slot.
@@ -93,6 +119,7 @@ impl Streams {
         };
         if let Some(slot) = slot {
             self.drain(id, &slot, &finish);
+            self.release_slot(id, slot);
         }
     }
 
@@ -137,26 +164,26 @@ impl Streams {
             }
             // A teardown must either find the slot unlocked, or leave a request
             // for its owner. Unlock before another thread can register a request.
-            let empty = state.is_none();
             drop(state);
             drop(ended);
-            if empty {
-                self.remove_empty(id, slot);
-            }
             return;
         }
     }
 
-    fn remove_empty(&self, id: &str, slot: &Slot) {
+    fn release_slot(&self, id: &str, slot: Slot) {
+        // Acquisition and release both hold the registry lock, so one caller
+        // is always the last owner even when several leave an empty slot together.
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        if Arc::strong_count(slot) == 2
+        if Arc::strong_count(&slot) == 2
             && slots
                 .get(id)
-                .is_some_and(|current| Arc::ptr_eq(current, slot))
+                .is_some_and(|current| Arc::ptr_eq(current, &slot))
             && slot.try_lock().is_ok_and(|state| state.is_none())
         {
             slots.remove(id);
         }
+        drop(slot);
+        drop(slots);
     }
 
     pub(super) fn close(&self, finish: impl Fn(&str, Stream)) -> bool {
@@ -174,5 +201,29 @@ impl Streams {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Streams;
+    use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_callers_release_empty_stream_slots() {
+        let registry = Streams::default();
+        let start = Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for n in 0..1000 {
+                        let key = n.to_string();
+                        start.wait();
+                        registry.with(&key, |_, _| Ok(()), |_, _| {}).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(registry.slots.lock().unwrap().is_empty());
     }
 }

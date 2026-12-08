@@ -221,6 +221,7 @@ impl AudioPipeline {
     }
 
     fn finish(&self, key: &str, mut state: Stream) {
+        self.streams.invalidate(key);
         state
             .ended
             .store(true, std::sync::atomic::Ordering::Release);
