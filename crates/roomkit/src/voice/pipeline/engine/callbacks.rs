@@ -12,21 +12,26 @@ pub(super) struct ProcessedCallbacks(Mutex<Vec<Arc<ProcessedCallback>>>);
 
 impl ProcessedCallbacks {
     pub(super) fn notify(&self, session: &VoiceSession, frame: &AudioFrame, ended: &AtomicBool) {
-        let listeners = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         if ended.load(Ordering::Acquire) {
             return;
         }
-        for listener in listeners {
+        let mut index = 0;
+        while let Some(listener) = self.listener(index) {
+            index += 1;
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(session, frame)))
                 .is_err()
             {
                 tracing::warn!("processed frame callback panicked");
             }
         }
+    }
+
+    fn listener(&self, index: usize) -> Option<Arc<ProcessedCallback>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(index)
+            .cloned()
     }
 }
 

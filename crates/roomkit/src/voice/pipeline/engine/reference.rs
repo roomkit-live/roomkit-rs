@@ -19,7 +19,7 @@ impl AudioPipeline {
         if self.echo.is_none() || self.options.backend_feeds_aec_reference {
             return;
         }
-        drop(self.streams.with(stream, |slot, ended| {
+        drop(self.with_stream(stream, |slot, ended| {
             if ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

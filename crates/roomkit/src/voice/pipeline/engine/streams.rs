@@ -4,13 +4,14 @@ use super::Stream;
 use crate::ChannelError;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError, RwLock, TryLockError, atomic::Ordering},
 };
 
 type Slot = Arc<Mutex<Option<Stream>>>;
 
 #[derive(Default)]
-struct Registry {
+pub(super) struct Streams {
+    closed: RwLock<bool>,
     slots: Mutex<HashMap<String, Slot>>,
     ended: Mutex<Ended>,
 }
@@ -19,17 +20,23 @@ struct Registry {
 pub(super) struct Ended {
     order: VecDeque<String>,
     released: HashMap<String, bool>,
+    pending: HashMap<String, bool>,
 }
 
 impl Ended {
     pub(super) fn forget(&mut self, key: &str) {
+        self.pending.remove(key);
+        self.forget_history(key);
+    }
+
+    fn forget_history(&mut self, key: &str) {
         if self.released.remove(key).is_some() {
             self.order.retain(|id| id != key);
         }
     }
 
-    pub(super) fn mark(&mut self, key: &str, released: bool) {
-        self.forget(key);
+    fn mark(&mut self, key: &str, released: bool) {
+        self.forget_history(key);
         self.order.push_back(key.to_owned());
         self.released.insert(key.to_owned(), released);
         if self.order.len() > 4096
@@ -44,58 +51,124 @@ impl Ended {
     }
 }
 
-pub(super) struct Streams(RwLock<Option<Registry>>);
-
-impl Default for Streams {
-    fn default() -> Self {
-        Self(RwLock::new(Some(Registry::default())))
-    }
-}
-
 impl Streams {
     pub(super) fn with<T>(
         &self,
         id: &str,
         action: impl FnOnce(&mut Option<Stream>, &Mutex<Ended>) -> Result<T, ChannelError>,
+        finish: impl Fn(&str, Stream),
     ) -> Result<T, ChannelError> {
-        let open = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        let registry = open.as_ref().ok_or("audio pipeline is closed")?;
+        let closed = self.closed.read().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return Err("audio pipeline is closed".into());
+        }
         let slot = Arc::clone(
-            registry
-                .slots
+            self.slots
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(id.into())
+                .entry(id.to_owned())
                 .or_default(),
         );
         let mut state = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = action(&mut state, &registry.ended);
-        if state.is_none() {
-            let mut slots = registry
-                .slots
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if Arc::strong_count(&slot) == 2 {
-                slots.remove(id);
-            }
-        }
+        self.apply_end(id, &mut state, &finish);
+        let result = action(&mut state, &self.ended);
+        drop(state);
+        self.drain(id, &slot, &finish);
         result
     }
 
-    pub(super) fn close(&self, finish: impl Fn(&str, Stream)) -> bool {
-        let Some(registry) = self
-            .0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        else {
-            return false;
+    /// A stage can end its own session while the capture path owns its slot.
+    /// Mark admission immediately. Whoever next owns the slot finalizes it.
+    pub(super) fn end(&self, id: &str, release: bool, finish: impl Fn(&str, Stream)) {
+        let slot = {
+            let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            let release = release || ended.get(id) == Some(true);
+            ended.mark(id, release);
+            let slot = slots.get(id).cloned();
+            if slot.is_some() {
+                ended.pending.insert(id.to_owned(), release);
+            }
+            slot
         };
-        for (id, slot) in registry
-            .slots
-            .into_inner()
+        if let Some(slot) = slot {
+            self.drain(id, &slot, &finish);
+        }
+    }
+
+    fn apply_end(&self, id: &str, state: &mut Option<Stream>, finish: &impl Fn(&str, Stream)) {
+        let request = self
+            .ended
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .remove(id);
+        if let Some(release) = request {
+            Self::finish_request(id, state, release, finish);
+        }
+    }
+
+    fn finish_request(
+        id: &str,
+        state: &mut Option<Stream>,
+        release: bool,
+        finish: &impl Fn(&str, Stream),
+    ) {
+        if let Some(stream) = state {
+            stream.ended.store(true, Ordering::Release);
+        }
+        if release && let Some(stream) = state.take() {
+            finish(id, stream);
+        }
+    }
+
+    fn drain(&self, id: &str, slot: &Slot, finish: &impl Fn(&str, Stream)) {
+        let mut state = match slot.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        loop {
+            let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(release) = ended.pending.remove(id) {
+                drop(ended);
+                Self::finish_request(id, &mut state, release, finish);
+                continue;
+            }
+            // A teardown must either find the slot unlocked, or leave a request
+            // for its owner. Unlock before another thread can register a request.
+            let empty = state.is_none();
+            drop(state);
+            drop(ended);
+            if empty {
+                self.remove_empty(id, slot);
+            }
+            return;
+        }
+    }
+
+    fn remove_empty(&self, id: &str, slot: &Slot) {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(slot) == 2
+            && slots
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, slot))
+            && slot.try_lock().is_ok_and(|state| state.is_none())
         {
+            slots.remove(id);
+        }
+    }
+
+    pub(super) fn close(&self, finish: impl Fn(&str, Stream)) -> bool {
+        let slots = {
+            let mut closed = self.closed.write().unwrap_or_else(PoisonError::into_inner);
+            if *closed {
+                return false;
+            }
+            *closed = true;
+            std::mem::take(&mut *self.slots.lock().unwrap_or_else(PoisonError::into_inner))
+        };
+        for (id, slot) in slots {
             if let Some(stream) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
                 finish(&id, stream);
             }

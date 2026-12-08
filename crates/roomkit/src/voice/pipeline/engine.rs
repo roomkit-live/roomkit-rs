@@ -29,7 +29,6 @@ struct Stream {
     output: Option<PcmStream>,
     capture: Option<super::capture_stages::CaptureStages>,
     recorder: Option<RecordingHandle>,
-    pending_input: Option<inbound::PendingFrame>,
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -92,7 +91,7 @@ impl AudioPipeline {
     /// # Errors
     /// The pipeline is closed or its recorder failed to start.
     pub fn on_session_active(&self, session: &VoiceSession) -> Result<(), ChannelError> {
-        self.streams.with(&session.id, |slot, ended| {
+        self.with_stream(&session.id, |slot, ended| {
             ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -124,7 +123,7 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<AudioFrame, ChannelError> {
         frame.validate()?;
-        self.streams.with(&session.id, |slot, ended| {
+        self.with_stream(&session.id, |slot, ended| {
             let status = ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -188,37 +187,32 @@ impl AudioPipeline {
 
     /// Stop admitting inbound frames while the last audio and recording can drain.
     pub fn on_session_ending(&self, session: &VoiceSession) {
-        drop(self.streams.with(&session.id, |slot, ended| {
-            if let Some(state) = slot {
-                state
-                    .ended
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-            ended
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .mark(&session.id, false);
-            Ok(())
-        }));
+        self.streams
+            .end(&session.id, false, |key, state| self.finish(key, state));
     }
 
-    /// Release the session's recording and filter history and ignore late input.
+    /// Release session state and ignore late input. A frame already inside a
+    /// stage releases its remaining state as it leaves the pipeline.
     pub fn on_session_ended(&self, session: &VoiceSession) {
-        drop(self.streams.with(&session.id, |slot, ended| {
-            ended
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .mark(&session.id, true);
-            if let Some(stream) = slot.take() {
-                self.finish(&session.id, stream);
-            }
-            Ok(())
-        }));
+        self.streams
+            .end(&session.id, true, |key, state| self.finish(key, state));
+    }
+
+    fn with_stream<T>(
+        &self,
+        id: &str,
+        action: impl FnOnce(
+            &mut Option<Stream>,
+            &std::sync::Mutex<streams::Ended>,
+        ) -> Result<T, ChannelError>,
+    ) -> Result<T, ChannelError> {
+        self.streams
+            .with(id, action, |key, state| self.finish(key, state))
     }
 
     /// Release all stage state for a lane.
     pub fn release_stream(&self, stream: &str) {
-        drop(self.streams.with(stream, |slot, _| {
+        drop(self.with_stream(stream, |slot, _| {
             if let Some(state) = slot.take() {
                 self.finish(stream, state);
             }
