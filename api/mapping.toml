@@ -2281,36 +2281,6 @@ approved = "2026-12-02"
 reason = "language: keyword arguments of the report_call callback retain their defaults."
 
 [[exception]]
-rust = "roomkit::voice::WakeWord"
-approved = "2026-12-07"
-until = "roomkit.voice.WakeWord"
-reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
-
-[[exception]]
-rust = "roomkit::voice::WakeWordDetection"
-approved = "2026-12-07"
-until = "roomkit.voice.WakeWordDetection"
-reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
-
-[[exception]]
-rust = "roomkit::voice::WakeWordDetector"
-approved = "2026-12-07"
-until = "roomkit.voice.WakeWordDetector"
-reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
-
-[[exception]]
-rust = "roomkit::voice::WakeWordListener"
-approved = "2026-12-07"
-until = "roomkit.voice.WakeWordListener"
-reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
-
-[[exception]]
-rust = "roomkit::voice::WakeWordListenerOptions"
-approved = "2026-12-07"
-until = "roomkit.voice.WakeWordListener"
-reason = "a wake phrase heard on a shared capture source, Rust first; Python's same name to come"
-
-[[exception]]
 rust = "roomkit::voice::CaptureBuffer"
 approved = "2026-12-02"
 reason = "language: Reusable backlog and fan-out state shared by implementations of the Python abstract source."
@@ -2328,9 +2298,9 @@ reason = "language: Implementors provide shared state for the abstract source's 
 
 [[exception]]
 python = "roomkit.voice.AudioCaptureSource.__init__"
-params = ["backlog_seconds", "max_backlog_bytes"]
+params = ["max_backlog_bytes"]
 approved = "2026-12-02"
-reason = "language: Retention limits are available through CaptureBuffer.options."
+reason = "language: The retention limit in bytes is available through CaptureBuffer.options."
 
 [[exception]]
 python = "roomkit.voice.CaptureMark"
@@ -2434,7 +2404,7 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "barge_in_threshold_ms", "batch_mode", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context"]
+params = ["streaming", "barge_in_threshold_ms", "batch_mode", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "session_ending"]
 scope = "media"
 reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
 
@@ -2446,7 +2416,7 @@ reason = "Each Rust channel currently uses one backend across its bound sessions
 
 [[missing]]
 python = "roomkit.VoiceChannel"
-members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "interrupt", "interrupt_all", "play", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map"]
+members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "hang_up", "interrupt", "interrupt_all", "play", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map"]
 scope = "media"
 reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, buffered STT, runtime reconfiguration and media taps are separate media features."
 
