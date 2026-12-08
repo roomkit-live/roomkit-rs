@@ -161,6 +161,9 @@ pub(crate) fn validate_bounds(
     if options.tool_result_max_length == 0 {
         return Err("tool_result_max_length must be a positive integer".into());
     }
+    if let Some(ending) = &options.session_ending {
+        ending.validate()?;
+    }
     let bounds = std::iter::once(("tool_timeout_seconds", options.tool_timeout_seconds)).chain(
         options
             .tool_timeouts

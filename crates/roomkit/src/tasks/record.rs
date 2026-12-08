@@ -101,6 +101,14 @@ impl RoomTaskRecord {
             .map(|(_, task)| task.room_id.clone())
     }
 
+    /// Whether a task runs for `room_id`: Python's `any_for`.
+    pub(crate) fn any_for(&self, room_id: &RoomId) -> bool {
+        self.state()
+            .running
+            .iter()
+            .any(|(_, task)| task.room_id == *room_id)
+    }
+
     fn state(&self) -> MutexGuard<'_, Record> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

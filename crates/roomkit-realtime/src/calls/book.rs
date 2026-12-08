@@ -27,8 +27,12 @@ impl Book {
     pub(crate) fn tasks(&self) -> watch::Receiver<usize> {
         self.tasks.subscribe()
     }
+    /// Whether a call is in flight.
+    pub(crate) fn busy(&self) -> bool {
+        self.running.iter().any(|call| call.booked)
+    }
     pub(crate) fn settled(&self) -> bool {
-        !self.running.iter().any(|call| call.booked) && self.awaiting == 0
+        !self.busy() && self.awaiting == 0
     }
     pub(crate) fn answer_started(&mut self) -> bool {
         self.generation = self.generation.wrapping_add(1);
@@ -250,7 +254,7 @@ impl Drop for Reservation {
 }
 
 /// Ends a call when dropped, after its unmute or the transport's panic in
-/// it: counts the call done, then updates idle and tells its waiters.
+/// it: updates idle, then counts the call done and tells its waiters.
 struct Ended<'a> {
     entry: &'a Entry,
     call: &'a Execution,
@@ -258,10 +262,10 @@ struct Ended<'a> {
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
+        self.entry.flows.update_idle(self.entry);
         lock(&self.entry.calls)
             .tasks
             .send_modify(|count| *count -= 1);
-        self.entry.flows.update_idle(self.entry);
         self.call.done.send_replace(true);
     }
 }

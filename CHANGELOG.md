@@ -10,6 +10,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Standalone audio pipelines can observe session VAD events, speech frames and accumulated speech audio.
 
+- A realtime voice channel ends a session nobody uses any more with
+  `RealtimeVoiceChannelOptions::session_ending` (RFC §12.2): after a silence,
+  after speech the assistant does not answer, or at a longest duration. Silence
+  is not counted while the assistant speaks or works. `hang_up`, for a hang-up
+  tool, ends a session once the model has said goodbye. `VoiceSession::end_reason`
+  and the `reason` of `voice_session_ended` tell why. Example:
+  `voice_session_ending`.
+
 - Voice pipelines reset frame stages before first use and track each playback source for global and per-stream echo cancellers.
 
 - Standalone voice pipelines can deliver each processed session frame to registered listeners, including silence.

@@ -40,6 +40,28 @@ fn session_inject_text_options_match_python() {
 }
 
 #[test]
+fn session_ending_defaults_match_python() {
+    // roomkit.RealtimeVoiceChannel.__init__(session_ending) = None
+    assert!(
+        RealtimeVoiceChannelOptions::default()
+            .session_ending
+            .is_none()
+    );
+    // roomkit.RealtimeVoiceChannel.hang_up(within) = 5.0
+    assert_eq!(
+        HangUpOptions::default().within,
+        std::time::Duration::from_secs(5)
+    );
+    let ending = roomkit::voice::SessionEnding::default();
+    // roomkit.voice.SessionEnding.__init__(silence_seconds) = None
+    assert!(ending.silence_seconds.is_none());
+    // roomkit.voice.SessionEnding.__init__(unanswered_seconds) = None
+    assert!(ending.unanswered_seconds.is_none());
+    // roomkit.voice.SessionEnding.__init__(max_duration_seconds) = None
+    assert!(ending.max_duration_seconds.is_none());
+}
+
+#[test]
 fn voice_tool_and_skill_options_match_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
     // roomkit.RealtimeVoiceChannel.__init__(script_executor) = None

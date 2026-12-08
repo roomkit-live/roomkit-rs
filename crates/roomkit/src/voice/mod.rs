@@ -22,6 +22,8 @@ pub use channel::{
     VoiceChannel, VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions,
 };
 mod context;
+mod ending;
+pub use ending::{SessionEndReason, SessionEnding};
 #[doc(hidden)]
 pub mod tools;
 pub use context::{get_current_voice_session, within_voice_session};

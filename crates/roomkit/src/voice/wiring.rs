@@ -116,10 +116,22 @@ impl TurnWiring {
             .await;
     }
 
-    /// The monotonic clock used to throttle voice levels on this kit.
+    /// The monotonic clock of this kit's voice levels and session endings.
     #[doc(hidden)]
     pub fn voice_instant(&self) -> tokio::time::Instant {
         self.kit.voice_instant()
+    }
+
+    /// A wait on the same clock.
+    #[doc(hidden)]
+    pub async fn voice_sleep(&self, duration: std::time::Duration) {
+        self.kit.voice_sleep(duration).await;
+    }
+
+    /// Whether a task delegated from the room runs (RFC §23).
+    #[doc(hidden)]
+    pub fn voice_room_works(&self, room: &RoomId) -> bool {
+        self.kit.voice_room_works(room)
     }
 
     /// Send a final transcript through the room's regular event pipeline.
@@ -215,10 +227,14 @@ impl TurnWiring {
     #[doc(hidden)]
     pub async fn voice_session_ended(&self, session: &VoiceSession) {
         let ending = Some((session.channel_id.clone(), session.id.clone()));
+        let mut data = session_data(session);
+        if let Some(reason) = session.end_reason() {
+            data.insert("reason".into(), json!(reason));
+        }
         END_HANDLER
             .scope(
                 ending,
-                self.voice_event("voice_session_ended", session, session_data(session)),
+                self.voice_event("voice_session_ended", session, data),
             )
             .await;
     }

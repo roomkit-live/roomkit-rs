@@ -66,9 +66,18 @@ impl Playback {
                 && *entry.delegations.running.borrow() == 0
                 && lock(&entry.calls).settled(),
         );
+        entry.usage.works(self.assistant_busy(entry));
+    }
+    /// Whether the model prepares or gives an answer, or one of its tools or
+    /// delegations runs. A result it does not comment on holds nothing.
+    fn assistant_busy(&self, entry: &Entry) -> bool {
+        self.responding || *entry.delegations.running.borrow() != 0 || lock(&entry.calls).busy()
     }
 }
 impl super::SessionFlows {
+    pub(crate) fn caller_speaking(&self) -> bool {
+        lock(&self.playback).caller != CallerSpeech::Silent
+    }
     pub(super) fn note_model_output(&self, entry: &Entry) {
         let mut playback = lock(&self.playback);
         if lock(&entry.calls).answer_started() {
@@ -119,6 +128,10 @@ impl Inner {
             if *entry.ending.borrow() || p.caller != CallerSpeech::Silent || p.queue.len() >= 500 {
                 return;
             }
+            // A full-duplex model sends silence between its words.
+            if !self.provider.full_duplex() || super::signals::audible(&data) {
+                entry.usage.said(self.voice_length(&data));
+            }
             let generation = p.generation;
             p.forwarded = true;
             p.output_index = p.output_index.wrapping_add(1);
@@ -126,6 +139,12 @@ impl Inner {
             p.publish_idle(entry);
         }
         self.start_playback(entry);
+    }
+    /// The length of a block of the provider's PCM.
+    fn voice_length(&self, data: &Bytes) -> std::time::Duration {
+        let samples = u64::try_from(data.len() / 2).unwrap_or(u64::MAX);
+        let rate = u64::from(lock(&self.options).output_sample_rate).max(1);
+        std::time::Duration::from_nanos(samples.saturating_mul(1_000_000_000) / rate)
     }
     fn start_playback(self: &Arc<Self>, entry: &Arc<Entry>) {
         let mut p = lock(&entry.flows.playback);

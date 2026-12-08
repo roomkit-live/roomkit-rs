@@ -1603,6 +1603,8 @@ pub(crate) trait TurnKit: Send + Sync {
     ) -> Vec<(HookSpec, TurnHook)>;
 
     fn voice_instant(&self) -> tokio::time::Instant;
+    fn voice_sleep(&self, duration: std::time::Duration) -> crate::clock::Sleep;
+    fn voice_room_works(&self, room: &RoomId) -> bool;
     fn max_voice_chain_depth(&self) -> Option<u32>;
 
     /// The kit's clock, now.
@@ -1964,6 +1966,18 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
     fn voice_instant(&self) -> tokio::time::Instant {
         self.upgrade()
             .map_or_else(tokio::time::Instant::now, |kit| kit.sends.clock().now())
+    }
+
+    fn voice_sleep(&self, duration: std::time::Duration) -> crate::clock::Sleep {
+        match self.upgrade() {
+            Some(kit) => kit.sends.clock().sleep(duration),
+            None => Box::pin(tokio::time::sleep(duration)),
+        }
+    }
+
+    fn voice_room_works(&self, room: &RoomId) -> bool {
+        self.upgrade()
+            .is_some_and(|kit| kit.room_tasks.any_for(room))
     }
 
     fn now(&self) -> Timestamp {

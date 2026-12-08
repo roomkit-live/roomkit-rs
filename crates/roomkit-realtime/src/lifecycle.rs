@@ -5,7 +5,7 @@ use crate::channel::Inner;
 use crate::mock::lock;
 use roomkit::ChannelError;
 use roomkit::model::{Metadata, ParticipantId, RoomId};
-use roomkit::voice::{VoiceSession, VoiceSessionState};
+use roomkit::voice::{SessionEndReason, VoiceSession, VoiceSessionState};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, watch};
@@ -19,6 +19,7 @@ pub(crate) struct Entry {
     pub(crate) session: Arc<VoiceSession>,
     pub(crate) delegations: crate::flows::Ledger,
     pub(crate) flows: crate::flows::SessionFlows,
+    pub(crate) usage: crate::ending::Usage,
     pub(crate) tools: std::sync::Mutex<crate::search::Catalogue>,
     pub(crate) calls: std::sync::Mutex<crate::calls::Book>,
     pub(crate) connection: Mutex<()>,
@@ -34,12 +35,16 @@ pub(crate) struct Entry {
 impl Entry {
     fn new(session: Arc<VoiceSession>, deferred: bool, owner: std::sync::Weak<Inner>) -> Arc<Self> {
         let ended = session.state() == VoiceSessionState::Ended;
+        let wiring = owner
+            .upgrade()
+            .and_then(|inner| lock(&inner.wiring).clone());
         Arc::new(Self {
             agent: std::sync::Mutex::default(),
             session,
             owner,
             delegations: crate::flows::Ledger::default(),
             flows: crate::flows::SessionFlows::new(deferred),
+            usage: crate::ending::Usage::new(wiring),
             tools: std::sync::Mutex::default(),
             calls: std::sync::Mutex::default(),
             connection: Mutex::new(()),
@@ -72,7 +77,7 @@ struct Starting(Option<(Arc<Inner>, Arc<Entry>)>);
 impl Drop for Starting {
     fn drop(&mut self) {
         if let Some((channel, entry)) = self.0.take() {
-            channel.begin_end(&entry);
+            channel.begin_end(&entry, None);
         }
     }
 }
@@ -148,6 +153,7 @@ impl Inner {
         }
         self.notify_client(&entry.session, "session_started")
             .await?;
+        self.follow(entry);
         self.release_signals(entry).await?;
         Ok(())
     }
@@ -178,24 +184,32 @@ impl Inner {
             wiring.voice_provider_error(session, self.provider.name(), code, message);
         }
         if session.state() == VoiceSessionState::Ended {
-            self.begin_end(&entry);
+            self.begin_end(&entry, None);
         }
     }
 
     pub(crate) fn client_disconnected(self: &Arc<Self>, session: &Arc<VoiceSession>) {
         if let Some(entry) = self.entry(session) {
-            self.begin_end(&entry);
+            self.begin_end(&entry, None);
         }
     }
 
     pub(crate) fn fail_start(self: &Arc<Self>, entry: &Arc<Entry>, reason: &str) {
         *lock(&entry.failure) = Some(reason.to_owned());
-        self.begin_end(entry);
+        self.begin_end(entry, None);
     }
 
-    pub(crate) fn begin_end(self: &Arc<Self>, entry: &Arc<Entry>) {
+    /// Begin the end of a session, for a `reason` when the channel decides it.
+    pub(crate) fn begin_end(
+        self: &Arc<Self>,
+        entry: &Arc<Entry>,
+        reason: Option<SessionEndReason>,
+    ) {
         if entry.ending.send_replace(true) {
             return;
+        }
+        if let Some(reason) = reason {
+            entry.session.set_end_reason(reason);
         }
         self.cut_session_calls(entry);
         entry.calls_cut.send_replace(true);
@@ -211,7 +225,7 @@ impl Inner {
     }
 
     pub(crate) async fn end(self: &Arc<Self>, entry: &Arc<Entry>) {
-        self.begin_end(entry);
+        self.begin_end(entry, None);
         if entry.owns_teardown() {
             return;
         }
@@ -287,7 +301,7 @@ impl Inner {
             unsubscribe();
         }
         for entry in &entries {
-            self.begin_end(entry);
+            self.begin_end(entry, None);
         }
         for entry in &entries {
             self.end(entry).await;

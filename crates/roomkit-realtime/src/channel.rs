@@ -68,6 +68,9 @@ pub struct RealtimeVoiceChannelOptions {
     pub transport_sample_rate: Option<u32>,
     /// Store final transcripts in the room history.
     pub emit_transcription_events: bool,
+    /// When the channel ends a session by itself: after a silence, or a longest
+    /// duration (RFC §12.2). By default, never.
+    pub session_ending: Option<roomkit::voice::SessionEnding>,
     /// Input PCM sample rate in Hz.
     pub input_sample_rate: u32,
     /// Output PCM sample rate in Hz.
@@ -133,6 +136,7 @@ impl Default for RealtimeVoiceChannelOptions {
             temperature: None,
             transport_sample_rate: None,
             emit_transcription_events: true,
+            session_ending: None,
             input_sample_rate: 16_000,
             output_sample_rate: 24_000,
         }

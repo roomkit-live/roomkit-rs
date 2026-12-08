@@ -43,9 +43,16 @@ impl Inner {
             }
             Signal::Speech(start) => self.speech(entry, start).await?,
             Signal::Delegation { id, target, depth } => {
+                entry.usage.answered();
                 self.observe_delegation(entry, id, target, depth).await;
             }
             Signal::Transcription(words) => {
+                if !words.text.is_empty() {
+                    match words.role {
+                        TranscriptionRole::User => entry.usage.heard(),
+                        TranscriptionRole::Assistant => entry.usage.answered(),
+                    }
+                }
                 self.retain_words(entry, words);
             }
         }
@@ -62,6 +69,7 @@ impl Inner {
     async fn speech(&self, entry: &Entry, start: bool) -> Result<(), ChannelError> {
         let s = &entry.session;
         let mut interrupted = None;
+        entry.usage.heard();
         if !self.provider.full_duplex() {
             let playing = self.transport.is_playing(s);
             {
@@ -70,6 +78,7 @@ impl Inner {
                     interrupted = Some(p.last_text.clone());
                 }
                 if start {
+                    entry.usage.cut();
                     lock(&entry.flows.rates).interrupt()?;
                 }
                 p.publish_idle(entry);
@@ -242,7 +251,7 @@ impl Inner {
 /// start the answer to a tool result inside an already-open response.
 fn starts_answer(signal: &Signal) -> bool {
     match signal {
-        Signal::Audio(data) => mean_square(data) > (32768.0_f64 * 0.001).powi(2),
+        Signal::Audio(data) => audible(data),
         Signal::Transcription(words) => {
             !words.done && words.role == TranscriptionRole::Assistant && !words.text.is_empty()
         }
@@ -252,6 +261,11 @@ fn starts_answer(signal: &Signal) -> bool {
         | Signal::Response(_)
         | Signal::Delegation { .. } => false,
     }
+}
+
+/// Whether a block of PCM holds more than silence.
+pub(super) fn audible(data: &[u8]) -> bool {
+    mean_square(data) > (32768.0_f64 * 0.001).powi(2)
 }
 
 fn rms_db(data: &[u8]) -> f64 {

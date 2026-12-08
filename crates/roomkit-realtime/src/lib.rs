@@ -12,6 +12,8 @@ pub mod tasks;
 pub use flows::WaitIdleOptions;
 mod connection;
 pub use connection::SessionConnection;
+mod ending;
+pub use ending::HangUpOptions;
 mod events;
 mod lifecycle;
 mod text;

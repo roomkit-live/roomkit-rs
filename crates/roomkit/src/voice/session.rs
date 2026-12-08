@@ -1,3 +1,4 @@
+use super::SessionEndReason;
 use super::channel::{SessionPlayback, output::OutputStream};
 use crate::model::{ChannelId, Metadata, ParticipantId, RoomId, Timestamp};
 use roomkit_core::ops::{Environment, SystemEnvironment};
@@ -58,6 +59,7 @@ pub struct VoiceSession {
     pub(super) output: Mutex<Option<Arc<OutputStream>>>,
     state: Mutex<VoiceSessionState>,
     last_usage: Mutex<Metadata>,
+    end_reason: Mutex<Option<SessionEndReason>>,
     pub(super) span: Mutex<Option<crate::telemetry::OpenSpan>>,
 }
 
@@ -105,6 +107,7 @@ impl VoiceSession {
             output: Mutex::default(),
             state: Mutex::new(options.state),
             last_usage: Mutex::default(),
+            end_reason: Mutex::default(),
             span: Mutex::default(),
         }
     }
@@ -123,6 +126,21 @@ impl VoiceSession {
             .last_usage
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = usage;
+    }
+
+    /// Why the framework ended this session by itself. `None` while it is open, and
+    /// when the participant, the transport or the application ended it (RFC §12.2).
+    pub fn end_reason(&self) -> Option<SessionEndReason> {
+        snapshot(&self.end_reason)
+    }
+
+    /// Record why the channel ends this session.
+    #[doc(hidden)]
+    pub fn set_end_reason(&self, reason: SessionEndReason) {
+        *self
+            .end_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(reason);
     }
 
     /// The provider and channel observe the same connection state.
