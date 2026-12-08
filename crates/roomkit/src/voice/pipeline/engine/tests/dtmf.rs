@@ -51,9 +51,10 @@ fn test_dtmf_callback_fires_only_for_a_session_tone() {
             .push((session.id.clone(), tone.digit.clone()));
         weak.upgrade().unwrap().release_stream(&session.id);
     });
-    let late = Arc::clone(&seen);
+    let after_release = Arc::clone(&seen);
     pipeline.on_dtmf(move |_, tone| {
-        late.lock()
+        after_release
+            .lock()
             .unwrap()
             .push(("after release".into(), tone.digit.clone()));
     });
