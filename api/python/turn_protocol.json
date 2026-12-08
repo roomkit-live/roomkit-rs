@@ -28,7 +28,7 @@
       "request"
     ]
   },
-  "commit": "b73893aede84a8d8b5aab6b63014b6050617520f",
+  "commit": "1e18966d1d7ee9813448702c3fd6e7aa7576e035",
   "protocol_records": {
     "roomkit.core.hooks.SyncPipelineResult": {
       "__init__": [
@@ -413,6 +413,7 @@
         "error",
         "intent",
         "outcome",
+        "references",
         "refused_but_ran",
         "result",
         "status",
@@ -456,6 +457,7 @@
           "error",
           "intent",
           "outcome",
+          "references",
           "refused_but_ran",
           "result",
           "start",

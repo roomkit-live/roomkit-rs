@@ -175,11 +175,16 @@ fn the_early_tool_end_and_the_loop_summary_emit_the_pinned_codec_fields() {
         let row: Value = serde_json::from_str(line).unwrap();
         let frame = &row["message"]["message"];
         let (source, output) = if frame.get("type") == Some(&json!("tool_ended")) {
-            let end = &frame["end"];
+            let mut end = frame["end"].clone();
             if end.get("intent").is_none() {
                 continue;
             }
-            ("roomkit.turns._codec.encode_end", roundtrip::<ToolEnd>(end))
+            // Written only when the call opened a tool: the fixture's did not.
+            end["references"] = json!(["track_shipment"]);
+            (
+                "roomkit.turns._codec.encode_end",
+                roundtrip::<ToolEnd>(&end),
+            )
         } else if frame["item"]["kind"] == "loop_end" {
             (
                 "roomkit.models.streaming.LoopEndMarker",

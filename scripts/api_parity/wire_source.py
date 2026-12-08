@@ -65,6 +65,11 @@ def assigned_keys(node: ast.AST) -> set[str]:
     }
 
 
+def written_keys(node: ast.AST) -> set[str]:
+    """The keys a function writes, those it adds only when they say something included."""
+    return dict_keys(node) | assigned_keys(node)
+
+
 def functions(tree: ast.AST) -> dict:
     return {node.name: node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
@@ -87,8 +92,8 @@ def codec_shapes(trees: dict) -> dict:
     codec = functions(trees["codec"])
     markers = {node.name: sorted(fields(node)) for node in trees["markers"].body if isinstance(node, ast.ClassDef)}
     intent = functions(trees["intent"])["with_intent_field"]
-    optional = dict_keys(intent) | assigned_keys(intent)
-    end = dict_keys(codec["encode_end"]) | optional
+    optional = written_keys(intent)
+    end = written_keys(codec["encode_end"]) | optional
     kinds = next(node.value for node in trees["codec"].body if isinstance(node, ast.Assign)
                  and ast.unparse(node.targets[0]) == "_ITEM_KINDS")
     variants = {}
@@ -97,9 +102,9 @@ def codec_shapes(trees: dict) -> dict:
         name = ast.literal_eval(tag)
         if marker.id == "str":
             sender = functions(trees["sender"])["_send_text"]
-            names = (dict_keys(sender) | assigned_keys(sender)) - {"kind"}
+            names = written_keys(sender) - {"kind"}
         elif isinstance(encoder, ast.Name) and encoder.id in codec:
-            names = dict_keys(codec[encoder.id]) | optional
+            names = written_keys(codec[encoder.id]) | optional
         else:
             names = set(markers[marker.id]) | dict_keys(encoder)
         variants[name] = sorted(names)

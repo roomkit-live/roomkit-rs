@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from api_parity.sides import Surface
 from api_parity.wire_compare import check_wire
-from api_parity.wire_source import union
+from api_parity.wire_source import union, written_keys
 
 
 class WireShapes(unittest.TestCase):
@@ -31,6 +31,16 @@ class Added:
             describe("First | None")
         with self.assertRaisesRegex(ValueError, "duplicate marker"):
             describe("First | First")
+
+    def test_a_field_written_only_when_it_says_something_is_read(self):
+        encoder = """
+def encode_end(end):
+    fields = {"tool_id": end.tool_id}
+    if end.references:
+        fields["references"] = end.references
+    return fields
+"""
+        self.assertEqual(written_keys(ast.parse(encoder)), {"tool_id", "references"})
 
     def test_variant_name_and_public_field_drift_cannot_disappear_behind_the_mapping(self):
         item = {"path": "sample::Frame", "kind": "enum",
