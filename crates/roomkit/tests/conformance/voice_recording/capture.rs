@@ -66,7 +66,7 @@ pub(super) async fn process(spec: &Value) -> Result<Value, ChannelError> {
     let submit = move || {
         *lock(&capture) = Some(thread::current().id());
         let result = submit_frames(&p, inputs, worker);
-        drop(finished.send(()));
+        let _ = finished.send(());
         result
     };
     let returned = if worker {

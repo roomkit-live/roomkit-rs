@@ -56,10 +56,11 @@ impl AudioPipeline {
         self.process_inbound(session, frame)
     }
 
-    /// Submit one captured frame from a standalone session.
+    /// Submit a frame and notify listeners synchronously. For a DSP worker, use
+    /// [`Self::process_inbound_from_worker`] to deliver notifications on the session runtime.
     ///
     /// # Errors
-    /// Audio processing failed, or an off-runtime callback needs a shared session.
+    /// Propagates errors from processing the frame.
     pub fn process_inbound(
         &self,
         session: &VoiceSession,
@@ -96,10 +97,7 @@ impl AudioPipeline {
             let state = slot.get_or_insert_with(Stream::default);
             admission.observe(&session.id, &state.ended);
             drop(admission);
-            if let Some(owner) = owner {
-                state.session = Arc::downgrade(owner);
-            }
-            let step = self.session_input(state, session, frame, owner.is_some())?;
+            let step = self.session_input(state, session, frame, owner)?;
             Ok(Some((Arc::clone(&state.ended), step)))
         })?;
         let Some((ended, step)) = step else {
@@ -124,7 +122,7 @@ impl AudioPipeline {
         state: &mut Stream,
         session: &VoiceSession,
         input: &AudioFrame,
-        from_worker: bool,
+        owner: Option<&Arc<VoiceSession>>,
     ) -> Result<SessionInput, ChannelError> {
         let tone_listeners = self
             .dtmf_callbacks
@@ -132,16 +130,13 @@ impl AudioPipeline {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let has_frames = !self.processed_callbacks.is_empty();
-        let worker = if has_frames || !tone_listeners.is_empty() {
-            super::dispatch::Worker::for_frame(
-                state,
-                session,
-                self.callback_home.as_ref(),
-                from_worker,
-            )?
-        } else {
-            None
-        };
+        let worker = owner
+            .filter(|_| has_frames || !tone_listeners.is_empty())
+            .and_then(|owner| {
+                state
+                    .dispatch
+                    .worker(owner, &state.ended, self.callback_home.as_ref())
+            });
         let (frame, tone) = self.prepare_input(state, &session.id, input)?;
         if let Some(tone) = tone
             && !tone_listeners.is_empty()

@@ -60,20 +60,19 @@ async fn reopening_a_session_discards_callbacks_from_the_earlier_worker() {
     assert_eq!(*events.lock().unwrap(), [2]);
 }
 
-#[tokio::test]
-async fn a_worker_cannot_substitute_an_unowned_session_with_the_same_id() {
-    let p = pipeline();
-    p.on_processed_frame(|_, _| panic!("unexpected frame"));
-    let s = Arc::new(session("voice"));
-    p.on_session_active(&s).unwrap();
-    let error = std::thread::scope(|scope| {
-        scope
-            .spawn(|| p.process_inbound(&session("voice"), &frame(1)))
-            .join()
-            .unwrap()
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_caller_on_a_different_runtime_thread_still_notifies_inline() {
+    let pipeline = pipeline();
+    let s = session("voice");
+    pipeline.on_session_active(&s).unwrap();
+    let (sent, mut received) = mpsc::unbounded_channel();
+    pipeline.on_processed_frame(move |_, _| sent.send(std::thread::current().id()).unwrap());
+    tokio::spawn(async move {
+        pipeline.process_inbound(&s, &frame(1)).unwrap();
+        assert_eq!(received.try_recv().unwrap(), std::thread::current().id());
     })
-    .unwrap_err();
-    assert!(error.to_string().contains("Arc<VoiceSession>"));
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
