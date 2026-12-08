@@ -79,7 +79,7 @@ fn a_stage_can_end_its_own_session_without_delivering_the_frame() {
     let stages = Arc::new(Mutex::new(Vec::new()));
     let reached = Arc::clone(&stages);
     let pipeline: Arc<AudioPipeline> = Arc::new_cyclic(|weak: &std::sync::Weak<AudioPipeline>| {
-        let weak = weak.clone();
+        let weak = std::sync::Weak::clone(weak);
         AudioPipeline::new(
             AudioPipelineConfig {
                 denoiser: Some(Arc::new(Inspect(Arc::new(move |v| {
@@ -127,7 +127,7 @@ fn reentrant_frames_reach_observers_in_the_order_the_denoiser_processed_them() {
         AudioPipeline::new(
             AudioPipelineConfig {
                 denoiser: Some(Arc::new(Inspect(Arc::new(move |v| {
-                    dsp.lock().unwrap().push(("dsp", v))
+                    dsp.lock().unwrap().push(("dsp", v));
                 })))),
                 dtmf: Some(Arc::new(Digit)),
                 ..Default::default()
@@ -141,7 +141,7 @@ fn reentrant_frames_reach_observers_in_the_order_the_denoiser_processed_them() {
         weak.upgrade()
             .unwrap()
             .process_inbound(caller, &frame(2))
-            .unwrap()
+            .unwrap();
     });
     let observed = Arc::clone(&trace);
     pipeline.on_processed_frame(move |_, f| observed.lock().unwrap().push(("seen", f.data[0])));
@@ -179,8 +179,8 @@ fn ending_while_capture_is_blocked_returns_and_discards_the_in_flight_frame() {
         .unwrap(),
     );
     let observed = Arc::new(Mutex::new(Vec::new()));
-    let received = Arc::clone(&observed);
-    pipeline.on_processed_frame(move |_, f| received.lock().unwrap().push(f.data[0]));
+    let trace = Arc::clone(&observed);
+    pipeline.on_processed_frame(move |_, f| trace.lock().unwrap().push(f.data[0]));
     let worker = Arc::clone(&pipeline);
     let thread = std::thread::spawn(move || worker.process_inbound(&session("caller"), &frame(1)));
     stage_started.recv_timeout(Duration::from_secs(5)).unwrap();
