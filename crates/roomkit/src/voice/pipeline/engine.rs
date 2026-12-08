@@ -1,4 +1,5 @@
 //! Frame processing for applications that own their audio streams.
+mod activity;
 mod callbacks;
 mod dispatch;
 mod inbound;
@@ -40,7 +41,8 @@ type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 /// A standalone output stream retains its filter history until its session ends.
 pub struct AudioPipeline {
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
-    processed_callbacks: Arc<callbacks::ProcessedCallbacks>,
+    processed_callbacks: Arc<callbacks::Listeners<AudioFrame>>,
+    speech_listeners: std::sync::OnceLock<Arc<callbacks::SpeechListeners>>,
     callback_home: Option<tokio::runtime::Handle>,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
@@ -84,6 +86,7 @@ impl AudioPipeline {
             options,
             dtmf_callbacks: std::sync::Mutex::default(),
             processed_callbacks: Arc::default(),
+            speech_listeners: std::sync::OnceLock::new(),
             callback_home: tokio::runtime::Handle::try_current().ok(),
             streams: streams::Streams::default(),
             outbound_resampler,

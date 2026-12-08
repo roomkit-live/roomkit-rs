@@ -92,6 +92,11 @@ pub(in crate::voice) fn annotate(
     speaking: &mut bool,
     event: Option<&VadEvent>,
 ) {
+    observe_event(frame, speaking, event);
+    mark_activity(frame, *speaking, event);
+}
+
+pub(super) fn observe_event(frame: &mut AudioFrame, speaking: &mut bool, event: Option<&VadEvent>) {
     if let Some(event) = event {
         let name = match event.r#type {
             VadEventType::SpeechStart => {
@@ -100,7 +105,6 @@ pub(in crate::voice) fn annotate(
             }
             VadEventType::SpeechEnd => {
                 *speaking = false;
-                frame.metadata.insert("vad_speech_end".into(), true.into());
                 "speech_end"
             }
             VadEventType::AudioLevel => "audio_level",
@@ -111,7 +115,13 @@ pub(in crate::voice) fn annotate(
             serde_json::json!({"type": name, "confidence": event.confidence}),
         );
     }
-    if *speaking {
+}
+
+pub(super) fn mark_activity(frame: &mut AudioFrame, speaking: bool, event: Option<&VadEvent>) {
+    if event.is_some_and(|e| e.r#type == VadEventType::SpeechEnd) {
+        frame.metadata.insert("vad_speech_end".into(), true.into());
+    }
+    if speaking {
         frame.metadata.insert("vad_is_speech".into(), true.into());
     }
 }

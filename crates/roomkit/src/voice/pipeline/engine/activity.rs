@@ -1,0 +1,198 @@
+//! Deliver VAD observations at the detector boundary, before diarization.
+use super::{
+    AudioFrame, AudioPipeline, ChannelError, InboundResult, Stream, VoiceSession, dispatch::Worker,
+};
+use crate::voice::pipeline::vad;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+pub(super) enum Delivery {
+    Done,
+    Processed(AudioFrame),
+    Speech(InboundResult, Arc<super::callbacks::SpeechListeners>),
+}
+
+impl AudioPipeline {
+    // A synchronous listener may release the stream or submit another frame.
+    // Only resume DSP on the same generation after returning from its callback.
+    pub(super) fn resume<T>(
+        &self,
+        session: &VoiceSession,
+        generation: &Arc<AtomicBool>,
+        action: impl FnOnce(&mut Stream) -> Result<T, ChannelError>,
+    ) -> Result<Option<T>, ChannelError> {
+        if generation.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let value = self.with_stream(&session.id, |slot, _| {
+            if let Some(state) = slot
+                && Arc::ptr_eq(&state.ended, generation)
+            {
+                return action(state).map(Some);
+            }
+            Ok(None)
+        });
+        if generation.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        value
+    }
+
+    pub(super) fn session_speech(
+        &self,
+        state: &mut Stream,
+        stream: &str,
+        frame: AudioFrame,
+        worker: Option<&Worker>,
+    ) -> Result<Delivery, ChannelError> {
+        let detected = self.detect_speech(state, stream, frame)?;
+        if let Some(listeners) = self.speech_listeners.get()
+            && listeners.observes(detected.vad_event.as_ref(), state.speaking)
+        {
+            let Some(worker) = worker else {
+                return Ok(Delivery::Speech(detected, Arc::clone(listeners)));
+            };
+            let result = self.worker_speech(state, stream, detected, worker, listeners)?;
+            return Ok(self.processed_delivery(result.frame, Some(worker)));
+        }
+        let result = self.finish_input(state, stream, detected)?;
+        Ok(self.processed_delivery(result.frame, worker))
+    }
+
+    fn worker_speech(
+        &self,
+        state: &Stream,
+        stream: &str,
+        mut detected: InboundResult,
+        worker: &Worker,
+        listeners: &Arc<super::callbacks::SpeechListeners>,
+    ) -> Result<InboundResult, ChannelError> {
+        if let Some(event) = detected.vad_event.clone() {
+            let listeners = Arc::clone(listeners);
+            worker.send(move |s, ended| listeners.event(s, &event, ended));
+        }
+        vad::mark_activity(
+            &mut detected.frame,
+            state.speaking,
+            detected.vad_event.as_ref(),
+        );
+        // A worker can still be inside diarization when its listener runs, or
+        // the runtime can pick up the frame after the stage added its label.
+        let completed = if state.speaking && !listeners.frames.is_empty() {
+            let completed = self
+                .config
+                .diarization
+                .as_ref()
+                .map(|_| Arc::new(std::sync::OnceLock::new()));
+            let available = completed.clone();
+            let at_vad = detected.frame.clone();
+            let listeners = Arc::clone(listeners);
+            worker.send(move |s, ended| {
+                let frame = available
+                    .as_ref()
+                    .and_then(|value| value.get())
+                    .unwrap_or(&at_vad);
+                listeners.frames.notify(s, frame, ended, "speech frame");
+            });
+            completed
+        } else {
+            None
+        };
+        self.diarize(stream, &mut detected.frame)?;
+        if let Some(completed) = completed {
+            completed.get_or_init(|| detected.frame.clone());
+        }
+        Ok(detected)
+    }
+
+    fn processed_delivery(&self, frame: AudioFrame, worker: Option<&Worker>) -> Delivery {
+        if self.processed_callbacks.is_empty() {
+            return Delivery::Done;
+        }
+        let Some(worker) = worker else {
+            return Delivery::Processed(frame);
+        };
+        let listeners = Arc::clone(&self.processed_callbacks);
+        worker.send(move |s, ended| listeners.notify(s, &frame, ended, "processed frame"));
+        Delivery::Done
+    }
+
+    pub(super) fn deliver(
+        &self,
+        session: &VoiceSession,
+        delivery: Delivery,
+        generation: &Arc<AtomicBool>,
+    ) -> Result<(), ChannelError> {
+        let frame = match delivery {
+            Delivery::Done => return Ok(()),
+            Delivery::Processed(frame) => frame,
+            Delivery::Speech(detected, listeners) => {
+                if let Some(event) = &detected.vad_event {
+                    listeners.event(session, event, generation);
+                }
+                if !listeners.frames.is_empty()
+                    && self.resume(session, generation, |state| Ok(state.speaking))? == Some(true)
+                {
+                    listeners
+                        .frames
+                        .notify(session, &detected.frame, generation, "speech frame");
+                }
+                let Some(result) = self.resume(session, generation, |state| {
+                    self.finish_input(state, &session.id, detected)
+                })?
+                else {
+                    return Ok(());
+                };
+                result.frame
+            }
+        };
+        self.processed_callbacks
+            .notify(session, &frame, generation, "processed frame");
+        Ok(())
+    }
+
+    pub(super) fn detect_speech(
+        &self,
+        state: &mut Stream,
+        stream: &str,
+        frame: AudioFrame,
+    ) -> Result<InboundResult, ChannelError> {
+        let capture = state.capture.as_mut().ok_or("capture stream has ended")?;
+        let mut frame = capture.process(stream, frame);
+        let vad_event = self
+            .config
+            .vad
+            .as_ref()
+            .map(|vad| vad.process(&frame, stream))
+            .transpose()?
+            .flatten();
+        vad::observe_event(&mut frame, &mut state.speaking, vad_event.as_ref());
+        Ok(InboundResult { frame, vad_event })
+    }
+
+    pub(super) fn finish_input(
+        &self,
+        state: &Stream,
+        stream: &str,
+        mut detected: InboundResult,
+    ) -> Result<InboundResult, ChannelError> {
+        let frame = &mut detected.frame;
+        vad::mark_activity(frame, state.speaking, detected.vad_event.as_ref());
+        self.diarize(stream, frame)?;
+        Ok(detected)
+    }
+
+    fn diarize(&self, stream: &str, frame: &mut AudioFrame) -> Result<(), ChannelError> {
+        if let Some(provider) = &self.config.diarization
+            && let Some(label) = provider.process(frame, stream)?
+        {
+            frame.metadata.insert(
+                "diarization".into(),
+                serde_json::json!({"speaker_id":label.speaker_id,"confidence":label.confidence}),
+            );
+        }
+        Ok(())
+    }
+}

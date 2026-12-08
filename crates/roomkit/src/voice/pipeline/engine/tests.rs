@@ -2,6 +2,7 @@ mod admission;
 mod dtmf;
 mod echo;
 mod processed;
+mod speech;
 mod workers;
 use super::*;
 use crate::{

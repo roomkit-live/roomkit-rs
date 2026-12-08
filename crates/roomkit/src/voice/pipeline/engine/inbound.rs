@@ -1,17 +1,14 @@
 //! Session and lane capture, including notification before the audio filters.
+use super::activity::Delivery;
 use super::{
     AudioFrame, AudioPipeline, ChannelError, DtmfCallback, InboundResult, RecordingMode, Stream,
     VoiceSession,
 };
-use crate::voice::pipeline::{
-    dtmf::{DtmfEvent, ObservedTone},
-    vad,
-};
+use crate::voice::pipeline::dtmf::{DtmfEvent, ObservedTone};
 use std::sync::{Arc, PoisonError, atomic::AtomicBool};
 
 enum SessionInput {
-    Done,
-    Processed(InboundResult),
+    Ready(Delivery),
     Tone(ObservedTone, Vec<Arc<DtmfCallback>>, AudioFrame),
 }
 
@@ -44,7 +41,8 @@ impl AudioPipeline {
                 });
             }
             let (frame, _) = self.prepare_input(state, stream, frame)?;
-            self.finish_input(state, stream, frame)
+            let detected = self.detect_speech(state, stream, frame)?;
+            self.finish_input(state, stream, detected)
         })
     }
 
@@ -125,17 +123,17 @@ impl AudioPipeline {
         let Some((ended, step)) = step else {
             return Ok(());
         };
-        let result = match step {
-            SessionInput::Done => None,
-            SessionInput::Processed(result) => Some(result),
+        let delivery = match step {
+            SessionInput::Ready(delivery) => delivery,
             SessionInput::Tone(tone, callbacks, frame) => {
-                self.notify_tone(session, &tone, &callbacks, frame, &ended)?
+                Self::call_tone_listeners(session, &tone, &callbacks, &ended);
+                self.resume(session, &ended, |state| {
+                    self.session_speech(state, &session.id, frame, None)
+                })?
+                .unwrap_or(Delivery::Done)
             }
         };
-        if let Some(result) = result {
-            self.processed_callbacks
-                .notify(session, &result.frame, &ended);
-        }
+        self.deliver(session, delivery, &ended)?;
         Ok(())
     }
 
@@ -151,9 +149,12 @@ impl AudioPipeline {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let has_frames = !self.processed_callbacks.is_empty();
         let worker = owner
-            .filter(|_| has_frames || !tone_listeners.is_empty())
+            .filter(|_| {
+                self.speech_listeners.get().is_some()
+                    || !self.processed_callbacks.is_empty()
+                    || !tone_listeners.is_empty()
+            })
             .and_then(|owner| {
                 state
                     .dispatch
@@ -169,16 +170,8 @@ impl AudioPipeline {
             worker
                 .send(move |s, ended| Self::call_tone_listeners(s, &tone, &tone_listeners, ended));
         }
-        let result = self.finish_input(state, &session.id, frame)?;
-        if !has_frames {
-            return Ok(SessionInput::Done);
-        }
-        let Some(worker) = worker else {
-            return Ok(SessionInput::Processed(result));
-        };
-        let listeners = Arc::clone(&self.processed_callbacks);
-        worker.send(move |s, ended| listeners.notify(s, &result.frame, ended));
-        Ok(SessionInput::Done)
+        self.session_speech(state, &session.id, frame, worker.as_ref())
+            .map(SessionInput::Ready)
     }
 
     fn call_tone_listeners(
@@ -199,31 +192,6 @@ impl AudioPipeline {
                 tracing::warn!("DTMF callback panicked");
             }
         }
-    }
-
-    fn notify_tone(
-        &self,
-        session: &VoiceSession,
-        tone: &ObservedTone,
-        callbacks: &[Arc<DtmfCallback>],
-        frame: AudioFrame,
-        generation: &Arc<AtomicBool>,
-    ) -> Result<Option<InboundResult>, ChannelError> {
-        Self::call_tone_listeners(session, tone, callbacks, generation);
-        // A listener can immediately submit another frame. Let its DSP finish
-        // first, then resume our frame only if its original stream still exists.
-        let result = self.with_stream(&session.id, |slot, _| {
-            if let Some(state) = slot
-                && Arc::ptr_eq(&state.ended, generation)
-            {
-                return self.finish_input(state, &session.id, frame).map(Some);
-            }
-            Ok(None)
-        });
-        if generation.load(std::sync::atomic::Ordering::Acquire) {
-            return Ok(None);
-        }
-        result
     }
 
     /// Observe raw keypad events for session input. Lane-only processing has no session to report.
@@ -268,32 +236,5 @@ impl AudioPipeline {
         }
         let tone = capture.detect(stream, &mut frame)?;
         Ok((frame, tone))
-    }
-
-    fn finish_input(
-        &self,
-        state: &mut Stream,
-        stream: &str,
-        frame: AudioFrame,
-    ) -> Result<InboundResult, ChannelError> {
-        let capture = state.capture.as_mut().ok_or("capture stream has ended")?;
-        let mut frame = capture.process(stream, frame);
-        let vad_event = self
-            .config
-            .vad
-            .as_ref()
-            .map(|vad| vad.process(&frame, stream))
-            .transpose()?
-            .flatten();
-        vad::annotate(&mut frame, &mut state.speaking, vad_event.as_ref());
-        if let Some(provider) = &self.config.diarization
-            && let Some(label) = provider.process(&frame, stream)?
-        {
-            frame.metadata.insert(
-                "diarization".into(),
-                serde_json::json!({"speaker_id":label.speaker_id,"confidence":label.confidence}),
-            );
-        }
-        Ok(InboundResult { frame, vad_event })
     }
 }

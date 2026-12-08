@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Standalone audio pipelines can observe session VAD events, speech frames and accumulated speech audio.
+
 - Voice pipelines reset frame stages before first use and track each playback source for global and per-stream echo cancellers.
 
 - Standalone voice pipelines can deliver each processed session frame to registered listeners, including silence.
