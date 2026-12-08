@@ -5,6 +5,7 @@ mod echo;
 mod format;
 mod lifecycle;
 mod notifications;
+mod reset;
 mod stages;
 use crate::{
     calls::{Called, Unreadable, field, optional},
@@ -62,6 +63,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "playback_gates",
             "cancel_audio_gate",
         ],
+        "voice.reset_pipeline" => &["streams"],
         "voice.recording_lifecycle" => &["actions", "hold_start"],
         "voice.aec_lifecycle" => &["provider", "actions", "include_frames"],
         "voice.process_inbound" => &[
@@ -323,6 +325,8 @@ impl Fixture {
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let result = if name == "voice.recording_lifecycle" {
         notifications::run(spec).await
+    } else if name == "voice.reset_pipeline" {
+        reset::run(spec)
     } else if name == "voice.aec_lifecycle" {
         lifecycle::run(spec)
     } else if name == "voice.process_inbound" {

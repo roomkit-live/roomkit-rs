@@ -11,6 +11,7 @@ use tokio::sync::watch;
 #[derive(Debug, Default)]
 pub(super) struct Recorder {
     pub(super) rows: Mutex<Vec<Value>>,
+    pub(super) with_artifact: bool,
 }
 
 impl Recorder {
@@ -43,10 +44,11 @@ impl AudioRecorder for Recorder {
         _: &RecordingConfig,
     ) -> Result<RecordingHandle, ChannelError> {
         self.log("start", &s.id, None);
-        Ok(RecordingHandle::new(
-            uuid::Uuid::new_v4().to_string(),
-            s.id.clone(),
-        ))
+        let mut handle = RecordingHandle::new(uuid::Uuid::new_v4().to_string(), s.id.clone());
+        if self.with_artifact {
+            handle.path = format!("{}.wav", handle.id);
+        }
+        Ok(handle)
     }
     fn tap_inbound(&self, h: &RecordingHandle, f: &AudioFrame) -> Result<(), ChannelError> {
         self.log("tap_inbound", &h.session_id, Some(f));
@@ -58,7 +60,11 @@ impl AudioRecorder for Recorder {
     }
     fn stop(&self, h: &RecordingHandle) -> Result<RecordingResult, ChannelError> {
         self.log("stop", &h.session_id, None);
-        Ok(RecordingResult::new(h.id.clone()))
+        let mut result = RecordingResult::new(h.id.clone());
+        if self.with_artifact {
+            result.urls.push(h.path.clone());
+        }
+        Ok(result)
     }
 }
 

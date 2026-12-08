@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 struct Trace {
     events: Vec<&'static str>,
-    ids: Vec<String>,
+    recordings: Vec<(String, Vec<String>)>,
     original: Vec<bool>,
 }
 
@@ -22,7 +22,10 @@ pub(super) async fn run(spec: &Value) -> Result<Value, ChannelError> {
         "voice".parse()?,
         VoiceSessionOptions::default(),
     ));
-    let recorder = Arc::new(Recorder::default());
+    let recorder = Arc::new(Recorder {
+        with_artifact: true,
+        ..Default::default()
+    });
     let pipeline = AudioPipeline::new(
         AudioPipelineConfig {
             recorder: Some(Arc::<Recorder>::clone(&recorder)),
@@ -64,6 +67,7 @@ pub(super) async fn run(spec: &Value) -> Result<Value, ChannelError> {
                 pipeline.process_outbound(&session, &frame)?;
             }
             "end" => pipeline.on_session_ended(&session),
+            "reset" => pipeline.reset(),
             "close" => pipeline.close(),
             "accept" => {
                 finalized_before_release = calls("stop") == 1;
@@ -76,7 +80,7 @@ pub(super) async fn run(spec: &Value) -> Result<Value, ChannelError> {
     let trace = lock(&trace);
     Ok(
         json!({"notices":trace.events,"original_session":trace.original.iter().all(|s| *s),
-        "matching_handle":trace.ids.len()==2 && trace.ids[0]==trace.ids[1],
+        "matching_handle":trace.recordings.len()==2 && trace.recordings[0]==trace.recordings[1],
         "inbound_frames":calls("tap_inbound"),"outbound_frames":calls("tap_outbound"),
         "finalized_before_release":finalized_before_release}),
     )
@@ -98,7 +102,7 @@ fn observe(
         let observe = move || {
             let mut trace = lock(&start);
             trace.events.push("started");
-            trace.ids.push(handle.id);
+            trace.recordings.push((handle.id, vec![handle.path]));
             trace.original.push(same);
         };
         if let Some((waiting, gate)) = &gates {
@@ -120,7 +124,7 @@ fn observe(
     pipeline.on_recording_stopped(move |s, result| {
         let mut trace = lock(&stop);
         trace.events.push("stopped");
-        trace.ids.push(result.id);
+        trace.recordings.push((result.id, result.urls));
         trace.original.push(Arc::ptr_eq(&original, &s));
         done.notify_one();
         None
