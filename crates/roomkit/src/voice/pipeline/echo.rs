@@ -1,6 +1,7 @@
 //! The capture filter and its reference use one stream key and one PCM format.
 use super::{AudioPipelineConfig, ResamplerProvider, SincResamplerProvider};
 use crate::voice::{AecProvider, AudioFrame, VoiceCapability};
+use std::collections::HashSet;
 use std::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
@@ -14,6 +15,7 @@ pub(in crate::voice) struct EchoRouting {
     contract: Option<Format>,
     backend_feeds: bool,
     playback_feed: AtomicBool,
+    sources: super::echo_activity::EchoActivity,
 }
 
 impl EchoRouting {
@@ -33,6 +35,7 @@ impl EchoRouting {
             }),
             backend_feeds,
             playback_feed: AtomicBool::default(),
+            sources: super::echo_activity::EchoActivity::default(),
         }))
     }
 
@@ -48,6 +51,10 @@ impl EchoRouting {
         self.playback_feed.store(true, Ordering::Release);
     }
 
+    fn activity(&self, key: &str, change: impl FnOnce(&mut HashSet<String>)) {
+        self.sources.update(self.provider.as_ref(), key, change);
+    }
+
     pub(in crate::voice) fn stream(self: &Arc<Self>, id: &str) -> Arc<EchoStream> {
         self.provider.reset(id);
         Arc::new(EchoStream {
@@ -57,6 +64,8 @@ impl EchoRouting {
                 target: self.contract,
                 generated: None,
                 played: None,
+                playback: 0,
+                outstanding_markers: 0,
             })),
         })
     }
@@ -65,6 +74,8 @@ impl EchoRouting {
 #[derive(Debug)]
 struct Working {
     target: Option<Format>,
+    playback: u64,
+    outstanding_markers: u64,
     generated: Option<SincResamplerProvider>,
     played: Option<SincResamplerProvider>,
 }
@@ -93,6 +104,58 @@ impl EchoCapture for EchoStream {
 }
 
 impl EchoStream {
+    pub(in crate::voice) fn begin_playback(self: &Arc<Self>) -> Option<Playback> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let work = state.as_mut()?;
+        work.playback = work.playback.wrapping_add(1);
+        work.outstanding_markers = work.outstanding_markers.saturating_add(1);
+        self.route.activity(&self.key, |sources| {
+            sources.insert("playback".into());
+        });
+        Some(Playback {
+            echo: Arc::downgrade(self),
+            generation: work.playback,
+        })
+    }
+
+    pub(in crate::voice) fn playback_marker(&self, reference_continues: bool) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(work) = state.as_mut() else { return };
+        // An untagged hardware marker can arrive after the next reply starts.
+        // Consume markers in playback order. Missing markers leave the timer in charge.
+        work.outstanding_markers = work.outstanding_markers.saturating_sub(1);
+        if work.outstanding_markers == 0 && !reference_continues {
+            self.route.activity(&self.key, |sources| {
+                sources.remove("playback");
+            });
+        }
+    }
+
+    fn end_playback(&self, generation: u64) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state
+            .as_ref()
+            .is_some_and(|work| generation == work.playback)
+        {
+            self.route.activity(&self.key, |sources| {
+                sources.remove("playback");
+            });
+        }
+    }
+
+    pub(in crate::voice) fn set_active(&self, active: bool, source: &str) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.is_some() {
+            self.route.activity(&self.key, |sources| {
+                if active {
+                    sources.insert(source.to_owned());
+                } else {
+                    sources.remove(source);
+                }
+            });
+        }
+    }
+
     pub(in crate::voice) fn feed(&self, frame: &AudioFrame, played: bool) {
         if self.route.backend_feeds || (!played && self.route.playback_feed.load(Ordering::Acquire))
         {
@@ -122,7 +185,31 @@ impl EchoStream {
     pub(in crate::voice) fn finish(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.take().is_some() {
+            self.route.activity(&self.key, HashSet::clear);
             self.route.provider.reset(&self.key);
+        }
+    }
+}
+
+/// A cascaded reply keeps the filter running briefly after the transport returns.
+pub(in crate::voice) struct Playback {
+    echo: std::sync::Weak<EchoStream>,
+    generation: u64,
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        let echo = std::sync::Weak::clone(&self.echo);
+        let generation = self.generation;
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if let Some(echo) = echo.upgrade() {
+                    echo.end_playback(generation);
+                }
+            });
+        } else if let Some(echo) = echo.upgrade() {
+            echo.end_playback(generation);
         }
     }
 }

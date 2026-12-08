@@ -3,12 +3,27 @@
 use super::Stream;
 use crate::ChannelError;
 use std::{
+    cell::RefCell,
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex, PoisonError, RwLock, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
 };
+
+// A provider can submit audio from its own reset callback. The stream is not
+// ready until all stages finish resetting. Other threads still wait for its slot.
+thread_local! {
+    static PREPARING: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) struct Preparation;
+
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        PREPARING.with_borrow_mut(Vec::pop);
+    }
+}
 
 type Slot = Arc<Mutex<Option<Stream>>>;
 
@@ -64,12 +79,33 @@ impl Ended {
         }
     }
 
+    pub(super) fn pending(&self, key: &str) -> bool {
+        self.pending.contains_key(key)
+    }
+
+    pub(super) fn rejects_input(&self, key: &str) -> bool {
+        self.pending(key) || self.get(key).is_some()
+    }
+
     pub(super) fn get(&self, key: &str) -> Option<bool> {
         self.released.get(key).copied()
     }
 }
 
 impl Streams {
+    pub(super) fn prepare(&self, key: &str) -> Preparation {
+        PREPARING.with_borrow_mut(|keys| keys.push((std::ptr::from_ref(self).addr(), key.into())));
+        Preparation
+    }
+
+    pub(super) fn preparing_here(&self, key: &str) -> bool {
+        let address = std::ptr::from_ref(self).addr();
+        PREPARING.with_borrow(|keys| {
+            keys.iter()
+                .any(|(owner, id)| *owner == address && id == key)
+        })
+    }
+
     pub(super) fn with<T>(
         &self,
         id: &str,
@@ -121,6 +157,22 @@ impl Streams {
             self.drain(id, &slot, &finish);
             self.release_slot(id, slot);
         }
+    }
+
+    /// A lane can be immediately reused. Request cleanup without remembering a session end.
+    pub(super) fn release_lane(&self, id: &str, finish: impl Fn(&str, Stream)) {
+        let slot = {
+            let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(slot) = slots.get(id).cloned() else {
+                return;
+            };
+            let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            ended.invalidate(id);
+            ended.pending.insert(id.to_owned(), true);
+            slot
+        };
+        self.drain(id, &slot, &finish);
+        self.release_slot(id, slot);
     }
 
     fn apply_end(&self, id: &str, state: &mut Option<Stream>, finish: &impl Fn(&str, Stream)) {

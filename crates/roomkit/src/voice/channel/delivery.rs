@@ -240,6 +240,7 @@ pub(super) async fn send(
     chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
 ) -> Result<(), ChannelError> {
     *lock(&bound.playing) = Playback::new(event, words, backend.rendered_audio(&bound.session));
+    let _echo = bound.output.as_ref().and_then(|o| o.begin_playback());
     let chunks = super::output::processed(bound.output.as_ref(), bound.recording.as_ref(), chunks);
     let measured = stream::unfold(
         (chunks, PcmLength::default()),

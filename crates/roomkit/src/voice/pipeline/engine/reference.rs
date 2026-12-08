@@ -1,5 +1,5 @@
 //! Reference feeding for standalone streams.
-use super::{AudioFrame, AudioPipeline, PoisonError, Stream};
+use super::{AudioFrame, AudioPipeline, PoisonError};
 
 impl AudioPipeline {
     /// Whether echo cancellation is supplied by the pipeline.
@@ -19,26 +19,44 @@ impl AudioPipeline {
         if self.echo.is_none() || self.options.backend_feeds_aec_reference {
             return;
         }
+        self.with_echo(stream, true, |echo| echo.feed(frame, true));
+    }
+
+    /// Track a playback source. With no source specified, the source is `playback`.
+    pub fn set_aec_active(&self, stream: &str, active: bool, source: Option<&str>) {
+        self.with_echo(stream, active, |echo| {
+            echo.set_active(active, source.unwrap_or("playback"));
+        });
+    }
+
+    fn with_echo(
+        &self,
+        stream: &str,
+        admit: bool,
+        action: impl FnOnce(&super::super::echo::EchoStream),
+    ) {
+        if self.echo.is_none() || self.streams.preparing_here(stream) {
+            return;
+        }
         drop(self.with_stream(stream, |slot, ended| {
-            if ended
+            if !ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(stream)
-                .is_none()
+                .rejects_input(stream)
             {
-                let state = slot.get_or_insert_with(Stream::default);
-                self.ensure_echo(state, stream);
-                if let Some(echo) = &state.echo {
-                    echo.feed(frame, true);
+                if admit && slot.is_none() {
+                    slot.replace(self.new_stream(stream));
+                }
+                if !ended
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .rejects_input(stream)
+                    && let Some(echo) = slot.as_ref().and_then(|s| s.echo.as_ref())
+                {
+                    action(echo);
                 }
             }
             Ok(())
         }));
-    }
-
-    pub(super) fn ensure_echo(&self, state: &mut Stream, stream: &str) {
-        if let Some(route) = &self.echo {
-            state.echo.get_or_insert_with(|| route.stream(stream));
-        }
     }
 }

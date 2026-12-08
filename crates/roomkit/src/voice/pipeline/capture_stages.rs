@@ -76,15 +76,21 @@ impl CaptureStages {
     }
 
     pub(in crate::voice) fn reset(&self, stream: &str) {
-        if let Some(dtmf) = &self.dtmf {
-            dtmf.reset(stream);
-        }
-        if let Some(agc) = &self.agc {
-            agc.reset(stream);
-        }
-        if let Some(denoiser) = &self.denoiser {
-            denoiser.reset(stream);
-        }
+        reset_filters(
+            stream,
+            self.dtmf.as_deref(),
+            self.agc.as_deref(),
+            self.denoiser.as_deref(),
+        );
+    }
+
+    pub(super) fn reset_config(config: &AudioPipelineConfig, stream: &str) {
+        reset_filters(
+            stream,
+            config.dtmf.as_deref(),
+            config.agc.as_deref(),
+            config.denoiser.as_deref(),
+        );
     }
 
     pub(in crate::voice) fn finish(&mut self, stream: &str) {
@@ -127,6 +133,23 @@ impl CaptureStages {
             taps.record(&input, clean, current, denoised.as_ref().unwrap_or(current));
         }
         denoised.or(gained).or(echo).unwrap_or(input)
+    }
+}
+
+fn reset_filters(
+    key: &str,
+    dtmf: Option<&dyn super::DtmfDetector>,
+    agc: Option<&dyn AgcProvider>,
+    denoiser: Option<&dyn DenoiserProvider>,
+) {
+    if let Some(dtmf) = dtmf {
+        dtmf.reset(key);
+    }
+    if let Some(agc) = agc {
+        agc.reset(key);
+    }
+    if let Some(denoiser) = denoiser {
+        denoiser.reset(key);
     }
 }
 

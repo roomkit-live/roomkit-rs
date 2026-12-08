@@ -102,12 +102,9 @@ impl AudioPipeline {
                 .forget(&session.id);
             if let Some(previous) = slot.take() {
                 self.finish(&session.id, previous);
-            } else if let Some(detector) = &self.config.dtmf {
-                detector.reset(&session.id);
             }
-            let state = slot.insert(Stream::default());
+            let state = slot.insert(self.new_stream(&session.id));
             state.dispatch.activate();
-            self.ensure_echo(state, &session.id);
             if state.recorder.is_none()
                 && let (Some(recorder), Some(config)) =
                     (&self.config.recorder, &self.config.recording_config)
@@ -128,6 +125,9 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<AudioFrame, ChannelError> {
         frame.validate()?;
+        if self.streams.preparing_here(&session.id) {
+            return Ok(frame.clone());
+        }
         self.with_stream(&session.id, |slot, ended| {
             let status = ended
                 .lock()
@@ -139,9 +139,8 @@ impl AudioPipeline {
                 self.finish(&session.id, ephemeral);
                 return result;
             }
-            let state = slot.get_or_insert_with(Stream::default);
+            let state = slot.get_or_insert_with(|| self.new_stream(&session.id));
             let reference = if status.is_none() {
-                self.ensure_echo(state, &session.id);
                 state.echo.clone()
             } else {
                 None
@@ -181,9 +180,11 @@ impl AudioPipeline {
             return Ok(frame);
         };
         let converter = state.output.get_or_insert_with(|| {
+            let key = format!("{}:{}>out", session.id.chars().count(), session.id);
+            provider.reset(Some(&key));
             PcmStream::new(
                 Arc::clone(provider),
-                format!("{}:{}>out", session.id.chars().count(), session.id),
+                key,
                 contract.transport_outbound_format.clone(),
             )
         });
@@ -217,15 +218,38 @@ impl AudioPipeline {
 
     /// Release all stage state for a lane.
     pub fn release_stream(&self, stream: &str) {
-        drop(self.with_stream(stream, |slot, _| {
-            if let Some(state) = slot.take() {
-                self.finish(stream, state);
-            }
-            Ok(())
-        }));
+        self.streams
+            .release_lane(stream, |key, state| self.finish(key, state));
+    }
+
+    fn new_stream(&self, key: &str) -> Stream {
+        let _guard = self.streams.prepare(key);
+        let echo = self.echo.as_ref().map(|route| route.stream(key));
+        super::capture_stages::CaptureStages::reset_config(&self.config, key);
+        self.reset_observers_and_output(key);
+        if let Some(provider) = &self.config.resampler {
+            provider.reset(Some(key));
+        }
+        Stream {
+            echo,
+            ..Stream::default()
+        }
+    }
+
+    fn reset_observers_and_output(&self, key: &str) {
+        if let Some(vad) = &self.config.vad {
+            vad.reset(key);
+        }
+        if let Some(diarization) = &self.config.diarization {
+            diarization.reset(key);
+        }
+        for stage in &self.config.postprocessors {
+            stage.reset(key);
+        }
     }
 
     fn finish(&self, key: &str, mut state: Stream) {
+        let _guard = self.streams.prepare(key);
         self.streams.invalidate(key);
         state
             .ended
@@ -233,24 +257,20 @@ impl AudioPipeline {
         if let Some(echo) = &state.echo {
             echo.finish();
         }
+        let converted_input = state.capture.is_some() && self.config.contract.is_some();
         if let Some(capture) = &mut state.capture {
             capture.finish(key);
-        } else if let Some(detector) = &self.config.dtmf {
-            detector.reset(key);
+        } else {
+            super::capture_stages::CaptureStages::reset_config(&self.config, key);
         }
-        if let Some(vad) = &self.config.vad {
-            vad.reset(key);
+        if !converted_input && let Some(provider) = &self.config.resampler {
+            provider.reset(Some(key));
         }
-        if let Some(diarization) = &self.config.diarization {
-            diarization.reset(key);
-        }
+        self.reset_observers_and_output(key);
         if let (Some(handle), Some(recorder)) = (state.recorder, &self.config.recorder)
             && let Err(error) = recorder.stop(&handle)
         {
             tracing::warn!(%error, "finalizing standalone pipeline recording");
-        }
-        for stage in &self.config.postprocessors {
-            stage.reset(key);
         }
     }
 

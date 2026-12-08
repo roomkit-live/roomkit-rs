@@ -190,6 +190,15 @@ impl crate::voice::AecProvider for ReferenceLog {
     fn feed_reference(&self, _frame: &AudioFrame, stream: &str) {
         self.0.lock().unwrap().push(format!("reference {stream}"));
     }
+    fn supports_stream_activity(&self) -> bool {
+        true
+    }
+    fn set_stream_active(&self, stream: &str, active: bool) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("active {stream} {active}"));
+    }
     fn reset(&self, stream: &str) {
         self.0.lock().unwrap().push(format!("reset {stream}"));
     }
@@ -388,4 +397,60 @@ async fn a_conversion_rejected_by_the_transport_does_not_feed_the_echo_reference
             .is_err()
     );
     assert_eq!(log.0.lock().unwrap().as_slice(), &["reset speaker"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn playback_edges_preserve_the_filter_and_ignore_an_older_reply_tail() {
+    let log = Arc::new(ReferenceLog::default());
+    let config = AudioPipelineConfig {
+        aec: Some(Arc::<ReferenceLog>::clone(&log)),
+        ..Default::default()
+    };
+    let echo = EchoRouting::configured(&config, crate::voice::VoiceCapability::NONE, false);
+    let chain = Output::with_echo(&config, echo).unwrap();
+    let stream = chain.open("listener").unwrap();
+    let first = stream.begin_playback().unwrap();
+    let mut frame = AudioFrame::new(
+        vec![0, 0].into(),
+        crate::voice::AudioFrameOptions::default(),
+    )
+    .unwrap();
+    frame.metadata.insert("playback_ended".into(), true.into());
+    drop(first);
+    tokio::task::yield_now().await;
+    let second = stream.begin_playback().unwrap();
+    stream.on_played(&frame); // The first reply drained after the second began.
+    tokio::time::advance(std::time::Duration::from_millis(501)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        log.0.lock().unwrap().as_slice(),
+        [
+            "reset listener",
+            "active listener true",
+            "reference listener"
+        ]
+    );
+    frame.metadata.insert("capture_paused".into(), true.into());
+    stream.on_played(&frame);
+    assert_eq!(
+        log.0.lock().unwrap().last().unwrap(),
+        "active listener false"
+    );
+    drop(second);
+    let third = stream.begin_playback().unwrap();
+    drop(third);
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_millis(501)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        log.0.lock().unwrap().as_slice(),
+        [
+            "reset listener",
+            "active listener true",
+            "reference listener",
+            "active listener false",
+            "active listener true",
+            "active listener false",
+        ]
+    );
 }

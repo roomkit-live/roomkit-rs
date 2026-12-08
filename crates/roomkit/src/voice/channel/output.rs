@@ -78,19 +78,11 @@ impl Output {
         route.enable_playback();
         let chain = Arc::downgrade(self);
         backend.on_audio_played(Arc::new(move |session, frame| {
-            if frame
-                .metadata
-                .get("capture_paused")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
-                return;
-            }
             let current = super::lock(&session.output).clone();
             if let (Some(stream), Some(chain)) = (current, chain.upgrade())
                 && Arc::ptr_eq(&stream.chain, &chain)
             {
-                stream.feed_reference(frame, true);
+                stream.on_played(frame);
             }
         }))
     }
@@ -236,6 +228,28 @@ impl OutputStream {
         if let Ok(mut live) = self.active.live.try_write() {
             self.chain.release(&self.key, &mut live);
         }
+    }
+
+    fn on_played(&self, frame: &AudioFrame) {
+        let marked = |name: &str| {
+            frame
+                .metadata
+                .get(name)
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        };
+        if !marked("capture_paused") {
+            self.feed_reference(frame, true);
+        }
+        if marked("playback_ended")
+            && let Some(echo) = &self.active.echo
+        {
+            echo.playback_marker(marked("reference_continues"));
+        }
+    }
+
+    pub(super) fn begin_playback(&self) -> Option<crate::voice::pipeline::echo::Playback> {
+        self.active.echo.as_ref()?.begin_playback()
     }
 
     pub(super) fn observes_capture(&self) -> bool {

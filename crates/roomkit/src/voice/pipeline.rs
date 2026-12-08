@@ -1,5 +1,6 @@
 //! Stream processing shared by voice channels.
 pub(in crate::voice) mod echo;
+mod echo_activity;
 mod engine;
 pub(in crate::voice) mod pcm_stream;
 mod resampler;

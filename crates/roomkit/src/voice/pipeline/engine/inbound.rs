@@ -4,9 +4,7 @@ use super::{
     VoiceSession,
 };
 use crate::voice::pipeline::{
-    capture_stages::CaptureStages,
     dtmf::{DtmfEvent, ObservedTone},
-    echo::EchoCapture,
     vad,
 };
 use std::sync::{Arc, PoisonError, atomic::AtomicBool};
@@ -27,8 +25,24 @@ impl AudioPipeline {
         stream: &str,
         frame: &AudioFrame,
     ) -> Result<InboundResult, ChannelError> {
-        self.with_stream(stream, |slot, _| {
-            let state = slot.get_or_insert_with(Stream::default);
+        if self.streams.preparing_here(stream) {
+            return Ok(InboundResult {
+                frame: frame.clone(),
+                vad_event: None,
+            });
+        }
+        self.with_stream(stream, |slot, ended| {
+            let state = slot.get_or_insert_with(|| self.new_stream(stream));
+            if ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending(stream)
+            {
+                return Ok(InboundResult {
+                    frame: frame.clone(),
+                    vad_event: None,
+                });
+            }
             let (frame, _) = self.prepare_input(state, stream, frame)?;
             self.finish_input(state, stream, frame)
         })
@@ -89,12 +103,20 @@ impl AudioPipeline {
         owner: Option<&Arc<VoiceSession>>,
         frame: &AudioFrame,
     ) -> Result<(), ChannelError> {
+        if self.streams.preparing_here(&session.id) {
+            return Ok(());
+        }
         let step = self.with_stream(&session.id, |slot, ended| {
-            let mut admission = ended.lock().unwrap_or_else(PoisonError::into_inner);
-            if admission.get(&session.id).is_some() {
+            let admission = ended.lock().unwrap_or_else(PoisonError::into_inner);
+            if admission.rejects_input(&session.id) {
                 return Ok(None);
             }
-            let state = slot.get_or_insert_with(Stream::default);
+            drop(admission);
+            let state = slot.get_or_insert_with(|| self.new_stream(&session.id));
+            let mut admission = ended.lock().unwrap_or_else(PoisonError::into_inner);
+            if admission.rejects_input(&session.id) {
+                return Ok(None);
+            }
             admission.observe(&session.id, &state.ended);
             drop(admission);
             let step = self.session_input(state, session, frame, owner)?;
@@ -215,13 +237,15 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<(AudioFrame, Option<ObservedTone>), ChannelError> {
         frame.validate()?;
-        self.ensure_echo(state, stream);
         let capture = state.capture.get_or_insert_with(|| {
-            CaptureStages::new(
+            super::super::capture_stages::CaptureStages::new(
                 Some(&self.config),
                 self.options.backend_capabilities,
                 stream,
-                state.echo.clone().map(|e| -> Arc<dyn EchoCapture> { e }),
+                state
+                    .echo
+                    .clone()
+                    .map(|e| -> Arc<dyn super::super::echo::EchoCapture> { e }),
             )
         });
         let mut frame = if self.config.contract.is_some() {

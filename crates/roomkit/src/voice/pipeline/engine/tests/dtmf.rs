@@ -64,9 +64,15 @@ fn test_dtmf_callback_fires_only_for_a_session_tone() {
         *seen.lock().unwrap(),
         [("caller".to_owned(), "7".to_owned())]
     );
-    assert_eq!(*detector.resets.lock().unwrap(), ["caller"]);
+    assert_eq!(
+        *detector.resets.lock().unwrap(),
+        ["track", "caller", "caller"]
+    );
     pipeline.close();
-    assert_eq!(*detector.resets.lock().unwrap(), ["caller", "track"]);
+    assert_eq!(
+        *detector.resets.lock().unwrap(),
+        ["track", "caller", "caller", "track"]
+    );
 }
 
 // Python: tests/test_voice_security.py::TestDTMFRedaction::test_card_shape_keeps_the_edges
