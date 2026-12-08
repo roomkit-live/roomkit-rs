@@ -2,7 +2,8 @@
 use super::{Bound, lock};
 pub(super) use crate::voice::pipeline::capture_stages::CaptureStages;
 use crate::{
-    ChannelError,
+    ChannelError, ConversationStore, WeakRoomKit,
+    model::ChannelType,
     voice::{AudioChunk, AudioFrame, AudioFrameOptions},
 };
 use std::sync::Arc;
@@ -14,14 +15,15 @@ pub(super) struct Input {
     pub(super) normalized: Option<AudioFrame>,
 }
 
-pub(super) async fn relay(
+pub(super) async fn relay<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
     bound: &Arc<Bound>,
     mut input: tokio::sync::mpsc::Receiver<Input>,
     output: tokio::sync::mpsc::Sender<Input>,
 ) -> Result<(), ChannelError> {
     while let Some(mut input) = input.recv().await {
         if !input.chunk.data.is_empty() {
-            input.chunk.data = frame(bound, &input).await?.data;
+            input.chunk.data = frame(kit, bound, &input).await?.data;
             input.normalized = None;
         }
         if output.send(input).await.is_err() {
@@ -31,7 +33,11 @@ pub(super) async fn relay(
     Ok(())
 }
 
-pub(super) async fn frame(bound: &Arc<Bound>, input: &Input) -> Result<AudioFrame, ChannelError> {
+pub(super) async fn frame<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Arc<Bound>,
+    input: &Input,
+) -> Result<AudioFrame, ChannelError> {
     let frame = match &input.normalized {
         Some(frame) => frame.clone(),
         None => to_frame(&input.chunk)?,
@@ -39,16 +45,45 @@ pub(super) async fn frame(bound: &Arc<Bound>, input: &Input) -> Result<AudioFram
     if !bound.filters_audio() {
         return Ok(frame);
     }
-    let bound = Arc::clone(bound);
-    Ok(tokio::task::spawn_blocking(move || process(&bound, frame)).await?)
-}
-
-fn process(bound: &Bound, frame: AudioFrame) -> AudioFrame {
-    let mut stages = lock(&bound.capture);
-    if *bound.stopped.borrow() {
-        return frame;
+    let worker = Arc::clone(bound);
+    let (frame, tone) = tokio::task::spawn_blocking(move || {
+        let mut stages = lock(&worker.capture);
+        let mut frame = frame;
+        if *worker.stopped.borrow() {
+            return Ok((frame, None));
+        }
+        let tone = stages.detect(&worker.session.id, &mut frame)?;
+        if tone.is_none() {
+            frame = stages.process(&worker.session.id, frame);
+        }
+        Ok::<_, ChannelError>((frame, tone))
+    })
+    .await??;
+    let Some(tone) = tone else {
+        return Ok(frame);
+    };
+    if !*bound.stopped.borrow()
+        && let Some(kit) = kit.upgrade()
+    {
+        let hooks = kit.inner.wiring().channel_hooks(
+            &bound.session.room_id,
+            &bound.session.channel_id,
+            &ChannelType::VOICE,
+        );
+        hooks
+            .observe_after_context(&tone.for_session(Arc::clone(&bound.session)))
+            .await;
     }
-    stages.process(&bound.session.id, frame)
+    let worker = Arc::clone(bound);
+    Ok(tokio::task::spawn_blocking(move || {
+        let mut stages = lock(&worker.capture);
+        if *worker.stopped.borrow() {
+            frame
+        } else {
+            stages.process(&worker.session.id, frame)
+        }
+    })
+    .await?)
 }
 
 pub(super) fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {

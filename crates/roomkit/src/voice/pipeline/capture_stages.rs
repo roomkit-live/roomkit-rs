@@ -10,6 +10,8 @@ use std::sync::Arc;
 /// Providers and writers for one capture stream. The same lock serializes processing
 /// with reset on disconnect, even when a blocking call outlives its async worker.
 pub(in crate::voice) struct CaptureStages {
+    dtmf: Option<Arc<dyn super::DtmfDetector>>,
+    redaction: Option<super::DtmfRedaction>,
     echo: Option<Arc<dyn super::echo::EchoCapture>>,
     agc: Option<Arc<dyn AgcProvider>>,
     native_gain: bool,
@@ -28,6 +30,8 @@ impl CaptureStages {
         let agc = pipeline.and_then(|p| p.agc.clone());
         let native_gain = capabilities & VoiceCapability::NATIVE_AGC == VoiceCapability::NATIVE_AGC;
         Self {
+            dtmf: pipeline.and_then(|p| p.dtmf.clone()),
+            redaction: pipeline.and_then(|p| p.dtmf_redaction.clone()),
             echo,
             agc,
             native_gain,
@@ -64,13 +68,17 @@ impl CaptureStages {
     }
 
     pub(in crate::voice) fn filters_audio(&self) -> bool {
-        self.echo.is_some()
+        self.dtmf.is_some()
+            || self.echo.is_some()
             || (self.agc.is_some() && !self.native_gain)
             || self.denoiser.is_some()
             || self.taps.is_some()
     }
 
     pub(in crate::voice) fn reset(&self, stream: &str) {
+        if let Some(dtmf) = &self.dtmf {
+            dtmf.reset(stream);
+        }
         if let Some(agc) = &self.agc {
             agc.reset(stream);
         }
@@ -82,9 +90,24 @@ impl CaptureStages {
     pub(in crate::voice) fn finish(&mut self, stream: &str) {
         self.reset(stream);
         self.converter = None;
+        self.dtmf = None;
         self.agc = None;
         self.denoiser = None;
         self.taps = None;
+    }
+
+    pub(in crate::voice) fn detect(
+        &self,
+        stream: &str,
+        input: &mut AudioFrame,
+    ) -> Result<Option<super::dtmf::ObservedTone>, ChannelError> {
+        let Some(detector) = &self.dtmf else {
+            return Ok(None);
+        };
+        let event = detector.process(input, stream)?;
+        Ok(event.map(|event| {
+            super::dtmf::ObservedTone::annotate(input, event, self.redaction.as_ref())
+        }))
     }
 
     pub(in crate::voice) fn process(&mut self, stream: &str, input: AudioFrame) -> AudioFrame {

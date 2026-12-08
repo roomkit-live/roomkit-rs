@@ -47,6 +47,20 @@ macro_rules! recording {
 recording!(roomkit::voice::RecordingStartedEvent);
 recording!(roomkit::voice::RecordingStoppedEvent);
 
+impl Scripted for roomkit::voice::DtmfDetectedEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["digit"] = json!(self.digit);
+        v["redacted_digit"] = json!(self.redacted_digit);
+        v["duration_ms"] = json!(self.duration_ms);
+        v["confidence"] = json!(self.confidence);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
 impl Scripted for BargeInEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -133,6 +147,9 @@ macro_rules! register {
             >($hook, $run))),
             HookTrigger::OnRealtimeDelegation => Some($apply!(turn_hook_handler::<
                 RealtimeDelegationEvent,
+            >($hook, $run))),
+            HookTrigger::OnDtmf => Some($apply!(turn_hook_handler::<
+                roomkit::voice::DtmfDetectedEvent,
             >($hook, $run))),
             HookTrigger::OnBargeIn => Some($apply!(turn_hook_handler::<BargeInEvent>($hook, $run))),
             HookTrigger::OnPartialTranscription => Some($apply!(turn_hook_handler::<

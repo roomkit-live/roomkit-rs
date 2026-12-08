@@ -217,6 +217,8 @@ pub enum HookTrigger {
     /// (RFC §19.7.5 rule 18): its payload is a `DispatchDecisionEvent`,
     /// observed.
     OnDispatchDecision,
+    /// The audio pipeline detected a keypad tone.
+    OnDtmf,
 }
 
 /// The triggers fired on the turn executor, independent of the room owner's
@@ -257,6 +259,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnDtmf
             | Self::OnSpeakerChange
             | Self::OnRecordingStarted
             | Self::OnRecordingStopped
@@ -319,6 +322,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnDtmf
             | Self::OnSpeakerChange
             | Self::OnRecordingStarted
             | Self::OnRecordingStopped
@@ -413,6 +417,7 @@ impl HookTrigger {
             | Self::OnSpeechEnd
             | Self::OnTurnComplete
             | Self::OnTurnIncomplete
+            | Self::OnDtmf
             | Self::OnSpeakerChange
             | Self::OnRecordingStarted
             | Self::OnRecordingStopped

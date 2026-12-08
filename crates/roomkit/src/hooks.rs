@@ -469,6 +469,7 @@ impl HookPayload for RoomEvent {
                     | HookTrigger::OnSpeechEnd
                     | HookTrigger::OnTurnComplete
                     | HookTrigger::OnTurnIncomplete
+                    | HookTrigger::OnDtmf
                     | HookTrigger::OnSpeakerChange
                     | HookTrigger::OnRecordingStarted
                     | HookTrigger::OnRecordingStopped

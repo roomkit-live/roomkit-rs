@@ -1,4 +1,5 @@
 //! Frame processing for applications that own their audio streams.
+mod inbound;
 mod reference;
 mod streams;
 use super::{
@@ -27,11 +28,15 @@ struct Stream {
     output: Option<PcmStream>,
     capture: Option<super::capture_stages::CaptureStages>,
     recorder: Option<RecordingHandle>,
+    pending_input: Option<inbound::PendingFrame>,
 }
+
+type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 
 /// Process decoded audio independently of a voice channel's PCM16 transport.
 /// A standalone output stream retains its filter history until its session ends.
 pub struct AudioPipeline {
+    dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
     streams: streams::Streams,
@@ -72,6 +77,7 @@ impl AudioPipeline {
             echo,
             config,
             options,
+            dtmf_callbacks: std::sync::Mutex::default(),
             streams: streams::Streams::default(),
             outbound_resampler,
         })
@@ -89,6 +95,8 @@ impl AudioPipeline {
                 .forget(&session.id);
             if let Some(previous) = slot.take() {
                 self.finish(&session.id, previous);
+            } else if let Some(detector) = &self.config.dtmf {
+                detector.reset(&session.id);
             }
             let state = slot.insert(Stream::default());
             self.ensure_echo(state, &session.id);
@@ -174,117 +182,6 @@ impl AudioPipeline {
         converter.convert(&frame)
     }
 
-    /// Process a lane's frame and return the final audio and VAD observation.
-    ///
-    /// # Errors
-    /// The pipeline is closed, an audio frame is invalid, or a detector fails.
-    pub fn process_inbound_stream(
-        &self,
-        stream: &str,
-        frame: &AudioFrame,
-    ) -> Result<InboundResult, ChannelError> {
-        self.streams.with(stream, |slot, _| {
-            self.inbound(slot.get_or_insert_with(Stream::default), stream, frame)
-        })
-    }
-
-    /// Working capture rate for decoded input at `transport_rate`.
-    pub fn inbound_sample_rate(&self, transport_rate: u32) -> u32 {
-        self.config
-            .contract
-            .as_ref()
-            .map_or(transport_rate, |contract| {
-                contract.internal_format.sample_rate
-            })
-    }
-
-    /// Process a session frame through the inbound stages.
-    ///
-    /// # Errors
-    /// Propagates errors from processing the frame.
-    pub fn process_frame(
-        &self,
-        session: &VoiceSession,
-        frame: &AudioFrame,
-    ) -> Result<(), ChannelError> {
-        self.process_inbound(session, frame)
-    }
-
-    /// Submit one captured frame from a standalone session.
-    ///
-    /// # Errors
-    /// Propagates errors from processing the frame.
-    pub fn process_inbound(
-        &self,
-        session: &VoiceSession,
-        frame: &AudioFrame,
-    ) -> Result<(), ChannelError> {
-        self.streams.with(&session.id, |slot, ended| {
-            if ended
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&session.id)
-                .is_none()
-            {
-                self.inbound(slot.get_or_insert_with(Stream::default), &session.id, frame)?;
-            }
-            Ok(())
-        })
-    }
-
-    fn inbound(
-        &self,
-        state: &mut Stream,
-        stream: &str,
-        frame: &AudioFrame,
-    ) -> Result<InboundResult, ChannelError> {
-        frame.validate()?;
-        self.ensure_echo(state, stream);
-        let capture = state.capture.get_or_insert_with(|| {
-            super::capture_stages::CaptureStages::new(
-                Some(&self.config),
-                self.options.backend_capabilities,
-                stream,
-                state
-                    .echo
-                    .clone()
-                    .map(|e| -> Arc<dyn super::echo::EchoCapture> { e }),
-            )
-        });
-        let frame = if self.config.contract.is_some() {
-            capture.normalize(frame.clone())?
-        } else {
-            frame.clone()
-        };
-        if let (Some(handle), Some(recorder), Some(settings)) = (
-            &state.recorder,
-            &self.config.recorder,
-            &self.config.recording_config,
-        ) && settings.mode != RecordingMode::OutboundOnly
-            && let Err(error) = recorder.tap_inbound(handle, &frame)
-        {
-            tracing::warn!(%error,"recording standalone pipeline input");
-        }
-        let mut frame = capture.process(stream, frame);
-        let vad_event = self
-            .config
-            .vad
-            .as_ref()
-            .map(|vad| vad.process(&frame, stream))
-            .transpose()?
-            .flatten();
-        super::vad::annotate(&mut frame, &mut state.speaking, vad_event.as_ref());
-        if let Some(provider) = &self.config.diarization
-            && let Some(label) = provider.process(&frame, stream)?
-        {
-            frame.metadata.insert(
-                "diarization".into(),
-                serde_json::json!({"speaker_id":label.speaker_id,"confidence":label.confidence}),
-            );
-        }
-        Ok(InboundResult { frame, vad_event })
-    }
-
     /// Stop admitting inbound frames while the last audio and recording can drain.
     pub fn on_session_ending(&self, session: &VoiceSession) {
         drop(self.streams.with(&session.id, |_, ended| {
@@ -326,6 +223,8 @@ impl AudioPipeline {
         }
         if let Some(capture) = &mut state.capture {
             capture.finish(key);
+        } else if let Some(detector) = &self.config.dtmf {
+            detector.reset(key);
         }
         if let Some(vad) = &self.config.vad {
             vad.reset(key);
@@ -350,6 +249,9 @@ impl AudioPipeline {
         }
         if let Some(route) = &self.echo {
             route.close();
+        }
+        if let Some(detector) = &self.config.dtmf {
+            detector.close();
         }
         if let Some(agc) = &self.config.agc {
             agc.close();

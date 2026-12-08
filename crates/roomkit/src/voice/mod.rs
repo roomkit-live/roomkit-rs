@@ -42,10 +42,10 @@ pub use interruption::{InterruptionConfig, InterruptionStrategy};
 pub use pipeline::{
     AgcConfig, AgcProvider, AudioPipeline, AudioPipelineContract, AudioPipelineOptions,
     AudioPostProcessor, AudioRecorder, BackchannelContext, BackchannelDecision,
-    BackchannelDetector, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
-    RecordingChannelMode, RecordingConfig, RecordingHandle, RecordingMode, RecordingResult,
-    RecordingTrigger, ResamplerProvider, SimpleAgcProvider, SimpleAgcProviderOptions, TurnContext,
-    TurnDecision, TurnDetector, TurnEntry,
+    BackchannelDetector, DtmfDetectedEvent, DtmfDetector, DtmfEvent, PhraseBackchannelDetector,
+    PhraseBackchannelDetectorOptions, RecordingChannelMode, RecordingConfig, RecordingHandle,
+    RecordingMode, RecordingResult, RecordingTrigger, ResamplerProvider, SimpleAgcProvider,
+    SimpleAgcProviderOptions, TurnContext, TurnDecision, TurnDetector, TurnEntry,
 };
 mod session;
 mod session_span;

@@ -29,7 +29,7 @@
 
 [rules]
 # Rust's casing of an acronym in a type's name (rust-lang RFC 430).
-acronyms = { Agc = "AGC", Vad = "VAD", Aec = "AEC", Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS", Stt = "STT", Tts = "TTS", Http = "HTTP" }
+acronyms = { Dtmf = "DTMF", Agc = "AGC", Vad = "VAD", Aec = "AEC", Ai = "AI", OpenAi = "OpenAI", Mcp = "MCP", Acp = "ACP", Sqlite = "SQLite", Jsonl = "JSONL", Llm = "LLM", Sms = "SMS", Rcs = "RCS", Stt = "STT", Tts = "TTS", Http = "HTTP" }
 # What a `Duration` drops from a Python name (decision 3).
 duration_suffix = "_seconds"
 # The error variants a Python builtin exception stands for (convention 5),
@@ -1046,7 +1046,7 @@ members = [
     "ON_CONFERENCE_PARTICIPANT_JOINED", "ON_CONFERENCE_PARTICIPANT_LEFT",
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
     "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
-    "ON_CONNECTION_QUALITY_CHANGED", "ON_DTMF",
+    "ON_CONNECTION_QUALITY_CHANGED",
     "ON_SCREEN_SHARE_STARTED",
     "ON_SCREEN_SHARE_STOPPED",
     "ON_TTS_CANCELLED",
@@ -2486,7 +2486,7 @@ reason = "language: None represents Python's omitted user role."
 
 [[missing]]
 python = "roomkit.voice.AudioPipelineConfig.__init__"
-params = ["dtmf", "dtmf_redaction", "telemetry", "inbound_dsp_threads"]
+params = ["telemetry", "inbound_dsp_threads"]
 scope = "media"
 reason = "The local voice pipeline supports gain control, denoising, VAD, diarization and turn detection. Other processing stages and pipeline policies are separate media features."
 
@@ -2515,7 +2515,7 @@ reason = "language: the public return type of AudioPipeline.process_inbound_stre
 
 [[missing]]
 python = "roomkit.voice.AudioPipeline"
-members = ["debug_tap", "on_dtmf", "on_processed_frame", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "set_aec_active", "set_parent_span"]
+members = ["debug_tap", "on_processed_frame", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "set_aec_active", "set_parent_span"]
 scope = "media"
 reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo filter activation, stream-ending notifications, debug tap access and telemetry are tracked separately."
 

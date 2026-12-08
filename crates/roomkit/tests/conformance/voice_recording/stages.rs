@@ -84,13 +84,18 @@ impl AudioPostProcessor for Post {
 }
 
 #[derive(Debug)]
-pub(super) struct Vad(pub(super) Mutex<VecDeque<Option<VadEvent>>>);
+pub(super) struct Vad {
+    events: Mutex<VecDeque<Option<VadEvent>>>,
+    pub(super) processed: watch::Sender<HashMap<String, usize>>,
+}
 impl VadProvider for Vad {
     fn name(&self) -> &'static str {
         "vad"
     }
-    fn process(&self, _: &AudioFrame, _: &str) -> Result<Option<VadEvent>, ChannelError> {
-        Ok(lock(&self.0).pop_front().flatten())
+    fn process(&self, _: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
+        self.processed
+            .send_modify(|counts| *counts.entry(stream.to_owned()).or_default() += 1);
+        Ok(lock(&self.events).pop_front().flatten())
     }
 }
 impl Vad {
@@ -109,7 +114,10 @@ impl Vad {
                 });
             }
         }
-        Ok(Self(Mutex::new(seq)))
+        Ok(Self {
+            events: Mutex::new(seq),
+            processed: watch::channel(HashMap::new()).0,
+        })
     }
 }
 

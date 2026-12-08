@@ -1,4 +1,5 @@
 //! Drive a cascaded channel with the corpus's microphone, recorder and speaker.
+mod dtmf;
 mod echo;
 mod format;
 mod stages;
@@ -30,7 +31,7 @@ pub(crate) struct Fixture {
     channel: VoiceChannel<crate::Store>,
     sessions: HashMap<String, (Arc<VoiceSession>, VoiceChannelSession)>,
     recorder: Arc<Recorder>,
-    echo: Option<Arc<echo::Echo>>,
+    frame_processed: Option<watch::Receiver<HashMap<String, usize>>>,
     transport: Arc<Transport>,
     stopped: watch::Receiver<Vec<String>>,
 }
@@ -42,6 +43,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "room_id",
             "participants",
             "session_ids",
+            "tones",
+            "dtmf_redaction",
             "recorder",
             "tts",
             "contract",
@@ -74,7 +77,11 @@ fn audio_format(spec: &Value) -> Result<AudioFormat, ChannelError> {
     })
 }
 
-fn pipeline(spec: &Value, recorder: &Arc<Recorder>) -> Result<AudioPipelineConfig, ChannelError> {
+fn pipeline(
+    spec: &Value,
+    recorder: &Arc<Recorder>,
+    vad: Arc<Vad>,
+) -> Result<AudioPipelineConfig, ChannelError> {
     let mut config = RecordingConfig::default();
     if let Some(mode) = optional(&spec["recorder"], "mode")? {
         config.mode = mode;
@@ -82,7 +89,9 @@ fn pipeline(spec: &Value, recorder: &Arc<Recorder>) -> Result<AudioPipelineConfi
     let mut pipeline = AudioPipelineConfig {
         recorder: Some(Arc::<Recorder>::clone(recorder)),
         recording_config: Some(config),
-        vad: Some(Arc::new(Vad::from_steps(spec.get("vad"))?)),
+        vad: Some(vad),
+        dtmf: dtmf::detector(spec)?,
+        dtmf_redaction: dtmf::redaction(spec)?,
         ..Default::default()
     };
     if let Some(contract) = spec.get("contract") {
@@ -130,12 +139,18 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     });
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
         .map(|words| -> Arc<dyn roomkit::voice::SttProvider> { Arc::new(Stt(Mutex::new(words))) });
+    let vad = Arc::new(Vad::from_steps(spec.get("vad"))?);
+    let frame_processed = if spec.get("tones").is_some() {
+        Some(vad.processed.subscribe())
+    } else {
+        echo.as_ref().map(|e| e.observed())
+    };
     let options = VoiceChannelOptions {
         pipeline: Some(AudioPipelineConfig {
             aec: echo
                 .clone()
                 .map(|e| -> Arc<dyn roomkit::voice::AecProvider> { e }),
-            ..pipeline(spec, &recorder)?
+            ..pipeline(spec, &recorder, vad)?
         }),
         stt,
         tts: Some(Arc::new(Tts)),
@@ -161,7 +176,10 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     })?;
     let mut sessions = HashMap::new();
     for participant in field::<Vec<String>>(spec, "participants")? {
-        let session_id: String = field(&spec["session_ids"], &participant)?;
+        let session_id = match spec.get("session_ids") {
+            Some(ids) => field(ids, &participant)?,
+            None => participant.clone(),
+        };
         let session = Arc::new(VoiceSession::new(
             session_id,
             room.clone(),
@@ -177,7 +195,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         channel,
         sessions,
         recorder,
-        echo,
+        frame_processed,
         transport,
         stopped,
     };
@@ -245,7 +263,7 @@ impl Fixture {
             }
             "voice.feed" => {
                 for frame in field::<Vec<String>>(spec, "frames")? {
-                    let mut observer = self.echo.as_ref().map(|e| e.observed());
+                    let mut observer = self.frame_processed.clone();
                     let before = observer
                         .as_ref()
                         .and_then(|rx| rx.borrow().get(&session.id).copied())

@@ -83,6 +83,7 @@ const PROVIDED_FEATURES: &[&str] = &[
     "voice_session_recording",
     "voice_pipeline_format",
     "voice_pipeline_aec",
+    "voice_pipeline_dtmf",
     "frontmatter_lines",
     "transport_provider",
     "call_recovery",

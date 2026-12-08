@@ -146,7 +146,7 @@ impl<S: ConversationStore> Capture<'_, S> {
             if input.chunk.data.is_empty() {
                 continue;
             }
-            let frame = super::capture::frame(self.bound, &input).await?;
+            let frame = super::capture::frame(self.kit, self.bound, &input).await?;
             let mut chunk = input.chunk;
             chunk.data = frame.data.clone();
             let current = (frame.sample_rate, frame.channels);

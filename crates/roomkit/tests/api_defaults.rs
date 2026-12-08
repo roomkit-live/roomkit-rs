@@ -2266,3 +2266,42 @@ fn standalone_pipeline_transport_defaults_match_python() {
     // roomkit.voice.AudioPipeline.__init__(backend_feeds_aec_reference) = False
     assert!(!options.backend_feeds_aec_reference);
 }
+
+#[test]
+fn dtmf_defaults_match_python() {
+    use roomkit::voice::{
+        DtmfDetectedEvent, DtmfEvent, VoiceSession, VoiceSessionOptions,
+        pipeline::AudioPipelineConfig, pipeline::DtmfRedaction,
+    };
+    let config = AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(dtmf) = None
+    assert!(config.dtmf.is_none());
+    // roomkit.voice.AudioPipelineConfig.__init__(dtmf_redaction) = None
+    assert!(config.dtmf_redaction.is_none());
+    let redaction = DtmfRedaction::default();
+    // roomkit.voice.pipeline.DTMFRedaction.__init__(enabled) = True
+    assert!(redaction.enabled);
+    // roomkit.voice.pipeline.DTMFRedaction.__init__(keep_first) = 0
+    assert_eq!(redaction.keep_first, 0);
+    // roomkit.voice.pipeline.DTMFRedaction.__init__(keep_last) = 0
+    assert_eq!(redaction.keep_last, 0);
+    // roomkit.voice.pipeline.DTMFRedaction.__init__(mask_char) = '*'
+    assert_eq!(redaction.mask_char, '*');
+    let tone = DtmfEvent::new("#", 80.0);
+    // roomkit.voice.DTMFEvent.__init__(confidence) = 1.0
+    assert_eq!(tone.confidence.to_bits(), 1.0_f64.to_bits());
+    let session = VoiceSession::new(
+        "stream".into(),
+        roomkit::model::RoomId::new("room").unwrap(),
+        roomkit::model::ParticipantId::new("caller").unwrap(),
+        roomkit::model::ChannelId::new("voice").unwrap(),
+        VoiceSessionOptions::default(),
+    );
+    let event = DtmfDetectedEvent::new(Arc::new(session), tone.digit, tone.duration_ms);
+    // roomkit.voice.DTMFDetectedEvent.__init__(confidence) = 1.0
+    assert_eq!(event.confidence.to_bits(), 1.0_f64.to_bits());
+    // roomkit.voice.DTMFDetectedEvent.__init__(redacted_digit) = ''
+    assert_eq!(event.redacted_digit, "");
+    // roomkit.voice.DTMFDetectedEvent.__init__(timestamp) = <factory>
+    assert!(event.timestamp > roomkit::model::Timestamp::UNIX_EPOCH);
+}

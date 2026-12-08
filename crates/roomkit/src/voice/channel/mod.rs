@@ -550,6 +550,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             d.close();
         }
         let pipeline = o.pipeline.as_ref();
+        if let Some(detector) = pipeline.and_then(|p| p.dtmf.as_ref()) {
+            detector.close();
+        }
         if let Some(resampler) = pipeline.and_then(|p| p.resampler.as_ref()) {
             resampler.close();
         }

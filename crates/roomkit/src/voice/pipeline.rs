@@ -22,6 +22,8 @@ pub use backchannel::{
     BackchannelContext, BackchannelDecision, BackchannelDetector, ENGLISH_BACKCHANNELS,
     FRENCH_BACKCHANNELS, PhraseBackchannelDetector, PhraseBackchannelDetectorOptions,
 };
+pub(in crate::voice) mod dtmf;
+pub use dtmf::{DtmfDetectedEvent, DtmfDetector, DtmfEvent, DtmfRedaction};
 mod agc;
 pub(in crate::voice) mod capture_stages;
 mod simple_agc;
@@ -72,6 +74,10 @@ pub struct AudioPipelineConfig {
     pub recording_config: Option<RecordingConfig>,
     /// Ordered stages applied to synthesized PCM before playback.
     pub postprocessors: Vec<Arc<dyn AudioPostProcessor>>,
+    /// Detect in-band keypad tones on the normalized capture stream.
+    pub dtmf: Option<Arc<dyn DtmfDetector>>,
+    /// Digit masking used for downstream frame metadata and reports.
+    pub dtmf_redaction: Option<DtmfRedaction>,
     /// Cancel acoustic echo unless the transport already cancels it.
     pub aec: Option<Arc<dyn super::AecProvider>>,
     /// Apply gain control before denoising unless the backend supplies native gain.
@@ -103,6 +109,8 @@ impl Default for AudioPipelineConfig {
             postprocessors: Vec::new(),
             recorder: None,
             recording_config: None,
+            dtmf: None,
+            dtmf_redaction: None,
             aec: None,
             agc: None,
             agc_config: None,
