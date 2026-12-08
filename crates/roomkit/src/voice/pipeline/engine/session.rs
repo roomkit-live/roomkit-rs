@@ -13,6 +13,7 @@ pub trait PipelineSession: Borrow<VoiceSession> {
 
 impl PipelineSession for VoiceSession {}
 impl PipelineSession for Box<VoiceSession> {}
+impl PipelineSession for std::rc::Rc<VoiceSession> {}
 impl PipelineSession for &VoiceSession {}
 impl PipelineSession for &mut VoiceSession {}
 

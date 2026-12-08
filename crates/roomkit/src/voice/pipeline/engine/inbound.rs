@@ -213,6 +213,7 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<(AudioFrame, Option<ObservedTone>), ChannelError> {
         frame.validate()?;
+        let recording = state.recorder.as_ref().and_then(|r| r.admitted());
         let capture = state.capture.get_or_insert_with(|| {
             super::super::capture_stages::CaptureStages::new(
                 Some(&self.config),
@@ -230,7 +231,7 @@ impl AudioPipeline {
             frame.clone()
         };
         if let (Some(handle), Some(recorder), Some(settings)) = (
-            state.recorder.as_ref().and_then(|r| r.admitted()),
+            recording,
             &self.config.recorder,
             &self.config.recording_config,
         ) && settings.mode != RecordingMode::OutboundOnly

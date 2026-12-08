@@ -39,14 +39,6 @@ struct Stream {
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl Stream {
-    fn discard_recording(&mut self) {
-        if let Some(recording) = self.recorder.take() {
-            recording.finish(false);
-        }
-    }
-}
-
 type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 
 /// Process decoded audio independently of a voice channel's PCM16 transport.
@@ -56,6 +48,7 @@ pub struct AudioPipeline {
     processed_listeners: Arc<callbacks::ProcessedListeners>,
     speech_listeners: Arc<callbacks::SpeechListeners>,
     recording_listeners: Arc<recording::Listeners>,
+    recording_provider: std::sync::Mutex<Option<Arc<recording::Provider>>>,
     callback_home: Option<tokio::runtime::Handle>,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
@@ -95,6 +88,12 @@ impl AudioPipeline {
         );
         Ok(Self {
             echo,
+            recording_provider: std::sync::Mutex::new(
+                config
+                    .recorder
+                    .clone()
+                    .map(|p| Arc::new(recording::Provider(p))),
+            ),
             config,
             options,
             dtmf_callbacks: std::sync::Mutex::default(),
@@ -136,31 +135,35 @@ impl AudioPipeline {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .forget(&session.id);
-            if let Some(mut previous) = slot.take() {
-                previous.discard_recording();
-                self.finish(&session.id, previous);
+            if let Some(previous) = slot.take() {
+                self.finish(&session.id, previous, false);
             }
             let state = slot.insert(self.new_stream(&session.id));
             state.dispatch.activate();
-            let (Some(provider), Some(config)) =
-                (&self.config.recorder, &self.config.recording_config)
-            else {
+            let (Some(provider), Some(config)) = (
+                self.recording_provider
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                &self.config.recording_config,
+            ) else {
                 return Ok(None);
             };
-            let handle = provider.start(session, config)?;
+            let handle = provider.0.start(session, config)?;
             if ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .released(&session.id)
             {
-                if let Err(error) = provider.stop(&handle) {
+                let _guard = self.streams.prepare(&session.id);
+                if let Err(error) = provider.0.stop(&handle) {
                     tracing::warn!(%error, "discarding a recording opened after its session ended");
                 }
                 return Ok(None);
             }
             let recording = recording::Recording::new(
                 handle,
-                Arc::clone(provider),
+                provider,
                 shared.cloned(),
                 Arc::clone(&self.recording_listeners),
                 tokio::runtime::Handle::try_current()
@@ -197,7 +200,7 @@ impl AudioPipeline {
             if status == Some(true) {
                 let mut ephemeral = Stream::default();
                 let result = self.output(&mut ephemeral, session, frame, None);
-                self.finish(&session.id, ephemeral);
+                self.finish(&session.id, ephemeral, false);
                 return result;
             }
             let state = slot.get_or_insert_with(|| self.new_stream(&session.id));
@@ -217,6 +220,7 @@ impl AudioPipeline {
         frame: &AudioFrame,
         reference: Option<&super::echo::EchoStream>,
     ) -> Result<AudioFrame, ChannelError> {
+        let recording = state.recorder.as_ref().and_then(|r| r.admitted());
         let frame = outbound::postprocess(
             &self.config.postprocessors,
             frame.clone(),
@@ -225,7 +229,7 @@ impl AudioPipeline {
             || false,
         )?;
         if let (Some(handle), Some(recorder), Some(settings)) = (
-            state.recorder.as_ref().and_then(|r| r.admitted()),
+            recording,
             &self.config.recorder,
             &self.config.recording_config,
         ) && settings.mode != RecordingMode::InboundOnly
@@ -307,10 +311,10 @@ impl AudioPipeline {
 
     // Streams can finish while holding their DSP slot. Deliver application
     // callbacks after returning from that operation so they can reenter it.
-    fn with_reports<T>(&self, work: impl FnOnce(&dyn Fn(&str, Stream)) -> T) -> T {
+    fn with_reports<T>(&self, work: impl FnOnce(&dyn Fn(&str, Stream, bool)) -> T) -> T {
         let reports = std::cell::RefCell::new(Vec::new());
-        let result = work(&|key, state| {
-            if let Some(report) = self.finish(key, state) {
+        let result = work(&|key, state, report_stop| {
+            if let Some(report) = self.finish(key, state, report_stop) {
                 reports.borrow_mut().push(report);
             }
         });
@@ -320,7 +324,7 @@ impl AudioPipeline {
         result
     }
 
-    fn finish(&self, key: &str, mut state: Stream) -> Option<recording::Report> {
+    fn finish(&self, key: &str, mut state: Stream, report_stop: bool) -> Option<recording::Report> {
         let _guard = self.streams.prepare(key);
         self.streams.invalidate(key);
         state
@@ -339,7 +343,7 @@ impl AudioPipeline {
             provider.reset(Some(key));
         }
         self.reset_observers_and_output(key);
-        state.recorder?.finish(true)
+        state.recorder?.finish(report_stop)
     }
 
     /// Release all standalone output streams and the providers they use.
@@ -380,9 +384,12 @@ impl AudioPipeline {
         if let Some(provider) = &self.config.resampler {
             provider.close();
         }
-        if let Some(recorder) = &self.config.recorder {
-            recorder.close();
-        }
+        let provider = self
+            .recording_provider
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(provider);
     }
 }
 

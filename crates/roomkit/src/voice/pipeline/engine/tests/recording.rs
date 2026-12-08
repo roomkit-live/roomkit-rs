@@ -14,6 +14,9 @@ use std::sync::{
 struct Recorder {
     opened: AtomicUsize,
     opening: Mutex<Option<Arc<std::sync::Barrier>>>,
+    stopping: Mutex<Option<Arc<std::sync::Barrier>>>,
+    on_stop: Mutex<Option<std::sync::Weak<AudioPipeline>>>,
+    provider_closed: std::sync::atomic::AtomicBool,
     frames: Mutex<Vec<String>>,
     closed: Mutex<Vec<String>>,
 }
@@ -42,10 +45,23 @@ impl AudioRecorder for Recorder {
         self.tap_inbound(h, f)
     }
     fn stop(&self, h: &RecordingHandle) -> Result<RecordingResult, ChannelError> {
+        if let Some(gate) = self.stopping.lock().unwrap().take() {
+            gate.wait();
+            gate.wait();
+        }
+        let callback = self.on_stop.lock().unwrap().take();
+        if let Some(pipeline) = callback.and_then(|weak| weak.upgrade()) {
+            pipeline.process_outbound(&session(&h.session_id), &frame(1))?;
+        }
+        assert!(!self.provider_closed.load(Ordering::Acquire));
         self.closed.lock().unwrap().push(h.id.clone());
         let mut result = RecordingResult::new(h.id.clone());
         result.urls = vec![format!("{}.wav", h.id)];
         Ok(result)
+    }
+
+    fn close(&self) {
+        self.provider_closed.store(true, Ordering::Release);
     }
 }
 
@@ -192,4 +208,44 @@ fn a_recording_opened_after_its_session_ended_is_discarded() {
     p.close();
     assert_eq!(*notices.lock().unwrap(), ["1"]);
     assert_eq!(*recorder.closed.lock().unwrap(), ["0", "1"]);
+}
+
+#[test]
+fn a_refused_recording_finishes_before_the_provider_closes() {
+    let (p, recorder, s) = setup();
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    *recorder.stopping.lock().unwrap() = Some(gate.clone());
+    p.on_recording_started(|_, _| Some(Box::pin(async { Ok(()) })));
+    std::thread::scope(|scope| {
+        let refusal = scope.spawn(|| p.on_session_active(&s));
+        gate.wait();
+        p.close();
+        gate.wait();
+        refusal.join().unwrap().unwrap();
+    });
+    assert_eq!(*recorder.closed.lock().unwrap(), ["0"]);
+    assert!(recorder.provider_closed.load(Ordering::Acquire));
+}
+
+#[test]
+fn discarding_a_recording_allows_its_provider_to_reenter_the_stream() {
+    for replace in [true, false] {
+        let (p, recorder, s) = setup();
+        p.on_session_active(&s).unwrap();
+        *recorder.on_stop.lock().unwrap() = Some(Arc::downgrade(&p));
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            if replace {
+                p.on_session_active(&s).unwrap();
+            } else {
+                p.release_stream(&s.id);
+            }
+            done.send(()).unwrap();
+        });
+        result
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        worker.join().unwrap();
+        assert!(recorder.frames.lock().unwrap().is_empty());
+    }
 }

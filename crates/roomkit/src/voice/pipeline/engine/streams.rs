@@ -125,7 +125,7 @@ impl Streams {
         &self,
         id: &str,
         action: impl FnOnce(&mut Option<Stream>, &Mutex<Ended>) -> Result<T, ChannelError>,
-        finish: impl Fn(&str, Stream),
+        finish: impl Fn(&str, Stream, bool),
     ) -> Result<T, ChannelError> {
         let closed = self.closed.read().unwrap_or_else(PoisonError::into_inner);
         if *closed {
@@ -156,7 +156,7 @@ impl Streams {
 
     /// A stage can end its own session while the capture path owns its slot.
     /// Mark admission immediately. Whoever next owns the slot finalizes it.
-    pub(super) fn end(&self, id: &str, release: bool, finish: impl Fn(&str, Stream)) {
+    pub(super) fn end(&self, id: &str, release: bool, finish: impl Fn(&str, Stream, bool)) {
         let slot = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
@@ -182,7 +182,7 @@ impl Streams {
     }
 
     /// A lane can be immediately reused. Request cleanup without remembering a session end.
-    pub(super) fn release_lane(&self, id: &str, finish: impl Fn(&str, Stream)) {
+    pub(super) fn release_lane(&self, id: &str, finish: impl Fn(&str, Stream, bool)) {
         let slot = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(slot) = slots.get(id).cloned() else {
@@ -205,7 +205,12 @@ impl Streams {
         self.release_slot(id, slot);
     }
 
-    fn apply_end(&self, id: &str, state: &mut Option<Stream>, finish: &impl Fn(&str, Stream)) {
+    fn apply_end(
+        &self,
+        id: &str,
+        state: &mut Option<Stream>,
+        finish: &impl Fn(&str, Stream, bool),
+    ) {
         let request = self
             .ended
             .lock()
@@ -221,22 +226,19 @@ impl Streams {
         id: &str,
         state: &mut Option<Stream>,
         release: EndAction,
-        finish: &impl Fn(&str, Stream),
+        finish: &impl Fn(&str, Stream, bool),
     ) {
         if let Some(stream) = state {
             stream.ended.store(true, Ordering::Release);
         }
         if release != EndAction::Ending
-            && let Some(mut stream) = state.take()
+            && let Some(stream) = state.take()
         {
-            if release == EndAction::ReleaseLane {
-                stream.discard_recording();
-            }
-            finish(id, stream);
+            finish(id, stream, release != EndAction::ReleaseLane);
         }
     }
 
-    fn drain(&self, id: &str, slot: &Slot, finish: &impl Fn(&str, Stream)) {
+    fn drain(&self, id: &str, slot: &Slot, finish: &impl Fn(&str, Stream, bool)) {
         let mut state = match slot.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
@@ -273,7 +275,7 @@ impl Streams {
         drop(slots);
     }
 
-    pub(super) fn close(&self, finish: impl Fn(&str, Stream)) -> bool {
+    pub(super) fn close(&self, finish: impl Fn(&str, Stream, bool)) -> bool {
         let slots = {
             let mut closed = self.closed.write().unwrap_or_else(PoisonError::into_inner);
             if *closed {
@@ -284,7 +286,7 @@ impl Streams {
         };
         for (id, slot) in slots {
             if let Some(stream) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                finish(&id, stream);
+                finish(&id, stream, true);
             }
         }
         true
@@ -306,7 +308,7 @@ mod tests {
                     for n in 0..1000 {
                         let key = n.to_string();
                         start.wait();
-                        registry.with(&key, |_, _| Ok(()), |_, _| {}).unwrap();
+                        registry.with(&key, |_, _| Ok(()), |_, _, _| {}).unwrap();
                     }
                 });
             }

@@ -114,9 +114,18 @@ impl AudioPipeline {
     }
 }
 
+/// Closing the pipeline releases its owner. A provider already stopping a handle
+/// keeps its own owner until its synchronous stop call returns.
+pub(super) struct Provider(pub(super) Arc<dyn AudioRecorder>);
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 pub(super) struct Recording {
     handle: RecordingHandle,
-    provider: Arc<dyn AudioRecorder>,
     session: Option<Arc<VoiceSession>>,
     listeners: Arc<Listeners>,
     home: Option<Handle>,
@@ -126,7 +135,7 @@ pub(super) struct Recording {
 
 struct State {
     announcing: bool,
-    finalized: bool,
+    provider: Option<Arc<Provider>>,
     result: Option<RecordingResult>,
 }
 
@@ -158,21 +167,20 @@ impl Report {
 impl Recording {
     pub(super) fn new(
         handle: RecordingHandle,
-        provider: Arc<dyn AudioRecorder>,
+        provider: Arc<Provider>,
         session: Option<Arc<VoiceSession>>,
         listeners: Arc<Listeners>,
         home: Option<Handle>,
     ) -> Arc<Self> {
         Arc::new(Self {
             handle,
-            provider,
             session,
             listeners,
             home,
             admitted: AtomicBool::new(false),
             state: Mutex::new(State {
                 announcing: true,
-                finalized: false,
+                provider: Some(provider),
                 result: None,
             }),
         })
@@ -209,23 +217,25 @@ impl Recording {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.announcing = false;
         let result = state.result.take();
-        let discard = !state.finalized && !heard;
-        if discard {
-            state.finalized = true;
-        } else if !state.finalized {
-            self.admitted.store(true, Ordering::Release);
-        }
+        let discard = if heard {
+            self.admitted
+                .store(state.provider.is_some(), Ordering::Release);
+            None
+        } else {
+            state.provider.take()
+        };
         drop(state);
-        if discard {
-            self.stop_provider();
+        if let Some(provider) = discard {
+            self.stop_provider(&provider);
         }
         if let Some(result) = result {
             Report(Arc::clone(self), result).deliver();
         }
     }
 
-    fn stop_provider(&self) -> Option<RecordingResult> {
-        self.provider
+    fn stop_provider(&self, provider: &Provider) -> Option<RecordingResult> {
+        provider
+            .0
             .stop(&self.handle)
             .map_err(|error| {
                 tracing::warn!(%error, "finalizing standalone pipeline recording");
@@ -235,13 +245,10 @@ impl Recording {
 
     pub(super) fn finish(self: &Arc<Self>, report: bool) -> Option<Report> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.finalized {
-            return None;
-        }
-        state.finalized = true;
+        let provider = state.provider.take()?;
         self.admitted.store(false, Ordering::Release);
         drop(state);
-        let result = self.stop_provider()?;
+        let result = self.stop_provider(&provider)?;
         if !report {
             return None;
         }
