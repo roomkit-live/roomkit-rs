@@ -42,11 +42,12 @@ pub(super) struct Ended {
     active: HashMap<String, Arc<AtomicBool>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+// A later release must preserve any earlier request to finalize and report.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum EndAction {
     Ending,
-    Ended,
     ReleaseLane,
+    Finalize,
 }
 
 impl Ended {
@@ -66,6 +67,12 @@ impl Ended {
         if let Some(generation) = self.active.remove(key) {
             generation.store(true, Ordering::Release);
         }
+    }
+
+    fn release(&mut self, id: &str, action: EndAction) {
+        self.invalidate(id);
+        let pending = self.pending.entry(id.to_owned()).or_insert(action);
+        *pending = (*pending).max(action);
     }
 
     fn forget_history(&mut self, key: &str) {
@@ -94,7 +101,7 @@ impl Ended {
         self.get(key) == Some(true)
             || matches!(
                 self.pending.get(key),
-                Some(EndAction::ReleaseLane | EndAction::Ended)
+                Some(EndAction::ReleaseLane | EndAction::Finalize)
             )
     }
 
@@ -164,10 +171,10 @@ impl Streams {
             ended.mark(id, release);
             let slot = slots.get(id).cloned();
             if slot.is_some() {
-                ended.pending.insert(
-                    id.to_owned(),
+                ended.release(
+                    id,
                     if release {
-                        EndAction::Ended
+                        EndAction::Finalize
                     } else {
                         EndAction::Ending
                     },
@@ -188,21 +195,44 @@ impl Streams {
             let Some(slot) = slots.get(id).cloned() else {
                 return;
             };
-            let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
-            ended.invalidate(id);
-            ended
-                .pending
-                .entry(id.to_owned())
-                .and_modify(|request| {
-                    if *request == EndAction::Ending {
-                        *request = EndAction::ReleaseLane;
-                    }
-                })
-                .or_insert(EndAction::ReleaseLane);
+            self.ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .release(id, EndAction::ReleaseLane);
             slot
         };
         self.drain(id, &slot, &finish);
         self.release_slot(id, slot);
+    }
+
+    /// Invalidate every old capture before releasing the first provider. An
+    /// opening or processing a frame already owns its slot and drains it on exit.
+    pub(super) fn reset(
+        &self,
+        reset_converters: impl FnOnce(),
+        finish: impl Fn(&str, Stream, bool),
+    ) {
+        let open = self.closed.read().unwrap_or_else(PoisonError::into_inner);
+        if *open {
+            return;
+        }
+        reset_converters();
+        let mut releases = {
+            let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            for id in slots.keys() {
+                ended.release(id, EndAction::Finalize);
+            }
+            slots
+                .iter()
+                .map(|(id, slot)| (id.clone(), Arc::clone(slot)))
+                .collect::<Vec<_>>()
+        };
+        releases.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (id, slot) in releases {
+            self.drain(&id, &slot, &finish);
+            self.release_slot(&id, slot);
+        }
     }
 
     fn apply_end(
@@ -234,7 +264,7 @@ impl Streams {
         if release != EndAction::Ending
             && let Some(stream) = state.take()
         {
-            finish(id, stream, release != EndAction::ReleaseLane);
+            finish(id, stream, release == EndAction::Finalize);
         }
     }
 

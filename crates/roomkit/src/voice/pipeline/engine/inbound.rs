@@ -22,7 +22,7 @@ impl AudioPipeline {
         stream: &str,
         frame: &AudioFrame,
     ) -> Result<InboundResult, ChannelError> {
-        if self.streams.preparing_here(stream) {
+        if self.preparing_here(stream) {
             return Ok(InboundResult {
                 frame: frame.clone(),
                 vad_event: None,
@@ -102,7 +102,7 @@ impl AudioPipeline {
         owner: Option<&Arc<VoiceSession>>,
         frame: &AudioFrame,
     ) -> Result<(), ChannelError> {
-        if self.streams.preparing_here(&session.id) {
+        if self.preparing_here(&session.id) {
             return Ok(());
         }
         let step = self.with_stream(&session.id, |slot, ended| {
@@ -213,7 +213,7 @@ impl AudioPipeline {
         frame: &AudioFrame,
     ) -> Result<(AudioFrame, Option<ObservedTone>), ChannelError> {
         frame.validate()?;
-        let recording = state.recorder.as_ref().and_then(|r| r.admitted());
+        let recording = state.recorder.as_deref().filter(|r| r.admitted());
         let capture = state.capture.get_or_insert_with(|| {
             super::super::capture_stages::CaptureStages::new(
                 Some(&self.config),
@@ -231,7 +231,7 @@ impl AudioPipeline {
             frame.clone()
         };
         if let (Some(handle), Some(recorder), Some(settings)) = (
-            recording,
+            recording.and_then(|r| r.handle_in(self.recordings.generation())),
             &self.config.recorder,
             &self.config.recording_config,
         ) && settings.mode != RecordingMode::OutboundOnly

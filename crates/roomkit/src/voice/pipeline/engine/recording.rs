@@ -100,7 +100,7 @@ impl AudioPipeline {
         self.recording_listeners.started.add(callback);
     }
 
-    /// Subscribe to the recorder's final result at session end or pipeline close.
+    /// Subscribe to the recorder's final result at session end, pipeline reset or close.
     /// Activate observed recordings with a shared session, including when adding
     /// this listener after activation.
     pub fn on_recording_stopped(
@@ -126,6 +126,7 @@ impl Drop for Provider {
 
 pub(super) struct Recording {
     handle: RecordingHandle,
+    pub(super) epoch: u64,
     session: Option<Arc<VoiceSession>>,
     listeners: Arc<Listeners>,
     home: Option<Handle>,
@@ -167,6 +168,7 @@ impl Report {
 impl Recording {
     pub(super) fn new(
         handle: RecordingHandle,
+        epoch: u64,
         provider: Arc<Provider>,
         session: Option<Arc<VoiceSession>>,
         listeners: Arc<Listeners>,
@@ -174,6 +176,7 @@ impl Recording {
     ) -> Arc<Self> {
         Arc::new(Self {
             handle,
+            epoch,
             session,
             listeners,
             home,
@@ -186,10 +189,14 @@ impl Recording {
         })
     }
 
-    pub(super) fn admitted(&self) -> Option<&RecordingHandle> {
-        self.admitted
-            .load(Ordering::Acquire)
-            .then_some(&self.handle)
+    pub(super) fn admitted(&self) -> bool {
+        self.admitted.load(Ordering::Acquire)
+    }
+
+    // A provider can request a reset while converting the frame. The old
+    // handle stops accepting PCM immediately, even if DSP still owns its slot.
+    pub(super) fn handle_in(&self, epoch: u64) -> Option<&RecordingHandle> {
+        (epoch == self.epoch).then_some(&self.handle)
     }
 
     pub(super) fn announce(self: &Arc<Self>) {

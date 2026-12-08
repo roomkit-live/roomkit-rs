@@ -15,6 +15,7 @@ struct Recorder {
     opened: AtomicUsize,
     opening: Mutex<Option<Arc<std::sync::Barrier>>>,
     stopping: Mutex<Option<Arc<std::sync::Barrier>>>,
+    reset_on_start: Mutex<Option<std::sync::Weak<AudioPipeline>>>,
     on_stop: Mutex<Option<std::sync::Weak<AudioPipeline>>>,
     provider_closed: std::sync::atomic::AtomicBool,
     frames: Mutex<Vec<String>>,
@@ -34,6 +35,15 @@ impl AudioRecorder for Recorder {
         if let Some(gate) = self.opening.lock().unwrap().take() {
             gate.wait();
             gate.wait();
+        }
+        if let Some(pipeline) = self
+            .reset_on_start
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(|w| w.upgrade())
+        {
+            pipeline.reset();
         }
         Ok(RecordingHandle::new(id.to_string(), s.id.clone()))
     }
@@ -248,4 +258,101 @@ fn discarding_a_recording_allows_its_provider_to_reenter_the_stream() {
         worker.join().unwrap();
         assert!(recorder.frames.lock().unwrap().is_empty());
     }
+}
+
+#[test]
+fn an_opening_crossed_by_reset_is_discarded_and_the_recorder_can_open_again() {
+    let (p, recorder, s) = setup();
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    *recorder.opening.lock().unwrap() = Some(Arc::clone(&gate));
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&notices);
+    p.on_recording_started(move |_, h| {
+        heard.lock().unwrap().push(h.id);
+        None
+    });
+    std::thread::scope(|scope| {
+        let opening = scope.spawn(|| p.on_session_active(&s));
+        gate.wait();
+        p.reset();
+        gate.wait();
+        opening.join().unwrap().unwrap();
+    });
+    p.on_session_active(&s).unwrap();
+    p.process_outbound(&s, &frame(1)).unwrap();
+    p.close();
+    assert_eq!(*notices.lock().unwrap(), ["1"]);
+    assert_eq!(*recorder.closed.lock().unwrap(), ["0", "1"]);
+    assert_eq!(*recorder.frames.lock().unwrap(), ["1"]);
+}
+
+#[test]
+fn reset_during_open_discards_the_handle_and_the_next_reset_reports_its_artifact() {
+    let (pipeline, recorder, session) = setup();
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let stops = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&starts);
+    pipeline.on_recording_started(move |_, handle| {
+        heard.lock().unwrap().push(handle.id);
+        None
+    });
+    let heard = Arc::clone(&stops);
+    let original = Arc::clone(&session);
+    pipeline.on_recording_stopped(move |session, result| {
+        assert!(Arc::ptr_eq(&session, &original));
+        heard.lock().unwrap().push(result.urls);
+        None
+    });
+    *recorder.reset_on_start.lock().unwrap() = Some(Arc::downgrade(&pipeline));
+    pipeline.on_session_active(&session).unwrap();
+    pipeline.on_session_active(&session).unwrap();
+    pipeline.reset();
+    pipeline.reset();
+    pipeline.close();
+    assert_eq!(*starts.lock().unwrap(), ["1"]);
+    assert_eq!(*stops.lock().unwrap(), [vec!["1.wav"]]);
+    assert_eq!(*recorder.closed.lock().unwrap(), ["0", "1"]);
+}
+
+#[test]
+fn reset_revokes_a_frame_blocked_in_an_outbound_postprocessor() {
+    #[derive(Debug)]
+    struct Post(std::sync::Barrier);
+    impl crate::voice::AudioPostProcessor for Post {
+        fn name(&self) -> &str {
+            "blocked output"
+        }
+        fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+            self.0.wait();
+            self.0.wait();
+            Ok(frame.clone())
+        }
+    }
+
+    let post = Arc::new(Post(std::sync::Barrier::new(2)));
+    let recorder = Arc::new(Recorder::default());
+    let pipeline = AudioPipeline::new(
+        AudioPipelineConfig {
+            postprocessors: vec![Arc::<Post>::clone(&post)],
+            recorder: Some(Arc::<Recorder>::clone(&recorder)),
+            recording_config: Some(RecordingConfig::default()),
+            ..Default::default()
+        },
+        AudioPipelineOptions::default(),
+    )
+    .unwrap();
+    let session = session("caller");
+    pipeline.on_session_active(&session).unwrap();
+    std::thread::scope(|scope| {
+        let playback = scope.spawn(|| pipeline.process_outbound(&session, &frame(1)));
+        post.0.wait();
+        pipeline.reset();
+        let stopped_before_dsp_resumed = recorder.closed.lock().unwrap().clone();
+        post.0.wait();
+        playback.join().unwrap().unwrap();
+        assert_eq!(stopped_before_dsp_resumed, ["0"]);
+    });
+    pipeline.close();
+    assert!(recorder.frames.lock().unwrap().is_empty());
+    assert_eq!(*recorder.closed.lock().unwrap(), ["0"]);
 }

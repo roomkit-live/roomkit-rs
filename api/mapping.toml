@@ -2490,9 +2490,9 @@ reason = "language: the public return type of AudioPipeline.process_inbound_stre
 
 [[missing]]
 python = "roomkit.voice.AudioPipeline"
-members = ["debug_tap", "reset", "set_parent_span"]
+members = ["debug_tap", "set_parent_span"]
 scope = "media"
-reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo filter activation, stream-ending notifications, debug tap access and telemetry are tracked separately."
+reason = "Standalone debug tap access and telemetry remain to be ported."
 
 [[exception]]
 rust = "roomkit::voice::AudioPlayedCallback"

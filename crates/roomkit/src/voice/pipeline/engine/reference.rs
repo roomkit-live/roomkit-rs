@@ -35,7 +35,7 @@ impl AudioPipeline {
         admit: bool,
         action: impl FnOnce(&super::super::echo::EchoStream),
     ) {
-        if self.echo.is_none() || self.streams.preparing_here(stream) {
+        if self.echo.is_none() || self.preparing_here(stream) {
             return;
         }
         drop(self.with_stream(stream, |slot, ended| {

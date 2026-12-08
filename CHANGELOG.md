@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `AudioPipeline::reset` releases live stream state, returns finalized recordings through the stop callback and keeps providers available for reuse.
+
 - Standalone audio pipelines can observe a session's recording handle at start and its final artifacts at stop. Capture waits for successful start callbacks.
 
 - Standalone audio pipelines notify listeners when a session first identifies a speaker or switches to another speaker.

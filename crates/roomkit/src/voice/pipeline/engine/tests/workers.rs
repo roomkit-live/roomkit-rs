@@ -107,3 +107,27 @@ async fn activation_on_a_blocking_worker_keeps_the_home_runtime_and_allows_reent
         assert_eq!(result, Some((home, value)));
     }
 }
+
+#[tokio::test]
+async fn reset_drops_queued_audio_and_keeps_ended_sessions_inactive() {
+    let pipeline = pipeline();
+    let active = Arc::new(session("active"));
+    let ended = session("ended");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    pipeline.on_processed_frame(move |s, f| tx.send((s.id.clone(), f.data[0])).unwrap());
+
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| pipeline.process_inbound_from_worker(&active, &frame(1)))
+            .join()
+            .unwrap()
+            .unwrap();
+    });
+    pipeline.on_session_ended(&ended);
+    pipeline.reset();
+    pipeline.process_inbound(&ended, &frame(2)).unwrap();
+    pipeline.process_inbound(&active, &frame(3)).unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(rx.try_recv().unwrap(), ("active".into(), 3));
+    assert!(rx.try_recv().is_err());
+}
