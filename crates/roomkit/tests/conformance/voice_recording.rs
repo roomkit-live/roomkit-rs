@@ -58,7 +58,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "playback_gates",
             "cancel_audio_gate",
         ],
-        "voice.process_inbound" => &["inputs", "denoiser"],
+        "voice.process_inbound" => &["inputs", "denoiser", "worker"],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
         "voice.feed" => &["channel_id", "participant_id", "frames", "sample_rate"],
@@ -298,7 +298,7 @@ impl Fixture {
 }
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let result = if name == "voice.process_inbound" {
-        capture::process(spec)
+        capture::process(spec).await
     } else if name == "voice.process_outbound" {
         format::process(spec)
     } else if name == "voice.open" {

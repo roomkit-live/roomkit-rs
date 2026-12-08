@@ -11,6 +11,13 @@ type ProcessedCallback = dyn Fn(&VoiceSession, &AudioFrame) + Send + Sync;
 pub(super) struct ProcessedCallbacks(Mutex<Vec<Arc<ProcessedCallback>>>);
 
 impl ProcessedCallbacks {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     pub(super) fn notify(&self, session: &VoiceSession, frame: &AudioFrame, ended: &AtomicBool) {
         if ended.load(Ordering::Acquire) {
             return;

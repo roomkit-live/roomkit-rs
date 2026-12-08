@@ -114,6 +114,15 @@ explicit timeout for that name still wins. Channel close ends running calls
 before closing the sandbox, including one with an empty catalogue. Providers
 and routers remain owned by their callers.
 
+Standalone audio capture accepts a borrowed `VoiceSession` for synchronous use.
+For worker capture, `process_inbound_from_worker` accepts an `Arc<VoiceSession>` so
+deferred listeners can access the same session. DSP workers enqueue notifications
+in stream order on the activation runtime (or the pipeline's construction runtime).
+Calls from the activating thread or Tokio task can notify synchronously when the
+queue is empty. Calls from other threads use the queue even if their runtime
+handle matches: Tokio blocking workers also carry that handle. Without a home
+runtime, listeners run on the caller.
+
 ## Contracts and verification
 
 The [RoomKit specification](https://github.com/roomkit-live/roomkit-specs) defines

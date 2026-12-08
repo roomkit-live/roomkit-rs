@@ -1,5 +1,6 @@
 //! Frame processing for applications that own their audio streams.
 mod callbacks;
+mod dispatch;
 mod inbound;
 mod reference;
 mod streams;
@@ -24,6 +25,8 @@ pub struct AudioPipelineOptions {
 
 #[derive(Default)]
 struct Stream {
+    dispatch: dispatch::Dispatch,
+    session: std::sync::Weak<VoiceSession>,
     echo: Option<Arc<super::echo::EchoStream>>,
     speaking: bool,
     output: Option<PcmStream>,
@@ -38,7 +41,8 @@ type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 /// A standalone output stream retains its filter history until its session ends.
 pub struct AudioPipeline {
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
-    processed_callbacks: callbacks::ProcessedCallbacks,
+    processed_callbacks: Arc<callbacks::ProcessedCallbacks>,
+    callback_home: Option<dispatch::Home>,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
     streams: streams::Streams,
@@ -80,7 +84,8 @@ impl AudioPipeline {
             config,
             options,
             dtmf_callbacks: std::sync::Mutex::default(),
-            processed_callbacks: callbacks::ProcessedCallbacks::default(),
+            processed_callbacks: Arc::default(),
+            callback_home: dispatch::Home::current(),
             streams: streams::Streams::default(),
             outbound_resampler,
         })
@@ -102,6 +107,7 @@ impl AudioPipeline {
                 detector.reset(&session.id);
             }
             let state = slot.insert(Stream::default());
+            state.dispatch.activate(self.callback_home.as_ref());
             self.ensure_echo(state, &session.id);
             if state.recorder.is_none()
                 && let (Some(recorder), Some(config)) =

@@ -34,7 +34,64 @@ fn frame_record(frame: &AudioFrame) -> Value {
         "sample_width":frame.sample_width, "metadata":frame.metadata})
 }
 
-pub(super) fn process(spec: &Value) -> Result<Value, ChannelError> {
+pub(super) async fn process(spec: &Value) -> Result<Value, ChannelError> {
+    use std::{thread, time::Duration};
+    use tokio::{runtime::Handle, sync::mpsc, time::timeout};
+    let pipeline = Arc::new(configure(spec)?);
+    let inputs: Vec<Value> = field(spec, "inputs")?;
+    let worker = optional::<bool>(spec, "worker")?.unwrap_or(false);
+    let home = Handle::current().id();
+    let capture = Arc::new(Mutex::new(None));
+    let source = Arc::clone(&capture);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (finished, worker_finished) = std::sync::mpsc::channel();
+    let completion = Mutex::new(Some(worker_finished));
+    pipeline.on_processed_frame(move |session, frame| {
+        let mut row = json!({"session":session.id,"frame":frame_record(frame)});
+        if worker {
+            if let Some(done) = lock(&completion).take() {
+                row["worker_finished_while_callback_waited"] =
+                    json!(done.recv_timeout(Duration::from_secs(3)).is_ok());
+            }
+            row["on_session_runtime"] = json!(Handle::try_current().is_ok_and(|h| h.id() == home));
+            row["on_capture_thread"] = json!(Some(thread::current().id()) == *lock(&source));
+        }
+        drop(tx.send(row));
+    });
+    let expected = inputs
+        .iter()
+        .filter(|item| item.get("session").is_some())
+        .count();
+    let p = Arc::clone(&pipeline);
+    let submit = move || {
+        *lock(&capture) = Some(thread::current().id());
+        let result = submit_frames(&p, inputs, worker);
+        drop(finished.send(()));
+        result
+    };
+    let returned = if worker {
+        tokio::task::spawn_blocking(submit).await??
+    } else {
+        submit()?
+    };
+    let mut callbacks = Vec::new();
+    if worker {
+        for _ in 0..expected {
+            callbacks.push(
+                timeout(Duration::from_secs(3), rx.recv())
+                    .await?
+                    .ok_or("capture closed early")?,
+            );
+        }
+    }
+    while let Ok(row) = rx.try_recv() {
+        callbacks.push(row);
+    }
+    pipeline.close();
+    Ok(json!({"callbacks":callbacks,"returned":returned}))
+}
+
+fn configure(spec: &Value) -> Result<AudioPipeline, ChannelError> {
     let mut config = AudioPipelineConfig::default();
     if let Some(denoiser) = spec.get("denoiser") {
         let output = optional::<String>(denoiser, "output")?
@@ -43,14 +100,16 @@ pub(super) fn process(spec: &Value) -> Result<Value, ChannelError> {
             .map(Into::into);
         config.denoiser = Some(Arc::new(Denoiser(output)));
     }
-    let pipeline = AudioPipeline::new(config, AudioPipelineOptions::default())?;
-    let callbacks = Arc::new(Mutex::new(Vec::new()));
-    let observed = Arc::clone(&callbacks);
-    pipeline.on_processed_frame(move |session, frame| {
-        lock(&observed).push(json!({"session":session.id,"frame":frame_record(frame)}));
-    });
+    AudioPipeline::new(config, AudioPipelineOptions::default())
+}
+
+fn submit_frames(
+    pipeline: &AudioPipeline,
+    inputs: Vec<Value>,
+    worker: bool,
+) -> Result<Vec<Value>, ChannelError> {
     let mut returned = Vec::new();
-    for item in field::<Vec<Value>>(spec, "inputs")? {
+    for item in inputs {
         let frame = AudioFrame::new(
             STANDARD.decode(field::<String>(&item, "data")?)?.into(),
             AudioFrameOptions {
@@ -66,13 +125,16 @@ pub(super) fn process(spec: &Value) -> Result<Value, ChannelError> {
                 ChannelId::new("voice")?,
                 VoiceSessionOptions::default(),
             );
-            pipeline.process_inbound(&session, &frame)?;
+            if worker {
+                pipeline.process_inbound_from_worker(&Arc::new(session), &frame)?;
+            } else {
+                pipeline.process_inbound(&session, &frame)?;
+            }
         } else {
             let lane: String = field(&item, "stream")?;
             let result = pipeline.process_inbound_stream(&lane, &frame)?;
             returned.push(json!({"stream":lane,"frame":frame_record(&result.frame)}));
         }
     }
-    pipeline.close();
-    Ok(json!({"callbacks":*lock(&callbacks),"returned":returned}))
+    Ok(returned)
 }
