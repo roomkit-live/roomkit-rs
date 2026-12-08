@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Standalone voice pipelines can deliver each processed session frame to registered listeners, including silence.
+
 - Voice pipelines can detect in-band DTMF before echo cancellation and mask keypad digits in frame metadata. The session hook receives the original and masked digit.
 
 - Voice pipelines can cancel echo per audio stream and feed the canceller its reference at playback time in the capture format.

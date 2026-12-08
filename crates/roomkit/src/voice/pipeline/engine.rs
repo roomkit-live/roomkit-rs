@@ -1,4 +1,5 @@
 //! Frame processing for applications that own their audio streams.
+mod callbacks;
 mod inbound;
 mod reference;
 mod streams;
@@ -29,6 +30,7 @@ struct Stream {
     capture: Option<super::capture_stages::CaptureStages>,
     recorder: Option<RecordingHandle>,
     pending_input: Option<inbound::PendingFrame>,
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
@@ -37,6 +39,7 @@ type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 /// A standalone output stream retains its filter history until its session ends.
 pub struct AudioPipeline {
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
+    processed_callbacks: callbacks::ProcessedCallbacks,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
     streams: streams::Streams,
@@ -78,6 +81,7 @@ impl AudioPipeline {
             config,
             options,
             dtmf_callbacks: std::sync::Mutex::default(),
+            processed_callbacks: callbacks::ProcessedCallbacks::default(),
             streams: streams::Streams::default(),
             outbound_resampler,
         })
@@ -184,7 +188,12 @@ impl AudioPipeline {
 
     /// Stop admitting inbound frames while the last audio and recording can drain.
     pub fn on_session_ending(&self, session: &VoiceSession) {
-        drop(self.streams.with(&session.id, |_, ended| {
+        drop(self.streams.with(&session.id, |slot, ended| {
+            if let Some(state) = slot {
+                state
+                    .ended
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -218,6 +227,9 @@ impl AudioPipeline {
     }
 
     fn finish(&self, key: &str, mut state: Stream) {
+        state
+            .ended
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(echo) = &state.echo {
             echo.finish();
         }

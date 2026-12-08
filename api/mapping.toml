@@ -2515,7 +2515,7 @@ reason = "language: the public return type of AudioPipeline.process_inbound_stre
 
 [[missing]]
 python = "roomkit.voice.AudioPipeline"
-members = ["debug_tap", "on_processed_frame", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "set_aec_active", "set_parent_span"]
+members = ["debug_tap", "on_recording_started", "on_recording_stopped", "on_speaker_change", "on_speech_end", "on_speech_frame", "on_vad_event", "reset", "set_aec_active", "set_parent_span"]
 scope = "media"
 reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo filter activation, stream-ending notifications, debug tap access and telemetry are tracked separately."
 

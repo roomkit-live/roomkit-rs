@@ -1,6 +1,7 @@
 //! Session and lane capture, including notification before the audio filters.
 use super::{
-    AudioFrame, AudioPipeline, ChannelError, InboundResult, RecordingMode, Stream, VoiceSession,
+    AudioFrame, AudioPipeline, ChannelError, DtmfCallback, InboundResult, RecordingMode, Stream,
+    VoiceSession,
 };
 use crate::voice::pipeline::{
     capture_stages::CaptureStages,
@@ -10,9 +11,16 @@ use crate::voice::pipeline::{
 };
 use std::sync::{Arc, Mutex, PoisonError};
 
+type Receipt = Arc<Mutex<Option<Result<InboundResult, ChannelError>>>>;
+
+enum SessionInput {
+    Processed(InboundResult),
+    Tone(ObservedTone, Vec<Arc<DtmfCallback>>, Receipt),
+}
+
 pub(super) struct PendingFrame {
     frame: AudioFrame,
-    receipt: Arc<Mutex<Option<Result<(), ChannelError>>>>,
+    receipt: Receipt,
 }
 impl AudioPipeline {
     /// Process a lane's frame and return the final audio and VAD observation.
@@ -62,7 +70,7 @@ impl AudioPipeline {
         session: &VoiceSession,
         frame: &AudioFrame,
     ) -> Result<(), ChannelError> {
-        let pending = self.streams.with(&session.id, |slot, ended| {
+        let step = self.streams.with(&session.id, |slot, ended| {
             if ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -72,28 +80,58 @@ impl AudioPipeline {
                 return Ok(None);
             }
             let state = slot.get_or_insert_with(Stream::default);
-            let (frame, tone) = self.prepare_input(state, &session.id, frame)?;
-            if let Some(tone) = tone {
-                let callbacks = self
-                    .dtmf_callbacks
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                if !callbacks.is_empty() {
-                    let receipt = Arc::new(Mutex::new(None));
-                    state.pending_input = Some(PendingFrame {
-                        frame,
-                        receipt: Arc::clone(&receipt),
-                    });
-                    return Ok(Some((tone, callbacks, receipt)));
-                }
-            }
-            self.finish_input(state, &session.id, frame)?;
-            Ok(None)
+            let step = self.session_input(state, &session.id, frame)?;
+            Ok(Some((Arc::clone(&state.ended), step)))
         })?;
-        let Some((tone, callbacks, receipt)) = pending else {
+        let Some((ended, step)) = step else {
             return Ok(());
         };
+        let result = match step {
+            SessionInput::Processed(result) => Some(result),
+            SessionInput::Tone(tone, callbacks, receipt) => {
+                self.notify_tone(session, &tone, &callbacks, &receipt)?
+            }
+        };
+        if let Some(result) = result {
+            self.processed_callbacks
+                .notify(session, &result.frame, &ended);
+        }
+        Ok(())
+    }
+
+    fn session_input(
+        &self,
+        state: &mut Stream,
+        stream: &str,
+        input: &AudioFrame,
+    ) -> Result<SessionInput, ChannelError> {
+        let (frame, tone) = self.prepare_input(state, stream, input)?;
+        if let Some(tone) = tone {
+            let callbacks = self
+                .dtmf_callbacks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if !callbacks.is_empty() {
+                let receipt = Receipt::default();
+                state.pending_input = Some(PendingFrame {
+                    frame,
+                    receipt: Arc::clone(&receipt),
+                });
+                return Ok(SessionInput::Tone(tone, callbacks, receipt));
+            }
+        }
+        self.finish_input(state, stream, frame)
+            .map(SessionInput::Processed)
+    }
+
+    fn notify_tone(
+        &self,
+        session: &VoiceSession,
+        tone: &ObservedTone,
+        callbacks: &[Arc<DtmfCallback>],
+        receipt: &Receipt,
+    ) -> Result<Option<InboundResult>, ChannelError> {
         for callback in callbacks {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 callback(session, &tone.event);
@@ -110,7 +148,7 @@ impl AudioPipeline {
                 && state
                     .pending_input
                     .as_ref()
-                    .is_some_and(|p| Arc::ptr_eq(&p.receipt, &receipt))
+                    .is_some_and(|p| Arc::ptr_eq(&p.receipt, receipt))
             {
                 self.flush_pending(state, &session.id);
             }
@@ -120,7 +158,7 @@ impl AudioPipeline {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-            .unwrap_or(Ok(()))
+            .transpose()
     }
 
     /// Observe raw keypad events for session input. Lane-only processing has no session to report.
@@ -133,7 +171,7 @@ impl AudioPipeline {
 
     fn flush_pending(&self, state: &mut Stream, stream: &str) {
         if let Some(pending) = state.pending_input.take() {
-            let result = self.finish_input(state, stream, pending.frame).map(|_| ());
+            let result = self.finish_input(state, stream, pending.frame);
             *pending
                 .receipt
                 .lock()

@@ -1,5 +1,6 @@
 mod dtmf;
 mod echo;
+mod processed;
 use super::*;
 use crate::{
     model::{ChannelId, ParticipantId, RoomId},
