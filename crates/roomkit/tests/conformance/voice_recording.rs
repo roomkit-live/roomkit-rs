@@ -3,6 +3,7 @@ mod capture;
 mod dtmf;
 mod echo;
 mod format;
+mod lifecycle;
 mod stages;
 use crate::{
     calls::{Called, Unreadable, field, optional},
@@ -32,6 +33,7 @@ pub(crate) struct Fixture {
     channel: VoiceChannel<crate::Store>,
     sessions: HashMap<String, (Arc<VoiceSession>, VoiceChannelSession)>,
     recorder: Arc<Recorder>,
+    echo_activity: Option<watch::Receiver<std::collections::HashSet<String>>>,
     frame_processed: Option<watch::Receiver<HashMap<String, usize>>>,
     transport: Arc<Transport>,
     stopped: watch::Receiver<Vec<String>>,
@@ -52,12 +54,14 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "postprocessors",
             "aec",
             "playback_callback",
+            "reference_continues",
             "feeds_aec_reference",
             "vad",
             "transcripts",
             "playback_gates",
             "cancel_audio_gate",
         ],
+        "voice.aec_lifecycle" => &["provider", "actions", "include_frames"],
         "voice.process_inbound" => &["inputs", "denoiser", "worker"],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
@@ -129,6 +133,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let transport = Arc::new(Transport {
         played: echo::Played {
             enabled: optional(spec, "playback_callback")?.unwrap_or(false),
+            continuous: optional(spec, "reference_continues")?.unwrap_or(false),
             feeds_own_reference: optional(spec, "feeds_aec_reference")?.unwrap_or(false),
             ..Default::default()
         },
@@ -194,6 +199,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         sessions.insert(participant, (session, input));
     }
     let fixture = Fixture {
+        echo_activity: echo.as_ref().map(|e| e.active.subscribe()),
         channel,
         sessions,
         recorder,
@@ -250,6 +256,15 @@ impl Fixture {
         }
         if name == "voice.settle" {
             roomkit::testing::idle(run.kit()).await;
+            if self.transport.played.continuous
+                && let Some(mut active) = self.echo_activity.clone()
+            {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    active.wait_for(std::collections::HashSet::is_empty),
+                )
+                .await??;
+            }
             return Ok(Value::Null);
         }
         let who: String = field(spec, "participant_id")?;
@@ -297,7 +312,9 @@ impl Fixture {
     }
 }
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
-    let result = if name == "voice.process_inbound" {
+    let result = if name == "voice.aec_lifecycle" {
+        lifecycle::run(spec)
+    } else if name == "voice.process_inbound" {
         capture::process(spec).await
     } else if name == "voice.process_outbound" {
         format::process(spec)
