@@ -44,6 +44,9 @@ pub(super) async fn process(spec: &Value) -> Result<Value, ChannelError> {
     let capture = Arc::new(Mutex::new(None));
     let source = Arc::clone(&capture);
     let (tx, mut rx) = mpsc::unbounded_channel();
+    if let Some(id) = optional::<String>(spec, "reopen_on_first_callback")? {
+        reopen_once(&pipeline, id, tx.clone());
+    }
     let (finished, worker_finished) = std::sync::mpsc::channel();
     let completion = Mutex::new(Some(worker_finished));
     pipeline.on_processed_frame(move |session, frame| {
@@ -101,6 +104,27 @@ fn configure(spec: &Value) -> Result<AudioPipeline, ChannelError> {
         config.denoiser = Some(Arc::new(Denoiser(output)));
     }
     AudioPipeline::new(config, AudioPipelineOptions::default())
+}
+
+fn reopen_once(
+    pipeline: &Arc<AudioPipeline>,
+    id: String,
+    errors: tokio::sync::mpsc::UnboundedSender<Value>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let weak = Arc::downgrade(pipeline);
+    let reopened = AtomicBool::new(false);
+    pipeline.on_processed_frame(move |session, _| {
+        if session.id == id
+            && !reopened.swap(true, Ordering::SeqCst)
+            && let Some(p) = weak.upgrade()
+        {
+            p.on_session_ended(session);
+            if let Err(error) = p.on_session_active(session) {
+                drop(errors.send(json!({"reopen_error":error.to_string()})));
+            }
+        }
+    });
 }
 
 fn submit_frames(

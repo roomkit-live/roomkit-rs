@@ -62,7 +62,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "cancel_audio_gate",
         ],
         "voice.aec_lifecycle" => &["provider", "actions", "include_frames"],
-        "voice.process_inbound" => &["inputs", "denoiser", "worker"],
+        "voice.process_inbound" => &["inputs", "denoiser", "worker", "reopen_on_first_callback"],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
         "voice.feed" => &["channel_id", "participant_id", "frames", "sample_rate"],
