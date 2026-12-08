@@ -4,7 +4,7 @@ mod echo_activity;
 mod engine;
 pub(in crate::voice) mod pcm_stream;
 mod resampler;
-pub use engine::{AudioPipeline, AudioPipelineOptions, InboundResult};
+pub use engine::{AudioPipeline, AudioPipelineOptions, InboundResult, PipelineSession};
 mod sinc;
 pub use resampler::{
     AudioPipelineContract, ResamplerProvider, SincResamplerProvider, SincResamplerProviderOptions,

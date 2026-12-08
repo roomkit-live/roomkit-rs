@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Standalone audio pipelines can observe a session's recording handle at start and its final artifacts at stop. Capture waits for successful start callbacks.
+
 - Standalone audio pipelines notify listeners when a session first identifies a speaker or switches to another speaker.
 
 - Standalone audio pipelines can observe session VAD events, speech frames and accumulated speech audio.

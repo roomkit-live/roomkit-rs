@@ -14,6 +14,7 @@ the mapping and its tests. The check does not generate or update this document.
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
 | `roomkit::VoiceChannel::say`, `roomkit::voice::VoiceChannel::say`, `roomkit::voice::VoiceBackend::send_transcription` | `VoiceChannel.say`, `VoiceBackend.send_transcription` | Pass `None` to use the provider's voice or the transcript's default user role, respectively. |
+| `roomkit::voice::pipeline::PipelineSession` | `AudioPipeline.on_session_active(session)` | Pass `&Arc<VoiceSession>` when observing recordings so the stop callback receives the original session even at pipeline close. Existing borrows work for ordinary processing and unobserved recordings. Recording callbacks return `None` for inline work or `Some(Box::pin(...))` for asynchronous work. |
 | `roomkit::voice::ResamplerProvider::reset`, `roomkit::voice::pipeline::ResamplerProvider::reset` | `ResamplerProvider.reset(stream=None)` | Pass `None` to clear all stream histories, or `Some(stream)` to clear one. |
 | `roomkit::voice::TtsText` | Text passed to `BEFORE_TTS` and `AFTER_TTS` | The const parameter identifies which hook receives the words. |
 | `roomkit::voice::VoiceChannelSession` | `VoiceChannel.bind_session` | An owned handle lets an application feed finite PCM, close the input and await the last room delivery or a recognition error. |

@@ -230,7 +230,7 @@ impl AudioPipeline {
             frame.clone()
         };
         if let (Some(handle), Some(recorder), Some(settings)) = (
-            &state.recorder,
+            state.recorder.as_ref().and_then(|r| r.admitted()),
             &self.config.recorder,
             &self.config.recording_config,
         ) && settings.mode != RecordingMode::OutboundOnly

@@ -38,8 +38,15 @@ pub(super) struct Streams {
 pub(super) struct Ended {
     order: VecDeque<String>,
     released: HashMap<String, bool>,
-    pending: HashMap<String, bool>,
+    pending: HashMap<String, EndAction>,
     active: HashMap<String, Arc<AtomicBool>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EndAction {
+    Ending,
+    Ended,
+    ReleaseLane,
 }
 
 impl Ended {
@@ -81,6 +88,14 @@ impl Ended {
 
     pub(super) fn pending(&self, key: &str) -> bool {
         self.pending.contains_key(key)
+    }
+
+    pub(super) fn released(&self, key: &str) -> bool {
+        self.get(key) == Some(true)
+            || matches!(
+                self.pending.get(key),
+                Some(EndAction::ReleaseLane | EndAction::Ended)
+            )
     }
 
     pub(super) fn rejects_input(&self, key: &str) -> bool {
@@ -149,7 +164,14 @@ impl Streams {
             ended.mark(id, release);
             let slot = slots.get(id).cloned();
             if slot.is_some() {
-                ended.pending.insert(id.to_owned(), release);
+                ended.pending.insert(
+                    id.to_owned(),
+                    if release {
+                        EndAction::Ended
+                    } else {
+                        EndAction::Ending
+                    },
+                );
             }
             slot
         };
@@ -168,7 +190,15 @@ impl Streams {
             };
             let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
             ended.invalidate(id);
-            ended.pending.insert(id.to_owned(), true);
+            ended
+                .pending
+                .entry(id.to_owned())
+                .and_modify(|request| {
+                    if *request == EndAction::Ending {
+                        *request = EndAction::ReleaseLane;
+                    }
+                })
+                .or_insert(EndAction::ReleaseLane);
             slot
         };
         self.drain(id, &slot, &finish);
@@ -190,13 +220,18 @@ impl Streams {
     fn finish_request(
         id: &str,
         state: &mut Option<Stream>,
-        release: bool,
+        release: EndAction,
         finish: &impl Fn(&str, Stream),
     ) {
         if let Some(stream) = state {
             stream.ended.store(true, Ordering::Release);
         }
-        if release && let Some(stream) = state.take() {
+        if release != EndAction::Ending
+            && let Some(mut stream) = state.take()
+        {
+            if release == EndAction::ReleaseLane {
+                stream.discard_recording();
+            }
             finish(id, stream);
         }
     }

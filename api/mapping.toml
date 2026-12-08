@@ -2479,13 +2479,18 @@ approved = "2026-12-07"
 reason = "language: None resets all streams, as in Python when the optional stream is omitted."
 
 [[exception]]
+rust = "roomkit::voice::pipeline::PipelineSession"
+approved = "2026-12-08"
+reason = "language: on_session_active accepts ordinary borrows and can retain an Arc of the original session when the application observes a recording after activation returns."
+
+[[exception]]
 rust = "roomkit::voice::pipeline::InboundResult"
 approved = "2026-12-07"
 reason = "language: the public return type of AudioPipeline.process_inbound_stream is roomkit.voice.pipeline.engine.InboundResult in Python, outside its package export list. Rust callers can read the same frame and vad_event."
 
 [[missing]]
 python = "roomkit.voice.AudioPipeline"
-members = ["debug_tap", "on_recording_started", "on_recording_stopped", "reset", "set_parent_span"]
+members = ["debug_tap", "reset", "set_parent_span"]
 scope = "media"
 reason = "Standalone PCM processing supports capture and output. Pipeline callbacks, echo filter activation, stream-ending notifications, debug tap access and telemetry are tracked separately."
 

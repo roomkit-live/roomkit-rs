@@ -3,16 +3,19 @@ mod activity;
 mod callbacks;
 mod dispatch;
 mod inbound;
+mod recording;
 mod reference;
+mod session;
 mod streams;
 use super::{
-    AudioPipelineConfig, RecordingHandle, RecordingMode, ResamplerProvider, SincResamplerProvider,
-    outbound, pcm_stream::PcmStream,
+    AudioPipelineConfig, RecordingMode, ResamplerProvider, SincResamplerProvider, outbound,
+    pcm_stream::PcmStream,
 };
 use crate::{
     ChannelError,
     voice::{AudioFrame, VoiceCapability, VoiceSession},
 };
+pub use session::PipelineSession;
 use std::sync::{Arc, PoisonError};
 
 /// Transport capabilities supplied when constructing a standalone pipeline.
@@ -32,8 +35,16 @@ struct Stream {
     last_speaker: Option<String>,
     output: Option<PcmStream>,
     capture: Option<super::capture_stages::CaptureStages>,
-    recorder: Option<RecordingHandle>,
+    recorder: Option<Arc<recording::Recording>>,
     ended: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Stream {
+    fn discard_recording(&mut self) {
+        if let Some(recording) = self.recorder.take() {
+            recording.finish(false);
+        }
+    }
 }
 
 type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
@@ -44,6 +55,7 @@ pub struct AudioPipeline {
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
     processed_listeners: Arc<callbacks::ProcessedListeners>,
     speech_listeners: Arc<callbacks::SpeechListeners>,
+    recording_listeners: Arc<recording::Listeners>,
     callback_home: Option<tokio::runtime::Handle>,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
@@ -88,6 +100,7 @@ impl AudioPipeline {
             dtmf_callbacks: std::sync::Mutex::default(),
             processed_listeners: Arc::default(),
             speech_listeners: Arc::default(),
+            recording_listeners: Arc::default(),
             callback_home: tokio::runtime::Handle::try_current().ok(),
             streams: streams::Streams::default(),
             outbound_resampler,
@@ -95,28 +108,72 @@ impl AudioPipeline {
     }
 
     /// Open the recording when the standalone application admits a session.
+    /// Pass a reference to an `Arc<VoiceSession>` for a recording with observers.
+    /// The pipeline retains that session for the stop notification, even on close.
     ///
     /// # Errors
-    /// The pipeline is closed or its recorder failed to start.
-    pub fn on_session_active(&self, session: &VoiceSession) -> Result<(), ChannelError> {
-        self.with_stream(&session.id, |slot, ended| {
+    /// The pipeline is closed, the recorder failed to start, or a configured
+    /// recording has callbacks and the session is only borrowed.
+    pub fn on_session_active(&self, session: &impl PipelineSession) -> Result<(), ChannelError> {
+        let shared = session.shared_session();
+        if shared.is_none()
+            && self.config.recorder.is_some()
+            && self.config.recording_config.is_some()
+            && self.recording_listeners.has_observers()
+        {
+            return Err("recording callbacks need a shared session: pass &Arc<VoiceSession> to on_session_active".into());
+        }
+        self.activate(shared.map_or_else(|| session.borrow(), Arc::as_ref), shared)
+    }
+
+    fn activate(
+        &self,
+        session: &VoiceSession,
+        shared: Option<&Arc<VoiceSession>>,
+    ) -> Result<(), ChannelError> {
+        let recording = self.with_stream(&session.id, |slot, ended| {
             ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .forget(&session.id);
-            if let Some(previous) = slot.take() {
+            if let Some(mut previous) = slot.take() {
+                previous.discard_recording();
                 self.finish(&session.id, previous);
             }
             let state = slot.insert(self.new_stream(&session.id));
             state.dispatch.activate();
-            if state.recorder.is_none()
-                && let (Some(recorder), Some(config)) =
-                    (&self.config.recorder, &self.config.recording_config)
+            let (Some(provider), Some(config)) =
+                (&self.config.recorder, &self.config.recording_config)
+            else {
+                return Ok(None);
+            };
+            let handle = provider.start(session, config)?;
+            if ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .released(&session.id)
             {
-                state.recorder = Some(recorder.start(session, config)?);
+                if let Err(error) = provider.stop(&handle) {
+                    tracing::warn!(%error, "discarding a recording opened after its session ended");
+                }
+                return Ok(None);
             }
-            Ok(())
-        })
+            let recording = recording::Recording::new(
+                handle,
+                Arc::clone(provider),
+                shared.cloned(),
+                Arc::clone(&self.recording_listeners),
+                tokio::runtime::Handle::try_current()
+                    .ok()
+                    .or_else(|| self.callback_home.clone()),
+            );
+            state.recorder = Some(Arc::clone(&recording));
+            Ok(Some(recording))
+        })?;
+        if let Some(recording) = recording {
+            recording.announce();
+        }
+        Ok(())
     }
 
     /// Process one frame through the output stages, recording tap and final format conversion.
@@ -168,7 +225,7 @@ impl AudioPipeline {
             || false,
         )?;
         if let (Some(handle), Some(recorder), Some(settings)) = (
-            &state.recorder,
+            state.recorder.as_ref().and_then(|r| r.admitted()),
             &self.config.recorder,
             &self.config.recording_config,
         ) && settings.mode != RecordingMode::InboundOnly
@@ -197,15 +254,13 @@ impl AudioPipeline {
 
     /// Stop admitting inbound frames while the last audio and recording can drain.
     pub fn on_session_ending(&self, session: &VoiceSession) {
-        self.streams
-            .end(&session.id, false, |key, state| self.finish(key, state));
+        self.with_reports(|finish| self.streams.end(&session.id, false, finish));
     }
 
     /// Release session state and ignore late input. A frame already inside a
     /// stage releases its remaining state as it leaves the pipeline.
     pub fn on_session_ended(&self, session: &VoiceSession) {
-        self.streams
-            .end(&session.id, true, |key, state| self.finish(key, state));
+        self.with_reports(|finish| self.streams.end(&session.id, true, finish));
     }
 
     fn with_stream<T>(
@@ -216,14 +271,12 @@ impl AudioPipeline {
             &std::sync::Mutex<streams::Ended>,
         ) -> Result<T, ChannelError>,
     ) -> Result<T, ChannelError> {
-        self.streams
-            .with(id, action, |key, state| self.finish(key, state))
+        self.with_reports(|finish| self.streams.with(id, action, finish))
     }
 
     /// Release all stage state for a lane.
     pub fn release_stream(&self, stream: &str) {
-        self.streams
-            .release_lane(stream, |key, state| self.finish(key, state));
+        self.with_reports(|finish| self.streams.release_lane(stream, finish));
     }
 
     fn new_stream(&self, key: &str) -> Stream {
@@ -252,7 +305,22 @@ impl AudioPipeline {
         }
     }
 
-    fn finish(&self, key: &str, mut state: Stream) {
+    // Streams can finish while holding their DSP slot. Deliver application
+    // callbacks after returning from that operation so they can reenter it.
+    fn with_reports<T>(&self, work: impl FnOnce(&dyn Fn(&str, Stream)) -> T) -> T {
+        let reports = std::cell::RefCell::new(Vec::new());
+        let result = work(&|key, state| {
+            if let Some(report) = self.finish(key, state) {
+                reports.borrow_mut().push(report);
+            }
+        });
+        for report in reports.into_inner() {
+            report.deliver();
+        }
+        result
+    }
+
+    fn finish(&self, key: &str, mut state: Stream) -> Option<recording::Report> {
         let _guard = self.streams.prepare(key);
         self.streams.invalidate(key);
         state
@@ -271,16 +339,12 @@ impl AudioPipeline {
             provider.reset(Some(key));
         }
         self.reset_observers_and_output(key);
-        if let (Some(handle), Some(recorder)) = (state.recorder, &self.config.recorder)
-            && let Err(error) = recorder.stop(&handle)
-        {
-            tracing::warn!(%error, "finalizing standalone pipeline recording");
-        }
+        state.recorder?.finish(true)
     }
 
     /// Release all standalone output streams and the providers they use.
     pub fn close(&self) {
-        if !self.streams.close(|key, state| self.finish(key, state)) {
+        if !self.with_reports(|finish| self.streams.close(finish)) {
             return;
         }
         if let Some(route) = &self.echo {
