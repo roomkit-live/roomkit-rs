@@ -127,7 +127,7 @@ impl AudioPipeline {
         };
         let listeners = Arc::clone(&self.processed_listeners);
         worker.send(move |s, ended| {
-            listeners.notify(s, &result.input.frame, result.change.as_ref(), ended)
+            listeners.notify(s, &result.input.frame, result.change.as_ref(), ended);
         });
         Delivery::Done
     }

@@ -20,7 +20,8 @@ impl DiarizationResult {
     /// the previous speaker in place, including while the provider is buffering.
     pub(in crate::voice) fn changed_label(&self, last: &mut Option<String>) -> Option<&str> {
         let label = self.speaker_id.as_deref()?;
-        if label.trim().is_empty() || last.as_deref() == Some(label) {
+        if label.chars().all(crate::tasks::text::is_python_space) || last.as_deref() == Some(label)
+        {
             return None;
         }
         last.clone_from(&self.speaker_id);
