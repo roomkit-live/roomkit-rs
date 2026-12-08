@@ -2535,3 +2535,15 @@ rust = "roomkit::voice::pipeline::AudioPipeline"
 members = ["process_inbound_from_worker"]
 approved = "2026-12-08"
 reason = "language: the same worker entry point is also exported under the pipeline module."
+
+[[exception]]
+rust = "roomkit::voice::AudioPipeline::set_aec_active"
+params = ["source"]
+approved = "2026-12-08"
+reason = "language: None selects the playback source, the default when Python omits its source keyword."
+
+[[exception]]
+rust = "roomkit::voice::pipeline::AudioPipeline::set_aec_active"
+params = ["source"]
+approved = "2026-12-08"
+reason = "language: the same optional playback source under the pipeline module path."
