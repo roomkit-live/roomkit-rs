@@ -703,6 +703,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Closing a voice session from a capture listener discards its remaining frame and DTMF notifications, including when the same session ID immediately reopens.
+
 - On a provider that holds tools unseen, a room's later turns add no call the
   model did not make (RFC §6.4, RMK-2630): they wrote a `find_tools` call of
   their own before the person's message, to open again the tools an earlier turn

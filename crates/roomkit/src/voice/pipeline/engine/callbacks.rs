@@ -19,11 +19,11 @@ impl ProcessedCallbacks {
     }
 
     pub(super) fn notify(&self, session: &VoiceSession, frame: &AudioFrame, ended: &AtomicBool) {
-        if ended.load(Ordering::Acquire) {
-            return;
-        }
         let mut index = 0;
         while let Some(listener) = self.listener(index) {
+            if ended.load(Ordering::Acquire) {
+                return;
+            }
             index += 1;
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(session, frame)))
                 .is_err()

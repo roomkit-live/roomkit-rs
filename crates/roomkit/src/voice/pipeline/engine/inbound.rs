@@ -166,7 +166,8 @@ impl AudioPipeline {
             let Some(worker) = &worker else {
                 return Ok(SessionInput::Tone(tone, tone_listeners, frame));
             };
-            worker.send(move |s| Self::call_tone_listeners(s, &tone, &tone_listeners));
+            worker
+                .send(move |s, ended| Self::call_tone_listeners(s, &tone, &tone_listeners, ended));
         }
         let result = self.finish_input(state, &session.id, frame)?;
         if !has_frames {
@@ -176,8 +177,7 @@ impl AudioPipeline {
             return Ok(SessionInput::Processed(result));
         };
         let listeners = Arc::clone(&self.processed_callbacks);
-        let ended = Arc::clone(&state.ended);
-        worker.send(move |s| listeners.notify(s, &result.frame, &ended));
+        worker.send(move |s, ended| listeners.notify(s, &result.frame, ended));
         Ok(SessionInput::Done)
     }
 
@@ -185,8 +185,12 @@ impl AudioPipeline {
         session: &VoiceSession,
         tone: &ObservedTone,
         callbacks: &[Arc<DtmfCallback>],
+        ended: &AtomicBool,
     ) {
         for callback in callbacks {
+            if ended.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 callback(session, &tone.event);
             }))
@@ -205,7 +209,7 @@ impl AudioPipeline {
         frame: AudioFrame,
         generation: &Arc<AtomicBool>,
     ) -> Result<Option<InboundResult>, ChannelError> {
-        Self::call_tone_listeners(session, tone, callbacks);
+        Self::call_tone_listeners(session, tone, callbacks, generation);
         // A listener can immediately submit another frame. Let its DSP finish
         // first, then resume our frame only if its original stream still exists.
         let result = self.with_stream(&session.id, |slot, _| {

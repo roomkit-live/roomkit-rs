@@ -52,12 +52,12 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn send(&self, callback: impl FnOnce(&VoiceSession) + Send + 'static) {
+    pub(super) fn send(&self, callback: impl FnOnce(&VoiceSession, &AtomicBool) + Send + 'static) {
         let session = Arc::clone(&self.session);
         let ended = Arc::clone(&self.ended);
         let job = move || {
             if !ended.load(Ordering::Acquire) {
-                callback(&session);
+                callback(&session, &ended);
             }
         };
         if self.sender.send(Box::new(job)).is_err() {
