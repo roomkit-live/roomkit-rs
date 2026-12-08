@@ -1,4 +1,5 @@
 //! Drive session observers and the lane return path through the same capture stages.
+mod speech;
 use super::{ChannelError, STANDARD, VoiceSession, VoiceSessionOptions, field, lock, optional};
 use base64::Engine;
 use roomkit::{
@@ -40,6 +41,7 @@ pub(super) async fn process(spec: &Value) -> Result<Value, ChannelError> {
     let pipeline = Arc::new(configure(spec)?);
     let inputs: Vec<Value> = field(spec, "inputs")?;
     let worker = optional::<bool>(spec, "worker")?.unwrap_or(false);
+    let speech = spec.get("vad").map(|_| speech::observe(&pipeline, worker));
     let home = Handle::current().id();
     let capture = Arc::new(Mutex::new(None));
     let source = Arc::clone(&capture);
@@ -91,7 +93,11 @@ pub(super) async fn process(spec: &Value) -> Result<Value, ChannelError> {
         callbacks.push(row);
     }
     pipeline.close();
-    Ok(json!({"callbacks":callbacks,"returned":returned}))
+    let mut result = json!({"callbacks":callbacks,"returned":returned});
+    if let Some(rows) = speech {
+        result["speech"] = json!(*lock(&rows));
+    }
+    Ok(result)
 }
 
 fn configure(spec: &Value) -> Result<AudioPipeline, ChannelError> {
@@ -102,6 +108,11 @@ fn configure(spec: &Value) -> Result<AudioPipeline, ChannelError> {
             .transpose()?
             .map(Into::into);
         config.denoiser = Some(Arc::new(Denoiser(output)));
+    }
+    if let Some(steps) = spec.get("vad") {
+        config.vad = Some(Arc::new(speech::Detector::from_steps(
+            steps.as_array().ok_or("vad must be an array")?,
+        )?));
     }
     AudioPipeline::new(config, AudioPipelineOptions::default())
 }
