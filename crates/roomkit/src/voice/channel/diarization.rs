@@ -127,16 +127,12 @@ impl Stage {
                 "speaker_id": result.speaker_id, "confidence": result.confidence
             }),
         );
-        let Some(label) = result.speaker_id.filter(|s| !s.trim().is_empty()) else {
+        let Some(label) = result.changed_label(&mut s.last) else {
             return Ok(None);
         };
-        if s.last.as_ref() == Some(&label) {
-            return Ok(None);
-        }
-        s.last = Some(label.clone());
         Ok(Some(SpeakerChangeEvent::new(
             Arc::clone(&bound.session),
-            label,
+            label.to_owned(),
             Some(result.confidence),
             result.is_new_speaker,
         )))

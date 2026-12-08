@@ -2,6 +2,7 @@ mod admission;
 mod dtmf;
 mod echo;
 mod processed;
+mod speakers;
 mod speech;
 mod workers;
 use super::*;

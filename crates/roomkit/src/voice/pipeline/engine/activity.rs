@@ -2,7 +2,7 @@
 use super::{
     AudioFrame, AudioPipeline, ChannelError, InboundResult, Stream, VoiceSession, dispatch::Worker,
 };
-use crate::voice::pipeline::vad;
+use crate::voice::pipeline::{DiarizationResult, vad};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -10,8 +10,13 @@ use std::sync::{
 
 pub(super) enum Delivery {
     Done,
-    Processed(AudioFrame),
+    Processed(ProcessedInput),
     Speech(InboundResult, Arc<super::callbacks::SpeechListeners>),
+}
+
+pub(super) struct ProcessedInput {
+    pub(super) input: InboundResult,
+    change: Option<DiarizationResult>,
 }
 
 impl AudioPipeline {
@@ -51,23 +56,23 @@ impl AudioPipeline {
         let listeners = &self.speech_listeners;
         if let Some(worker) = worker {
             let result = self.worker_speech(state, stream, detected, worker, listeners)?;
-            return Ok(self.processed_delivery(result.frame, Some(worker)));
+            return Ok(self.processed_delivery(result, Some(worker)));
         }
         if listeners.observes(detected.vad_event.as_ref(), state.speaking) {
             return Ok(Delivery::Speech(detected, Arc::clone(listeners)));
         }
         let result = self.finish_input(state, stream, detected)?;
-        Ok(self.processed_delivery(result.frame, worker))
+        Ok(self.processed_delivery(result, worker))
     }
 
     fn worker_speech(
         &self,
-        state: &Stream,
+        state: &mut Stream,
         stream: &str,
         mut detected: InboundResult,
         worker: &Worker,
         listeners: &Arc<super::callbacks::SpeechListeners>,
-    ) -> Result<InboundResult, ChannelError> {
+    ) -> Result<ProcessedInput, ChannelError> {
         if let Some(event) = detected.vad_event.clone() {
             let listeners = Arc::clone(listeners);
             worker.send(move |s, ended| listeners.event(s, &event, ended));
@@ -105,23 +110,25 @@ impl AudioPipeline {
         } else {
             None
         };
-        self.diarize(stream, &mut detected.frame)?;
+        let result = self.diarize(state, stream, detected)?;
         if let Some(completed) = completed {
-            completed.get_or_init(|| detected.frame.clone());
+            completed.get_or_init(|| result.input.frame.clone());
         }
-        Ok(detected)
+        Ok(result)
     }
 
-    fn processed_delivery(&self, frame: AudioFrame, worker: Option<&Worker>) -> Delivery {
+    fn processed_delivery(&self, result: ProcessedInput, worker: Option<&Worker>) -> Delivery {
         let Some(worker) = worker else {
-            return if self.processed_callbacks.is_empty() {
+            return if self.processed_listeners.is_empty() {
                 Delivery::Done
             } else {
-                Delivery::Processed(frame)
+                Delivery::Processed(result)
             };
         };
-        let listeners = Arc::clone(&self.processed_callbacks);
-        worker.send(move |s, ended| listeners.notify(s, &frame, ended, "processed frame"));
+        let listeners = Arc::clone(&self.processed_listeners);
+        worker.send(move |s, ended| {
+            listeners.notify(s, &result.input.frame, result.change.as_ref(), ended)
+        });
         Delivery::Done
     }
 
@@ -131,9 +138,9 @@ impl AudioPipeline {
         delivery: Delivery,
         generation: &Arc<AtomicBool>,
     ) -> Result<(), ChannelError> {
-        let frame = match delivery {
+        let result = match delivery {
             Delivery::Done => return Ok(()),
-            Delivery::Processed(frame) => frame,
+            Delivery::Processed(result) => result,
             Delivery::Speech(detected, listeners) => {
                 if let Some(event) = &detected.vad_event {
                     listeners.event(session, event, generation);
@@ -151,11 +158,15 @@ impl AudioPipeline {
                 else {
                     return Ok(());
                 };
-                result.frame
+                result
             }
         };
-        self.processed_callbacks
-            .notify(session, &frame, generation, "processed frame");
+        self.processed_listeners.notify(
+            session,
+            &result.input.frame,
+            result.change.as_ref(),
+            generation,
+        );
         Ok(())
     }
 
@@ -180,25 +191,33 @@ impl AudioPipeline {
 
     pub(super) fn finish_input(
         &self,
-        state: &Stream,
+        state: &mut Stream,
         stream: &str,
         mut detected: InboundResult,
-    ) -> Result<InboundResult, ChannelError> {
+    ) -> Result<ProcessedInput, ChannelError> {
         let frame = &mut detected.frame;
         vad::mark_activity(frame, state.speaking, detected.vad_event.as_ref());
-        self.diarize(stream, frame)?;
-        Ok(detected)
+        self.diarize(state, stream, detected)
     }
 
-    fn diarize(&self, stream: &str, frame: &mut AudioFrame) -> Result<(), ChannelError> {
+    fn diarize(
+        &self,
+        state: &mut Stream,
+        stream: &str,
+        mut input: InboundResult,
+    ) -> Result<ProcessedInput, ChannelError> {
+        let mut change = None;
         if let Some(provider) = &self.config.diarization
-            && let Some(label) = provider.process(frame, stream)?
+            && let Some(result) = provider.process(&input.frame, stream)?
         {
-            frame.metadata.insert(
+            input.frame.metadata.insert(
                 "diarization".into(),
-                serde_json::json!({"speaker_id":label.speaker_id,"confidence":label.confidence}),
+                serde_json::json!({"speaker_id":result.speaker_id,"confidence":result.confidence}),
             );
+            if result.changed_label(&mut state.last_speaker).is_some() {
+                change = Some(result);
+            }
         }
-        Ok(())
+        Ok(ProcessedInput { input, change })
     }
 }

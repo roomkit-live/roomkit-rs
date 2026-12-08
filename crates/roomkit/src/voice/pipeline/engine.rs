@@ -29,6 +29,7 @@ struct Stream {
     dispatch: dispatch::Dispatch,
     echo: Option<Arc<super::echo::EchoStream>>,
     speaking: bool,
+    last_speaker: Option<String>,
     output: Option<PcmStream>,
     capture: Option<super::capture_stages::CaptureStages>,
     recorder: Option<RecordingHandle>,
@@ -41,7 +42,7 @@ type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 /// A standalone output stream retains its filter history until its session ends.
 pub struct AudioPipeline {
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
-    processed_callbacks: Arc<callbacks::Listeners<AudioFrame>>,
+    processed_listeners: Arc<callbacks::ProcessedListeners>,
     speech_listeners: Arc<callbacks::SpeechListeners>,
     callback_home: Option<tokio::runtime::Handle>,
     config: AudioPipelineConfig,
@@ -85,7 +86,7 @@ impl AudioPipeline {
             config,
             options,
             dtmf_callbacks: std::sync::Mutex::default(),
-            processed_callbacks: Arc::default(),
+            processed_listeners: Arc::default(),
             speech_listeners: Arc::default(),
             callback_home: tokio::runtime::Handle::try_current().ok(),
             streams: streams::Streams::default(),

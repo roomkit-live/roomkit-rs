@@ -37,7 +37,7 @@ fn reopening_at_speech_start_suppresses_the_old_frame_and_the_remaining_observer
 }
 
 #[derive(Debug)]
-enum Diarizer {
+pub(super) enum Diarizer {
     Reject,
     Label,
 }

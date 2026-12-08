@@ -43,6 +43,7 @@ impl AudioPipeline {
             let (frame, _) = self.prepare_input(state, stream, frame)?;
             let detected = self.detect_speech(state, stream, frame)?;
             self.finish_input(state, stream, detected)
+                .map(|result| result.input)
         })
     }
 
@@ -150,12 +151,13 @@ impl AudioPipeline {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         // A session with no detector or listeners should never queue its PCM.
-        // With VAD, an earlier queued event may still install frame listeners.
+        // A queued detector event may install listeners before delivery.
         let worker = owner
             .filter(|_| {
                 self.config.vad.is_some()
+                    || self.config.diarization.is_some()
                     || !tone_listeners.is_empty()
-                    || !self.processed_callbacks.is_empty()
+                    || !self.processed_listeners.is_empty()
             })
             .and_then(|owner| {
                 state

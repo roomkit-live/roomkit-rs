@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Standalone audio pipelines notify listeners when a session first identifies a speaker or switches to another speaker.
+
 - Standalone audio pipelines can observe session VAD events, speech frames and accumulated speech audio.
 
 - `AudioCaptureSource::backlog_seconds`, `WakeWord::new` and `WakeWordDetection::new`, as in Python.

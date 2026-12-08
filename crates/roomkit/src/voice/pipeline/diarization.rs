@@ -15,6 +15,19 @@ pub struct DiarizationResult {
     pub is_new_speaker: bool,
 }
 
+impl DiarizationResult {
+    /// Keep the raw provider label for comparison. An unattributed frame leaves
+    /// the previous speaker in place, including while the provider is buffering.
+    pub(in crate::voice) fn changed_label(&self, last: &mut Option<String>) -> Option<&str> {
+        let label = self.speaker_id.as_deref()?;
+        if label.trim().is_empty() || last.as_deref() == Some(label) {
+            return None;
+        }
+        last.clone_from(&self.speaker_id);
+        Some(label)
+    }
+}
+
 /// Analyze frames in capture order, keeping independent state for each stream.
 pub trait DiarizationProvider: std::fmt::Debug + Send + Sync {
     /// Provider name for diagnostics.

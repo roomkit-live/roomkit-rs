@@ -1,6 +1,6 @@
 //! Session listeners run outside the registration and DSP locks.
 use super::{AudioFrame, AudioPipeline, VoiceSession};
-use crate::voice::pipeline::{VadEvent, VadEventType};
+use crate::voice::pipeline::{DiarizationResult, VadEvent, VadEventType};
 use bytes::Bytes;
 use std::sync::{
     Arc, Mutex, PoisonError,
@@ -96,14 +96,49 @@ impl SpeechListeners {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ProcessedListeners {
+    frames: Listeners<AudioFrame>,
+    speakers: Listeners<DiarizationResult>,
+}
+
+impl ProcessedListeners {
+    pub(super) fn is_empty(&self) -> bool {
+        self.frames.is_empty() && self.speakers.is_empty()
+    }
+
+    pub(super) fn notify(
+        &self,
+        session: &VoiceSession,
+        frame: &AudioFrame,
+        change: Option<&DiarizationResult>,
+        ended: &AtomicBool,
+    ) {
+        if let Some(speaker) = change {
+            self.speakers
+                .notify(session, speaker, ended, "speaker change");
+        }
+        self.frames.notify(session, frame, ended, "processed frame");
+    }
+}
+
 impl AudioPipeline {
+    /// Observe the first identified speaker in a session and subsequent label changes.
+    /// A diarizer's unattributed frames leave the last identified speaker in place.
+    pub fn on_speaker_change(
+        &self,
+        callback: impl Fn(&VoiceSession, &DiarizationResult) + Send + Sync + 'static,
+    ) {
+        self.processed_listeners.speakers.add(callback);
+    }
+
     /// Observe each processed session input frame, including silence.
     /// A lane obtains the same audio from `process_inbound_stream` directly.
     pub fn on_processed_frame(
         &self,
         callback: impl Fn(&VoiceSession, &AudioFrame) + Send + Sync + 'static,
     ) {
-        self.processed_callbacks.add(callback);
+        self.processed_listeners.frames.add(callback);
     }
 
     /// Observe every VAD event emitted for a session.

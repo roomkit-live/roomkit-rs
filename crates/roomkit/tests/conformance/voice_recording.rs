@@ -67,6 +67,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "denoiser",
             "worker",
             "reopen_on_first_callback",
+            "speakers",
             "vad",
         ],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],

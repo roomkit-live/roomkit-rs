@@ -1,4 +1,5 @@
 //! Drive session observers and the lane return path through the same capture stages.
+mod detectors;
 mod speech;
 use super::{ChannelError, STANDARD, VoiceSession, VoiceSessionOptions, field, lock, optional};
 use base64::Engine;
@@ -41,7 +42,10 @@ pub(super) async fn process(spec: &Value) -> Result<Value, ChannelError> {
     let pipeline = Arc::new(configure(spec)?);
     let inputs: Vec<Value> = field(spec, "inputs")?;
     let worker = optional::<bool>(spec, "worker")?.unwrap_or(false);
-    let speech = spec.get("vad").map(|_| speech::observe(&pipeline, worker));
+    let speech = spec
+        .get("vad")
+        .or_else(|| spec.get("speakers"))
+        .map(|_| speech::observe(&pipeline, worker));
     let home = Handle::current().id();
     let capture = Arc::new(Mutex::new(None));
     let source = Arc::clone(&capture);
@@ -110,8 +114,13 @@ fn configure(spec: &Value) -> Result<AudioPipeline, ChannelError> {
         config.denoiser = Some(Arc::new(Denoiser(output)));
     }
     if let Some(steps) = spec.get("vad") {
-        config.vad = Some(Arc::new(speech::Detector::from_steps(
+        config.vad = Some(Arc::new(detectors::Detector::from_steps(
             steps.as_array().ok_or("vad must be an array")?,
+        )?));
+    }
+    if let Some(steps) = spec.get("speakers") {
+        config.diarization = Some(Arc::new(detectors::Detector::from_speakers(
+            steps.as_array().ok_or("speakers must be an array")?,
         )?));
     }
     AudioPipeline::new(config, AudioPipelineOptions::default())
