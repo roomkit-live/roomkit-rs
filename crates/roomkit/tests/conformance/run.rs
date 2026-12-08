@@ -56,6 +56,10 @@ const LEVEL_0_EVENTS: [&str; 21] = [
 /// which name no room.
 const BREAKER_EVENTS: [&str; 2] = ["circuit_breaker_opened", "circuit_breaker_closed"];
 
+/// The framework events of a voice session (RFC §8.2, Level 3), recorded
+/// apart, under `media_events`.
+const MEDIA_EVENTS: [&str; 2] = ["voice_session_started", "voice_session_ended"];
+
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -301,6 +305,7 @@ impl Run {
             .chain(&crate::ai_hooks::AI_EVENTS)
             .chain(&crate::locks::LOCK_EVENTS)
             .chain(&BREAKER_EVENTS)
+            .chain(&MEDIA_EVENTS)
             .copied()
             .collect();
         let events = EventTap::on(&kit, &tapped);
@@ -980,6 +985,8 @@ impl Run {
         }
         if crate::ai_hooks::AI_EVENTS.contains(&event.r#type.as_str()) {
             observed.ai_events.push(Value::Object(flat));
+        } else if MEDIA_EVENTS.contains(&event.r#type.as_str()) {
+            observed.media_events.push(Value::Object(flat));
         } else {
             observed.framework_events.push(Value::Object(flat));
         }

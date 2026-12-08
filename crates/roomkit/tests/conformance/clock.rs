@@ -5,10 +5,11 @@
 //! roomkit's runner installs its own on `roomkit._clock`. The runner's own
 //! bounds (a call's, a gate's, the idle wait's) stay on tokio's clock.
 //!
-//! roomkit-rs provides no media feature, so the clock reaches only the
-//! core's two durations here, and only the run's own kit: the kits of
-//! `setup.processes` stay on tokio's clock, where roomkit's installed clock
-//! is every kit's of the process (no scenario combines the two yet).
+//! The clock reaches the core's two durations and the delays after which a
+//! realtime channel ends a session (RFC §12.2), and only the run's own kit:
+//! the kits of `setup.processes` stay on tokio's clock, where roomkit's
+//! installed clock is every kit's of the process (no scenario combines the
+//! two yet).
 //!
 //! An advance ends each wait due by its target in the order they fall due,
 //! each at its due time, and lets the work it resumes run before the next

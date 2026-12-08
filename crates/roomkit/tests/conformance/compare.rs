@@ -223,6 +223,12 @@ impl Comparison<'_> {
             (&expect["ai_events"], "ai_events"),
         );
         self.found.extend(events);
+        let events = framework_events(
+            (&mut self.normalizer, &mut self.names),
+            &self.observed.media_events,
+            (&expect["media_events"], "media_events"),
+        );
+        self.found.extend(events);
     }
 
     fn hooks(&mut self) {

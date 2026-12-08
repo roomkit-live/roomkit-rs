@@ -62,6 +62,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "mcp_servers",
             "supports_tools",
             "mute_on_tool_call",
+            "session_ending",
             "full_duplex",
             "capture_source",
             "inject_result",
@@ -79,6 +80,18 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
         &format!("{path}.realtime"),
         found,
     );
+    if let Some(ending) = config.get("session_ending") {
+        crate::shape::members(
+            ending,
+            &[
+                "silence_seconds",
+                "unanswered_seconds",
+                "max_duration_seconds",
+            ],
+            &format!("{path}.realtime.session_ending"),
+            found,
+        );
+    }
     if let Some(policy) = config.get("tool_policy") {
         crate::shape::tool_policy(policy, &format!("{path}.realtime.tool_policy"), found);
     }
@@ -109,6 +122,22 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     }
 }
 
+/// A duration written in seconds; `None` when absent or null.
+fn seconds(spec: &Value, name: &str) -> Result<Option<std::time::Duration>, Unreadable> {
+    optional::<f64>(spec, name)?
+        .map(std::time::Duration::try_from_secs_f64)
+        .transpose()
+        .map_err(|error| format!("{name}: {error}"))
+}
+
+fn session_ending(spec: &Value) -> Result<roomkit::voice::SessionEnding, Unreadable> {
+    Ok(roomkit::voice::SessionEnding {
+        silence_seconds: seconds(spec, "silence_seconds")?,
+        unanswered_seconds: seconds(spec, "unanswered_seconds")?,
+        max_duration_seconds: seconds(spec, "max_duration_seconds")?,
+    })
+}
+
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
         "realtime.start" => &[
@@ -126,6 +155,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "realtime.read" => &["channel_id"],
         "realtime.end" => &["channel_id", "session_id"],
+        "realtime.hang_up" => &["channel_id", "within"],
         "realtime.cancel" => &["channel_id", "call_ids"],
         "realtime.delegate" => &["channel_id", "delegation_id", "target"],
         "realtime.set_state" => &["channel_id", "state"],
@@ -252,6 +282,10 @@ impl Fixture {
                 tool_search_pinned: optional(config, "tool_search_pinned")?.unwrap_or_default(),
                 tool_recovery: optional(config, "tool_recovery")?.unwrap_or(true),
                 mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
+                session_ending: config
+                    .get("session_ending")
+                    .map(session_ending)
+                    .transpose()?,
                 tool_handler: handler,
                 system_prompt: optional(config, "system_prompt")?,
                 ..tools::options_with_timeouts(config)?
@@ -299,6 +333,7 @@ impl Fixture {
             "input_muted": self.transport.mock.calls().into_iter().filter(|c| c.method == "set_input_muted").filter_map(|c| c.args.get("muted").cloned()).collect::<Vec<_>>(),
             "transport_audio": self.transport.mock.sent_audio().into_iter().map(|(_,audio)| BASE64_STANDARD.encode(audio)).collect::<Vec<_>>(),
             "state": self.session().map(|session| session.state()),
+            "end_reason": self.session().and_then(|session| session.end_reason()),
             "connects": *lock(&self.provider.connects),
             "provider_audio": self.provider.mock.sent_audio().into_iter().map(|(_, audio)| BASE64_STANDARD.encode(&audio)).collect::<Vec<_>>(),
             "provider_calls": transport::provider_calls(&calls),
@@ -433,6 +468,13 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
     let session = fixture.named_session(run, spec, session)?;
     match name {
         "realtime.end" => fixture.channel.end_session(&session).await,
+        "realtime.hang_up" => {
+            let mut options = roomkit_realtime::HangUpOptions::default();
+            if let Some(within) = seconds(spec, "within")? {
+                options.within = within;
+            }
+            fixture.channel.hang_up(&session, options).await;
+        }
         "realtime.cancel" => fixture.cancel(&session, spec).await?,
         "realtime.delegate" => fixture.delegate(&session, spec).await?,
         "realtime.set_state" => {

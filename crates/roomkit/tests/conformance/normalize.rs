@@ -41,6 +41,8 @@ pub(crate) struct Observed {
     pub(crate) framework_events: Vec<Value>,
     /// The framework events of an agent's turn, apart (README, `ai_events`).
     pub(crate) ai_events: Vec<Value>,
+    /// The framework events of a voice session, apart (README, `media_events`).
+    pub(crate) media_events: Vec<Value>,
     pub(crate) hooks: BTreeMap<String, Vec<Value>>,
     pub(crate) hook_order: Vec<String>,
     /// The scripted channels whose close ran, in order (README,

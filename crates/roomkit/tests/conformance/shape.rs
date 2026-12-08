@@ -508,6 +508,7 @@ const EXPECT: &[&str] = &[
     "bindings",
     "framework_events",
     "ai_events",
+    "media_events",
     "hooks",
     "hook_order",
     "channel_closes",
