@@ -33,13 +33,25 @@ impl<T> Listeners<T> {
     }
 
     pub(super) fn notify(&self, session: &VoiceSession, value: &T, ended: &AtomicBool, kind: &str) {
+        self.notify_with(session, || value, ended, kind);
+    }
+
+    pub(super) fn notify_with<'a>(
+        &self,
+        session: &VoiceSession,
+        value: impl Fn() -> &'a T,
+        ended: &AtomicBool,
+        kind: &str,
+    ) where
+        T: 'a,
+    {
         let mut index = 0;
         while let Some(listener) = self.listener(index) {
             if ended.load(Ordering::Acquire) {
                 return;
             }
             index += 1;
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(session, value)))
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(session, value())))
                 .is_err()
             {
                 tracing::warn!(kind, "capture callback panicked");
@@ -99,28 +111,19 @@ impl AudioPipeline {
         &self,
         callback: impl Fn(&VoiceSession, &VadEvent) + Send + Sync + 'static,
     ) {
-        self.speech_listeners
-            .get_or_init(Default::default)
-            .events
-            .add(callback);
+        self.speech_listeners.events.add(callback);
     }
 
-    /// Observe processed session audio from speech onset up to, but excluding, its end frame.
+    /// Observe session audio while the latest VAD boundary indicates speech.
     pub fn on_speech_frame(
         &self,
         callback: impl Fn(&VoiceSession, &AudioFrame) + Send + Sync + 'static,
     ) {
-        self.speech_listeners
-            .get_or_init(Default::default)
-            .frames
-            .add(callback);
+        self.speech_listeners.frames.add(callback);
     }
 
     /// Observe accumulated audio when the detector supplies it at speech end.
     pub fn on_speech_end(&self, callback: impl Fn(&VoiceSession, &Bytes) + Send + Sync + 'static) {
-        self.speech_listeners
-            .get_or_init(Default::default)
-            .ends
-            .add(callback);
+        self.speech_listeners.ends.add(callback);
     }
 }

@@ -42,7 +42,7 @@ type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 pub struct AudioPipeline {
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
     processed_callbacks: Arc<callbacks::Listeners<AudioFrame>>,
-    speech_listeners: std::sync::OnceLock<Arc<callbacks::SpeechListeners>>,
+    speech_listeners: Arc<callbacks::SpeechListeners>,
     callback_home: Option<tokio::runtime::Handle>,
     config: AudioPipelineConfig,
     options: AudioPipelineOptions,
@@ -86,7 +86,7 @@ impl AudioPipeline {
             options,
             dtmf_callbacks: std::sync::Mutex::default(),
             processed_callbacks: Arc::default(),
-            speech_listeners: std::sync::OnceLock::new(),
+            speech_listeners: Arc::default(),
             callback_home: tokio::runtime::Handle::try_current().ok(),
             streams: streams::Streams::default(),
             outbound_resampler,

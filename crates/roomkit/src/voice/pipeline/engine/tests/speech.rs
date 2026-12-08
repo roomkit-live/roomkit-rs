@@ -109,9 +109,98 @@ async fn a_deferred_speech_frame_observes_the_completed_frame_metadata() {
             .spawn(|| pipeline.process_inbound_from_worker(&caller, &frame(1)))
             .join()
             .unwrap()
-            .unwrap()
+            .unwrap();
     });
     let metadata = received.recv().await.unwrap();
     assert_eq!(metadata["vad_is_speech"], true);
     assert_eq!(metadata["diarization"]["speaker_id"], "A");
+}
+
+// Python: tests/voice/pipeline/test_vad_reentry.py::test_inline_speech_frames_follow_the_latest_boundary
+#[test]
+fn test_inline_speech_frames_follow_the_latest_boundary() {
+    use crate::voice::pipeline::{VadEvent, VadEventType, VadProvider};
+    #[derive(Debug)]
+    struct Boundaries(Mutex<std::vec::IntoIter<VadEventType>>);
+    impl VadProvider for Boundaries {
+        fn name(&self) -> &'static str {
+            "boundaries"
+        }
+        fn process(&self, _: &AudioFrame, _: &str) -> Result<Option<VadEvent>, ChannelError> {
+            Ok(self.0.lock().unwrap().next().map(VadEvent::new))
+        }
+    }
+    use VadEventType::{SpeechEnd, SpeechStart};
+    for (first, second, expected) in [
+        (SpeechStart, SpeechEnd, vec![]),
+        (SpeechEnd, SpeechStart, vec![2, 1]),
+    ] {
+        let pipeline = Arc::new(
+            AudioPipeline::new(
+                AudioPipelineConfig {
+                    vad: Some(Arc::new(Boundaries(Mutex::new(
+                        vec![first, second].into_iter(),
+                    )))),
+                    ..Default::default()
+                },
+                AudioPipelineOptions::default(),
+            )
+            .unwrap(),
+        );
+        let weak = Arc::downgrade(&pipeline);
+        pipeline.on_vad_event(move |s, event| {
+            if event.r#type == first {
+                weak.upgrade()
+                    .unwrap()
+                    .process_inbound(s, &frame(2))
+                    .unwrap();
+            }
+        });
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let collected = Arc::clone(&frames);
+        pipeline.on_speech_frame(move |_, f| collected.lock().unwrap().push(f.data[0]));
+        pipeline
+            .process_inbound(&session("caller"), &frame(1))
+            .unwrap();
+        assert_eq!(*frames.lock().unwrap(), expected);
+    }
+}
+
+// Python: tests/voice/pipeline/test_vad_reentry.py::test_worker_event_registers_listeners_for_the_same_frame
+#[tokio::test]
+async fn test_worker_event_registers_listeners_for_the_same_frame() {
+    let pipeline = Arc::new(
+        AudioPipeline::new(
+            AudioPipelineConfig {
+                vad: Some(Arc::new(Detector::default())),
+                ..Default::default()
+            },
+            AudioPipelineOptions::default(),
+        )
+        .unwrap(),
+    );
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let weak = Arc::downgrade(&pipeline);
+    pipeline.on_vad_event(move |_, _| {
+        sent.send("event").unwrap();
+        let pipeline = weak.upgrade().unwrap();
+        let frames = sent.clone();
+        pipeline.on_speech_frame(move |_, _| frames.send("frame").unwrap());
+        let processed = sent.clone();
+        pipeline.on_processed_frame(move |_, _| processed.send("processed").unwrap());
+    });
+    let caller = Arc::new(session("caller"));
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| pipeline.process_inbound_from_worker(&caller, &frame(1)))
+            .join()
+            .unwrap()
+            .unwrap();
+    });
+    for expected in ["event", "frame", "processed"] {
+        let actual = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+            .await
+            .unwrap();
+        assert_eq!(actual, Some(expected));
+    }
 }

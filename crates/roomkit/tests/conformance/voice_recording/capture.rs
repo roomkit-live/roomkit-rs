@@ -168,7 +168,11 @@ fn submit_frames(
         } else {
             let lane: String = field(&item, "stream")?;
             let result = pipeline.process_inbound_stream(&lane, &frame)?;
-            returned.push(json!({"stream":lane,"frame":frame_record(&result.frame)}));
+            returned.push(json!({
+                "stream":lane,
+                "frame":frame_record(&result.frame),
+                "vad_event":result.vad_event.as_ref().map(speech::event_record),
+            }));
         }
     }
     Ok(returned)

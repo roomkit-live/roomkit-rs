@@ -67,7 +67,7 @@ impl VadProvider for Detector {
     }
 }
 
-fn event_record(event: &VadEvent) -> Value {
+pub(super) fn event_record(event: &VadEvent) -> Value {
     let Some((name, _)) = KINDS.iter().find(|(_, kind)| *kind == event.r#type) else {
         unreachable!()
     };
@@ -105,17 +105,17 @@ pub(super) fn observe(pipeline: &AudioPipeline, worker: bool) -> Arc<Mutex<Vec<V
         frame(
             s,
             json!({"kind":"speech_frame","data":STANDARD.encode(&f.data)}),
-        )
+        );
     });
     let end = record.clone();
     pipeline.on_speech_end(move |s, data| {
-        end(s, json!({"kind":"speech_end","data":STANDARD.encode(data)}))
+        end(s, json!({"kind":"speech_end","data":STANDARD.encode(data)}));
     });
     pipeline.on_processed_frame(move |s, f| {
         record(
             s,
             json!({"kind":"processed","data":STANDARD.encode(&f.data)}),
-        )
+        );
     });
     rows
 }

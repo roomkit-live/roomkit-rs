@@ -48,14 +48,13 @@ impl AudioPipeline {
         worker: Option<&Worker>,
     ) -> Result<Delivery, ChannelError> {
         let detected = self.detect_speech(state, stream, frame)?;
-        if let Some(listeners) = self.speech_listeners.get()
-            && listeners.observes(detected.vad_event.as_ref(), state.speaking)
-        {
-            let Some(worker) = worker else {
-                return Ok(Delivery::Speech(detected, Arc::clone(listeners)));
-            };
+        let listeners = &self.speech_listeners;
+        if let Some(worker) = worker {
             let result = self.worker_speech(state, stream, detected, worker, listeners)?;
             return Ok(self.processed_delivery(result.frame, Some(worker)));
+        }
+        if listeners.observes(detected.vad_event.as_ref(), state.speaking) {
+            return Ok(Delivery::Speech(detected, Arc::clone(listeners)));
         }
         let result = self.finish_input(state, stream, detected)?;
         Ok(self.processed_delivery(result.frame, worker))
@@ -80,7 +79,7 @@ impl AudioPipeline {
         );
         // A worker can still be inside diarization when its listener runs, or
         // the runtime can pick up the frame after the stage added its label.
-        let completed = if state.speaking && !listeners.frames.is_empty() {
+        let completed = if state.speaking {
             let completed = self
                 .config
                 .diarization
@@ -90,11 +89,17 @@ impl AudioPipeline {
             let at_vad = detected.frame.clone();
             let listeners = Arc::clone(listeners);
             worker.send(move |s, ended| {
-                let frame = available
-                    .as_ref()
-                    .and_then(|value| value.get())
-                    .unwrap_or(&at_vad);
-                listeners.frames.notify(s, frame, ended, "speech frame");
+                listeners.frames.notify_with(
+                    s,
+                    || {
+                        available
+                            .as_ref()
+                            .and_then(|value| value.get())
+                            .unwrap_or(&at_vad)
+                    },
+                    ended,
+                    "speech frame",
+                );
             });
             completed
         } else {
@@ -108,11 +113,12 @@ impl AudioPipeline {
     }
 
     fn processed_delivery(&self, frame: AudioFrame, worker: Option<&Worker>) -> Delivery {
-        if self.processed_callbacks.is_empty() {
-            return Delivery::Done;
-        }
         let Some(worker) = worker else {
-            return Delivery::Processed(frame);
+            return if self.processed_callbacks.is_empty() {
+                Delivery::Done
+            } else {
+                Delivery::Processed(frame)
+            };
         };
         let listeners = Arc::clone(&self.processed_callbacks);
         worker.send(move |s, ended| listeners.notify(s, &frame, ended, "processed frame"));
