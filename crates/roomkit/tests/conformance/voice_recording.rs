@@ -66,6 +66,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "reference_continues",
             "feeds_aec_reference",
             "vad",
+            "vad_config",
             "transcripts",
             "playback_gates",
             "cancel_audio_gate",
@@ -130,6 +131,7 @@ fn pipeline(
             }),
         recording_config: spec.get("recorder").map(|_| config),
         vad: Some(vad),
+        vad_config: spec.get("vad_config").map(stages::vad_config).transpose()?,
         dtmf: dtmf::detector(spec, recorder)?,
         agc: channel_stages::Filter::from_spec(spec, "agc", recorder)?
             .map(|p| -> Arc<dyn roomkit::voice::AgcProvider> { p }),

@@ -1,6 +1,6 @@
 //! Scripted stages log only the calls made by the public voice pipeline.
 use super::*;
-use roomkit::voice::pipeline::{VadEvent, VadEventType, VadProvider};
+use roomkit::voice::pipeline::{VadConfig, VadEvent, VadEventType, VadProvider};
 use roomkit::voice::{
     AudioFrame, AudioPostProcessor, AudioRecorder, RecordingConfig, RecordingHandle,
     RecordingResult,
@@ -89,6 +89,15 @@ impl AudioPostProcessor for Post {
     }
 }
 
+pub(super) fn vad_config(value: &Value) -> Result<VadConfig, ChannelError> {
+    Ok(VadConfig {
+        silence_threshold_ms: optional(value, "silence_threshold_ms")?,
+        speech_pad_ms: optional(value, "speech_pad_ms")?,
+        min_speech_duration_ms: optional(value, "min_speech_duration_ms")?,
+        ..Default::default()
+    })
+}
+
 #[derive(Debug)]
 pub(super) struct Vad {
     events: Mutex<VecDeque<Option<VadEvent>>>,
@@ -99,12 +108,26 @@ impl VadProvider for Vad {
     fn name(&self) -> &'static str {
         "vad"
     }
+    fn configure(&self, config: &VadConfig) -> Result<(), ChannelError> {
+        lock(&self.recorder.rows).push(json!({
+            "stage": "vad",
+            "call": "configure",
+            "config": {
+                "silence_threshold_ms": config.silence_threshold_ms,
+                "speech_pad_ms": config.speech_pad_ms,
+                "min_speech_duration_ms": config.min_speech_duration_ms,
+                "extra": config.extra,
+            }
+        }));
+        Ok(())
+    }
     fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
         self.recorder
             .log_stage("vad", "process", stream, Some(frame));
         Ok(lock(&self.events).pop_front().flatten())
     }
     fn reset(&self, stream: &str) {
+        self.recorder.log_stage("vad", "reset", stream, None);
         self.resets
             .send_modify(|counts| *counts.entry(stream.to_owned()).or_default() += 1);
     }
