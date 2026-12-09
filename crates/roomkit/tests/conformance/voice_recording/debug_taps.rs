@@ -1,4 +1,5 @@
-//! Capture successive microphone takes at one diagnostic WAV path.
+//! Capture audio through the public diagnostic WAV paths.
+pub(super) mod encoding;
 use super::{ChannelError, Value, field, json};
 use crate::warnings::Warnings;
 use roomkit::voice::{

@@ -48,7 +48,13 @@ impl PcmWav {
             .and_then(|n| self.length.checked_add(n))
             .filter(|n| *n <= u32::MAX - 36)
             .ok_or_else(|| io::Error::other("WAV file size limit reached"))?;
-        self.file.write_all(&f.data)?;
+        if f.sample_width == 1 {
+            // WAV uses offset binary for 8-bit PCM; AudioFrame samples are signed.
+            let encoded: Vec<_> = f.data.iter().map(|byte| byte ^ 0x80).collect();
+            self.file.write_all(&encoded)?;
+        } else {
+            self.file.write_all(&f.data)?;
+        }
         // Keep the header playable between frames, including after an interrupted call.
         self.file.seek(SeekFrom::Start(4))?;
         self.file.write_all(&(36 + length).to_le_bytes())?;

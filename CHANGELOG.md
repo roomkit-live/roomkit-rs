@@ -729,6 +729,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Diagnostic WAV files encode signed 8-bit audio with silence at 128, preserving microphone, VAD and playback levels.
+
 - Closing a voice session from a capture listener discards its remaining frame and DTMF notifications, including when the same session ID immediately reopens.
 
 - On a provider that holds tools unseen, a room's later turns add no call the

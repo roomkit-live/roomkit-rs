@@ -48,7 +48,7 @@ fn external_and_automatic_frames_share_writers_until_teardown() -> Result<(), Ch
         let mic = fs::read(root.join(format!("{action}_00_transport_raw.wav")))?;
         assert_eq!(mic[22..28], [2, 0, 128, 187, 0, 0]);
         assert_eq!(mic[34..36], [8, 0]);
-        assert_eq!(mic[44..], [12, 34]);
+        assert_eq!(mic[44..], [140, 162]);
     }
     fs::remove_dir_all(root)?;
     Ok(())
@@ -116,7 +116,7 @@ fn a_segment_collision_preserves_the_take_and_the_next_segment() -> Result<(), C
     let wav = fs::read(root.join("call_05_post_vad_speech_003.wav"))?;
     assert_eq!(wav[22..28], [2, 0, 128, 187, 0, 0]);
     assert_eq!(wav[34..36], [8, 0]);
-    assert_eq!(wav[44..], [12, 34]);
+    assert_eq!(wav[44..], [140, 162]);
     fs::remove_dir_all(root)?;
     Ok(())
 }
