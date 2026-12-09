@@ -34,10 +34,7 @@ impl Detector<VadEvent> {
                 Ok::<_, ChannelError>(Some(event))
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self {
-            events,
-            cursors: Mutex::default(),
-        })
+        Ok(Self::new(events))
     }
 }
 impl VadProvider for Detector<VadEvent> {
@@ -53,7 +50,14 @@ impl VadProvider for Detector<VadEvent> {
 }
 
 impl<T: Clone> Detector<T> {
-    fn next(&self, stream: &str) -> Option<T> {
+    pub(in super::super) fn new(events: Vec<Option<T>>) -> Self {
+        Self {
+            events,
+            cursors: Mutex::default(),
+        }
+    }
+
+    pub(in super::super) fn next(&self, stream: &str) -> Option<T> {
         let mut cursors = lock(&self.cursors);
         let index = cursors.entry(stream.to_owned()).or_default();
         let event = self.events.get(*index).cloned().flatten();
@@ -61,7 +65,7 @@ impl<T: Clone> Detector<T> {
         event
     }
 
-    fn restart(&self, stream: &str) {
+    pub(in super::super) fn restart(&self, stream: &str) {
         lock(&self.cursors).remove(stream);
     }
 }
@@ -81,10 +85,7 @@ impl Detector<DiarizationResult> {
                 }))
             })
             .collect::<Result<_, ChannelError>>()?;
-        Ok(Self {
-            events,
-            cursors: Mutex::default(),
-        })
+        Ok(Self::new(events))
     }
 }
 impl DiarizationProvider for Detector<DiarizationResult> {

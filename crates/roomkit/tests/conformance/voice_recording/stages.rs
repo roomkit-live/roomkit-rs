@@ -58,6 +58,9 @@ impl AudioRecorder for Recorder {
         self.log("tap_outbound", &h.session_id, Some(f));
         Ok(())
     }
+    fn reset(&self) {
+        lock(&self.rows).push(json!({"stage":"recorder","call":"reset"}));
+    }
     fn stop(&self, h: &RecordingHandle) -> Result<RecordingResult, ChannelError> {
         self.log("stop", &h.session_id, None);
         let mut result = RecordingResult::new(h.id.clone());
@@ -72,18 +75,23 @@ impl AudioRecorder for Recorder {
 pub(super) struct Post {
     pub(super) recorder: Arc<Recorder>,
     pub(super) name: String,
-    pub(super) output: bytes::Bytes,
+    pub(super) output: Option<bytes::Bytes>,
     pub(super) width: Option<u16>,
 }
 impl AudioPostProcessor for Post {
     fn name(&self) -> &str {
         &self.name
     }
+    fn reset(&self, stream: &str) {
+        self.recorder.log_stage(&self.name, "reset", stream, None);
+    }
     fn process(&self, frame: &AudioFrame, stream: &str) -> Result<AudioFrame, ChannelError> {
         self.recorder
             .log_stage(&self.name, "process", stream, Some(frame));
         let mut frame = frame.clone();
-        frame.data = self.output.clone();
+        if let Some(data) = &self.output {
+            frame.data = data.clone();
+        }
         frame.sample_width = self.width.unwrap_or(frame.sample_width);
         Ok(frame)
     }
@@ -100,7 +108,7 @@ pub(super) fn vad_config(value: &Value) -> Result<VadConfig, ChannelError> {
 
 #[derive(Debug)]
 pub(super) struct Vad {
-    events: Mutex<VecDeque<Option<VadEvent>>>,
+    detector: capture::detectors::Detector<VadEvent>,
     pub(super) resets: watch::Sender<HashMap<String, usize>>,
     recorder: Arc<Recorder>,
 }
@@ -124,9 +132,19 @@ impl VadProvider for Vad {
     fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
         self.recorder
             .log_stage("vad", "process", stream, Some(frame));
-        Ok(lock(&self.events).pop_front().flatten())
+        let mut event = self.detector.process(frame, stream)?;
+        if let Some(boundary) = &mut event
+            && matches!(
+                boundary.r#type,
+                VadEventType::SpeechStart | VadEventType::SpeechEnd
+            )
+        {
+            boundary.audio_bytes = Some([1, 2].repeat(160).into());
+        }
+        Ok(event)
     }
     fn reset(&self, stream: &str) {
+        self.detector.reset(stream);
         self.recorder.log_stage("vad", "reset", stream, None);
         self.resets
             .send_modify(|counts| *counts.entry(stream.to_owned()).or_default() += 1);
@@ -136,23 +154,12 @@ impl Vad {
     pub(super) fn from_steps(
         value: Option<&Value>,
         recorder: Arc<Recorder>,
-    ) -> Result<Self, String> {
-        let mut seq = VecDeque::new();
-        if let Some(events) = value {
-            for event in events.as_array().ok_or("vad must be an array")? {
-                seq.push_back(if event.is_null() {
-                    None
-                } else if event["type"] == "speech_start" {
-                    let mut e = VadEvent::new(VadEventType::SpeechStart);
-                    e.audio_bytes = Some([1, 2].repeat(160).into());
-                    Some(e)
-                } else {
-                    return Err(format!("unsupported scripted VAD event: {event}"));
-                });
-            }
-        }
+    ) -> Result<Self, ChannelError> {
+        let steps = value
+            .map(|v| v.as_array().ok_or("vad must be an array"))
+            .transpose()?;
         Ok(Self {
-            events: Mutex::new(seq),
+            detector: capture::detectors::Detector::from_steps(steps.map_or(&[], Vec::as_slice))?,
             resets: watch::Sender::default(),
             recorder,
         })

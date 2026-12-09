@@ -35,19 +35,6 @@ async fn send_empty(input: &VoiceChannelSession, data: bytes::Bytes) -> Result<(
     Ok(())
 }
 
-async fn wait_for_next(
-    rx: &mut watch::Receiver<HashMap<String, usize>>,
-    stream: &str,
-    before: usize,
-) -> Result<(), ChannelError> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        rx.wait_for(|counts| counts.get(stream).copied().unwrap_or_default() > before),
-    )
-    .await??;
-    Ok(())
-}
-
 async fn feed(input: &VoiceChannelSession, spec: &Value) -> Result<(), ChannelError> {
     for frame in field::<Vec<String>>(spec, "frames")? {
         let mut chunk = AudioChunk::new(STANDARD.decode(frame)?.into());
@@ -76,43 +63,26 @@ impl Fixture {
             })
             .cloned()
             .collect();
+        let sessions = lock(&self.sessions);
         let cut = lock(&self.transport.cancelled);
-        let counts: HashMap<_, _> = self
-            .sessions
+        let counts: HashMap<_, _> = sessions
             .iter()
-            .map(|(who, (s, _))| (who, cut.get(&s.id).copied().unwrap_or(0)))
+            .map(|(who, member)| (who, cut.get(&member.id).copied().unwrap_or(0)))
             .collect();
         let chunks = lock(&self.transport.chunks);
-        let heard: HashMap<_, _> = self
-            .sessions
+        let heard: HashMap<_, _> = sessions
             .iter()
-            .map(|(who, (session, _))| {
+            .map(|(who, member)| {
                 (
                     who,
                     chunks
-                        .get(&session.id)
+                        .get(&member.id)
                         .map(Vec::as_slice)
                         .unwrap_or_default(),
                 )
             })
             .collect();
         Ok(json!({"stages": rows,"cancel_audio":counts,"chunks":heard}))
-    }
-
-    async fn leave(&self, session: &VoiceSession) -> Result<(), ChannelError> {
-        let mut resets = self.vad_resets.clone();
-        let before = self
-            .bound_resets
-            .get(&session.id)
-            .copied()
-            .unwrap_or_default();
-        self.channel.unbind_session(session);
-        if let Some(mut stopped) = self.stopped.clone() {
-            stopped.wait_for(|seen| seen.contains(&session.id)).await?;
-        } else {
-            wait_for_next(&mut resets, &session.id, before).await?;
-        }
-        Ok(())
     }
 
     pub(super) async fn run(
@@ -138,20 +108,23 @@ impl Fixture {
             return Ok(Value::Null);
         }
         let who: String = field(spec, "participant_id")?;
-        let (session, input) = self
-            .sessions
-            .get(&who)
-            .ok_or("unknown session participant")?;
         match name {
+            "voice.join" => {
+                let id = optional(spec, "session_id")?
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                self.bind(who, id)?;
+            }
+            "voice.leave" => self.leave(&who).await?,
             "voice.say" => {
                 self.channel
-                    .say(session, &field::<String>(spec, "text")?, None)
+                    .say(
+                        &self.active(&who)?.session,
+                        &field::<String>(spec, "text")?,
+                        None,
+                    )
                     .await?;
             }
-            "voice.feed" => {
-                feed(input, spec).await?;
-            }
-            "voice.leave" => self.leave(session).await?,
+            "voice.feed" => feed(&self.active(&who)?.input, spec).await?,
             _ => return Err(format!("unsupported voice operation {name}").into()),
         }
         Ok(Value::Null)

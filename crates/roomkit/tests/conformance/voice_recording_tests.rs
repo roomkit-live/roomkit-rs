@@ -7,7 +7,7 @@ async fn feed_drains_capture_even_when_a_chunk_produces_no_pipeline_frame() {
         "setup": {"rooms": [{"id": "r1"}]},
         "steps": [
             {"call":"voice.open", "channel_id":"phone", "room_id":"r1", "participants":["alice"],
-             "vad":[null], "contract":{"transport_inbound_format":{"sample_rate":32000}}},
+             "session_ids":{"alice":"alice"}, "vad":[null], "contract":{"transport_inbound_format":{"sample_rate":32000}}},
             {"call":"voice.feed", "channel_id":"phone", "participant_id":"alice",
              "sample_rate":32000, "frames":["AQI="]},
             {"call":"voice.read", "channel_id":"phone", "stages":["vad"], "calls":["process"],

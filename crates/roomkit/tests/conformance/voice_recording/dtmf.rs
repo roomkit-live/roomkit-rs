@@ -1,11 +1,10 @@
 //! Scripted detections; the actual channel annotates the frame and fires the hook.
-use super::{Arc, ChannelError, Mutex, Value, field, lock, optional};
+use super::{Arc, ChannelError, Value, capture::detectors::Detector, field, optional};
 use roomkit::voice::{AudioFrame, DtmfDetector, DtmfEvent, pipeline::DtmfRedaction};
-use std::collections::VecDeque;
 
 #[derive(Debug)]
 struct Tones {
-    events: Mutex<VecDeque<DtmfEvent>>,
+    events: Detector<DtmfEvent>,
     recorder: Arc<super::Recorder>,
 }
 impl DtmfDetector for Tones {
@@ -15,7 +14,11 @@ impl DtmfDetector for Tones {
     fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<DtmfEvent>, ChannelError> {
         self.recorder
             .log_stage("dtmf", "process", stream, Some(frame));
-        Ok(lock(&self.events).pop_front())
+        Ok(self.events.next(stream))
+    }
+    fn reset(&self, stream: &str) {
+        self.events.restart(stream);
+        self.recorder.log_stage("dtmf", "reset", stream, None);
     }
 }
 
@@ -26,7 +29,7 @@ pub(super) fn detector(
     let Some(tones) = optional::<Vec<Value>>(spec, "tones")? else {
         return Ok(None);
     };
-    let mut events = VecDeque::new();
+    let mut events = Vec::new();
     for tone in tones {
         let mut event = DtmfEvent::new(
             field::<String>(&tone, "digit")?,
@@ -35,10 +38,10 @@ pub(super) fn detector(
         if let Some(confidence) = optional(&tone, "confidence")? {
             event.confidence = confidence;
         }
-        events.push_back(event);
+        events.push(Some(event));
     }
     Ok(Some(Arc::new(Tones {
-        events: Mutex::new(events),
+        events: Detector::new(events),
         recorder: Arc::clone(recorder),
     })))
 }

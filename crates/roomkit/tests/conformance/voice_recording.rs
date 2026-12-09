@@ -6,6 +6,7 @@ mod dtmf;
 mod echo;
 mod format;
 mod lifecycle;
+mod members;
 mod notifications;
 mod reset;
 mod session;
@@ -18,7 +19,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::TryStreamExt;
 use roomkit::{
     AttachChannelOptions, ChannelError, VoiceChannel, VoiceChannelOptions, framework_aware,
-    model::{ChannelId, ParticipantId, RoomId},
+    model::{ChannelBinding, ChannelId, ParticipantId, RoomId},
     voice::{
         AudioChunk, AudioFormat, InterruptionConfig, InterruptionStrategy, RecordingConfig,
         VoiceChannelSession, VoiceFuture, VoiceSession, VoiceSessionOptions,
@@ -36,13 +37,13 @@ use tokio::sync::watch;
 pub(crate) type Channels = Mutex<HashMap<String, Arc<Fixture>>>;
 pub(crate) struct Fixture {
     channel: VoiceChannel<crate::Store>,
-    sessions: HashMap<String, (Arc<VoiceSession>, VoiceChannelSession)>,
+    binding: ChannelBinding,
+    sessions: Mutex<HashMap<String, members::Member>>,
     recorder: Arc<Recorder>,
     echo_activity: Option<watch::Receiver<std::collections::HashSet<String>>>,
-    bound_resets: HashMap<String, usize>,
     vad_resets: watch::Receiver<HashMap<String, usize>>,
     transport: Arc<Transport>,
-    stopped: Option<watch::Receiver<Vec<String>>>,
+    stopped: Option<watch::Receiver<HashMap<String, usize>>>,
 }
 
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
@@ -53,6 +54,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "participants",
             "session_ids",
             "tones",
+            "turns",
             "dtmf_redaction",
             "recorder",
             "tts",
@@ -97,6 +99,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "channels",
             "timestamp_ms",
         ],
+        "voice.join" => &["channel_id", "participant_id", "session_id"],
         "voice.leave" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
@@ -133,6 +136,7 @@ fn pipeline(
         vad: Some(vad),
         vad_config: spec.get("vad_config").map(stages::vad_config).transpose()?,
         dtmf: dtmf::detector(spec, recorder)?,
+        turn_detector: channel_stages::Turns::from_spec(spec, recorder)?,
         agc: channel_stages::Filter::from_spec(spec, "agc", recorder)?
             .map(|p| -> Arc<dyn roomkit::voice::AgcProvider> { p }),
         denoiser: channel_stages::Filter::from_spec(spec, "denoiser", recorder)?
@@ -153,7 +157,7 @@ fn pipeline(
             recorder: Arc::clone(recorder),
             name: field(&post, "name")?,
             width: optional(&post, "sample_width")?,
-            output: STANDARD.decode(field::<String>(&post, "output")?)?.into(),
+            output: channel_stages::output(&post)?,
         }));
     }
     Ok(pipeline)
@@ -209,42 +213,28 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let binding = kit
         .attach_channel(&room, &id, AttachChannelOptions::default())
         .await?;
-    let (tx, stopped) = watch::channel(Vec::new());
+    let (tx, stopped) = watch::channel(HashMap::<String, usize>::new());
     kit.on("recording_stopped", move |event| {
         if let Some(id) = event.data.get("session_id").and_then(Value::as_str) {
-            tx.send_modify(|seen| seen.push(id.to_owned()));
+            tx.send_modify(|seen| *seen.entry(id.to_owned()).or_default() += 1);
         }
         async {}
     })?;
-    let mut sessions = HashMap::new();
-    for participant in field::<Vec<String>>(spec, "participants")? {
-        let session_id = match spec.get("session_ids") {
-            Some(ids) => field(ids, &participant)?,
-            None => participant.clone(),
-        };
-        let session = Arc::new(VoiceSession::new(
-            session_id,
-            room.clone(),
-            ParticipantId::new(participant.clone())?,
-            id.clone(),
-            VoiceSessionOptions::default(),
-        ));
-        lock(&transport.played.sessions).insert(session.id.clone(), Arc::downgrade(&session));
-        let input = channel.bind_session(Arc::clone(&session), &room, binding.clone())?;
-        sessions.insert(participant, (session, input));
-    }
-    // Binding resets the VAD once; later resets signal release, even without a recorder.
-    let bound_resets = vad_resets.borrow().clone();
     let fixture = Fixture {
         echo_activity: echo.as_ref().map(|e| e.active.subscribe()),
         channel,
-        sessions,
+        binding,
+        sessions: Mutex::default(),
         recorder,
-        bound_resets,
         vad_resets,
         transport,
         stopped: spec.get("recorder").map(|_| stopped),
     };
+    for participant in field::<Vec<String>>(spec, "participants")? {
+        let session_id = optional(&spec["session_ids"], &participant)?
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        fixture.bind(participant, session_id)?;
+    }
     lock(&run.recording_channels).insert(id.to_string(), Arc::new(fixture));
     Ok(())
 }
