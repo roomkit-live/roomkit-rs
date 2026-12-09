@@ -115,3 +115,74 @@ fn refuses_parent_paths_before_capture() -> Result<(), ChannelError> {
     assert!(channel.is_err_and(|e| e.to_string().contains("must not contain '..'")));
     Ok(())
 }
+
+#[tokio::test]
+async fn output_only_taps_observe_bound_speech_with_and_without_processing()
+-> Result<(), ChannelError> {
+    use roomkit::{
+        Channel,
+        model::{ChannelBinding, ChannelType},
+        voice::{AudioFormat, AudioPipelineContract},
+    };
+    for convert in [false, true] {
+        let dir = std::env::temp_dir().join(format!("roomkit-playback-{}", uuid::Uuid::new_v4()));
+        let id = ChannelId::new("voice")?;
+        let room = RoomId::new("room")?;
+        let session = Arc::new(VoiceSession::new(
+            "call".into(),
+            room.clone(),
+            "caller".parse()?,
+            id.clone(),
+            VoiceSessionOptions::default(),
+        ));
+        let pipeline = AudioPipelineConfig {
+            debug_taps: Some(PipelineDebugTaps {
+                output_dir: dir.to_string_lossy().into_owned(),
+                stages: vec!["outbound_raw".into(), "outbound_final".into()],
+                ..Default::default()
+            }),
+            contract: convert.then(|| AudioPipelineContract {
+                transport_outbound_format: AudioFormat {
+                    sample_rate: 8000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let backend = Arc::new(MockRealtimeTransport::new());
+        let voice: VoiceChannel = VoiceChannel::new(
+            id.clone(),
+            VoiceChannelOptions {
+                backend: Some(Arc::<MockRealtimeTransport>::clone(&backend)),
+                tts: Some(Arc::new(Speech)),
+                pipeline: Some(pipeline),
+                ..Default::default()
+            },
+        )?;
+        let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+        kit.register_channel(framework_aware(voice.clone()))?;
+        let binding = ChannelBinding::new(id, room.clone(), ChannelType::VOICE);
+        let _input = voice.bind_session(Arc::clone(&session), &room, binding)?;
+        voice.say(&session, "test", None).await?;
+        voice.close().await;
+        kit.close().await?;
+        let raw = fs::read(dir.join("call_06_outbound_raw.wav"))?;
+        let final_track = fs::read(dir.join("call_07_outbound_final.wav"))?;
+        assert_eq!(raw, final_track);
+        assert_eq!(&raw[44..], b"test");
+        assert_eq!(u32::from_le_bytes(raw[24..28].try_into()?), 16000);
+        let delivered: Vec<_> = backend
+            .sent_audio()
+            .into_iter()
+            .flat_map(|(_, bytes)| bytes)
+            .collect();
+        if convert {
+            assert_ne!(delivered, b"test");
+        } else {
+            assert_eq!(delivered, b"test");
+        }
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}

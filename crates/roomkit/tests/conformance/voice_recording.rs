@@ -68,6 +68,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "voice.debug_takes" => &["takes"],
         "voice.transport_taps" => &["blocks"],
         "voice.vad_segment_taps" => &["vad"],
+        "voice.outbound_taps" => &["samples"],
         "voice.recording_lifecycle" => &["actions", "hold_start"],
         "voice.aec_lifecycle" => &["provider", "actions", "include_frames"],
         "voice.process_inbound" => &[
@@ -333,6 +334,8 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         debug_taps::transport(spec)
     } else if name == "voice.vad_segment_taps" {
         debug_taps::vad_segments(spec)
+    } else if name == "voice.outbound_taps" {
+        debug_taps::outbound(spec)
     } else if name == "voice.debug_takes" {
         debug_taps::run(spec)
     } else if name == "voice.reset_pipeline" {

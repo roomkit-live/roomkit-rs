@@ -164,7 +164,7 @@ struct Bound {
     capture: Mutex<capture::CaptureStages>,
     native_inputs: Option<Mutex<capture::NativeInputs>>,
     filters_audio: bool,
-    segment_tap: Option<super::pipeline::DebugTapSession>,
+    speech_taps: Option<super::pipeline::DebugTapSession>,
     input_format: Option<super::AudioFormat>,
     feed_order: tokio::sync::Mutex<()>,
     diarization: Option<Arc<diarization::Stage>>,
@@ -357,10 +357,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let dsp = capture.filters_audio() || self.0.output.as_ref().is_some_and(|o| o.runs_aec());
         let (stopped, stop_signal) = watch::channel(false);
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
-        let segment_tap = capture.segment_tap().cloned();
+        let speech_taps = capture.speech_taps().cloned();
         let release_stages = self.0.output.is_some()
             || dsp
-            || segment_tap.is_some()
+            || speech_taps.is_some()
             || diarizer.is_some()
             || recording.is_some();
         let active = pipeline.is_some_and(|p| p.contract.is_some())
@@ -396,7 +396,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             capture: Mutex::new(capture),
             native_inputs: self.0.options.native_aec_taps().then(Mutex::default),
             filters_audio: dsp,
-            segment_tap,
+            speech_taps,
             input_format: pipeline
                 .and_then(|p| p.contract.as_ref())
                 .map(|c| c.transport_inbound_format.clone()),

@@ -241,7 +241,12 @@ pub(super) async fn send(
 ) -> Result<(), ChannelError> {
     *lock(&bound.playing) = Playback::new(event, words, backend.rendered_audio(&bound.session));
     let _echo = bound.output.as_ref().and_then(|o| o.begin_playback());
-    let chunks = super::output::processed(bound.output.as_ref(), bound.recording.as_ref(), chunks);
+    let chunks = super::output::processed(
+        bound.output.as_ref(),
+        bound.recording.as_ref(),
+        bound.speech_taps.as_ref().filter(|t| t.captures_output()),
+        chunks,
+    );
     let measured = stream::unfold(
         (chunks, PcmLength::default()),
         |(mut chunks, mut length)| async move {

@@ -231,6 +231,7 @@ impl AudioPipeline {
             frame.clone(),
             &session.id,
             false,
+            state.taps.as_ref(),
             || false,
         )?;
         if let (Some(handle), Some(recorder), Some(settings)) = (

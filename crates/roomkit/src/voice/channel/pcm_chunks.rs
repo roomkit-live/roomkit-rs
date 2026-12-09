@@ -51,6 +51,26 @@ impl Partial {
     }
 }
 
+/// Observe complete PCM samples while preserving the transport's original chunks.
+pub(super) fn observe(
+    chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
+    taps: crate::voice::pipeline::DebugTapSession,
+) -> BoxStream<'_, Result<AudioChunk, ChannelError>> {
+    let mut partial = Partial::default();
+    chunks
+        .inspect_ok(move |chunk| match partial.align(chunk.clone()) {
+            Ok(Some(aligned)) => {
+                if let Ok(frame) = super::capture::to_frame(&aligned) {
+                    taps.before_postprocessors(&frame);
+                    taps.after_postprocessors(&frame);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => partial = Partial::default(),
+        })
+        .boxed()
+}
+
 pub(super) fn aligned(
     chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
 ) -> BoxStream<'_, Result<AudioChunk, ChannelError>> {

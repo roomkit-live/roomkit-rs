@@ -166,7 +166,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
-            if let Some(tap) = &self.bound.segment_tap
+            if let Some(tap) = &self.bound.speech_taps
                 && let Some(end) = event
                     .as_ref()
                     .filter(|e| e.r#type == VadEventType::SpeechEnd)

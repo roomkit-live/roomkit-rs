@@ -1,6 +1,7 @@
 //! The same ordered postprocessors serve direct speech and streamed room replies.
 mod handoff;
 use super::recording::Recording;
+use crate::voice::pipeline::DebugTapSession;
 use crate::voice::pipeline::{
     echo::{EchoCapture, EchoRouting, EchoStream},
     pcm_stream::PcmStream,
@@ -261,10 +262,11 @@ impl OutputStream {
         chunk: AudioChunk,
         cancelled: &AtomicBool,
         converter: Option<&PcmStream>,
+        taps: Option<&DebugTapSession>,
     ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
         self.while_live(|| {
             let _exclusive = super::lock(&self.active.processors);
-            self.process_frame(chunk, cancelled, converter)
+            self.process_frame(chunk, cancelled, converter, taps)
         })
     }
 
@@ -306,17 +308,16 @@ impl OutputStream {
         mut chunk: AudioChunk,
         cancelled: &AtomicBool,
         converter: Option<&PcmStream>,
+        taps: Option<&DebugTapSession>,
     ) -> Result<(AudioChunk, AudioFrame), ChannelError> {
         let frame = crate::voice::pipeline::outbound::postprocess(
             &self.chain.stages,
             super::capture::to_frame(&chunk)?,
             &self.key,
             converter.is_none(),
-            || cancelled.load(Ordering::Acquire),
+            taps,
+            || cancelled.load(Ordering::Acquire) || self.ended.load(Ordering::Acquire),
         )?;
-        if cancelled.load(Ordering::Acquire) || self.ended.load(Ordering::Acquire) {
-            return Err("voice playback was interrupted".into());
-        }
         if let Some(converter) = converter {
             let transport_frame = converter.convert(&frame)?;
             super::formats::write_frame(&mut chunk, &transport_frame)?;
@@ -374,11 +375,15 @@ impl Drop for PlaybackGuard {
 pub(super) fn processed<'a>(
     output: Option<&Arc<OutputStream>>,
     recording: Option<&Arc<Recording>>,
+    taps: Option<&DebugTapSession>,
     chunks: Chunks<'a>,
 ) -> Chunks<'a> {
     let recording = recording.filter(|r| r.captures_output());
     if output.is_none() && recording.is_none() {
-        return chunks;
+        return match taps {
+            Some(taps) => super::pcm_chunks::observe(chunks, taps.clone()),
+            None => chunks,
+        };
     }
     let converter = output.and_then(|out| {
         let (provider, target) = out.chain.conversion.as_ref()?;
@@ -391,11 +396,13 @@ pub(super) fn processed<'a>(
     });
     let handoff = handoff::Handoff::new(recording, output);
     let output = output.map(Arc::downgrade);
+    let taps = taps.cloned();
     let playback = PlaybackGuard(Arc::default());
     let chunks = super::pcm_chunks::aligned(chunks);
     stream::try_unfold((chunks, None), move |(mut chunks, mut format)| {
         let output = output.clone();
         let converter = converter.clone();
+        let taps = taps.clone();
         let handoff = handoff.clone();
         let cancelled = playback.flag();
         async move {
@@ -416,11 +423,15 @@ pub(super) fn processed<'a>(
                         output
                             .upgrade()
                             .ok_or("voice output stream ended")?
-                            .process(chunk, &cancelled, converter.as_deref())
+                            .process(chunk, &cancelled, converter.as_deref(), taps.as_ref())
                     })
                     .await??
                 } else {
                     let frame = super::capture::to_frame(&chunk)?;
+                    if let Some(taps) = taps {
+                        taps.before_postprocessors(&frame);
+                        taps.after_postprocessors(&frame);
+                    }
                     (chunk, frame)
                 };
                 chunk = processed;

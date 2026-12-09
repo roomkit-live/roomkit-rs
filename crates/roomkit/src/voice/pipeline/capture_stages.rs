@@ -103,8 +103,10 @@ impl CaptureStages {
         }
     }
 
-    pub(in crate::voice) fn segment_tap(&self) -> Option<&DebugTapSession> {
-        self.taps.as_ref().filter(|taps| taps.segments)
+    pub(in crate::voice) fn speech_taps(&self) -> Option<&DebugTapSession> {
+        self.taps
+            .as_ref()
+            .filter(|t| t.segments || t.captures_output())
     }
 
     pub(in crate::voice) fn detect(
@@ -217,7 +219,7 @@ mod segment_tests {
             let taps = config.channel_session("caller", false, local_vad);
             let stages = CaptureStages::new(None, VoiceCapability::NONE, "caller", None, taps);
             assert!(!stages.filters_audio());
-            assert_eq!(stages.segment_tap().is_some(), expected);
+            assert_eq!(stages.speech_taps().is_some(), expected);
         }
     }
 }

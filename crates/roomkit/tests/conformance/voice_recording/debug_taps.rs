@@ -202,3 +202,73 @@ pub(super) fn vad_segments(spec: &Value) -> Result<Value, ChannelError> {
         read_tracks(dir, &before)
     })
 }
+
+#[derive(Debug)]
+struct HalfGain;
+
+impl roomkit::voice::AudioPostProcessor for HalfGain {
+    fn name(&self) -> &'static str {
+        "half_gain"
+    }
+
+    fn process(&self, frame: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+        let samples: Vec<_> = frame
+            .data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|pair| (i16::from_le_bytes(*pair) / 2).to_le_bytes())
+            .collect();
+        Ok(AudioFrame {
+            data: samples.into(),
+            ..frame.clone()
+        })
+    }
+}
+
+pub(super) fn outbound(spec: &Value) -> Result<Value, ChannelError> {
+    use roomkit::voice::{AudioFormat, AudioPipelineContract};
+
+    let samples: Vec<i16> = field(spec, "samples")?;
+    in_directory(|dir| {
+        let pipeline = AudioPipeline::new(
+            AudioPipelineConfig {
+                contract: Some(AudioPipelineContract {
+                    transport_outbound_format: AudioFormat {
+                        sample_rate: 16000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                debug_taps: Some(PipelineDebugTaps {
+                    output_dir: dir.to_string_lossy().into_owned(),
+                    stages: vec!["outbound_raw".into(), "outbound_final".into()],
+                    ..Default::default()
+                }),
+                postprocessors: vec![std::sync::Arc::new(HalfGain)],
+                ..Default::default()
+            },
+            AudioPipelineOptions::default(),
+        )?;
+        let session = VoiceSession::new(
+            "call".into(),
+            "room".parse()?,
+            "caller".parse()?,
+            "voice".parse()?,
+            VoiceSessionOptions::default(),
+        );
+        pipeline.on_session_active(&session)?;
+        let before = filenames(dir)?;
+        let mut rate = None;
+        for sample in samples {
+            let output =
+                pipeline.process_outbound(&session, &pcm(sample.to_le_bytes().to_vec())?)?;
+            rate = Some(output.sample_rate);
+        }
+        pipeline.on_session_ended(&session);
+        pipeline.close();
+        let mut result = read_tracks(dir, &before)?;
+        result["returned_rate_hz"] = json!(rate);
+        Ok(result)
+    })
+}

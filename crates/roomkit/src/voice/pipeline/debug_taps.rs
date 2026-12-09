@@ -1,4 +1,4 @@
-//! Diagnostic WAV captures at inbound stage boundaries (RFC §12.3.15).
+//! Diagnostic WAV captures at audio stage boundaries (RFC §12.3.15).
 mod queued;
 mod tracks;
 mod wav;
@@ -9,7 +9,7 @@ use std::{
 };
 use tracks::{Tap, Tracks};
 
-/// Select which microphone stages to capture. An empty directory disables capture.
+/// Select which audio stages to capture. An empty directory disables capture.
 #[derive(Clone, Debug)]
 pub struct PipelineDebugTaps {
     /// Directory for the WAV files. Parent path components are refused.
@@ -19,6 +19,7 @@ pub struct PipelineDebugTaps {
     /// can also supply `transport_raw` and `aec_reference`. An application can write
     /// frames to a named stage with `AudioPipeline::debug_tap`. A local VAD
     /// supplies a separate numbered `post_vad_speech` WAV for each completed segment.
+    /// Playback supplies `outbound_raw` before postprocessing and `outbound_final` before resampling.
     pub stages: Vec<String>,
     /// Prefix filenames with the sanitized session id.
     pub session_scoped: bool,
@@ -81,13 +82,17 @@ impl PipelineDebugTaps {
             .filter(|(stage, _)| match *stage {
                 "transport_raw" | "aec_reference" => native_aec,
                 "post_vad_speech" => local_vad,
-                "outbound_raw" | "outbound_final" => false,
                 _ => true,
             })
             .collect::<Vec<_>>();
         let taps = self.select(id, &stages)?;
         if (native_aec && self.wants_aec_input())
-            || taps.iter().any(|t| t.stage == "post_vad_speech")
+            || taps.iter().any(|t| {
+                matches!(
+                    t.stage,
+                    "post_vad_speech" | "outbound_raw" | "outbound_final"
+                )
+            })
         {
             DebugTapSession::queued(taps)
         } else {
@@ -106,7 +111,7 @@ impl PipelineDebugTaps {
         let all = self.stages.is_empty() || self.stages.iter().any(|s| s == "all");
         for requested in &self.stages {
             if requested != "all" && !stages.iter().any(|(name, _)| name == requested) {
-                tracing::warn!(stage = requested, "unavailable microphone debug tap");
+                tracing::warn!(stage = requested, "unavailable audio debug tap");
             }
         }
         let mut prefix = String::new();
@@ -143,6 +148,22 @@ pub(crate) struct DebugTapSession {
     sink: Sink,
     pub(super) segments: bool,
     pub(super) capture_frames: bool,
+    playback: PlaybackStages,
+}
+
+#[derive(Clone, Copy)]
+struct PlaybackStages {
+    raw: bool,
+    final_audio: bool,
+}
+
+impl PlaybackStages {
+    fn selected(taps: &[Tap]) -> Self {
+        Self {
+            raw: taps.iter().any(|t| t.stage == "outbound_raw"),
+            final_audio: taps.iter().any(|t| t.stage == "outbound_final"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -155,6 +176,7 @@ impl DebugTapSession {
     fn direct(taps: Vec<Tap>) -> Self {
         let tracks = Tracks::new(taps);
         Self {
+            playback: PlaybackStages::selected(&tracks.taps),
             segments: tracks.has_segments(),
             capture_frames: tracks.has_capture_frames(),
             sink: Sink::Direct(Arc::new(Mutex::new(tracks))),
@@ -164,10 +186,27 @@ impl DebugTapSession {
     fn queued(taps: Vec<Tap>) -> Option<Self> {
         let tracks = Tracks::new(taps);
         Some(Self {
+            playback: PlaybackStages::selected(&tracks.taps),
             segments: tracks.has_segments(),
             capture_frames: tracks.has_capture_frames(),
             sink: Sink::Queued(Arc::new(queued::Writer::start(tracks)?)),
         })
+    }
+
+    pub(in crate::voice) fn captures_output(&self) -> bool {
+        self.playback.raw || self.playback.final_audio
+    }
+
+    pub(in crate::voice) fn before_postprocessors(&self, frame: &AudioFrame) {
+        if self.playback.raw && !frame.data.is_empty() {
+            self.write(&[("outbound_raw", frame)]);
+        }
+    }
+
+    pub(in crate::voice) fn after_postprocessors(&self, frame: &AudioFrame) {
+        if self.playback.final_audio && !frame.data.is_empty() {
+            self.write(&[("outbound_final", frame)]);
+        }
     }
 
     pub(in crate::voice) fn speech_end(&self, event: &super::VadEvent, frame: &AudioFrame) {
