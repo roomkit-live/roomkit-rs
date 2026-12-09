@@ -87,6 +87,7 @@ const PROVIDED_FEATURES: &[&str] = &[
     "voice_pipeline_speaker_callbacks",
     "voice_pipeline_recording_callbacks",
     "voice_pipeline_reset",
+    "voice_pipeline_debug_taps",
     "voice_pipeline_aec",
     "voice_pipeline_dtmf",
     "frontmatter_lines",

@@ -92,6 +92,8 @@ mod templates;
 mod tool_context;
 mod verification_calls;
 mod voice_recording;
+#[path = "../support/warnings.rs"]
+mod warnings;
 
 use std::time::Duration;
 
