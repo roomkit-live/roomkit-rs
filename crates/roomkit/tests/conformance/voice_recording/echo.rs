@@ -7,18 +7,21 @@ use tokio::sync::watch;
 pub(super) struct Echo {
     recorder: Arc<Recorder>,
     pub(super) active: watch::Sender<std::collections::HashSet<String>>,
-    observed: watch::Sender<HashMap<String, usize>>,
+    output: Option<bytes::Bytes>,
 }
 impl Echo {
-    pub(super) fn new(recorder: Arc<Recorder>) -> Self {
-        Self {
-            recorder,
+    pub(super) fn from_spec(
+        spec: &Value,
+        recorder: &Arc<Recorder>,
+    ) -> Result<Option<Arc<Self>>, ChannelError> {
+        let Some(aec) = spec.get("aec") else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(Self {
+            recorder: Arc::clone(recorder),
             active: watch::channel(std::collections::HashSet::new()).0,
-            observed: watch::channel(HashMap::new()).0,
-        }
-    }
-    pub(super) fn observed(&self) -> watch::Receiver<HashMap<String, usize>> {
-        self.observed.subscribe()
+            output: super::channel_stages::output(aec)?,
+        })))
     }
 }
 impl AecProvider for Echo {
@@ -43,11 +46,12 @@ impl AecProvider for Echo {
     fn reset(&self, stream: &str) {
         self.recorder.log_stage("aec", "reset", stream, None);
     }
-    fn process(&self, frame: AudioFrame, stream: &str) -> AudioFrame {
+    fn process(&self, mut frame: AudioFrame, stream: &str) -> AudioFrame {
         self.recorder
             .log_stage("aec", "process", stream, Some(&frame));
-        self.observed
-            .send_modify(|counts| *counts.entry(stream.to_owned()).or_default() += 1);
+        if let Some(data) = &self.output {
+            frame.data = data.clone();
+        }
         frame
     }
     fn feed_reference(&self, frame: &AudioFrame, stream: &str) {

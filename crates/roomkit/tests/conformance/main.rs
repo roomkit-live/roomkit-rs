@@ -92,6 +92,7 @@ mod templates;
 mod tool_context;
 mod verification_calls;
 mod voice_recording;
+mod voice_recording_tests;
 #[path = "../support/warnings.rs"]
 mod warnings;
 

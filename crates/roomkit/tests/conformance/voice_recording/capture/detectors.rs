@@ -67,7 +67,7 @@ impl<T: Clone> Detector<T> {
 }
 
 impl Detector<DiarizationResult> {
-    pub(super) fn from_speakers(steps: &[Value]) -> Result<Self, ChannelError> {
+    pub(in super::super) fn from_speakers(steps: &[Value]) -> Result<Self, ChannelError> {
         let events = steps
             .iter()
             .map(|step| {

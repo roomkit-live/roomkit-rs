@@ -4,17 +4,25 @@ use roomkit::voice::{AudioFrame, DtmfDetector, DtmfEvent, pipeline::DtmfRedactio
 use std::collections::VecDeque;
 
 #[derive(Debug)]
-struct Tones(Mutex<VecDeque<DtmfEvent>>);
+struct Tones {
+    events: Mutex<VecDeque<DtmfEvent>>,
+    recorder: Arc<super::Recorder>,
+}
 impl DtmfDetector for Tones {
     fn name(&self) -> &'static str {
         "scripted"
     }
-    fn process(&self, _: &AudioFrame, _: &str) -> Result<Option<DtmfEvent>, ChannelError> {
-        Ok(lock(&self.0).pop_front())
+    fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<DtmfEvent>, ChannelError> {
+        self.recorder
+            .log_stage("dtmf", "process", stream, Some(frame));
+        Ok(lock(&self.events).pop_front())
     }
 }
 
-pub(super) fn detector(spec: &Value) -> Result<Option<Arc<dyn DtmfDetector>>, ChannelError> {
+pub(super) fn detector(
+    spec: &Value,
+    recorder: &Arc<super::Recorder>,
+) -> Result<Option<Arc<dyn DtmfDetector>>, ChannelError> {
     let Some(tones) = optional::<Vec<Value>>(spec, "tones")? else {
         return Ok(None);
     };
@@ -29,7 +37,10 @@ pub(super) fn detector(spec: &Value) -> Result<Option<Arc<dyn DtmfDetector>>, Ch
         }
         events.push_back(event);
     }
-    Ok(Some(Arc::new(Tones(Mutex::new(events)))))
+    Ok(Some(Arc::new(Tones {
+        events: Mutex::new(events),
+        recorder: Arc::clone(recorder),
+    })))
 }
 
 pub(super) fn redaction(spec: &Value) -> Result<Option<DtmfRedaction>, ChannelError> {

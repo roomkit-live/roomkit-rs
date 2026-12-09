@@ -1,5 +1,6 @@
 //! Drive a cascaded channel with the corpus's microphone, recorder and speaker.
 mod capture;
+mod channel_stages;
 mod debug_taps;
 mod dtmf;
 mod echo;
@@ -7,6 +8,7 @@ mod format;
 mod lifecycle;
 mod notifications;
 mod reset;
+mod session;
 mod stages;
 use crate::{
     calls::{Called, Unreadable, field, optional},
@@ -37,9 +39,10 @@ pub(crate) struct Fixture {
     sessions: HashMap<String, (Arc<VoiceSession>, VoiceChannelSession)>,
     recorder: Arc<Recorder>,
     echo_activity: Option<watch::Receiver<std::collections::HashSet<String>>>,
-    frame_processed: Option<watch::Receiver<HashMap<String, usize>>>,
+    bound_resets: HashMap<String, usize>,
+    vad_resets: watch::Receiver<HashMap<String, usize>>,
     transport: Arc<Transport>,
-    stopped: watch::Receiver<Vec<String>>,
+    stopped: Option<watch::Receiver<Vec<String>>>,
 }
 
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
@@ -56,6 +59,9 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "contract",
             "postprocessors",
             "aec",
+            "agc",
+            "denoiser",
+            "speakers",
             "playback_callback",
             "reference_continues",
             "feeds_aec_reference",
@@ -82,7 +88,14 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
-        "voice.feed" => &["channel_id", "participant_id", "frames", "sample_rate"],
+        "voice.feed" => &[
+            "channel_id",
+            "participant_id",
+            "frames",
+            "sample_rate",
+            "channels",
+            "timestamp_ms",
+        ],
         "voice.leave" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
@@ -110,10 +123,19 @@ fn pipeline(
         config.mode = mode;
     }
     let mut pipeline = AudioPipelineConfig {
-        recorder: Some(Arc::<Recorder>::clone(recorder)),
-        recording_config: Some(config),
+        recorder: spec
+            .get("recorder")
+            .map(|_| -> Arc<dyn roomkit::voice::AudioRecorder> {
+                Arc::<Recorder>::clone(recorder)
+            }),
+        recording_config: spec.get("recorder").map(|_| config),
         vad: Some(vad),
-        dtmf: dtmf::detector(spec)?,
+        dtmf: dtmf::detector(spec, recorder)?,
+        agc: channel_stages::Filter::from_spec(spec, "agc", recorder)?
+            .map(|p| -> Arc<dyn roomkit::voice::AgcProvider> { p }),
+        denoiser: channel_stages::Filter::from_spec(spec, "denoiser", recorder)?
+            .map(|p| -> Arc<dyn roomkit::voice::pipeline::DenoiserProvider> { p }),
+        diarization: channel_stages::Speakers::from_spec(spec, recorder)?,
         dtmf_redaction: dtmf::redaction(spec)?,
         ..Default::default()
     };
@@ -144,9 +166,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let recorder = Arc::new(Recorder::default());
-    let echo = spec
-        .get("aec")
-        .map(|_| Arc::new(echo::Echo::new(Arc::clone(&recorder))));
+    let echo = echo::Echo::from_spec(spec, &recorder)?;
     let transport = Arc::new(Transport {
         played: echo::Played {
             enabled: optional(spec, "playback_callback")?.unwrap_or(false),
@@ -163,12 +183,8 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     });
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
         .map(|words| -> Arc<dyn roomkit::voice::SttProvider> { Arc::new(Stt(Mutex::new(words))) });
-    let vad = Arc::new(Vad::from_steps(spec.get("vad"))?);
-    let frame_processed = if spec.get("tones").is_some() {
-        Some(vad.processed.subscribe())
-    } else {
-        echo.as_ref().map(|e| e.observed())
-    };
+    let vad = Arc::new(Vad::from_steps(spec.get("vad"), Arc::clone(&recorder))?);
+    let vad_resets = vad.resets.subscribe();
     let options = VoiceChannelOptions {
         pipeline: Some(AudioPipelineConfig {
             aec: echo
@@ -215,119 +231,22 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         let input = channel.bind_session(Arc::clone(&session), &room, binding.clone())?;
         sessions.insert(participant, (session, input));
     }
+    // Binding resets the VAD once; later resets signal release, even without a recorder.
+    let bound_resets = vad_resets.borrow().clone();
     let fixture = Fixture {
         echo_activity: echo.as_ref().map(|e| e.active.subscribe()),
         channel,
         sessions,
         recorder,
-        frame_processed,
+        bound_resets,
+        vad_resets,
         transport,
-        stopped,
+        stopped: spec.get("recorder").map(|_| stopped),
     };
     lock(&run.recording_channels).insert(id.to_string(), Arc::new(fixture));
     Ok(())
 }
 
-impl Fixture {
-    fn read(&self, spec: &Value) -> Result<Value, ChannelError> {
-        let stages: Option<Vec<String>> = optional(spec, "stages")?;
-        let calls: Option<Vec<String>> = optional(spec, "calls")?;
-        let rows: Vec<_> = lock(&self.recorder.rows)
-            .iter()
-            .filter(|v| {
-                stages
-                    .as_ref()
-                    .is_none_or(|names| names.iter().any(|name| v["stage"] == *name))
-                    && calls
-                        .as_ref()
-                        .is_none_or(|names| names.iter().any(|name| v["call"] == *name))
-            })
-            .cloned()
-            .collect();
-        let cut = lock(&self.transport.cancelled);
-        let counts: HashMap<_, _> = self
-            .sessions
-            .iter()
-            .map(|(who, (s, _))| (who, cut.get(&s.id).copied().unwrap_or(0)))
-            .collect();
-        let chunks = lock(&self.transport.chunks);
-        let heard: HashMap<_, _> = self
-            .sessions
-            .iter()
-            .map(|(who, (session, _))| {
-                (
-                    who,
-                    chunks
-                        .get(&session.id)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        Ok(json!({"stages": rows,"cancel_audio":counts,"chunks":heard}))
-    }
-
-    async fn run(&self, run: &Run, name: &str, spec: &Value) -> Result<Value, ChannelError> {
-        if name == "voice.read" {
-            return self.read(spec);
-        }
-        if name == "voice.settle" {
-            roomkit::testing::idle(run.kit()).await;
-            if self.transport.played.continuous
-                && let Some(mut active) = self.echo_activity.clone()
-            {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    active.wait_for(std::collections::HashSet::is_empty),
-                )
-                .await??;
-            }
-            return Ok(Value::Null);
-        }
-        let who: String = field(spec, "participant_id")?;
-        let (session, input) = self
-            .sessions
-            .get(&who)
-            .ok_or("unknown session participant")?;
-        match name {
-            "voice.say" => {
-                self.channel
-                    .say(session, &field::<String>(spec, "text")?, None)
-                    .await?;
-            }
-            "voice.feed" => {
-                for frame in field::<Vec<String>>(spec, "frames")? {
-                    let mut observer = self.frame_processed.clone();
-                    let before = observer
-                        .as_ref()
-                        .and_then(|rx| rx.borrow().get(&session.id).copied())
-                        .unwrap_or_default();
-                    let mut chunk = AudioChunk::new(STANDARD.decode(frame)?.into());
-                    chunk.sample_rate = optional(spec, "sample_rate")?.unwrap_or(chunk.sample_rate);
-                    input.feed_audio(chunk).await?;
-                    if let Some(rx) = &mut observer {
-                        tokio::time::timeout(
-                            std::time::Duration::from_secs(10),
-                            rx.wait_for(|c| {
-                                c.get(&session.id).copied().unwrap_or_default() > before
-                            }),
-                        )
-                        .await??;
-                    }
-                }
-            }
-            "voice.leave" => {
-                self.channel.unbind_session(session);
-                self.stopped
-                    .clone()
-                    .wait_for(|seen| seen.contains(&session.id))
-                    .await?;
-            }
-            _ => return Err(format!("unsupported voice operation {name}").into()),
-        }
-        Ok(Value::Null)
-    }
-}
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let result = match name {
         "voice.recording_lifecycle" => notifications::run(spec).await,

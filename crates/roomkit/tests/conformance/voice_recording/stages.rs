@@ -92,20 +92,28 @@ impl AudioPostProcessor for Post {
 #[derive(Debug)]
 pub(super) struct Vad {
     events: Mutex<VecDeque<Option<VadEvent>>>,
-    pub(super) processed: watch::Sender<HashMap<String, usize>>,
+    pub(super) resets: watch::Sender<HashMap<String, usize>>,
+    recorder: Arc<Recorder>,
 }
 impl VadProvider for Vad {
     fn name(&self) -> &'static str {
         "vad"
     }
-    fn process(&self, _: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
-        self.processed
-            .send_modify(|counts| *counts.entry(stream.to_owned()).or_default() += 1);
+    fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
+        self.recorder
+            .log_stage("vad", "process", stream, Some(frame));
         Ok(lock(&self.events).pop_front().flatten())
+    }
+    fn reset(&self, stream: &str) {
+        self.resets
+            .send_modify(|counts| *counts.entry(stream.to_owned()).or_default() += 1);
     }
 }
 impl Vad {
-    pub(super) fn from_steps(value: Option<&Value>) -> Result<Self, String> {
+    pub(super) fn from_steps(
+        value: Option<&Value>,
+        recorder: Arc<Recorder>,
+    ) -> Result<Self, String> {
         let mut seq = VecDeque::new();
         if let Some(events) = value {
             for event in events.as_array().ok_or("vad must be an array")? {
@@ -122,7 +130,8 @@ impl Vad {
         }
         Ok(Self {
             events: Mutex::new(seq),
-            processed: watch::channel(HashMap::new()).0,
+            resets: watch::Sender::default(),
+            recorder,
         })
     }
 }
