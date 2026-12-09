@@ -1898,7 +1898,7 @@ fn scripted_raise(tool: &Value) -> Option<ToolError> {
 
 /// A part a tool that `returns_parts` answers: `{text}` or `{image,
 /// mime_type}`.
-fn returned_part(part: &Value) -> ToolResultPart {
+pub(crate) fn returned_part(part: &Value) -> ToolResultPart {
     if let Some(text) = part["text"].as_str() {
         return ToolResultPart::Text(AiTextPart::new(text));
     }

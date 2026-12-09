@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A realtime model that reads images reads the screenshot a tool returns, as in Python (RFC §12.4, §21.5). A provider declares `RealtimeVoiceProvider::supports_tool_result_images` and receives a result of text and images through `submit_tool_parts`. The text is bounded by `tool_result_max_length` and the images are kept. `ON_TOOL_CALL` hooks read the same parts. By default a provider receives the text, each image an `[image]` mark, through `submit_tool_result`. `MockRealtimeProviderOptions::tool_result_images` and `MockRealtimeProvider::tool_parts` let a test check it. `ToolResult::image_parts`, `ToolResult::into_value` and `texts::bounded_parts` are public in `roomkit-ai`.
+
 - Voice playback can capture WAVs before and after postprocessing at the source rate, including on bound channels.
 
 - A local VAD can record each completed speech segment to its own numbered WAV through the `post_vad_speech` debug tap.

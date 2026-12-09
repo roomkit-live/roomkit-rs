@@ -153,11 +153,85 @@ pub fn bounded_result(text: &str, limit: usize) -> String {
     format!("{kept}{notice}")
 }
 
+/// `parts` with their text within `limit` characters and their images kept
+/// in place (RFC §21.5), for a model that reads a tool's images whole, and
+/// whether a text was cut: Python's `bounded_parts`. Each text is kept while
+/// it fits; the one past the bound is cut as [`bounded_result`] cuts a text,
+/// and the texts after it are left out.
+#[must_use]
+pub fn bounded_parts(
+    parts: &[crate::ToolResultPart],
+    limit: usize,
+) -> (Vec<crate::ToolResultPart>, bool) {
+    use crate::ToolResultPart;
+    let mut left = limit;
+    let mut cut = false;
+    let mut kept = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            ToolResultPart::Image(_) => kept.push(part.clone()),
+            ToolResultPart::Text(text) => {
+                let chars = text.text.chars().count();
+                if chars <= left {
+                    left -= chars;
+                    kept.push(part.clone());
+                } else {
+                    cut = true;
+                    if left > 0 {
+                        kept.push(ToolResultPart::Text(crate::AiTextPart::new(
+                            bounded_result(&text.text, left),
+                        )));
+                        left = 0;
+                    }
+                }
+            }
+        }
+    }
+    (kept, cut)
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    fn image() -> crate::ToolResultPart {
+        crate::ToolResultPart::Image(crate::AiImagePart::new("data:image/png;base64,AAAA"))
+    }
+
+    fn text(text: &str) -> crate::ToolResultPart {
+        crate::ToolResultPart::Text(crate::AiTextPart::new(text))
+    }
+
+    // Python: tests/test_tool_results.py::TestResultParts::test_parts_within_the_bound_are_kept_whole
+    #[test]
+    fn parts_within_the_bound_are_kept_whole() {
+        let parts = vec![text("short"), image(), text("tail")];
+        assert_eq!(bounded_parts(&parts, 100), (parts, false));
+    }
+
+    // Python: tests/test_tool_results.py::TestResultParts::test_the_text_past_the_bound_is_cut_and_the_images_kept_in_place
+    #[test]
+    fn the_text_past_the_bound_is_cut_and_the_images_kept_in_place() {
+        let parts = vec![
+            text(&"x".repeat(60)),
+            image(),
+            text(&"y".repeat(100)),
+            image(),
+            text("dropped"),
+        ];
+        let (kept, cut) = bounded_parts(&parts, 100);
+        assert!(cut);
+        assert_eq!(kept.len(), 4);
+        assert_eq!(kept[0], parts[0]);
+        assert_eq!(kept[1], image());
+        let crate::ToolResultPart::Text(cut_text) = &kept[2] else {
+            panic!("the third part is the cut text");
+        };
+        assert_eq!(cut_text.text.chars().count(), 40);
+        assert_eq!(kept[3], image());
+    }
 
     #[test]
     fn each_refusal_reads_its_cause() {

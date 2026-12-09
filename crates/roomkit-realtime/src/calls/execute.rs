@@ -9,12 +9,15 @@ use roomkit::{
     },
     turns::TurnWiring,
 };
-use roomkit_ai::{AiToolResultPart, ToolResult, texts};
+use roomkit_ai::{AiToolResultPart, ToolResult, ToolResultPart, texts};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 
 pub(super) struct Answer {
     pub(super) text: String,
+    /// The result's text and images, for a provider whose model reads them
+    /// (RFC §12.4); `text` is what any other reads of them.
+    pub(super) parts: Option<Vec<ToolResultPart>>,
     pub(super) outcome: ToolCallOutcome,
     pub(super) matches: Option<Vec<String>>,
     pub(super) whole: bool,
@@ -54,6 +57,7 @@ impl Answer {
     pub(super) fn new(outcome: ToolCallOutcome, text: String) -> Self {
         Self {
             text,
+            parts: None,
             outcome,
             matches: None,
             whole: false,
@@ -104,7 +108,7 @@ impl Inner {
                 wiring,
                 carrying.as_deref(),
                 event,
-                Some(reply.text.clone()),
+                Some((reply.text.clone(), None)),
                 execution,
             )
             .await?;
@@ -130,15 +134,23 @@ impl Inner {
             }
             return Ok(answer);
         }
+        // Only a provider whose model reads them is handed a result's images:
+        // a recovered call's result is injected as text, a backend's read as text.
+        let images = execution.kind == super::CallKind::Provider
+            && self.provider.supports_tool_result_images();
         let served = match self
             .run_handler(entry, event, wiring, carrying.as_deref(), depth, stage)
             .await?
         {
             Handled::Error(answer) => return Ok(answer),
-            Handled::Served(text) => Some(text),
+            Handled::Served(text, parts) => Some((text, parts.filter(|_| images))),
             Handled::Unserved => None,
         };
-        judge(wiring, carrying.as_deref(), event, served, execution).await
+        let mut answer = judge(wiring, carrying.as_deref(), event, served, execution).await?;
+        if !images {
+            answer.parts = None;
+        }
+        Ok(answer)
     }
 
     async fn discover(
@@ -287,18 +299,27 @@ pub(super) fn render(event: &ToolCallEvent, result: ToolResult) -> String {
     AiToolResultPart::new(&event.tool_call_id, &event.name, result).as_text()
 }
 
+/// `ON_TOOL_CALL`'s verdict on a served call's result, its text and, when they
+/// hold an image, its parts, which the hooks then read as the model does.
 async fn judge(
     wiring: Option<&TurnWiring>,
     carrying: Option<&RoomContext>,
     event: &mut ToolCallEvent,
-    served: Option<String>,
+    served: Option<(String, Option<Vec<ToolResultPart>>)>,
     execution: &super::Execution,
 ) -> Result<Answer, ChannelError> {
     // Activation prerequisites are checked again after synchronous hooks finish.
     // Its single report must carry that final verdict.
     let defer_report = event.name == "activate_skill";
     let claim = || !defer_report && !execution.reported.swap(true, Ordering::AcqRel);
-    event.result = served.as_ref().map(|text| Value::String(text.clone()));
+    let (served, served_parts) = match served {
+        Some((text, parts)) => (Some(text), parts),
+        None => (None, None),
+    };
+    event.result = match &served_parts {
+        Some(parts) => Some(ToolResult::Parts(parts.clone()).into_value()),
+        None => served.as_ref().map(|text| Value::String(text.clone())),
+    };
     let verdict = match wiring {
         Some(w) => {
             w.tools()
@@ -314,6 +335,7 @@ async fn judge(
     let blocked = verdict
         .as_ref()
         .is_some_and(roomkit::ToolCallVerdict::blocked);
+    let mut replacement_parts = None;
     let replacement = match verdict.as_ref().and_then(roomkit::ToolCallVerdict::result) {
         Some(VerdictResult::Text(text)) => Some(text.clone()),
         Some(VerdictResult::Parts(parts)) => {
@@ -327,14 +349,23 @@ async fn judge(
                     }
                 })
                 .collect();
-            Some(render(event, ToolResult::Json(Value::Array(parts))))
+            let result = ToolResult::Json(Value::Array(parts));
+            replacement_parts = result.image_parts();
+            Some(render(event, result))
         }
         None => None,
     };
+    let replaced = replacement.is_some();
     let answer = if blocked {
         replacement.or_else(|| Some(texts::error_envelope("blocked")))
     } else {
         replacement.or(served)
+    };
+    // A hook's result stands for the handler's, its images included.
+    let parts = match (blocked, replaced) {
+        (true, _) => None,
+        (false, true) => replacement_parts,
+        (false, false) => served_parts,
     };
     Ok(Answer {
         outcome: match (blocked, answer.is_some()) {
@@ -346,6 +377,7 @@ async fn judge(
         whole: false,
         retain: blocked || answer.is_some(),
         skill: None,
+        parts: parts.filter(|_| answer.is_some()),
         text: answer.unwrap_or_else(|| texts::unserved(&event.name)),
     })
 }

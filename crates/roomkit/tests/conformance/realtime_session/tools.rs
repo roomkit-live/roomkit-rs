@@ -18,6 +18,7 @@ pub(super) fn validate(config: &Value, path: &str, found: &mut Vec<String>) {
                         "in_task",
                         "reconnect",
                         "result",
+                        "returns_parts",
                         "fails",
                         "returns_context",
                         "parameters",
@@ -183,6 +184,14 @@ impl Scripts {
                     });
                 }
                 let mut record = json!({"name":name,"outcome":"returned"});
+                if let Some(parts) = script.get("returns_parts").and_then(Value::as_array) {
+                    // A text and its images (README, a tool's `returns_parts`).
+                    completion.returned = true;
+                    lock(&log).push(record);
+                    return Ok(ToolResult::Parts(
+                        parts.iter().map(crate::agents::returned_part).collect(),
+                    ));
+                }
                 let result = if script["returns_context"] == true {
                     let mut ctx = crate::tool_context::read();
                     ctx["room_metadata"] =

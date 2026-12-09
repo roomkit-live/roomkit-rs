@@ -2136,7 +2136,7 @@ reason = "language: a default transport method represents the optional send_mess
 
 [[exception]]
 rust = "roomkit_realtime::MockRealtimeProvider"
-members = ["calls", "sent_audio", "injected_texts", "tool_results", "delegation_outputs"]
+members = ["calls", "sent_audio", "injected_texts", "tool_results", "tool_parts", "delegation_outputs"]
 approved = "2026-12-01"
 reason = "language: synchronized accessors return observations held in Python mock instance attributes."
 

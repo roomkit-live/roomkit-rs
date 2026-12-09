@@ -160,6 +160,8 @@ fn mock_realtime_provider_options_matches_python() {
     assert!(!defaults.full_duplex);
     // roomkit.voice.realtime.MockRealtimeProvider.__init__(model) = None
     assert!(defaults.model.is_none());
+    // roomkit.voice.realtime.MockRealtimeProvider.__init__(tool_result_images) = False
+    assert!(!defaults.tool_result_images);
 }
 
 #[test]

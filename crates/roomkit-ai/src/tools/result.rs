@@ -129,10 +129,28 @@ impl ToolResult {
         }
     }
 
+    /// The result's parts, a JSON value in their exact shape read as them,
+    /// when they hold an image; `None` for any other result. What a model
+    /// that reads the images of a tool's result is handed whole (RFC §12.4):
+    /// Python's `holds_image` on the result `as_tool_result` reads.
+    #[must_use]
+    pub fn image_parts(&self) -> Option<Vec<ToolResultPart>> {
+        let parts = match self {
+            Self::Parts(parts) => parts.clone(),
+            Self::Json(value) => as_parts(value)?,
+            Self::Text(_) => return None,
+        };
+        parts
+            .iter()
+            .any(|part| matches!(part, ToolResultPart::Image(_)))
+            .then_some(parts)
+    }
+
     /// The result as its hooks and its end row read it: a text as a JSON
     /// string, parts each as Python's model dumps them, `{"type": "text",
     /// "text"}` or `{"type": "image", "url", "mime_type"}`.
-    pub(crate) fn into_value(self) -> Value {
+    #[must_use]
+    pub fn into_value(self) -> Value {
         match self {
             Self::Text(text) => Value::String(text),
             Self::Json(value) => value,
@@ -304,6 +322,27 @@ mod tests {
 
     fn image(url: &str) -> ToolResultPart {
         ToolResultPart::Image(AiImagePart::new(url))
+    }
+
+    // Python: tests/test_tool_results.py::TestResultParts::test_holds_image_tells_a_result_with_an_image
+    #[test]
+    fn image_parts_are_a_result_s_parts_when_they_hold_an_image() {
+        let parts = vec![
+            ToolResultPart::Text(AiTextPart::new("the screen")),
+            image("data:image/png;base64,AAAA"),
+        ];
+        assert_eq!(
+            ToolResult::Parts(parts.clone()).image_parts(),
+            Some(parts.clone())
+        );
+        let mappings = json!([
+            { "type": "text", "text": "the screen" },
+            { "type": "image", "url": "data:image/png;base64,AAAA" },
+        ]);
+        assert_eq!(ToolResult::Json(mappings).image_parts(), Some(parts));
+        let text_only = vec![ToolResultPart::Text(AiTextPart::new("a"))];
+        assert_eq!(ToolResult::Parts(text_only).image_parts(), None);
+        assert_eq!(ToolResult::Text("a".into()).image_parts(), None);
     }
 
     // Python: tests/test_tool_results.py::test_content_parts_given_as_mappings_stay_content_parts

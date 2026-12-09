@@ -2,12 +2,15 @@
 use super::execute::{Answer, render};
 use crate::{channel::Inner, lifecycle::Entry, mock::lock};
 use roomkit::{ChannelError, ToolCallEvent, model::RoomContext, turns::TurnWiring};
-use roomkit_ai::{ToolCallContext, ToolError, ToolResult, ToolTurnContextOptions, texts};
+use roomkit_ai::{
+    ToolCallContext, ToolError, ToolResult, ToolResultPart, ToolTurnContextOptions, texts,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
 pub(super) enum Handled {
-    Served(String),
+    /// The result's text, and its parts when they hold an image.
+    Served(String, Option<Vec<ToolResultPart>>),
     Unserved,
     Error(Answer),
 }
@@ -205,7 +208,8 @@ fn outcome(
                 .structured_content
                 .get()
                 .map(|content| Value::Object(content.to_metadata()));
-            Handled::Served(render(event, result))
+            let parts = result.image_parts();
+            Handled::Served(render(event, result), parts)
         }
         Err(ToolError::UnservedToolCall(_)) => Handled::Unserved,
         Err(ToolError::Refused(reason)) => Handled::Error(Answer::refused(event, reason)),

@@ -4,6 +4,7 @@ use crate::{ConnectOptions, RealtimeErrorCallback, RealtimeVoiceProvider};
 use bytes::Bytes;
 use roomkit::model::Metadata;
 use roomkit::voice::{VoiceFuture, VoiceSession, VoiceSessionState};
+use roomkit_ai::ToolResultPart;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +19,8 @@ pub struct MockRealtimeProvider {
     pub(super) notifications: super::notifications::Notifications,
     injected_texts: Mutex<Vec<(String, String, String)>>,
     tool_results: Mutex<Vec<(String, String, String)>>,
+    tool_result_images: bool,
+    tool_parts: Mutex<Vec<(String, String, Vec<ToolResultPart>)>>,
     delegation_outputs: Mutex<Vec<(String, String, String, bool)>>,
 }
 
@@ -28,6 +31,9 @@ pub struct MockRealtimeProviderOptions {
     pub model: Option<String>,
     /// Whether this model works in full duplex.
     pub full_duplex: bool,
+    /// Whether the model reads the images of a tool's result, which then
+    /// come through `submit_tool_parts` (RFC §12.4).
+    pub tool_result_images: bool,
 }
 
 impl std::fmt::Debug for MockRealtimeProvider {
@@ -45,6 +51,7 @@ impl MockRealtimeProvider {
         Self {
             model: options.model,
             full_duplex: options.full_duplex,
+            tool_result_images: options.tool_result_images,
             ..Self::default()
         }
     }
@@ -63,6 +70,11 @@ impl MockRealtimeProvider {
     /// Tool results submitted to the upstream session, by call identifier.
     pub fn tool_results(&self) -> Vec<(String, String, String)> {
         lock(&self.tool_results).clone()
+    }
+    /// Tool results of text and images submitted through `submit_tool_parts`,
+    /// as session ID, call ID and parts.
+    pub fn tool_parts(&self) -> Vec<(String, String, Vec<ToolResultPart>)> {
+        lock(&self.tool_parts).clone()
     }
     /// Each backend output recorded as session ID, delegation ID, text and spoken intent.
     pub fn delegation_outputs(&self) -> Vec<(String, String, String, bool)> {
@@ -118,6 +130,9 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
             Ok(())
         })
     }
+    fn supports_tool_result_images(&self) -> bool {
+        self.tool_result_images
+    }
     fn supports_integrator_delegation(&self) -> bool {
         true
     }
@@ -169,6 +184,29 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
                     ("delegation_id".into(), json!(id)),
                     ("text".into(), json!(text)),
                     ("spoken".into(), json!(spoken)),
+                ]),
+            );
+            Ok(())
+        })
+    }
+    fn submit_tool_parts<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        parts: &'a [ToolResultPart],
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            lock(&self.tool_parts).push((session.id.clone(), call_id.into(), parts.to_vec()));
+            record(
+                &self.calls,
+                "submit_tool_parts",
+                session,
+                Metadata::from_iter([
+                    ("call_id".into(), json!(call_id)),
+                    (
+                        "parts".into(),
+                        roomkit_ai::ToolResult::Parts(parts.to_vec()).into_value(),
+                    ),
                 ]),
             );
             Ok(())

@@ -55,6 +55,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tool_search_threshold",
             "supports_mid_session_reconfigure",
             "supports_context_preservation",
+            "tool_result_images",
             "skills",
             "script_executor",
             "skill_delivery_mode",
@@ -193,6 +194,17 @@ pub(crate) struct Fixture {
     reports: Arc<Mutex<Vec<Value>>>,
 }
 
+/// The scripted provider's traits the `realtime` spec names (README,
+/// `full_duplex`, `tool_result_images`).
+fn mock_options(config: &Value) -> roomkit_realtime::MockRealtimeProviderOptions {
+    let flag = |key: &str| config.get(key).and_then(Value::as_bool).unwrap_or(false);
+    roomkit_realtime::MockRealtimeProviderOptions {
+        full_duplex: flag("full_duplex"),
+        tool_result_images: flag("tool_result_images"),
+        ..roomkit_realtime::MockRealtimeProviderOptions::default()
+    }
+}
+
 impl Fixture {
     pub(crate) fn new(
         id: ChannelId,
@@ -202,15 +214,10 @@ impl Fixture {
         skills: Option<roomkit_ai::SkillRegistry>,
     ) -> Result<Arc<Self>, crate::agents::Unbuilt> {
         let provider = Arc::new(Provider {
-            mock: MockRealtimeProvider::new(roomkit_realtime::MockRealtimeProviderOptions {
-                full_duplex: config
-                    .get("full_duplex")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                ..roomkit_realtime::MockRealtimeProviderOptions::default()
-            }),
+            mock: MockRealtimeProvider::new(mock_options(config)),
             config: config.clone(),
             declared: Mutex::default(),
+            answers: Mutex::default(),
             nameless: Mutex::default(),
             reconfigures: Mutex::default(),
             run: Arc::downgrade(run),
@@ -325,7 +332,7 @@ impl Fixture {
             "declared": *lock(&self.provider.declared),
             "declared_nameless": *lock(&self.provider.nameless),
             "reconfigures": *lock(&self.provider.reconfigures),
-            "results": self.provider.mock.tool_results().into_iter().map(|(_, id, result)|json!({"call_id":id,"result":result})).collect::<Vec<_>>(),
+            "results": lock(&self.provider.answers).clone(),
             "injections": *lock(&self.provider.injections),
             "inject_calls": *lock(&self.provider.inject_calls),
             "usage_reports": *lock(&self.reports),

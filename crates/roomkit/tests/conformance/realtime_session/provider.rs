@@ -48,6 +48,9 @@ pub(super) struct Provider {
     pub(super) run: Weak<Run>,
     pub(super) config: Value,
     pub(super) declared: Mutex<Vec<Value>>,
+    /// Each result the provider received, in order: its text, or the parts
+    /// `submit_tool_parts` was handed (README, `results`).
+    pub(super) answers: Mutex<Vec<Value>>,
     pub(super) nameless: Mutex<Vec<Vec<Value>>>,
     pub(super) reconfigures: Mutex<Vec<Value>>,
     // Observed on entry, before the gate or a scripted connection failure.
@@ -113,6 +116,9 @@ impl RealtimeVoiceProvider for Provider {
     }
     fn supports_tools(&self) -> bool {
         self.config["supports_tools"].as_bool().unwrap_or(true)
+    }
+    fn supports_tool_result_images(&self) -> bool {
+        self.mock.supports_tool_result_images()
     }
     fn on_tool_call_cancelled(
         &self,
@@ -249,7 +255,34 @@ impl RealtimeVoiceProvider for Provider {
                 return Err(ConnectFailure(error.to_owned()).into());
             }
             lock(&self.outstanding).remove(call_id);
-            self.mock.submit_tool_result(session, call_id, result).await
+            self.mock
+                .submit_tool_result(session, call_id, result)
+                .await?;
+            lock(&self.answers).push(json!({"call_id": call_id, "result": result}));
+            Ok(())
+        })
+    }
+    fn submit_tool_parts<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        parts: &'a [roomkit_ai::ToolResultPart],
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            if let (Some(gate), Some(run)) =
+                (self.config["submit_gate"].as_str(), self.run.upgrade())
+            {
+                run.gates.hold(gate).await;
+            }
+            if let Some(error) = self.config["submit_error"].as_str() {
+                return Err(ConnectFailure(error.to_owned()).into());
+            }
+            lock(&self.outstanding).remove(call_id);
+            self.mock.submit_tool_parts(session, call_id, parts).await?;
+            let parts =
+                crate::agents::result_content(&roomkit_ai::ToolResult::Parts(parts.to_vec()));
+            lock(&self.answers).push(json!({"call_id": call_id, "parts": parts}));
+            Ok(())
         })
     }
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {

@@ -155,9 +155,29 @@ impl Inner {
         } else {
             texts::bounded_result(&answer.text, limit)
         };
+        // A result with images, for a model that reads them: its text bounded,
+        // its images kept in place (RFC §12.4, §21.5).
+        let parts = answer
+            .parts
+            .as_deref()
+            .filter(|_| !answer.is_error())
+            .map(|parts| {
+                let (kept, cut) = texts::bounded_parts(parts, limit);
+                if cut {
+                    tracing::warn!(
+                        tool = %event.name,
+                        limit,
+                        "tool result truncated, its images kept"
+                    );
+                }
+                kept
+            });
         let send = if answer.is_error() {
             self.provider
                 .submit_tool_error(&entry.session, &event.tool_call_id, &model_result)
+        } else if let Some(parts) = &parts {
+            self.provider
+                .submit_tool_parts(&entry.session, &event.tool_call_id, parts)
         } else {
             self.provider
                 .submit_tool_result(&entry.session, &event.tool_call_id, &model_result)

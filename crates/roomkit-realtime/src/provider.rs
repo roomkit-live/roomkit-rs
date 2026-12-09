@@ -3,6 +3,7 @@
 use bytes::Bytes;
 use roomkit::model::Metadata;
 use roomkit::voice::{VoiceFuture, VoiceSession};
+use roomkit_ai::ToolResultPart;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -142,6 +143,11 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     fn supports_context_preservation(&self) -> bool {
         false
     }
+    /// Whether the model reads the images of a tool's result, which then
+    /// reach it through [`Self::submit_tool_parts`] (RFC §12.4).
+    fn supports_tool_result_images(&self) -> bool {
+        false
+    }
     /// Open the upstream connection.
     fn connect<'a>(
         &'a self,
@@ -177,6 +183,22 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
         call_id: &'a str,
         result: &'a str,
     ) -> VoiceFuture<'a>;
+    /// Return a tool result of text and images (RFC §12.4), for a model that
+    /// reads them ([`Self::supports_tool_result_images`]): each image must
+    /// reach the model before it answers the call. By default, their text
+    /// through [`Self::submit_tool_result`], one part per line, each image an
+    /// `[image]` mark (RFC §21.5).
+    fn submit_tool_parts<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        call_id: &'a str,
+        parts: &'a [ToolResultPart],
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            let text = parts_text(parts);
+            self.submit_tool_result(session, call_id, &text).await
+        })
+    }
     /// Interrupt the upstream session's response.
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
     /// Disconnect one upstream session.
@@ -240,4 +262,17 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     fn close(&self) -> VoiceFuture<'_> {
         Box::pin(async { Ok(()) })
     }
+}
+
+/// A tool's parts as a model that reads no image reads them: their texts and
+/// an `[image]` mark for each image, one per line (RFC §21.5).
+fn parts_text(parts: &[ToolResultPart]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            ToolResultPart::Text(text) => text.text.as_str(),
+            ToolResultPart::Image(_) => "[image]",
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
