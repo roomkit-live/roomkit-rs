@@ -166,6 +166,13 @@ impl<S: ConversationStore> Capture<'_, S> {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
+            if let Some(tap) = &self.bound.segment_tap
+                && let Some(end) = event
+                    .as_ref()
+                    .filter(|e| e.r#type == VadEventType::SpeechEnd)
+            {
+                tap.speech_end(end, &frame);
+            }
             let frame =
                 super::diarization::analyze(self.kit, self.bound, frame, event.clone()).await?;
             if let Some(stage) = &self.bound.diarization {

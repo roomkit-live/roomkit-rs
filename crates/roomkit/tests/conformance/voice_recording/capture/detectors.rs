@@ -6,12 +6,12 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::Mutex};
 
 #[derive(Debug)]
-pub(super) struct Detector<T> {
+pub(in super::super) struct Detector<T> {
     events: Vec<Option<T>>,
     cursors: Mutex<HashMap<String, usize>>,
 }
 impl Detector<VadEvent> {
-    pub(super) fn from_steps(steps: &[Value]) -> Result<Self, ChannelError> {
+    pub(in super::super) fn from_steps(steps: &[Value]) -> Result<Self, ChannelError> {
         let events = steps
             .iter()
             .map(|step| {

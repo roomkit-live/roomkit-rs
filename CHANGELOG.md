@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A local VAD can record each completed speech segment to its own numbered WAV through the `post_vad_speech` debug tap.
+
 - Voice channels can record the microphone before transport echo cancellation and its matching playback reference through `VoiceBackend::on_aec_tap`.
 
 - `AudioPipeline::reset` releases live stream state, returns finalized recordings through the stop callback and keeps providers available for reuse.

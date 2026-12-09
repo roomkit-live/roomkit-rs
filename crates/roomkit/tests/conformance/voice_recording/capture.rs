@@ -1,5 +1,5 @@
 //! Drive session observers and the lane return path through the same capture stages.
-mod detectors;
+pub(super) mod detectors;
 mod speech;
 use super::{ChannelError, STANDARD, VoiceSession, VoiceSessionOptions, field, lock, optional};
 use base64::Engine;

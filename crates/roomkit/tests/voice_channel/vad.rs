@@ -72,7 +72,13 @@ async fn segmentation(streaming: bool, fail_stream: bool) -> Result<(), ChannelE
         batches: Mutex::default(),
         streams: Mutex::default(),
     });
+    let dir = std::env::temp_dir().join(format!("roomkit-segments-{}", uuid::Uuid::new_v4()));
     let pipeline = AudioPipelineConfig {
+        debug_taps: Some(roomkit::voice::pipeline::PipelineDebugTaps {
+            output_dir: dir.to_string_lossy().into_owned(),
+            stages: vec!["post_vad_speech".into()],
+            session_scoped: false,
+        }),
         vad: Some(Arc::new(EnergyVadProvider::default())),
         vad_config: Some(VadConfig {
             silence_threshold_ms: Some(100),
@@ -97,6 +103,7 @@ async fn segmentation(streaming: bool, fail_stream: bool) -> Result<(), ChannelE
     } else {
         "batch"
     };
+    assert_segment_wavs(&dir, &expected)?;
     assert_eq!(turns, [text, text]);
     assert_eq!(calls, 2);
     let batches = stt.batches.lock().unwrap();
@@ -113,6 +120,16 @@ async fn segmentation(streaming: bool, fail_stream: bool) -> Result<(), ChannelE
     }
     Ok(())
 }
+fn assert_segment_wavs(dir: &std::path::Path, expected: &[Vec<u8>]) -> Result<(), ChannelError> {
+    assert_eq!(std::fs::read_dir(dir)?.count(), expected.len());
+    for (number, pcm) in (1..).zip(expected) {
+        let wav = std::fs::read(dir.join(format!("05_post_vad_speech_{number:03}.wav")))?;
+        assert_eq!(wav.get(44..), Some(pcm.as_slice()));
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn two_local_turns_with_batch_stt() -> Result<(), ChannelError> {
     segmentation(false, false).await

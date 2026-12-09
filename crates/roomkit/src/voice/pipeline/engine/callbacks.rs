@@ -86,11 +86,19 @@ impl SpeechListeners {
             })
     }
 
-    pub(super) fn event(&self, session: &VoiceSession, event: &VadEvent, ended: &AtomicBool) {
+    pub(super) fn event(
+        &self,
+        session: &VoiceSession,
+        event: &VadEvent,
+        ended: &AtomicBool,
+        before_end: impl FnOnce(),
+    ) {
         self.events.notify(session, event, ended, "VAD event");
         if event.r#type == VadEventType::SpeechEnd
             && let Some(audio) = &event.audio_bytes
+            && !ended.load(Ordering::Acquire)
         {
+            before_end();
             self.ends.notify(session, audio, ended, "speech end");
         }
     }

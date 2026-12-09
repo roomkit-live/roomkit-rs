@@ -77,21 +77,15 @@ impl VoiceChannelOptions {
             .map_or(super::VoiceCapability::NONE, |backend| {
                 backend.capabilities()
             });
-        let taps = self
-            .pipeline
-            .as_ref()
-            .and_then(|p| p.debug_taps.as_ref())
-            .and_then(|t| {
-                if self
-                    .backend
-                    .as_ref()
-                    .is_some_and(|b| b.feeds_aec_reference())
-                {
-                    t.native_aec_session(stream)
-                } else {
-                    t.session(stream)
-                }
-            });
+        let taps = self.pipeline.as_ref().and_then(|p| {
+            let native_aec = self
+                .backend
+                .as_ref()
+                .is_some_and(|b| b.feeds_aec_reference());
+            p.debug_taps
+                .as_ref()?
+                .channel_session(stream, native_aec, p.vad.is_some())
+        });
         capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None, taps)
     }
 
@@ -170,6 +164,7 @@ struct Bound {
     capture: Mutex<capture::CaptureStages>,
     native_inputs: Option<Mutex<capture::NativeInputs>>,
     filters_audio: bool,
+    segment_tap: Option<super::pipeline::DebugTapSession>,
     input_format: Option<super::AudioFormat>,
     feed_order: tokio::sync::Mutex<()>,
     diarization: Option<Arc<diarization::Stage>>,
@@ -362,8 +357,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let dsp = capture.filters_audio() || self.0.output.as_ref().is_some_and(|o| o.runs_aec());
         let (stopped, stop_signal) = watch::channel(false);
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
-        let release_stages =
-            self.0.output.is_some() || dsp || diarizer.is_some() || recording.is_some();
+        let segment_tap = capture.segment_tap().cloned();
+        let release_stages = self.0.output.is_some()
+            || dsp
+            || segment_tap.is_some()
+            || diarizer.is_some()
+            || recording.is_some();
         let active = pipeline.is_some_and(|p| p.contract.is_some())
             || recognizer.is_some()
             || vad.is_some()
@@ -397,6 +396,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             capture: Mutex::new(capture),
             native_inputs: self.0.options.native_aec_taps().then(Mutex::default),
             filters_audio: dsp,
+            segment_tap,
             input_format: pipeline
                 .and_then(|p| p.contract.as_ref())
                 .map(|c| c.transport_inbound_format.clone()),

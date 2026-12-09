@@ -11,12 +11,20 @@ use std::sync::{
 pub(super) enum Delivery {
     Done,
     Processed(ProcessedInput),
-    Speech(InboundResult, Arc<super::callbacks::SpeechListeners>),
+    Speech(InboundResult, Option<super::super::DebugTapSession>),
 }
 
 pub(super) struct ProcessedInput {
     pub(super) input: InboundResult,
     change: Option<DiarizationResult>,
+}
+
+impl InboundResult {
+    pub(super) fn tap_segment(&self, taps: Option<&super::super::DebugTapSession>) {
+        if let (Some(event), Some(taps)) = (&self.vad_event, taps) {
+            taps.speech_end(event, &self.frame);
+        }
+    }
 }
 
 impl AudioPipeline {
@@ -55,12 +63,14 @@ impl AudioPipeline {
         let detected = self.detect_speech(state, stream, frame)?;
         let listeners = &self.speech_listeners;
         if let Some(worker) = worker {
+            detected.tap_segment(state.taps.as_ref());
             let result = self.worker_speech(state, stream, detected, worker, listeners)?;
             return Ok(self.processed_delivery(result, Some(worker)));
         }
         if listeners.observes(detected.vad_event.as_ref(), state.speaking) {
-            return Ok(Delivery::Speech(detected, Arc::clone(listeners)));
+            return Ok(Delivery::Speech(detected, state.taps.clone()));
         }
+        detected.tap_segment(state.taps.as_ref());
         let result = self.finish_input(state, stream, detected)?;
         Ok(self.processed_delivery(result, worker))
     }
@@ -75,7 +85,7 @@ impl AudioPipeline {
     ) -> Result<ProcessedInput, ChannelError> {
         if let Some(event) = detected.vad_event.clone() {
             let listeners = Arc::clone(listeners);
-            worker.send(move |s, ended| listeners.event(s, &event, ended));
+            worker.send(move |s, ended| listeners.event(s, &event, ended, || {}));
         }
         vad::mark_activity(
             &mut detected.frame,
@@ -141,9 +151,12 @@ impl AudioPipeline {
         let result = match delivery {
             Delivery::Done => return Ok(()),
             Delivery::Processed(result) => result,
-            Delivery::Speech(detected, listeners) => {
+            Delivery::Speech(detected, taps) => {
+                let listeners = &self.speech_listeners;
                 if let Some(event) = &detected.vad_event {
-                    listeners.event(session, event, generation);
+                    listeners.event(session, event, generation, || {
+                        detected.tap_segment(taps.as_ref());
+                    });
                 }
                 if !listeners.frames.is_empty()
                     && self.resume(session, generation, |state| Ok(state.speaking))? == Some(true)

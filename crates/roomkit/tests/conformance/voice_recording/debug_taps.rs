@@ -167,3 +167,38 @@ fn read_tracks(dir: &Path, before: &[String]) -> Result<Value, ChannelError> {
     }
     Ok(json!({"files_before_audio":before, "files":files, "tracks":tracks, "rates_hz":rates}))
 }
+
+pub(super) fn vad_segments(spec: &Value) -> Result<Value, ChannelError> {
+    use super::capture::detectors::Detector;
+    let events = spec["vad"].as_array().ok_or("vad must be an array")?;
+    in_directory(|dir| {
+        let pipeline = AudioPipeline::new(
+            AudioPipelineConfig {
+                vad: Some(std::sync::Arc::new(Detector::from_steps(events)?)),
+                debug_taps: Some(PipelineDebugTaps {
+                    output_dir: dir.to_string_lossy().into_owned(),
+                    stages: vec!["post_vad_speech".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            AudioPipelineOptions::default(),
+        )?;
+        let session = VoiceSession::new(
+            "call".into(),
+            "room".parse()?,
+            "caller".parse()?,
+            "voice".parse()?,
+            VoiceSessionOptions::default(),
+        );
+        pipeline.on_session_active(&session)?;
+        let before = filenames(dir)?;
+        let marker = pcm(999_i16.to_le_bytes().to_vec())?;
+        for _ in events {
+            pipeline.process_inbound_stream(&session.id, &marker)?;
+        }
+        pipeline.on_session_ended(&session);
+        pipeline.close();
+        read_tracks(dir, &before)
+    })
+}

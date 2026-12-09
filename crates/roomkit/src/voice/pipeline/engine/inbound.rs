@@ -42,6 +42,7 @@ impl AudioPipeline {
             }
             let (frame, _) = self.prepare_input(state, stream, frame)?;
             let detected = self.detect_speech(state, stream, frame)?;
+            detected.tap_segment(state.taps.as_ref());
             self.finish_input(state, stream, detected)
                 .map(|result| result.input)
         })

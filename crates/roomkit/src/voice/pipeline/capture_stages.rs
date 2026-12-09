@@ -71,7 +71,7 @@ impl CaptureStages {
             || self.echo.is_some()
             || (self.agc.is_some() && !self.native_gain)
             || self.denoiser.is_some()
-            || self.taps.is_some()
+            || self.taps.as_ref().is_some_and(|taps| taps.capture_frames)
     }
 
     pub(in crate::voice) fn reset(&self, stream: &str) {
@@ -98,7 +98,13 @@ impl CaptureStages {
         self.dtmf = None;
         self.agc = None;
         self.denoiser = None;
-        self.taps = None;
+        if let Some(taps) = self.taps.take() {
+            taps.close();
+        }
+    }
+
+    pub(in crate::voice) fn segment_tap(&self) -> Option<&DebugTapSession> {
+        self.taps.as_ref().filter(|taps| taps.segments)
     }
 
     pub(in crate::voice) fn detect(
@@ -191,6 +197,27 @@ fn filtered(
         Err(error) => {
             tracing::warn!(stage, provider, %error, "audio stage failed, forwarding input");
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod segment_tests {
+    use super::*;
+    use crate::voice::pipeline::PipelineDebugTaps;
+
+    #[test]
+    fn a_segment_only_tap_leaves_individual_microphone_frames_on_the_fast_path() {
+        let config = PipelineDebugTaps {
+            output_dir: "capture".into(),
+            stages: vec!["post_vad_speech".into()],
+            ..Default::default()
+        };
+        for (local_vad, expected) in [(true, true), (false, false)] {
+            let taps = config.channel_session("caller", false, local_vad);
+            let stages = CaptureStages::new(None, VoiceCapability::NONE, "caller", None, taps);
+            assert!(!stages.filters_audio());
+            assert_eq!(stages.segment_tap().is_some(), expected);
         }
     }
 }
