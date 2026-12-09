@@ -29,10 +29,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 let Some(bound) = bound.filter(|b| Arc::ptr_eq(&b.session, &session)) else {
                     return Ok(());
                 };
-                if lock(&bound.audio)
-                    .as_ref()
-                    .is_none_or(mpsc::Sender::is_closed)
-                {
+                if !bound.input_open() {
                     return Ok(());
                 }
                 let mut chunk = AudioChunk::new(bytes);
@@ -47,7 +44,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 {
                     chunk.sample_rate = u32::try_from(rate)?;
                 }
-                super::VoiceChannelSession(bound).feed_audio(chunk).await?;
+                let native = bound
+                    .native_inputs
+                    .as_ref()
+                    .and_then(|tap| lock(tap).take());
+                super::VoiceChannelSession(bound)
+                    .submit(chunk, native)
+                    .await?;
                 Ok(())
             })
         }));
@@ -57,8 +60,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 Self(inner).unbind_session(&session);
             }
         }));
+        let taps = self.subscribe_aec_taps(backend.as_ref());
         let mut state = lock(&self.0.state);
-        let remove = audio.into_iter().chain(disconnected);
+        let remove = audio.into_iter().chain(disconnected).chain(taps);
         if state.closed {
             drop(state);
             for f in remove {
@@ -67,6 +71,25 @@ impl<S: ConversationStore> VoiceChannel<S> {
         } else {
             state.unsubscribe.extend(remove);
         }
+    }
+    fn subscribe_aec_taps(&self, backend: &dyn VoiceBackend) -> Option<Box<dyn FnOnce() + Send>> {
+        if !self.0.options.native_aec_taps() {
+            return None;
+        }
+        let weak = Arc::downgrade(&self.0);
+        backend.on_aec_tap(Arc::new(move |session, stage, frame| {
+            let bound = weak
+                .upgrade()
+                .and_then(|inner| lock(&inner.state).sessions.get(&session.id).cloned());
+            if let Some(bound) = bound.filter(|b| Arc::ptr_eq(&b.session, &session))
+                && bound.input_open()
+                && bound.accepts_microphone()
+                && !*bound.stopped.borrow()
+                && let Some(input) = &bound.native_inputs
+            {
+                lock(input).receive(stage, frame);
+            }
+        }))
     }
 }
 

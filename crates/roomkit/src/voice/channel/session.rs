@@ -1,6 +1,9 @@
 //! Input and completion for a single bound voice session.
 use super::{Bound, lock};
-use crate::{ChannelError, voice::AudioChunk};
+use crate::{
+    ChannelError,
+    voice::{AudioChunk, AudioFrame},
+};
 use std::sync::Arc;
 
 /// The recognition task of one bound session. A recording can close its input
@@ -21,14 +24,18 @@ impl VoiceChannelSession {
     /// # Errors
     /// Input has ended or this session has no active recognizer.
     pub async fn feed_audio(&self, chunk: AudioChunk) -> Result<(), ChannelError> {
-        let sender = {
-            let b = lock(&self.0.binding);
-            if b.muted || !b.access.writes() {
-                return Ok(());
-            }
-            lock(&self.0.audio).clone()
+        self.submit(chunk, None).await
+    }
+
+    pub(super) async fn submit(
+        &self,
+        chunk: AudioChunk,
+        native: Option<Arc<(AudioFrame, AudioFrame)>>,
+    ) -> Result<(), ChannelError> {
+        if !self.0.accepts_microphone() {
+            return Ok(());
         }
-        .ok_or("voice input closed")?;
+        let sender = lock(&self.0.audio).clone().ok_or("voice input closed")?;
         let bound = &self.0;
         let normalize = bound.input_format.is_some();
         let record = bound
@@ -43,6 +50,7 @@ impl VoiceChannelSession {
         };
         let mut input = super::capture::Input {
             chunk,
+            native,
             normalized: None,
         };
         if !input.chunk.data.is_empty() && (normalize || record.is_some()) {

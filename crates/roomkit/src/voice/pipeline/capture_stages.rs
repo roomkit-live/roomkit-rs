@@ -115,7 +115,12 @@ impl CaptureStages {
         }))
     }
 
-    pub(in crate::voice) fn process(&mut self, stream: &str, input: AudioFrame) -> AudioFrame {
+    pub(in crate::voice) fn process(
+        &mut self,
+        stream: &str,
+        input: AudioFrame,
+        native: Option<&(AudioFrame, AudioFrame)>,
+    ) -> AudioFrame {
         let echo = self.echo.as_ref().and_then(|stage| stage.capture(&input));
         let clean = echo.as_ref().unwrap_or(&input);
         let gained = self
@@ -129,7 +134,13 @@ impl CaptureStages {
             .as_ref()
             .and_then(|d| filtered("denoiser", d.name(), current, d.process(current, stream)));
         if let Some(taps) = &mut self.taps {
-            taps.record(&input, clean, current, denoised.as_ref().unwrap_or(current));
+            taps.record(
+                &input,
+                clean,
+                current,
+                denoised.as_ref().unwrap_or(current),
+                native,
+            );
         }
         denoised.or(gained).or(echo).unwrap_or(input)
     }

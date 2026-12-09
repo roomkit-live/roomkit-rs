@@ -1,4 +1,5 @@
 //! Diagnostic WAV captures at inbound stage boundaries (RFC §12.3.15).
+mod queued;
 mod wav;
 use crate::{ChannelError, voice::AudioFrame};
 use std::{
@@ -14,7 +15,8 @@ pub struct PipelineDebugTaps {
     /// Directory for the WAV files. Parent path components are refused.
     pub output_dir: String,
     /// Selected stage names, or `all`. Capture supplies `raw`, `post_aec`,
-    /// `post_agc` and `post_denoiser`. A standalone application can also write
+    /// `post_agc` and `post_denoiser`. A transport with native echo cancellation
+    /// can also supply `transport_raw` and `aec_reference`. An application can write
     /// frames to a named stage with `AudioPipeline::debug_tap`.
     pub stages: Vec<String>,
     /// Prefix filenames with the sanitized session id.
@@ -31,15 +33,15 @@ impl Default for PipelineDebugTaps {
 }
 
 const STAGES: [(&str, &str); 9] = [
-    ("transport_raw", "00_transport_raw"),
     ("raw", "01_raw"),
     ("post_aec", "02_post_aec"),
     ("post_agc", "03_post_agc"),
     ("post_denoiser", "04_post_denoiser"),
+    ("transport_raw", "00_transport_raw"),
+    ("aec_reference", "08_aec_reference"),
     ("post_vad_speech", "05_post_vad_speech"),
     ("outbound_raw", "06_outbound_raw"),
     ("outbound_final", "07_outbound_final"),
-    ("aec_reference", "08_aec_reference"),
 ];
 
 impl PipelineDebugTaps {
@@ -54,14 +56,33 @@ impl PipelineDebugTaps {
     }
 
     pub(crate) fn session(&self, id: &str) -> Option<DebugTapSession> {
-        self.select(id, &STAGES[1..=4])
+        self.select(id, &STAGES[..4]).map(DebugTapSession::direct)
+    }
+
+    pub(in crate::voice) fn wants_aec_input(&self) -> bool {
+        !self.output_dir.is_empty()
+            && (self.stages.is_empty()
+                || self
+                    .stages
+                    .iter()
+                    .any(|s| matches!(s.as_str(), "all" | "transport_raw" | "aec_reference")))
+    }
+
+    pub(in crate::voice) fn native_aec_session(&self, id: &str) -> Option<DebugTapSession> {
+        let writers = self.select(id, &STAGES[..6])?;
+        if self.wants_aec_input() {
+            queued::Writer::start(writers)
+                .map(|writer| DebugTapSession(Sink::Queued(Arc::new(writer))))
+        } else {
+            Some(DebugTapSession::direct(writers))
+        }
     }
 
     pub(super) fn standalone_session(&self, id: &str) -> Option<DebugTapSession> {
-        self.select(id, &STAGES)
+        self.select(id, &STAGES).map(DebugTapSession::direct)
     }
 
-    fn select(&self, id: &str, stages: &[(&'static str, &str)]) -> Option<DebugTapSession> {
+    fn select(&self, id: &str, stages: &[(&'static str, &str)]) -> Option<Vec<Tap>> {
         if self.output_dir.is_empty() {
             return None;
         }
@@ -95,31 +116,50 @@ impl PipelineDebugTaps {
                 writer: None,
             })
             .collect();
-        (!writers.is_empty()).then(|| DebugTapSession(Arc::new(Mutex::new(writers))))
+        (!writers.is_empty()).then_some(writers)
     }
 }
 
 /// Both automatic capture and transport-supplied frames use the same stage writers.
 #[derive(Clone)]
-pub(crate) struct DebugTapSession(Arc<Mutex<Vec<Tap>>>);
+pub(crate) struct DebugTapSession(Sink);
+
+#[derive(Clone)]
+enum Sink {
+    Direct(Arc<Mutex<Vec<Tap>>>),
+    Queued(Arc<queued::Writer>),
+}
 
 impl DebugTapSession {
+    fn direct(taps: Vec<Tap>) -> Self {
+        Self(Sink::Direct(Arc::new(Mutex::new(taps))))
+    }
+
     pub(crate) fn record(
         &self,
         before: &AudioFrame,
         echo: &AudioFrame,
         gained: &AudioFrame,
         after: &AudioFrame,
+        native: Option<&(AudioFrame, AudioFrame)>,
     ) {
         if before.data.is_empty() {
             return;
         }
-        self.write(&[
+        let stages = [
             ("raw", before),
             ("post_aec", echo),
             ("post_agc", gained),
             ("post_denoiser", after),
-        ]);
+        ];
+        if let Some((mic, reference)) = native {
+            let mut batch = Vec::with_capacity(6);
+            batch.extend(stages);
+            batch.extend([("transport_raw", mic), ("aec_reference", reference)]);
+            self.write(&batch);
+        } else {
+            self.write(&stages);
+        }
     }
 
     pub(super) fn tap(&self, stage: &str, frame: &AudioFrame) {
@@ -130,12 +170,18 @@ impl DebugTapSession {
             tracing::warn!(stage, %error, "invalid diagnostic frame");
             return;
         }
-        self.write(&[(stage, frame)]);
+        if let Some(&(name, _)) = STAGES.iter().find(|(name, _)| *name == stage) {
+            self.write(&[(name, frame)]);
+        }
     }
 
-    fn write(&self, frames: &[(&str, &AudioFrame)]) {
+    fn write(&self, frames: &[(&'static str, &AudioFrame)]) {
+        let taps = match &self.0 {
+            Sink::Queued(writer) => return writer.submit(frames),
+            Sink::Direct(taps) => taps,
+        };
         let result = {
-            let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut taps = taps.lock().unwrap_or_else(PoisonError::into_inner);
             let result = write_frames(&mut taps, frames);
             if result.is_err() {
                 taps.clear();
@@ -148,10 +194,10 @@ impl DebugTapSession {
     }
 
     pub(super) fn close(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        match &self.0 {
+            Sink::Direct(taps) => taps.lock().unwrap_or_else(PoisonError::into_inner).clear(),
+            Sink::Queued(writer) => writer.close(),
+        }
     }
 }
 
@@ -217,8 +263,11 @@ mod tests {
             ("alice", "alice"),
         ] {
             let session = config.session(id).ok_or("expected an active tap")?;
+            let Sink::Direct(writers) = session.0 else {
+                return Err("expected direct taps".into());
+            };
             assert_eq!(
-                session.0.lock().unwrap().first().map(|t| t.path.clone()),
+                writers.lock().unwrap().first().map(|t| t.path.clone()),
                 Some(Path::new("capture").join(format!("{expected}_01_raw.wav")))
             );
         }

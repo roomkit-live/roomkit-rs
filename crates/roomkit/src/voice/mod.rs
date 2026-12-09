@@ -109,6 +109,8 @@ pub type AudioReceivedCallback =
 /// A PCM block observed at playback time for its session.
 pub type AudioPlayedCallback = Arc<dyn Fn(Arc<VoiceSession>, &AudioFrame) + Send + Sync>;
 
+type AecTapCallback = Arc<dyn Fn(Arc<VoiceSession>, &str, &AudioFrame) + Send + Sync>;
+
 /// A notification from a transport whose client disconnected.
 pub type TransportDisconnectCallback = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
@@ -123,6 +125,14 @@ pub trait VoiceBackend: Send + Sync + 'static {
     /// Whether this backend supplies the acoustic echo canceller's rendered reference.
     fn feeds_aec_reference(&self) -> bool {
         false
+    }
+    /// Observe native echo cancellation inputs off the device thread. Each captured
+    /// microphone block (`transport_raw`) has a matching `aec_reference` block
+    /// in the same format, padded with silence when no reference was available.
+    /// Deliver the pair in this order before the corresponding processed microphone
+    /// block, serialized per session. Observers should return promptly.
+    fn on_aec_tap(&self, _callback: AecTapCallback) -> Option<Box<dyn FnOnce() + Send>> {
+        None
     }
     /// Whether the transport reports the samples its speaker plays.
     fn supports_playback_callback(&self) -> bool {

@@ -2148,7 +2148,7 @@ reason = "language: synchronized accessors return observations held in Python mo
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "on_aec_tap", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "wait_playback"]
+members = ["audio_received_callback", "cancel_audio", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "wait_playback"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
 

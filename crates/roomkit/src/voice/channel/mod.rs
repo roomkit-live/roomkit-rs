@@ -19,7 +19,7 @@ pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
 pub use speakers::SpeakerChangeEvent;
 
-use super::pipeline::{AudioPipelineConfig, VadProvider};
+use super::pipeline::{AudioPipelineConfig, PipelineDebugTaps, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
@@ -59,6 +59,17 @@ pub struct VoiceChannelOptions {
 }
 
 impl VoiceChannelOptions {
+    fn native_aec_taps(&self) -> bool {
+        self.backend
+            .as_ref()
+            .is_some_and(|b| b.feeds_aec_reference())
+            && self
+                .pipeline
+                .as_ref()
+                .and_then(|p| p.debug_taps.as_ref())
+                .is_some_and(PipelineDebugTaps::wants_aec_input)
+    }
+
     fn capture_stages(&self, stream: &str) -> capture::CaptureStages {
         let capabilities = self
             .backend
@@ -70,7 +81,17 @@ impl VoiceChannelOptions {
             .pipeline
             .as_ref()
             .and_then(|p| p.debug_taps.as_ref())
-            .and_then(|t| t.session(stream));
+            .and_then(|t| {
+                if self
+                    .backend
+                    .as_ref()
+                    .is_some_and(|b| b.feeds_aec_reference())
+                {
+                    t.native_aec_session(stream)
+                } else {
+                    t.session(stream)
+                }
+            });
         capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None, taps)
     }
 
@@ -147,6 +168,7 @@ struct Bound {
     recording: Option<Arc<recording::Recording>>,
     output: Option<Arc<output::OutputStream>>,
     capture: Mutex<capture::CaptureStages>,
+    native_inputs: Option<Mutex<capture::NativeInputs>>,
     filters_audio: bool,
     input_format: Option<super::AudioFormat>,
     feed_order: tokio::sync::Mutex<()>,
@@ -172,6 +194,17 @@ struct Bound {
 }
 
 impl Bound {
+    fn accepts_microphone(&self) -> bool {
+        let binding = lock(&self.binding);
+        !binding.muted && binding.access.writes()
+    }
+
+    fn input_open(&self) -> bool {
+        lock(&self.audio)
+            .as_ref()
+            .is_some_and(|sender| !sender.is_closed())
+    }
+
     fn filters_audio(&self) -> bool {
         self.filters_audio
     }
@@ -362,6 +395,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             speakers: Mutex::default(),
             vad: Mutex::new(vad),
             capture: Mutex::new(capture),
+            native_inputs: self.0.options.native_aec_taps().then(Mutex::default),
             filters_audio: dsp,
             input_format: pipeline
                 .and_then(|p| p.contract.as_ref())

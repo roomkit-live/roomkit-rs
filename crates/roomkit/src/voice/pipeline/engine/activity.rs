@@ -177,7 +177,7 @@ impl AudioPipeline {
         frame: AudioFrame,
     ) -> Result<InboundResult, ChannelError> {
         let capture = state.capture.as_mut().ok_or("capture stream has ended")?;
-        let mut frame = capture.process(stream, frame);
+        let mut frame = capture.process(stream, frame, None);
         let vad_event = self
             .config
             .vad

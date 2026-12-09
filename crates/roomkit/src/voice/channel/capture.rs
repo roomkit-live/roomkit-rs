@@ -8,9 +8,38 @@ use crate::{
 };
 use std::sync::Arc;
 
-/// When a contract is in use, keep the normalized frame and its annotations
-/// alongside the chunk passed to recognition.
+/// Keep the transport pair until the corresponding processed PCM is admitted.
+#[derive(Default)]
+pub(super) struct NativeInputs {
+    raw: Option<AudioFrame>,
+    reference: Option<AudioFrame>,
+}
+
+impl NativeInputs {
+    pub(super) fn receive(&mut self, stage: &str, frame: &AudioFrame) {
+        if stage == "transport_raw" {
+            self.raw = None;
+            self.reference = None;
+        }
+        if let Err(error) = frame.validate() {
+            tracing::warn!(stage, %error, "invalid native AEC debug frame");
+            return;
+        }
+        match stage {
+            "transport_raw" => self.raw = Some(frame.clone()),
+            "aec_reference" => self.reference = Some(frame.clone()),
+            _ => {}
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Option<Arc<(AudioFrame, AudioFrame)>> {
+        self.raw.take().zip(self.reference.take()).map(Arc::new)
+    }
+}
+
+/// Keep the capture inputs alongside the chunk until the pipeline processes it.
 pub(super) struct Input {
+    pub(super) native: Option<Arc<(AudioFrame, AudioFrame)>>,
     pub(super) chunk: AudioChunk,
     pub(super) normalized: Option<AudioFrame>,
 }
@@ -25,6 +54,7 @@ pub(super) async fn relay<S: ConversationStore>(
         if !input.chunk.data.is_empty() {
             input.chunk.data = frame(kit, bound, &input).await?.data;
             input.normalized = None;
+            input.native = None;
         }
         if output.send(input).await.is_err() {
             break;
@@ -45,6 +75,7 @@ pub(super) async fn frame<S: ConversationStore>(
     if !bound.filters_audio() {
         return Ok(frame);
     }
+    let native = input.native.clone();
     let worker = Arc::clone(bound);
     let (frame, tone) = tokio::task::spawn_blocking(move || {
         let mut stages = lock(&worker.capture);
@@ -54,7 +85,7 @@ pub(super) async fn frame<S: ConversationStore>(
         }
         let tone = stages.detect(&worker.session.id, &mut frame)?;
         if tone.is_none() {
-            frame = stages.process(&worker.session.id, frame);
+            frame = stages.process(&worker.session.id, frame, native.as_deref());
         }
         Ok::<_, ChannelError>((frame, tone))
     })
@@ -74,13 +105,14 @@ pub(super) async fn frame<S: ConversationStore>(
             .observe_after_context(&tone.for_session(Arc::clone(&bound.session)))
             .await;
     }
+    let native = input.native.clone();
     let worker = Arc::clone(bound);
     Ok(tokio::task::spawn_blocking(move || {
         let mut stages = lock(&worker.capture);
         if *worker.stopped.borrow() {
             frame
         } else {
-            stages.process(&worker.session.id, frame)
+            stages.process(&worker.session.id, frame, native.as_deref())
         }
     })
     .await?)
