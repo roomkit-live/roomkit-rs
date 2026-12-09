@@ -1,17 +1,21 @@
 //! Diagnostic WAV captures at inbound stage boundaries (RFC §12.3.15).
+mod wav;
 use crate::{ChannelError, voice::AudioFrame};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Seek, SeekFrom, Write},
+    fs, io,
     path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
+use wav::PcmWav;
 
 /// Select which microphone stages to capture. An empty directory disables capture.
 #[derive(Clone, Debug)]
 pub struct PipelineDebugTaps {
     /// Directory for the WAV files. Parent path components are refused.
     pub output_dir: String,
-    /// Stage names, or `all` for every available capture point.
+    /// Selected stage names, or `all`. Capture supplies `raw`, `post_aec`,
+    /// `post_agc` and `post_denoiser`. A standalone application can also write
+    /// frames to a named stage with `AudioPipeline::debug_tap`.
     pub stages: Vec<String>,
     /// Prefix filenames with the sanitized session id.
     pub session_scoped: bool,
@@ -26,11 +30,16 @@ impl Default for PipelineDebugTaps {
     }
 }
 
-const INBOUND: [(&str, &str); 4] = [
+const STAGES: [(&str, &str); 9] = [
+    ("transport_raw", "00_transport_raw"),
     ("raw", "01_raw"),
     ("post_aec", "02_post_aec"),
     ("post_agc", "03_post_agc"),
     ("post_denoiser", "04_post_denoiser"),
+    ("post_vad_speech", "05_post_vad_speech"),
+    ("outbound_raw", "06_outbound_raw"),
+    ("outbound_final", "07_outbound_final"),
+    ("aec_reference", "08_aec_reference"),
 ];
 
 impl PipelineDebugTaps {
@@ -45,12 +54,20 @@ impl PipelineDebugTaps {
     }
 
     pub(crate) fn session(&self, id: &str) -> Option<DebugTapSession> {
+        self.select(id, &STAGES[1..=4])
+    }
+
+    pub(super) fn standalone_session(&self, id: &str) -> Option<DebugTapSession> {
+        self.select(id, &STAGES)
+    }
+
+    fn select(&self, id: &str, stages: &[(&'static str, &str)]) -> Option<DebugTapSession> {
         if self.output_dir.is_empty() {
             return None;
         }
         let all = self.stages.is_empty() || self.stages.iter().any(|s| s == "all");
         for requested in &self.stages {
-            if requested != "all" && !INBOUND.iter().any(|(name, _)| name == requested) {
+            if requested != "all" && !stages.iter().any(|(name, _)| name == requested) {
                 tracing::warn!(stage = requested, "unavailable microphone debug tap");
             }
         }
@@ -69,28 +86,26 @@ impl PipelineDebugTaps {
             }
             prefix.push('_');
         }
-        let writers: Vec<_> = INBOUND
+        let writers: Vec<_> = stages
             .iter()
             .filter(|(name, _)| all || self.stages.iter().any(|s| s == name))
             .map(|&(name, label)| Tap {
-                stage: match name {
-                    "post_aec" => CaptureStage::Echo,
-                    "post_agc" => CaptureStage::Gain,
-                    "post_denoiser" => CaptureStage::Denoised,
-                    _ => CaptureStage::Input,
-                },
+                stage: name,
                 path: Path::new(&self.output_dir).join(format!("{prefix}{label}.wav")),
                 writer: None,
             })
             .collect();
-        (!writers.is_empty()).then_some(DebugTapSession(writers))
+        (!writers.is_empty()).then(|| DebugTapSession(Arc::new(Mutex::new(writers))))
     }
 }
 
-pub(crate) struct DebugTapSession(Vec<Tap>);
+/// Both automatic capture and transport-supplied frames use the same stage writers.
+#[derive(Clone)]
+pub(crate) struct DebugTapSession(Arc<Mutex<Vec<Tap>>>);
+
 impl DebugTapSession {
     pub(crate) fn record(
-        &mut self,
+        &self,
         before: &AudioFrame,
         echo: &AudioFrame,
         gained: &AudioFrame,
@@ -99,126 +114,89 @@ impl DebugTapSession {
         if before.data.is_empty() {
             return;
         }
-        if let Err(error) = self.write(before, echo, gained, after) {
-            tracing::warn!(%error, "disabling microphone WAV capture for this session");
-            self.close();
-        }
+        self.write(&[
+            ("raw", before),
+            ("post_aec", echo),
+            ("post_agc", gained),
+            ("post_denoiser", after),
+        ]);
     }
 
-    fn write(
-        &mut self,
-        before: &AudioFrame,
-        echo: &AudioFrame,
-        gained: &AudioFrame,
-        after: &AudioFrame,
-    ) -> io::Result<()> {
-        // Reserve the whole take before writing samples. An occupied path
-        // leaves neither a new recording nor an unrelated partial pair.
-        if self.0.first().is_some_and(|tap| tap.writer.is_none()) {
-            self.open(before)?;
+    pub(super) fn tap(&self, stage: &str, frame: &AudioFrame) {
+        if frame.data.is_empty() {
+            return;
         }
-        for tap in &mut self.0 {
-            if let Some(writer) = &mut tap.writer {
-                writer.append(match tap.stage {
-                    CaptureStage::Input => before,
-                    CaptureStage::Echo => echo,
-                    CaptureStage::Gain => gained,
-                    CaptureStage::Denoised => after,
-                })?;
+        if let Err(error) = frame.validate() {
+            tracing::warn!(stage, %error, "invalid diagnostic frame");
+            return;
+        }
+        self.write(&[(stage, frame)]);
+    }
+
+    fn write(&self, frames: &[(&str, &AudioFrame)]) {
+        let result = {
+            let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = write_frames(&mut taps, frames);
+            if result.is_err() {
+                taps.clear();
             }
+            result
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "disabling microphone WAV capture for this session");
         }
-        Ok(())
     }
 
-    fn open(&mut self, frame: &AudioFrame) -> io::Result<()> {
-        for tap in &mut self.0 {
+    pub(super) fn close(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+fn write_frames(taps: &mut [Tap], frames: &[(&str, &AudioFrame)]) -> io::Result<()> {
+    // Reserve all new paths in this batch before appending to any file. On a
+    // collision, remove only files just created here, never an earlier stage's audio.
+    let mut reserved = Vec::new();
+    for (index, tap) in taps.iter_mut().enumerate() {
+        if tap.writer.is_some() {
+            continue;
+        }
+        if let Some((_, frame)) = frames.iter().find(|(stage, _)| *stage == tap.stage) {
             match PcmWav::open(&tap.path, frame) {
-                Ok(writer) => tap.writer = Some(writer),
+                Ok(writer) => {
+                    tap.writer = Some(writer);
+                    reserved.push(index);
+                }
                 Err(error) => {
                     let error =
                         io::Error::new(error.kind(), format!("{}: {error}", tap.path.display()));
-                    for reserved in &mut self.0 {
-                        if reserved.writer.take().is_some() {
-                            let _removed = fs::remove_file(&reserved.path);
+                    for i in reserved {
+                        if let Some(reserved_tap) = taps.get_mut(i) {
+                            drop(reserved_tap.writer.take());
+                            let _removed = fs::remove_file(&reserved_tap.path);
                         }
                     }
                     return Err(error);
                 }
             }
         }
-        Ok(())
     }
-
-    pub(crate) fn close(&mut self) {
-        self.0.clear();
+    for tap in taps {
+        if let Some(writer) = &mut tap.writer
+            && let Some((_, frame)) = frames.iter().find(|(stage, _)| *stage == tap.stage)
+        {
+            writer.append(frame)?;
+        }
     }
-}
-
-enum CaptureStage {
-    Echo,
-    Input,
-    Gain,
-    Denoised,
+    Ok(())
 }
 
 struct Tap {
-    stage: CaptureStage,
+    stage: &'static str,
     path: PathBuf,
     writer: Option<PcmWav>,
-}
-
-struct PcmWav {
-    file: File,
-    format: (u32, u16, u16),
-    length: u32,
-}
-impl PcmWav {
-    fn open(path: &Path, f: &AudioFrame) -> io::Result<Self> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(path)?;
-        let align = f.channels * f.sample_width;
-        file.write_all(b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0")?;
-        file.write_all(&f.channels.to_le_bytes())?;
-        file.write_all(&f.sample_rate.to_le_bytes())?;
-        file.write_all(&(f.sample_rate * u32::from(align)).to_le_bytes())?;
-        file.write_all(&align.to_le_bytes())?;
-        file.write_all(&(8 * f.sample_width).to_le_bytes())?;
-        file.write_all(b"data\0\0\0\0")?;
-        Ok(Self {
-            file,
-            format: (f.sample_rate, f.channels, f.sample_width),
-            length: 0,
-        })
-    }
-
-    fn append(&mut self, f: &AudioFrame) -> io::Result<()> {
-        if self.format != (f.sample_rate, f.channels, f.sample_width) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "audio format changed during capture",
-            ));
-        }
-        let length = u32::try_from(f.data.len())
-            .ok()
-            .and_then(|n| self.length.checked_add(n))
-            .filter(|n| *n <= u32::MAX - 36)
-            .ok_or_else(|| io::Error::other("WAV file size limit reached"))?;
-        self.file.write_all(&f.data)?;
-        // Keep the header playable between frames, including after an interrupted call.
-        self.file.seek(SeekFrom::Start(4))?;
-        self.file.write_all(&(36 + length).to_le_bytes())?;
-        self.file.seek(SeekFrom::Start(40))?;
-        self.file.write_all(&length.to_le_bytes())?;
-        self.file.seek(SeekFrom::Start(44 + u64::from(length)))?;
-        self.length = length;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -240,7 +218,7 @@ mod tests {
         ] {
             let session = config.session(id).ok_or("expected an active tap")?;
             assert_eq!(
-                session.0.first().map(|t| t.path.clone()),
+                session.0.lock().unwrap().first().map(|t| t.path.clone()),
                 Some(Path::new("capture").join(format!("{expected}_01_raw.wav")))
             );
         }

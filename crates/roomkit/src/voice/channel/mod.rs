@@ -66,7 +66,12 @@ impl VoiceChannelOptions {
             .map_or(super::VoiceCapability::NONE, |backend| {
                 backend.capabilities()
             });
-        capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None)
+        let taps = self
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.debug_taps.as_ref())
+            .and_then(|t| t.session(stream));
+        capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None, taps)
     }
 
     fn recognizer_for_binding(

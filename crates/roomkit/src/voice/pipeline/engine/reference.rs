@@ -45,7 +45,7 @@ impl AudioPipeline {
                 .rejects_input(stream)
             {
                 if admit && slot.is_none() {
-                    slot.replace(self.new_stream(stream));
+                    slot.replace(self.new_lane(stream));
                 }
                 if !ended
                     .lock()

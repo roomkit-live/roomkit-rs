@@ -29,7 +29,7 @@ impl AudioPipeline {
             });
         }
         self.with_stream(stream, |slot, ended| {
-            let state = slot.get_or_insert_with(|| self.new_stream(stream));
+            let state = slot.get_or_insert_with(|| self.new_lane(stream));
             if ended
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -111,7 +111,7 @@ impl AudioPipeline {
                 return Ok(None);
             }
             drop(admission);
-            let state = slot.get_or_insert_with(|| self.new_stream(&session.id));
+            let state = slot.get_or_insert_with(|| self.new_lane(&session.id));
             let mut admission = ended.lock().unwrap_or_else(PoisonError::into_inner);
             if admission.rejects_input(&session.id) {
                 return Ok(None);
@@ -223,6 +223,7 @@ impl AudioPipeline {
                     .echo
                     .clone()
                     .map(|e| -> Arc<dyn super::super::echo::EchoCapture> { e }),
+                state.taps.clone(),
             )
         });
         let mut frame = if self.config.contract.is_some() {
@@ -241,5 +242,40 @@ impl AudioPipeline {
         }
         let tone = capture.detect(stream, &mut frame)?;
         Ok((frame, tone))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{frame, session};
+    use super::*;
+    use crate::voice::{
+        AudioPipelineOptions,
+        pipeline::{AudioPipelineConfig, PipelineDebugTaps},
+    };
+
+    #[test]
+    fn a_first_capture_cannot_reopen_taps_after_teardown() -> Result<(), ChannelError> {
+        let root = std::env::temp_dir().join(format!("roomkit-taps-{}", uuid::Uuid::new_v4()));
+        let pipeline = AudioPipeline::new(
+            AudioPipelineConfig {
+                debug_taps: Some(PipelineDebugTaps {
+                    output_dir: root.to_string_lossy().into_owned(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            AudioPipelineOptions::default(),
+        )?;
+        let session = session("caller");
+        pipeline.on_session_active(&session)?;
+        // End the session just after admission, while the first frame still owns the slot.
+        pipeline.with_stream(&session.id, |slot, _| {
+            pipeline.on_session_ended(&session);
+            pipeline.session_input(slot.as_mut().unwrap(), &session, &frame(1), None)?;
+            Ok(())
+        })?;
+        assert!(!root.exists());
+        Ok(())
     }
 }

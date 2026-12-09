@@ -28,6 +28,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Voice pipelines reset frame stages before first use and track each playback source for global and per-stream echo cancellers.
 
+- Standalone voice transports can submit microphone and echo-reference frames to session WAVs with `AudioPipeline::debug_tap`.
+
 - Standalone voice pipelines can deliver each processed session frame to registered listeners, including silence.
 
 - Voice pipelines can detect in-band DTMF before echo cancellation and mask keypad digits in frame metadata. The session hook receives the original and masked digit.

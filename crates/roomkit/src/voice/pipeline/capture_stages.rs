@@ -26,6 +26,7 @@ impl CaptureStages {
         capabilities: VoiceCapability,
         stream: &str,
         echo: Option<Arc<dyn super::echo::EchoCapture>>,
+        taps: Option<DebugTapSession>,
     ) -> Self {
         let agc = pipeline.and_then(|p| p.agc.clone());
         let native_gain = capabilities & VoiceCapability::NATIVE_AGC == VoiceCapability::NATIVE_AGC;
@@ -43,9 +44,7 @@ impl CaptureStages {
                 ))
             }),
             denoiser: pipeline.and_then(|p| p.denoiser.clone()),
-            taps: pipeline
-                .and_then(|p| p.debug_taps.as_ref())
-                .and_then(|t| t.session(stream)),
+            taps,
         }
     }
 

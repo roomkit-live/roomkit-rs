@@ -1,4 +1,5 @@
 mod admission;
+mod debug_taps;
 mod dtmf;
 mod echo;
 mod processed;
@@ -16,7 +17,7 @@ use crate::{
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-fn session(id: &str) -> VoiceSession {
+pub(super) fn session(id: &str) -> VoiceSession {
     VoiceSession::new(
         id.into(),
         RoomId::new("room").unwrap(),
@@ -26,7 +27,7 @@ fn session(id: &str) -> VoiceSession {
     )
 }
 
-fn frame(value: i16) -> AudioFrame {
+pub(super) fn frame(value: i16) -> AudioFrame {
     AudioFrame::new(
         value.to_le_bytes().repeat(320).into(),
         AudioFrameOptions::default(),

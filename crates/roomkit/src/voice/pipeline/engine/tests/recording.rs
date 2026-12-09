@@ -12,6 +12,7 @@ use std::sync::{
 
 #[derive(Debug, Default)]
 struct Recorder {
+    refuse_start: bool,
     opened: AtomicUsize,
     opening: Mutex<Option<Arc<std::sync::Barrier>>>,
     stopping: Mutex<Option<Arc<std::sync::Barrier>>>,
@@ -31,6 +32,9 @@ impl AudioRecorder for Recorder {
         s: &VoiceSession,
         _: &RecordingConfig,
     ) -> Result<RecordingHandle, ChannelError> {
+        if self.refuse_start {
+            return Err("test recorder refused to start".into());
+        }
         let id = self.opened.fetch_add(1, Ordering::Relaxed);
         if let Some(gate) = self.opening.lock().unwrap().take() {
             gate.wait();
@@ -355,4 +359,29 @@ fn reset_revokes_a_frame_blocked_in_an_outbound_postprocessor() {
     pipeline.close();
     assert!(recorder.frames.lock().unwrap().is_empty());
     assert_eq!(*recorder.closed.lock().unwrap(), ["0"]);
+}
+
+#[test]
+fn a_refused_activation_does_not_publish_debug_taps() {
+    let root = std::env::temp_dir().join(format!("roomkit-taps-{}", uuid::Uuid::new_v4()));
+    let pipeline = AudioPipeline::new(
+        AudioPipelineConfig {
+            recorder: Some(Arc::new(Recorder {
+                refuse_start: true,
+                ..Default::default()
+            })),
+            recording_config: Some(RecordingConfig::default()),
+            debug_taps: Some(crate::voice::pipeline::PipelineDebugTaps {
+                output_dir: root.to_string_lossy().into_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        AudioPipelineOptions::default(),
+    )
+    .unwrap();
+    let session = session("call");
+    assert!(pipeline.on_session_active(&session).is_err());
+    pipeline.debug_tap(&session.id, "transport_raw", &frame(1));
+    assert!(!root.exists());
 }

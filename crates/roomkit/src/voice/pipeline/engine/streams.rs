@@ -1,6 +1,6 @@
 //! Admission and teardown serialize with DSP on the same stream. The read
 //! guard lets unrelated streams run concurrently and makes close wait for DSP.
-use super::Stream;
+use super::{super::DebugTapSession, Stream};
 use crate::ChannelError;
 use std::{
     cell::RefCell,
@@ -36,6 +36,7 @@ pub(super) struct Streams {
 
 #[derive(Default)]
 pub(super) struct Ended {
+    taps: HashMap<String, DebugTapSession>,
     order: VecDeque<String>,
     released: HashMap<String, bool>,
     pending: HashMap<String, EndAction>,
@@ -67,6 +68,14 @@ impl Ended {
         if let Some(generation) = self.active.remove(key) {
             generation.store(true, Ordering::Release);
         }
+    }
+
+    pub(super) fn activate_taps(&mut self, id: &str, taps: &DebugTapSession) -> bool {
+        if self.get(id) == Some(true) || self.pending.contains_key(id) {
+            return false;
+        }
+        self.taps.insert(id.to_owned(), taps.clone());
+        true
     }
 
     fn release(&mut self, id: &str, action: EndAction) {
@@ -154,17 +163,29 @@ impl Streams {
         result
     }
 
-    pub(super) fn invalidate(&self, id: &str) {
+    pub(super) fn taps(&self, id: &str) -> Option<DebugTapSession> {
         self.ended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .invalidate(id);
+            .taps
+            .get(id)
+            .cloned()
+    }
+
+    pub(super) fn invalidate(&self, id: &str) {
+        let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        ended.invalidate(id);
+        let taps = ended.taps.remove(id);
+        drop(ended);
+        if let Some(taps) = taps {
+            taps.close();
+        }
     }
 
     /// A stage can end its own session while the capture path owns its slot.
     /// Mark admission immediately. Whoever next owns the slot finalizes it.
     pub(super) fn end(&self, id: &str, release: bool, finish: impl Fn(&str, Stream, bool)) {
-        let slot = {
+        let (slot, taps) = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
             let release = release || ended.get(id) == Some(true);
@@ -180,8 +201,11 @@ impl Streams {
                     },
                 );
             }
-            slot
+            (slot, if release { ended.taps.remove(id) } else { None })
         };
+        if let Some(taps) = taps {
+            taps.close();
+        }
         if let Some(slot) = slot {
             self.drain(id, &slot, &finish);
             self.release_slot(id, slot);
@@ -190,17 +214,18 @@ impl Streams {
 
     /// A lane can be immediately reused. Request cleanup without remembering a session end.
     pub(super) fn release_lane(&self, id: &str, finish: impl Fn(&str, Stream, bool)) {
-        let slot = {
+        let (slot, taps) = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(slot) = slots.get(id).cloned() else {
                 return;
             };
-            self.ended
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .release(id, EndAction::ReleaseLane);
-            slot
+            let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            ended.release(id, EndAction::ReleaseLane);
+            (slot, ended.taps.remove(id))
         };
+        if let Some(taps) = taps {
+            taps.close();
+        }
         self.drain(id, &slot, &finish);
         self.release_slot(id, slot);
     }
@@ -217,17 +242,21 @@ impl Streams {
             return;
         }
         reset_converters();
-        let mut releases = {
+        let (mut releases, taps) = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
             for id in slots.keys() {
                 ended.release(id, EndAction::Finalize);
             }
-            slots
+            let slots = slots
                 .iter()
                 .map(|(id, slot)| (id.clone(), Arc::clone(slot)))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (slots, std::mem::take(&mut ended.taps))
         };
+        for taps in taps.into_values() {
+            taps.close();
+        }
         releases.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         for (id, slot) in releases {
             self.drain(&id, &slot, &finish);

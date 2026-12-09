@@ -38,6 +38,7 @@ struct Stream {
     last_speaker: Option<String>,
     output: Option<PcmStream>,
     capture: Option<super::capture_stages::CaptureStages>,
+    taps: Option<super::DebugTapSession>,
     recorder: Option<Arc<recording::Recording>>,
     ended: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -65,11 +66,14 @@ impl AudioPipeline {
     /// Build the configured stages. A format contract enables the default sinc converter.
     ///
     /// # Errors
-    /// The provided gain configuration is invalid.
+    /// The gain configuration or the diagnostic WAV directory is invalid.
     pub fn new(
         mut config: AudioPipelineConfig,
         options: AudioPipelineOptions,
     ) -> Result<Self, ChannelError> {
+        if let Some(taps) = &config.debug_taps {
+            taps.validate()?;
+        }
         config.prepare_gain()?;
         if let Some(vad_config) = &config.vad_config {
             if let Some(vad) = &config.vad {
@@ -150,12 +154,34 @@ impl AudioPipeline {
             let state = slot.insert(self.new_stream(&session.id));
             state.dispatch.activate();
             state.recorder = self.open_recording(session, shared, ended, epoch)?;
+            if let Some(taps) = self
+                .config
+                .debug_taps
+                .as_ref()
+                .and_then(|t| t.standalone_session(&session.id))
+            {
+                let mut admission = ended.lock().unwrap_or_else(PoisonError::into_inner);
+                if admission.activate_taps(&session.id, &taps) {
+                    state.taps = Some(taps);
+                }
+            }
             Ok(state.recorder.clone())
         })?;
         if let Some(recording) = recording {
             recording.announce();
         }
         Ok(())
+    }
+
+    /// Write a transport-produced frame to an active session's selected diagnostic stage.
+    /// Submit the microphone before native AEC as `transport_raw` and the corresponding
+    /// playback reference as `aec_reference`. Call from a worker: WAV writes are synchronous.
+    pub fn debug_tap(&self, session_id: &str, stage: &str, frame: &AudioFrame) {
+        if self.config.debug_taps.is_some()
+            && let Some(taps) = self.streams.taps(session_id)
+        {
+            taps.tap(stage, frame);
+        }
     }
 
     /// Process one frame through the output stages, recording tap and final format conversion.
@@ -182,7 +208,7 @@ impl AudioPipeline {
                 self.finish(&session.id, ephemeral, false);
                 return result;
             }
-            let state = slot.get_or_insert_with(|| self.new_stream(&session.id));
+            let state = slot.get_or_insert_with(|| self.new_lane(&session.id));
             let reference = if status.is_none() {
                 state.echo.clone()
             } else {
@@ -260,6 +286,12 @@ impl AudioPipeline {
     /// Release all stage state for a lane.
     pub fn release_stream(&self, stream: &str) {
         self.with_reports(|finish| self.streams.release_lane(stream, finish));
+    }
+
+    fn new_lane(&self, key: &str) -> Stream {
+        let mut stream = self.new_stream(key);
+        stream.taps = self.config.debug_taps.as_ref().and_then(|t| t.session(key));
+        stream
     }
 
     fn new_stream(&self, key: &str) -> Stream {
