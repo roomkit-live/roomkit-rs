@@ -95,7 +95,11 @@ async fn finish<S: ConversationStore>(
         &session.channel_id,
         &ChannelType::VOICE,
     );
-    let mut cancelled = TtsCancelledEvent::from(event);
-    cancelled.audio_position_ms = u64::try_from(heard.as_millis()).unwrap_or(u64::MAX);
+    let cancelled = TtsCancelledEvent::new(
+        event.session,
+        "barge_in".into(),
+        event.interrupted_text,
+        u64::try_from(heard.as_millis()).unwrap_or(u64::MAX),
+    );
     hooks.observe_after_context(&cancelled).await;
 }

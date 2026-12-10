@@ -235,13 +235,19 @@ pub struct TtsCancelledEvent {
     pub timestamp: Timestamp,
 }
 
-impl From<BargeInEvent> for TtsCancelledEvent {
-    fn from(event: BargeInEvent) -> Self {
+impl TtsCancelledEvent {
+    /// Record why speech stopped and how much of the utterance played.
+    pub fn new(
+        session: Arc<VoiceSession>,
+        reason: String,
+        text: String,
+        audio_position_ms: u64,
+    ) -> Self {
         Self {
-            session: event.session,
-            reason: "barge_in".into(),
-            text: event.interrupted_text,
-            audio_position_ms: event.audio_position_ms,
+            session,
+            reason,
+            text,
+            audio_position_ms,
             timestamp: SystemEnvironment.now(),
         }
     }
