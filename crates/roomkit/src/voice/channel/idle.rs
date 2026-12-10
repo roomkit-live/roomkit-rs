@@ -29,11 +29,17 @@ pub(in crate::voice) struct SessionPlayback {
     writer: Mutex<()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum StopReason {
+    Replaced,
+    Caller,
+}
+
 #[derive(Default, Debug)]
 struct Utterance {
     id: u64,
     direct: bool,
-    interrupted: watch::Sender<bool>,
+    interrupted: watch::Sender<Option<StopReason>>,
     finished: watch::Sender<bool>,
 }
 
@@ -58,6 +64,18 @@ impl Drop for Claim<'_> {
     }
 }
 
+impl Utterance {
+    fn interrupt(&self, reason: StopReason) -> bool {
+        self.interrupted.send_if_modified(|cut| {
+            if cut.is_some() {
+                return false;
+            }
+            *cut = Some(reason);
+            true
+        })
+    }
+}
+
 impl SessionPlayback {
     async fn claim(&self, direct: bool) -> Claim<'_> {
         let utterance = Arc::new(Utterance {
@@ -77,7 +95,7 @@ impl SessionPlayback {
                     if !direct {
                         return false;
                     }
-                    previous.interrupted.send_replace(true);
+                    previous.interrupt(StopReason::Replaced);
                 }
                 *owner = Some(Arc::clone(&utterance));
                 true
@@ -91,23 +109,25 @@ impl SessionPlayback {
         }
     }
 
-    pub(super) async fn play(
+    pub(super) async fn play<T>(
         &self,
         direct: bool,
-        interrupt: impl FnOnce(),
+        interrupt: impl FnOnce(StopReason) -> T,
         audio: impl Future<Output = Result<(), crate::ChannelError>>,
-    ) -> Result<(), crate::ChannelError> {
+    ) -> Result<Option<T>, crate::ChannelError> {
         let claim = self.claim(direct).await;
         let mut cut = claim.utterance.interrupted.subscribe();
         let _writer = tokio::select! {
             biased;
-            _ = cut.wait_for(|v| *v) => return Ok(()),
+            _ = cut.wait_for(Option::is_some) => return Ok(None),
             writer = self.writer.lock() => writer,
         };
         tokio::select! {
             biased;
-            _ = cut.wait_for(|v| *v) => { interrupt(); Ok(()) }
-            result = audio => result,
+            reason = cut.wait_for(Option::is_some) => {
+                Ok(reason?.map(interrupt))
+            }
+            result = audio => result.map(|()| None),
         }
     }
 
@@ -115,7 +135,7 @@ impl SessionPlayback {
         self.owner
             .borrow()
             .as_ref()
-            .is_some_and(|u| u.direct && !u.interrupted.send_replace(true))
+            .is_some_and(|u| u.direct && u.interrupt(StopReason::Caller))
     }
 
     pub(super) fn id(&self) -> Option<u64> {

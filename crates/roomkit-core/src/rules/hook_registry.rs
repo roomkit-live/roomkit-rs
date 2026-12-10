@@ -97,6 +97,8 @@ pub enum HookTrigger {
     OnPartialTranscription,
     /// Caller speech interrupted playback.
     OnBargeIn,
+    /// Synthesized speech was cut during playback.
+    OnTtsCancelled,
     /// Input PCM level for one voice session.
     OnInputAudioLevel,
     /// Output PCM level for one voice session.
@@ -267,6 +269,7 @@ impl HookTrigger {
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
+            | Self::OnTtsCancelled
             | Self::OnBargeIn
             | Self::OnInputAudioLevel
             | Self::OnOutputAudioLevel
@@ -330,6 +333,7 @@ impl HookTrigger {
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
+            | Self::OnTtsCancelled
             | Self::OnBargeIn
             | Self::OnInputAudioLevel
             | Self::OnOutputAudioLevel
@@ -425,6 +429,7 @@ impl HookTrigger {
             | Self::OnVadSilence
             | Self::OnVadAudioLevel
             | Self::OnPartialTranscription
+            | Self::OnTtsCancelled
             | Self::OnBargeIn
             | Self::OnInputAudioLevel
             | Self::OnOutputAudioLevel

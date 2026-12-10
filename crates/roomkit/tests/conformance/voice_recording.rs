@@ -5,6 +5,7 @@ mod debug_taps;
 mod dtmf;
 mod echo;
 mod format;
+mod interruption;
 mod lifecycle;
 mod members;
 mod notifications;
@@ -75,6 +76,9 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "batch_mode",
             "stt",
             "playback_gates",
+            "playback_gate",
+            "interruption",
+            "backchannels",
             "cancel_audio_gate",
         ],
         "voice.reset_pipeline" => &["streams"],
@@ -187,7 +191,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
             ..Default::default()
         },
         run: Arc::downgrade(run),
-        gates: Mutex::new(optional(spec, "playback_gates")?.unwrap_or_default()),
+        gates: Mutex::new(interruption::playback_gates(spec)?),
         cancel_gate: optional(spec, "cancel_audio_gate")?,
         cancelled: Mutex::default(),
         chunks: Mutex::default(),
@@ -217,10 +221,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         tts: Some(Arc::new(Tts)),
         backend: Some(Arc::<Transport>::clone(&transport)),
-        interruption: Some(InterruptionConfig {
-            strategy: InterruptionStrategy::Immediate,
-            ..Default::default()
-        }),
+        interruption: Some(interruption::config(spec)?),
         ..Default::default()
     };
     let kit = run.kit();

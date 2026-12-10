@@ -87,6 +87,33 @@ impl Scripted for roomkit::voice::DtmfDetectedEvent {
         Ok(self)
     }
 }
+impl Scripted for roomkit::voice::BackchannelEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["text"] = json!(self.text);
+        v["confidence"] = json!(self.confidence);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+
+impl Scripted for roomkit::voice::TtsCancelledEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["text"] = json!(self.text);
+        v["reason"] = json!(self.reason);
+        v["audio_position_ms"] = json!(self.audio_position_ms);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+
 impl Scripted for BargeInEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -182,6 +209,12 @@ macro_rules! register {
             >($hook, $run))),
             HookTrigger::OnDtmf => Some($apply!(turn_hook_handler::<
                 roomkit::voice::DtmfDetectedEvent,
+            >($hook, $run))),
+            HookTrigger::OnBackchannel => Some($apply!(turn_hook_handler::<
+                roomkit::voice::BackchannelEvent,
+            >($hook, $run))),
+            HookTrigger::OnTtsCancelled => Some($apply!(turn_hook_handler::<
+                roomkit::voice::TtsCancelledEvent,
             >($hook, $run))),
             HookTrigger::OnBargeIn => Some($apply!(turn_hook_handler::<BargeInEvent>($hook, $run))),
             HookTrigger::OnPartialTranscription => Some($apply!(turn_hook_handler::<

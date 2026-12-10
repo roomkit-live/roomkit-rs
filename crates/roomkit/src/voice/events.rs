@@ -220,6 +220,37 @@ impl TurnPayload for TranscriptionEvent {
     const TRIGGER: HookTrigger = HookTrigger::OnTranscription;
 }
 
+/// A TTS utterance stopped before playback completed.
+#[derive(Clone, Debug)]
+pub struct TtsCancelledEvent {
+    /// Session that owned the playback.
+    pub session: Arc<VoiceSession>,
+    /// Why the playback stopped.
+    pub reason: String,
+    /// Text handed to the synthesizer.
+    pub text: String,
+    /// Milliseconds of this utterance played when it was cut.
+    pub audio_position_ms: u64,
+    /// Time of cancellation.
+    pub timestamp: Timestamp,
+}
+
+impl From<BargeInEvent> for TtsCancelledEvent {
+    fn from(event: BargeInEvent) -> Self {
+        Self {
+            session: event.session,
+            reason: "barge_in".into(),
+            text: event.interrupted_text,
+            audio_position_ms: event.audio_position_ms,
+            timestamp: SystemEnvironment.now(),
+        }
+    }
+}
+
+impl TurnPayload for TtsCancelledEvent {
+    const TRIGGER: HookTrigger = HookTrigger::OnTtsCancelled;
+}
+
 /// The caller interrupted playback.
 #[derive(Clone, Debug)]
 pub struct BargeInEvent {

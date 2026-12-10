@@ -477,6 +477,7 @@ impl HookPayload for RoomEvent {
                     | HookTrigger::OnVadSilence
                     | HookTrigger::OnVadAudioLevel
                     | HookTrigger::OnPartialTranscription
+                    | HookTrigger::OnTtsCancelled
                     | HookTrigger::OnBargeIn
                     | HookTrigger::OnInputAudioLevel
                     | HookTrigger::OnOutputAudioLevel

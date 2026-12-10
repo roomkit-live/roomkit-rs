@@ -1,11 +1,12 @@
 //! Run one recognition stream per locally detected utterance (RFC §12.2).
 use super::{FinalAudio, StreamingUtterance, Utterance};
+use crate::voice::pipeline::backchannel::SpeechWindow;
 use crate::{
     ChannelError,
     voice::{AudioChunk, SttAudio, SttProvider, TranscriptionResult, pipeline::Recognition},
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 pub(super) async fn transcribe(
@@ -15,11 +16,14 @@ pub(super) async fn transcribe(
     semantic_enabled: bool,
     pipeline_speakers: bool,
 ) -> Result<(), ChannelError> {
-    tx.send(Recognition::SegmentStarted(segment.window, true))
-        .await?;
+    tx.send(Recognition::SegmentStarted(
+        Arc::clone(&segment.window),
+        true,
+    ))
+    .await?;
     let (FinalAudio { frame, speaker }, streamed) = match segment.audio {
         Utterance::Stream(stream) => {
-            let Some(result) = streaming_result(stt, stream, tx).await else {
+            let Some(result) = streaming_result(stt, stream, tx, &segment.window).await else {
                 return Ok(());
             };
             result
@@ -55,12 +59,13 @@ async fn streaming_result(
     stt: &dyn SttProvider,
     segment: StreamingUtterance,
     tx: &mpsc::Sender<Recognition>,
+    window: &SpeechWindow,
 ) -> Option<(FinalAudio, Option<TranscriptionResult>)> {
     let StreamingUtterance {
         audio,
         mut completed,
     } = segment;
-    let stream = collect(stt, audio, tx);
+    let stream = collect(stt, audio, tx, window);
     tokio::pin!(stream);
     tokio::select! {
         end = &mut completed => {
@@ -81,6 +86,7 @@ async fn collect(
     stt: &dyn SttProvider,
     mut audio: mpsc::Receiver<AudioChunk>,
     tx: &mpsc::Sender<Recognition>,
+    window: &SpeechWindow,
 ) -> Option<TranscriptionResult> {
     let chunks = stream::unfold(&mut audio, |rx| async move {
         rx.recv().await.map(|c| (Ok(c), rx))
@@ -99,6 +105,11 @@ async fn collect(
             words.is_final = true;
             stable.push(words.clone());
             partial = None;
+            // Once capture ends, these words belong to the combined final. Sending
+            // them as provisional evidence would ask the detector for two verdicts.
+            if window.finished() {
+                continue;
+            }
             Recognition::StableEvidence(words)
         } else {
             partial = Some(words.clone());

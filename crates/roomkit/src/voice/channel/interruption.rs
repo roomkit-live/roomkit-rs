@@ -42,6 +42,8 @@ pub(super) struct Playback {
     pub(super) start: Option<Duration>,
     pub(super) duration: Option<Duration>,
     pub(super) words: String,
+    first_audio: Option<tokio::time::Instant>,
+    produced: Option<Duration>,
     answer: Option<(ChannelId, Option<EventId>, Option<String>)>,
 }
 
@@ -57,8 +59,25 @@ impl Playback {
                     e.correlation_id.clone(),
                 )
             }),
-            duration: None,
+            ..Default::default()
         }
+    }
+
+    pub(super) fn note_chunk(&mut self, duration: Option<Duration>) {
+        self.first_audio
+            .get_or_insert_with(tokio::time::Instant::now);
+        self.produced = duration;
+    }
+
+    pub(super) fn played(&self, position: Option<Duration>) -> Duration {
+        if let Some((start, end)) = self.start.zip(position) {
+            return end.saturating_sub(start);
+        }
+        let elapsed = self
+            .first_audio
+            .map_or(Duration::ZERO, |start| start.elapsed());
+        self.produced
+            .map_or(elapsed, |produced| elapsed.min(produced))
     }
 
     fn matches(&self, event: &RoomEvent) -> bool {
@@ -132,6 +151,33 @@ pub(super) async fn record<S: ConversationStore>(
     Ok(())
 }
 
+pub(super) async fn direct_cut<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    bound: &Bound,
+    words: &str,
+    position: Duration,
+    total: Option<Duration>,
+) -> Result<(), ChannelError> {
+    let session = &bound.session;
+    let hooks = kit.inner.wiring().channel_hooks(
+        &session.room_id,
+        &session.channel_id,
+        &ChannelType::VOICE,
+    );
+    let ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
+    let cut = BargeInEvent::new(Arc::clone(session), words.to_owned(), ms);
+    hooks.observe_after_context(&cut).await;
+    if !words.is_empty() {
+        let note = interruption_note(session, words, position, total);
+        kit.commit_event(&session.room_id, note, CommitEventOptions::default())
+            .await?;
+    }
+    hooks
+        .observe_after_context(&crate::voice::TtsCancelledEvent::from(cut))
+        .await;
+    Ok(())
+}
+
 async fn mark_unheard<S: ConversationStore>(
     kit: &RoomKit<S>,
     session: &VoiceSession,
@@ -167,45 +213,72 @@ impl Playback {
         if self.words.trim().is_empty() || expected.is_some_and(|d| heard >= d) {
             return None;
         }
-        let mut record = RoomEvent::new(
-            session.room_id.clone(),
-            EventSource::new(session.channel_id.clone(), ChannelType::VOICE),
-            TextContent::new(self.words),
+        let mut record = interruption_note(session, &self.words, heard, expected);
+        record.metadata.insert(
+            "answer_channel_id".into(),
+            answer.source.channel_id.as_str().into(),
         );
-        record.visibility = Visibility::Internal;
-        record.status = EventStatus::Delivered;
-        record.metadata = [
-            ("interrupted".into(), true.into()),
-            (
-                "played_ms".into(),
-                u64::try_from(heard.as_millis()).unwrap_or(u64::MAX).into(),
-            ),
-            ("voice_session_id".into(), session.id.clone().into()),
-            (
-                "answer_channel_id".into(),
-                answer.source.channel_id.as_str().into(),
-            ),
-            (
-                "answer_responds_to".into(),
-                serde_json::json!(answer.responds_to),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        if let Some(total) = expected {
-            record.metadata.insert(
-                "played_percentage".into(),
-                ((heard.as_secs_f64() / total.as_secs_f64() * 1000.0).round() / 10.0).into(),
-            );
-        }
+        record.metadata.insert(
+            "answer_responds_to".into(),
+            serde_json::json!(answer.responds_to),
+        );
         Some(record)
     }
+}
+
+fn interruption_note(
+    session: &VoiceSession,
+    words: &str,
+    played: Duration,
+    total: Option<Duration>,
+) -> RoomEvent {
+    let mut event = RoomEvent::new(
+        session.room_id.clone(),
+        EventSource::new(session.channel_id.clone(), ChannelType::VOICE),
+        TextContent::new(words),
+    );
+    event.visibility = Visibility::Internal;
+    event.status = EventStatus::Delivered;
+    event.metadata.insert("interrupted".into(), true.into());
+    event
+        .metadata
+        .insert("voice_session_id".into(), session.id.clone().into());
+    event.metadata.insert(
+        "played_ms".into(),
+        u64::try_from(played.as_millis()).unwrap_or(u64::MAX).into(),
+    );
+    if let Some(total) = total.filter(|d| !d.is_zero()) {
+        let fraction = played.min(total).as_secs_f64() / total.as_secs_f64();
+        event.metadata.insert(
+            "played_percentage".into(),
+            ((fraction * 1000.0).round() / 10.0).into(),
+        );
+    }
+    event
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{ParticipantId, RoomId};
+
+    // Python: tests/test_voice_played_position.py::test_barge_in_threshold_ignores_synthesis_latency
+    #[tokio::test(start_paused = true)]
+    async fn played_position_excludes_synthesis_and_a_stalled_output() {
+        let mut playback = Playback::default();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(playback.played(None), Duration::ZERO);
+        playback.note_chunk(Some(Duration::from_millis(100)));
+        tokio::time::advance(Duration::from_millis(30)).await;
+        assert_eq!(playback.played(None), Duration::from_millis(30));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(playback.played(None), Duration::from_millis(100));
+        playback.start = Some(Duration::from_millis(500));
+        assert_eq!(
+            playback.played(Some(Duration::from_millis(520))),
+            Duration::from_millis(20)
+        );
+    }
 
     #[test]
     fn a_cut_uses_the_spoken_copy_and_only_the_playing_response() -> Result<(), ChannelError> {

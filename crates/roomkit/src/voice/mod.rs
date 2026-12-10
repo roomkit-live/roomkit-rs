@@ -13,8 +13,8 @@ mod events;
 pub use events::{
     AudioLevelEvent, BackchannelEvent, BargeInEvent, PartialTranscriptionEvent,
     PartialTranscriptionEventOptions, RecordingStartedEvent, RecordingStoppedEvent, SpeechBoundary,
-    TranscriptionEvent, TranscriptionEventOptions, TtsText, TurnCompleteEvent, TurnIncompleteEvent,
-    VadAudioLevelEvent, VadSilenceEvent,
+    TranscriptionEvent, TranscriptionEventOptions, TtsCancelledEvent, TtsText, TurnCompleteEvent,
+    TurnIncompleteEvent, VadAudioLevelEvent, VadSilenceEvent,
 };
 mod channel;
 pub use channel::SpeakerChangeEvent;

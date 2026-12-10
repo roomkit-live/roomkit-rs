@@ -233,19 +233,18 @@ async fn playback(
         biased;
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
-        result = bound.session.playback.play(false, || backend.interrupt(&bound.session),
-            send(bound, backend, event, words, chunks)) => result,
+        result = bound.session.playback.play(false, |_| backend.interrupt(&bound.session), async {
+            *lock(&bound.playing) = Playback::new(event, words, backend.rendered_audio(&bound.session));
+            send(bound, backend, chunks).await
+        }) => result.map(|_| ()),
     }
 }
 
 pub(super) async fn send(
     bound: &Bound,
     backend: &dyn VoiceBackend,
-    event: Option<&RoomEvent>,
-    words: &str,
     chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
 ) -> Result<(), ChannelError> {
-    *lock(&bound.playing) = Playback::new(event, words, backend.rendered_audio(&bound.session));
     let _echo = bound.output.as_ref().and_then(|o| o.begin_playback());
     let chunks = super::output::processed(
         bound.output.as_ref(),
@@ -260,8 +259,11 @@ pub(super) async fn send(
                 lock(&bound.playing).duration = length.duration();
                 return None;
             };
-            if let Ok(chunk) = &chunk {
+            if let Ok(chunk) = &chunk
+                && !chunk.data.is_empty()
+            {
                 length.add(chunk);
+                lock(&bound.playing).note_chunk(length.duration());
             }
             Some((chunk, (chunks, length)))
         },
