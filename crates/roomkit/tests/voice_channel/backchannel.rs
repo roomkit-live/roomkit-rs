@@ -236,7 +236,7 @@ async fn direct_speech_owns_its_cut_while_an_older_answer_is_pending() -> Result
         loop {
             let timeline = call
                 .kit
-                .get_timeline(&call.room, Default::default())
+                .get_timeline(&call.room, roomkit::GetTimelineOptions::default())
                 .await?;
             let note = timeline
                 .iter()
