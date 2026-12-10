@@ -257,7 +257,7 @@ pub(super) fn blocked(
 pub(super) fn stored_visibility(event: &RoomEvent, context: &RoomContext) -> Visibility {
     context.get_binding(&event.source.channel_id).map_or_else(
         || event.visibility.clone(),
-        |source| permissions::effective_visibility(&event.visibility, source, &context.bindings),
+        |source| permissions::committed_visibility(event, source, &context.bindings),
     )
 }
 

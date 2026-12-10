@@ -37,6 +37,14 @@ pub enum InjectionStatus {
     Unknown,
 }
 
+/// The intent of an event the application reports (RFC §12.4, A reported
+/// event): information the model judges, which each provider places where
+/// its wire takes information rather than an instruction. Python's
+/// `EVENT_INTENT`, which its package does not export: read by the realtime
+/// crate and its providers.
+#[doc(hidden)]
+pub const EVENT_INTENT: &str = "event";
+
 /// Keyword arguments of a channel's direct text injection (RFC §12.4).
 /// Providers receive the resulting role and silence flag in their provider options.
 #[derive(Clone, Debug)]

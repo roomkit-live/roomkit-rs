@@ -437,6 +437,7 @@ read is ever handed one.
 | `roomkit::model::DeliveryResultStatus` | Values of `roomkit.DeliveryResult.__init__(status)`: `sent`, `queued`, `failed` |
 | `roomkit::model::DeliveryOutcomeStatus` | Values of `roomkit.DeliveryOutcome.__init__(status)`: `queued`, `sent`, `blocked`, `unavailable`, `failed`, `unknown` |
 | `roomkit::model::RichFormat` | Values of `roomkit.models.RichContent.__init__(format)`: `html`, `markdown` |
+| `roomkit::model::ReportPriority` | Values of `roomkit.EventReport.__init__(priority)`: `low`, `normal`, `high`, `critical` |
 | `roomkit::model::ToolCallStatus` | Values of `roomkit.ToolCallContent.__init__(status)`: `pending`, `completed`, `failed` |
 | `roomkit_ai::AiRole` | Values of `roomkit.providers.ai.AIMessage.__init__(role)`: `system`, `user`, `assistant`, `tool` |
 | `roomkit::model::LoopEndReason` | Values of `roomkit.models.LoopEndMarker.__init__(reason)`: `completed`, `max_rounds`, `timeout`, `budget_exceeded`, `truncated`, `empty_response`, `unfinished`, `force_stopped`, `cancelled`, `error` |

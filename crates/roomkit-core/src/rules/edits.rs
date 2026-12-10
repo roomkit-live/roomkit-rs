@@ -192,12 +192,15 @@ pub(crate) fn holds_change(content: &EventContent) -> bool {
 }
 
 /// Whether no agent takes a turn on `event` (RFC §6.4): an agent answers a
-/// message or an instruction, never a change (§10.3). A notice, a
-/// reaction, a participant's arrival or a tool call's record is stored,
-/// and answered by no turn. Python's `opens_no_turn`.
+/// message, an instruction or a reported event, which its speak policy
+/// judges (RFC §10.1.2), never a change (§10.3). A notice, a reaction, a
+/// participant's arrival or a tool call's record is stored, and answered by
+/// no turn. Python's `opens_no_turn`.
 pub fn opens_no_turn(event: &RoomEvent) -> bool {
-    !matches!(event.r#type, EventType::Message | EventType::Instruction)
-        || holds_change(&event.content)
+    !matches!(
+        event.r#type,
+        EventType::Message | EventType::Instruction | EventType::Report
+    ) || holds_change(&event.content)
 }
 
 /// Whether `event`, making `mutation`, may change `target`, the event the

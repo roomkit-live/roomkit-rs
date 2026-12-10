@@ -19,6 +19,10 @@ impl Loop {
         messages: &mut Vec<Message>,
         (steering, out): (&Steering, &Yielder<Result<TurnItem, ProviderError>>),
     ) -> Result<Option<LoopEndReason>, ProviderError> {
+        // A report's turn may end with no text, its tool rounds or not: an
+        // empty answer is the agent saying nothing, never tried again (RFC
+        // §10.1.2 rule 3).
+        let had_tool_round = had_tool_round && self.context.report.is_none();
         let finish = generation.done.finish_reason;
         let policy = self.continuation.as_ref().filter(|_| has_tools);
         match limits.try_again(had_tool_round, &generation.text, finish, policy, || {

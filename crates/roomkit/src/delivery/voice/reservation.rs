@@ -9,8 +9,11 @@ use crate::{
     },
     locks::HeldLock,
     model::{ChannelId, RoomId},
-    voice::{InjectionStatus, SessionInjectTextOptions, VoiceInjectionResult, VoiceSession},
+    voice::{
+        EVENT_INTENT, InjectionStatus, SessionInjectTextOptions, VoiceInjectionResult, VoiceSession,
+    },
 };
+use roomkit_core::rules::transcript::{mark_report, without_mark_copies};
 use std::sync::Arc;
 mod attempt;
 use attempt::Attempt;
@@ -174,15 +177,31 @@ async fn submit<S: ConversationStore>(
     let Some(host) = pinned.channel.realtime_model_host() else {
         return DeliveryOutcome::unavailable("channel_unavailable", vec![id.to_string()]);
     };
+    // An instruction directs the model; content is what someone said; a
+    // report is an event the model judges, the event intent (RFC §12.4).
+    let (role, text) = match &ctx.report {
+        // A reported event: marked as one, what it says in a block of its
+        // own, its copies of the runtime's marks replaced as it is written
+        // (RFC §12.4, A reported event).
+        Some(report) => (
+            EVENT_INTENT,
+            mark_report(&without_mark_copies(&ctx.content), report),
+        ),
+        None if ctx.instruction => ("system", ctx.content.clone()),
+        None => ("user", ctx.content.clone()),
+    };
     let options = SessionInjectTextOptions {
-        role: if ctx.instruction { "system" } else { "user" }.into(),
+        role: role.into(),
         silent,
         chain_depth: if silent { 0 } else { ctx.chain_depth },
         ..Default::default()
     };
     *started = true;
-    let call = host.inject_text(session, &ctx.content, &options);
-    let out = match crate::voice::within_delivery(ctx.runtime_record.is_some(), call).await {
+    let call = host.inject_text(session, &text, &options);
+    // The runtime's own text (a hand-back, a report's mark) was cleaned as
+    // it was written: the injection keeps its marks (RFC §6.4).
+    let runtime = ctx.runtime_record.is_some() || ctx.report.is_some();
+    let out = match crate::voice::within_delivery(runtime, call).await {
         Ok(result) => reported(result, &session.id),
         Err(err) => problem(
             Status::Unknown,

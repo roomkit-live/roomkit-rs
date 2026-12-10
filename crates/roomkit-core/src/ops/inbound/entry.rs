@@ -76,7 +76,7 @@ impl Machine {
     ) {
         self.call.channel_id = Some(message.channel_id.clone());
         let draw = self.cascade.drawn_on().filter(|_| !self.message_precharged);
-        let (channel, message) = match arrival::admit(cx.config, message, draw) {
+        let (channel, message) = match arrival::admit(cx.config, message, draw, answers.as_ref()) {
             Ok(Admitted::Message { channel, message }) => (*channel, *message),
             Ok(Admitted::Refused(refused)) => return self.end(cx, Ok(*refused)),
             Err(error) => return self.end(cx, Err(error)),

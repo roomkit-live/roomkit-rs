@@ -17,8 +17,8 @@ use super::super::unicode;
 use super::marks::PEOPLE_NOTE_OPENING;
 use super::quote::{bounded_text, quoted};
 use crate::model::{
-    ChannelBinding, ChannelId, ChannelType, Participant, ParticipantRole, ParticipantStatus,
-    RoomContext, RoomEvent,
+    ChannelBinding, ChannelId, ChannelType, EventType, Participant, ParticipantRole,
+    ParticipantStatus, RoomContext, RoomEvent,
 };
 
 /// The characters an identifier keeps beside its letters, marks and digits.
@@ -120,9 +120,10 @@ pub(super) fn ranked(name: String, rank: u32) -> String {
 /// name it is not when an earlier source's name reads like it
 /// (`Alice (2, not Alice)`), or its channel as the room addresses it
 /// (`@sms1`) when its author has no name; `None` for the runtime's system
-/// events.
+/// events and for an event the application reports, which nobody in the
+/// conversation said (RFC §10.1.2).
 pub(super) fn speaker(event: &RoomEvent, authors: &mut Authors<'_>) -> Option<Speaker> {
-    if event.source.channel_type == ChannelType::SYSTEM {
+    if event.source.channel_type == ChannelType::SYSTEM || event.r#type == EventType::Report {
         return None;
     }
     let source = authors.source(event);

@@ -674,6 +674,7 @@ impl From<InboundError> for RoomKitError {
             InboundError::StandaloneOutsideInstruction => {
                 Self::Value("standalone applies to an INSTRUCTION only".to_owned())
             }
+            InboundError::ReportMisuse(misuse) => Self::Value(misuse.message().to_owned()),
             InboundError::InternalVisibility => internal_visibility(),
             InboundError::Refused { reason } => {
                 Self::Value(format!("the event was refused before its commit: {reason}"))

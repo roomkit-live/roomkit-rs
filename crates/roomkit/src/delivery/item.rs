@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use roomkit_core::model::{ChannelId, Metadata, RoomId, Timestamp};
+use roomkit_core::model::{ChannelId, EventReport, Metadata, RoomId, Timestamp};
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,7 +37,8 @@ pub enum DeliveryItemStatus {
 /// A serializable delivery request, the unit of work of a delivery queue
 /// (RFC §22.2): Python's `DeliveryItem(*, id=<factory>, room_id, content,
 /// channel_id=None, addressed_to=None, idempotency_key=None,
-/// session_id=None, chain_depth=0, instruction=False, strategy=<factory>,
+/// session_id=None, chain_depth=0, instruction=False, report=None,
+/// silent=False, strategy=<factory>,
 /// metadata=<factory>, runtime_record=None, retry_count=0, max_retries=3,
 /// created_at=<factory>,
 /// status=PENDING, worker_id=None, error=None, outcome=None)`. It keeps the
@@ -70,6 +71,13 @@ pub struct DeliveryItem {
     /// Whether it is the application's direction to an agent (RFC §10.1.1).
     #[serde(default)]
     pub instruction: bool,
+    /// What happened, when it reports an event (RFC §22.1, Report
+    /// delivery): a `REPORT` its publication carries, never an instruction.
+    #[serde(default)]
+    pub report: Option<EventReport>,
+    /// A report told without opening a turn (RFC §10.1.2 rule 4).
+    #[serde(default)]
+    pub silent: bool,
     /// Its strategy in its serialized form, `{"type": ..., "params": {...}}`
     /// (`serialize_strategy`).
     #[serde(default = "immediate")]
@@ -146,6 +154,8 @@ impl DeliveryItem {
             session_id: None,
             chain_depth: 0,
             instruction: false,
+            report: None,
+            silent: false,
             strategy: immediate(),
             metadata: Metadata::new(),
             runtime_record: None,

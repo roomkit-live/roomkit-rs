@@ -238,6 +238,7 @@ impl<S: ConversationStore> RoomKit<S> {
             key,
             runtime_record: request.runtime_record.clone(),
             own: true,
+            report_record: false,
         };
         let result = self
             .publish_within(section, message, &request.room_id, publishing)
@@ -372,11 +373,15 @@ fn publication<S>(
         key => key.clone(),
     };
     let message = InboundMessage {
-        event_type: if request.instruction {
+        event_type: if request.report.is_some() {
+            EventType::Report
+        } else if request.instruction {
             EventType::Instruction
         } else {
             EventType::Message
         },
+        report: request.report.clone(),
+        silent: request.silent,
         metadata: request.metadata.clone(),
         addressed_to: request.addressed_to.clone(),
         idempotency_key: stored.clone(),

@@ -181,14 +181,19 @@ async fn read<S: ConversationStore>(
     read_through: Option<u64>,
     inline_rows: bool,
 ) -> Result<(Vec<RoomEvent>, Option<u64>), StoreError> {
+    // The conversation: its messages and the events the application reported
+    // (RFC §10.1.2), which the agents read in their history.
     let messages = EventFilter {
-        event_types: Some(vec![EventType::Message]),
+        event_types: Some(vec![EventType::Message, EventType::Report]),
         include_blocked: true,
         ..EventFilter::default()
     };
     let options = messages_up_to(event, messages, window, read_through);
     let (mut history, history_start_index) = read_messages(store, event, options, window).await?;
-    if !matches!(event.r#type, EventType::Message | EventType::Instruction) {
+    if !matches!(
+        event.r#type,
+        EventType::Message | EventType::Instruction | EventType::Report
+    ) {
         history.push(stored(store, event).await);
     }
     if inline_rows {

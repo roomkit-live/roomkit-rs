@@ -23,6 +23,10 @@ pub enum EventType {
     System,
     /// The application directs an agent; delivered to it, never stored.
     Instruction,
+    /// An event the application reports: what happened outside the
+    /// conversation, stored and shown, for the agents to judge (RFC
+    /// §10.1.2).
+    Report,
     /// A user is typing.
     Typing,
     /// A user has read up to an index.

@@ -43,10 +43,14 @@ pub fn asking_label(
 }
 
 /// Whether `event` is a turn the conversation counts: it has text, and is
-/// neither a tool call's record nor the application's instruction.
+/// neither a tool call's record, the application's instruction nor an
+/// event it reports (RFC §10.1.2), which nobody in the conversation said.
 fn a_turn(event: &RoomEvent) -> bool {
     !matches!(
         event.r#type,
-        EventType::Instruction | EventType::ToolCallStart | EventType::ToolCallEnd
+        EventType::Instruction
+            | EventType::Report
+            | EventType::ToolCallStart
+            | EventType::ToolCallEnd
     ) && !text_of(&event.content).trim().is_empty()
 }

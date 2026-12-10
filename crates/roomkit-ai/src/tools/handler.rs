@@ -287,6 +287,7 @@ impl DynToolset for ServedBy {
         Box::pin(within_call(
             within,
             asked,
+            context.report,
             context.room_metadata,
             async move {
                 match handler.call(call.name.clone(), call.arguments).await {

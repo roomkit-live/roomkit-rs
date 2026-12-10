@@ -801,7 +801,7 @@ impl Machine {
     ) {
         let pass = Draw::Pass(self.cascade.budget.clone());
         let draw = (!adopted.message_precharged).then_some(&pass);
-        let (channel, message) = match arrival::admit(cx.config, message, draw) {
+        let (channel, message) = match arrival::admit(cx.config, message, draw, answers.as_ref()) {
             Ok(arrival::Admitted::Message { channel, message }) => (*channel, *message),
             Ok(arrival::Admitted::Refused(refused)) => {
                 return self.settle_entry(cx, &adopted, Ok(*refused));

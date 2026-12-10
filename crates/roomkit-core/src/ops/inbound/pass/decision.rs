@@ -454,7 +454,7 @@ impl CommitPass {
         if let Some(refusal) = permissions::write_refusal(source) {
             return Err(refusal);
         }
-        event.visibility = permissions::effective_visibility(&event.visibility, source, bindings);
+        event.visibility = permissions::committed_visibility(event, source, bindings);
         if let Some(accepted) = &self.accepted {
             accepted.narrow(event, bindings);
         }

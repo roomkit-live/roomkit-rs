@@ -4,12 +4,17 @@ use super::{
     strategy::DeliveryContext,
 };
 use crate::{
-    ConversationStore, RoomKitError,
+    ConversationStore, ProcessInboundOptions, RoomKitError,
     channel::DynChannel,
-    model::{Access, ChannelBinding, ChannelId, DeliveryError, RoomStatus},
+    kit::Publishing,
+    model::{
+        Access, ChannelBinding, ChannelId, DeliveryError, EventType, InboundMessage, RoomStatus,
+        TextContent, Visibility,
+    },
     turns::TurnWiring,
     voice::{RealtimeModelHost, VoiceSession, VoiceSessionState, WaitIdleOptions},
 };
+use roomkit_core::rules::{publications, reports};
 use std::{sync::Arc, time::Duration};
 mod reservation;
 
@@ -203,11 +208,19 @@ fn problem(
     outcome
 }
 
+/// Injects the pinned sessions once per key, retaining every target's
+/// outcome. A report is first recorded in the room, and injected unless its
+/// hooks blocked it or made it silent (RFC §22.1, Report delivery).
 pub(super) async fn deliver<S: ConversationStore>(
     ctx: &DeliveryContext<S>,
     id: &ChannelId,
     pinned: &Pinned,
 ) -> Result<DeliveryOutcome, RoomKitError> {
+    if ctx.report.is_some()
+        && let Some(recorded) = record_report(ctx, id).await?
+    {
+        return Ok(recorded);
+    }
     let mut rows = Vec::new();
     for session in &pinned.sessions {
         rows.push((
@@ -216,6 +229,59 @@ pub(super) async fn deliver<S: ConversationStore>(
         ));
     }
     Ok(aggregate(rows))
+}
+
+/// Commits the report a realtime delivery injects to the room, before the
+/// injection (RFC §22.1, Report delivery): a `REPORT` the framework writes on
+/// `id`, shown to the room's transports alone, the session being the agent
+/// told. The outcome that ends the delivery there, a refusal or a silent
+/// report's, which is shown and never injected; `None` to inject. A keyed
+/// delivery records under its publication key, so a replay records nothing
+/// twice and goes on to its sessions' own replay. Python's `_record_report`.
+async fn record_report<S: ConversationStore>(
+    ctx: &DeliveryContext<S>,
+    id: &ChannelId,
+) -> Result<Option<DeliveryOutcome>, RoomKitError> {
+    let stored = ctx
+        .idempotency_key
+        .as_deref()
+        .map(publications::publication_key);
+    let message = InboundMessage {
+        event_type: EventType::Report,
+        metadata: ctx.metadata.clone(),
+        report: ctx.report.clone(),
+        silent: ctx.silent,
+        visibility: Visibility::Transport,
+        idempotency_key: stored.clone(),
+        chain_depth: ctx.chain_depth,
+        ..InboundMessage::new(
+            id.clone(),
+            super::targets::SYSTEM_SENDER_ID,
+            TextContent::new(ctx.content.clone()),
+        )
+    };
+    let publishing = Publishing {
+        key: stored.filter(|key| publications::is_reserved(key)),
+        runtime_record: None,
+        own: true,
+        report_record: true,
+    };
+    let options = ProcessInboundOptions {
+        room_id: Some(ctx.room_id.clone()),
+        ..ProcessInboundOptions::default()
+    };
+    let result = ctx.kit.run_message(message, options, publishing).await?;
+    if result.blocked {
+        if result.duplicate {
+            return Ok(None);
+        }
+        let reason = result.reason.unwrap_or_else(|| "report_blocked".to_owned());
+        return Ok(Some(DeliveryOutcome::blocked(reason)));
+    }
+    if result.event.as_ref().is_some_and(reports::is_silent_report) {
+        return Ok(Some(DeliveryOutcome::new(DeliveryOutcomeStatus::Sent)));
+    }
+    Ok(None)
 }
 
 fn aggregate(rows: Vec<(String, DeliveryOutcome)>) -> DeliveryOutcome {

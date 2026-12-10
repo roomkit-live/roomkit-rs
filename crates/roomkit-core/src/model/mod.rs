@@ -28,6 +28,7 @@ mod output;
 mod participant;
 mod persistence;
 mod positive;
+mod report;
 mod response_metadata;
 
 #[doc(hidden)]
@@ -76,6 +77,7 @@ pub use participant::{
 };
 pub use persistence::PersistencePolicy;
 pub use post::Post;
+pub use report::{EventReport, REPORT, ReportPriority, SILENT};
 pub use response_metadata::{ResponseMetadata, TURNS_KEY};
 pub use room::{AgentResponsePolicy, Room, RoomStatus, RoomTimers};
 pub use side_effects::{Confidence, Observation, Task, TaskStatus};

@@ -48,7 +48,7 @@ use crate::rules::chain_depth::Draw;
 use crate::rules::instructions::InstructionRefusal;
 use crate::rules::routing::{self, RouteQuery, Sender};
 use crate::rules::transcript::RUNTIME_RECORD;
-use crate::rules::{addresses, idempotency, permissions, publications};
+use crate::rules::{addresses, idempotency, permissions, publications, reports};
 
 /// How many times a message is routed before it gets a new room: once, then
 /// once more when the room it was routed to is no longer its own by the
@@ -97,7 +97,13 @@ pub(super) fn admit(
     config: &KitConfig,
     message: InboundMessage,
     draw: Option<&Draw>,
+    answers: Option<&MessageAnswers>,
 ) -> Result<Admitted, InboundError> {
+    if let Some(misuse) =
+        reports::misuse(message.event_type, message.report.as_ref(), message.silent)
+    {
+        return Err(InboundError::ReportMisuse(misuse));
+    }
     if draw.is_some_and(|draw| !draw.take()) {
         return Ok(Admitted::Refused(Box::new(result::past_the_budget())));
     }
@@ -105,6 +111,10 @@ pub(super) fn admit(
     message.idempotency_key = idempotency::key(message.idempotency_key);
     if let Admission::Refused(refusal) = instructions::admit(config, (&message).into())? {
         return Ok(Admitted::Refused(Box::new(instructions::refused(refusal))));
+    }
+    let record = answers.is_some_and(|answers| answers.report_record);
+    if reports::unaddressed(&message, record) {
+        return Ok(Admitted::Refused(Box::new(result::unaddressed_report())));
     }
     Ok(Admitted::Message {
         channel: Box::new(channel),

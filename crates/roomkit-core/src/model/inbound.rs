@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelId, EventContent, EventId, EventType, Metadata, Visibility};
+use super::{ChannelId, EventContent, EventId, EventReport, EventType, Metadata, Visibility};
 
 /// The normalized form of a message arriving from outside (RFC §5.12).
 ///
@@ -19,8 +19,9 @@ pub struct InboundMessage {
     pub sender_id: String,
     /// The parsed content.
     pub content: EventContent,
-    /// The event type: `message`, `system` for a session start, or
-    /// `instruction` (RFC §10.1.1).
+    /// The event type: `message`, `system` for a session start,
+    /// `instruction` (RFC §10.1.1), or `report` (RFC §10.1.2), which a
+    /// message carrying a report is committed as whatever it names.
     #[serde(default)]
     pub event_type: EventType,
     /// The provider's reference.
@@ -67,6 +68,16 @@ pub struct InboundMessage {
     /// §10.1.1).
     #[serde(default)]
     pub standalone: bool,
+    /// What happened outside the conversation (RFC §10.1.2): the message is
+    /// committed as a `report` event, shown to the room, which the agents
+    /// it addresses judge, their speak policy consulted. A `message` or a
+    /// `report` only.
+    #[serde(default)]
+    pub report: Option<EventReport>,
+    /// A report shown to the room and read by no agent (RFC §10.1.2 rule
+    /// 4): committed for the transports alone. Reports only.
+    #[serde(default)]
+    pub silent: bool,
     /// The caller's name for the message's delivery while it is in flight;
     /// never stored (RFC §10.1).
     #[serde(default)]
@@ -97,6 +108,8 @@ impl InboundMessage {
             response_visibility: None,
             chain_depth: 0,
             standalone: false,
+            report: None,
+            silent: false,
             delivery_key: None,
         }
     }

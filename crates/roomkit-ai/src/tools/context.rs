@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use roomkit::model::{Metadata, Room, RoomId};
+use roomkit::model::{EventReport, Metadata, Room, RoomId};
 
 use super::{AiTool, ToolCallContext};
 use crate::AiError;
@@ -136,6 +136,17 @@ pub fn current_tool_requester() -> Option<String> {
     current()?.turn.requester.clone()
 }
 
+/// The report of the event that opened the turn the caller executes under
+/// (RFC §10.1.1 step 9, §21.4): its source, kind and priority, so that a
+/// gate can ask the user before a tool runs in a turn an event opened
+/// rather than a person. `None` for any other turn, outside a turn, and on
+/// a realtime tool call, which runs no turn: a host that gates a realtime
+/// session's tools keeps what it delivered there itself. Python's
+/// `current_tool_report`.
+pub fn current_tool_report() -> Option<EventReport> {
+    current()?.event_report.clone()
+}
+
 /// The captured response depth, even after a kept child outlives the
 /// scope (RFC §21.4). Zero outside a scope. Reading this value does not
 /// keep the scope's live depth in force for calls into a kit.
@@ -183,6 +194,9 @@ pub fn current_tool_actor_id() -> Option<String> {
 #[derive(Clone)]
 struct Scope {
     turn: ToolTurnContextOptions,
+    /// The report of the event that opened the turn (RFC §10.1.1 step 9),
+    /// read with [`current_tool_report`].
+    event_report: Option<EventReport>,
     room_metadata: Option<Arc<Metadata>>,
     catalogue: Catalogue,
     closing: ClosingContext,
@@ -201,6 +215,7 @@ impl Scope {
         }
         Self {
             turn,
+            event_report: None,
             room_metadata,
             catalogue: Catalogue::default(),
             closing: closing_context(),
@@ -232,6 +247,7 @@ pub(crate) fn continue_ai_turn<F: Future>(
     let scope = current().map(|parent| {
         Arc::new(Scope {
             turn: parent.turn.clone(),
+            event_report: parent.event_report.clone(),
             room_metadata: parent.room_metadata.clone(),
             catalogue: parent.catalogue.for_loop(),
             closing: parent.closing.clone(),
@@ -318,6 +334,7 @@ pub(crate) fn record_tool_declaration(name: &str) {
 pub(crate) async fn within_call<T>(
     call: ToolCallContext,
     (actor_id, requester): (Option<String>, Option<String>),
+    event_report: Option<EventReport>,
     room_metadata: Option<Arc<Metadata>>,
     work: impl Future<Output = T>,
 ) -> T {
@@ -330,6 +347,7 @@ pub(crate) async fn within_call<T>(
                 requester: requester.or_else(|| parent.turn.requester.clone()),
                 ..parent.turn.clone()
             },
+            event_report: event_report.or_else(|| parent.event_report.clone()),
             room_metadata: parent.room_metadata.clone(),
             catalogue: parent.catalogue.clone(),
             closing: parent.closing.clone(),
@@ -344,6 +362,7 @@ pub(crate) async fn within_call<T>(
                 requester,
                 ..Default::default()
             },
+            event_report,
             room_metadata,
             catalogue: Catalogue::default(),
             closing: closing_context(),
@@ -372,6 +391,7 @@ pub(crate) async fn within_closing_context<F: Future>(
     let mut scope = match current() {
         Some(parent) => Scope {
             turn: parent.turn.clone(),
+            event_report: parent.event_report.clone(),
             room_metadata: parent.room_metadata.clone(),
             catalogue: parent.catalogue.clone(),
             closing: parent.closing.clone(),

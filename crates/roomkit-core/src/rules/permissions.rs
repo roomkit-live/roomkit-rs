@@ -228,6 +228,22 @@ pub(crate) fn effective_visibility(
     requested.intersect(&source.visibility, category_in(bindings))
 }
 
+/// The visibility `event` is committed with: its [`effective_visibility`],
+/// and for a silent report, one its hooks made silent included, within the
+/// room's transports (RFC §10.1.2 rule 4): no agent is delivered it, nor
+/// reads it in a history rebuilt for it.
+pub(crate) fn committed_visibility(
+    event: &RoomEvent,
+    source: &ChannelBinding,
+    bindings: &[ChannelBinding],
+) -> Visibility {
+    let stamped = effective_visibility(&event.visibility, source, bindings);
+    if crate::rules::reports::is_silent_report(event) {
+        return stamped.intersect(&Visibility::Transport, category_in(bindings));
+    }
+    stamped
+}
+
 /// The visibility of a response to a message whose answers may go to
 /// `within`, the message's `response_visibility` (RFC §5.12, gap G-073):
 /// what the response's channel gave it, `given`, narrowed to `within`, a

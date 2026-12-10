@@ -1278,6 +1278,10 @@ fn deliver_options_defaults_as_python() {
     assert_eq!(defaults.chain_depth, 0);
     // roomkit.RoomKit.deliver(instruction) = False
     assert!(!defaults.instruction);
+    // roomkit.RoomKit.deliver(report) = None
+    assert!(defaults.report.is_none());
+    // roomkit.RoomKit.deliver(silent) = False
+    assert!(!defaults.silent);
     // roomkit.RoomKit.deliver(organization_id) = None
     assert!(defaults.organization_id.is_none());
 }

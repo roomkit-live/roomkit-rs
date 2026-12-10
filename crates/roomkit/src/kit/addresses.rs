@@ -30,6 +30,7 @@ impl<S> Inner<S> {
             publication: None,
             runtime_record: None,
             framework_own: false,
+            report_record: false,
         })
     }
 }

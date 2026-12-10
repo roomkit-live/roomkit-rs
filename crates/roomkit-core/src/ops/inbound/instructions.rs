@@ -134,28 +134,36 @@ pub(super) fn without_instructions(
     injected
         .into_iter()
         .filter(|injected| {
-            let instruction = injected.event.r#type == EventType::Instruction;
-            if instruction {
+            // Only the application issues an instruction, and only it
+            // reports an event (RFC §10.1.2 rule 7).
+            let application_s = matches!(
+                injected.event.r#type,
+                EventType::Instruction | EventType::Report
+            );
+            if application_s {
                 tracing::warn!(
                     target: "roomkit::core::inbound",
                     room_id = %trigger.room_id,
                     event_id = %trigger.id,
-                    "a hook injected an instruction; it is dropped, and the rest of its result \
-                     stands (gap G-042)"
+                    event_type = ?injected.event.r#type,
+                    "a hook injected an instruction or a report, which only the application \
+                     issues; it is dropped, and the rest of its result stands (gap G-042, RFC \
+                     §10.1.2 rule 7)"
                 );
             }
-            !instruction
+            !application_s
         })
         .collect()
 }
 
 /// Whether `response`, which `responder` returned to `trigger`, re-enters
-/// the room: an instruction does not (gap G-066). An instruction is the
+/// the room: an instruction does not (gap G-066), nor a report (RFC
+/// §10.1.2 rule 7). An instruction is the
 /// application's direction (RFC §10.1.1); a channel's output is its own
 /// words, so an agent never directs another agent this way, and an
 /// instruction never lands in the timeline as a channel's response.
 pub(super) fn reenters(response: &RoomEvent, responder: &ChannelId, trigger: &RoomEvent) -> bool {
-    if response.r#type != EventType::Instruction {
+    if !matches!(response.r#type, EventType::Instruction | EventType::Report) {
         return true;
     }
     tracing::warn!(
@@ -163,7 +171,9 @@ pub(super) fn reenters(response: &RoomEvent, responder: &ChannelId, trigger: &Ro
         room_id = %trigger.room_id,
         event_id = %trigger.id,
         responder = %responder,
-        "a channel answered with an instruction; it is dropped (gap G-066)"
+        event_type = ?response.r#type,
+        "a channel answered with an instruction or a report, which only the application \
+         issues; it is dropped (gap G-066, RFC §10.1.2 rule 7)"
     );
     false
 }

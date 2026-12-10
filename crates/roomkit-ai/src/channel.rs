@@ -1955,6 +1955,7 @@ impl<P: AiProvider> AiChannel<P> {
             .within(turn)
             .standing_alone(stands_alone)
             .acting_for(turn_actor(event, &context.participants))
+            .opened_by(roomkit_core::rules::reports::event_report(event))
     }
 
     /// The turn's work within its `record`: its settings, its memory, its

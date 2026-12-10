@@ -1852,6 +1852,11 @@ pub(crate) async fn answer(tool: &Value) -> Result<ToolResult, ToolError> {
         let requester = roomkit_ai::current_tool_requester();
         return Ok(ToolResult::Text(json!(requester).to_string()));
     }
+    if tool["returns_report"].as_bool() == Some(true) {
+        // Its keys sorted, no space: what the scenario compares.
+        let report = roomkit_ai::current_tool_report().map_or(Value::Null, |report| json!(report));
+        return Ok(ToolResult::Text(crate::mcp_host::canonical(&report)));
+    }
     if tool["returns_actor"].as_bool() == Some(true) {
         let actor = roomkit_ai::current_tool_actor_id();
         return Ok(ToolResult::Text(json!(actor).to_string()));

@@ -72,8 +72,8 @@ pub(crate) use self::context::{
 };
 pub use self::context::{
     ToolTurnContextOptions, current_tool_actor_id, current_tool_allowed_names, current_tool_call,
-    current_tool_chain_depth, current_tool_requester, current_tool_room, current_tool_room_id,
-    set_session_tool_policy, tool_turn_context, turn_report_claim,
+    current_tool_chain_depth, current_tool_report, current_tool_requester, current_tool_room,
+    current_tool_room_id, set_session_tool_policy, tool_turn_context, turn_report_claim,
 };
 pub use self::context::{turn_admits_alias, within_delegated_tool_policy};
 pub use self::external::{
@@ -316,6 +316,9 @@ pub struct ToolContext {
     /// it labels its speakers, read with [`current_tool_requester`] (RFC
     /// §19.7).
     pub(crate) requester: Option<String>,
+    /// The report of the event that woke the turn, read with
+    /// [`current_tool_report`] (RFC §10.1.1 step 9, §21.4).
+    pub(crate) report: Option<roomkit::model::EventReport>,
     /// The fresh record retained by the tool loop for this call's result.
     pub(crate) call_record: Option<ToolCallContext>,
     /// What a skill activation's hint may name, when the call asks to
@@ -344,6 +347,7 @@ impl ToolContext {
             stands_alone: false,
             actor_id: None,
             requester: None,
+            report: None,
             call_record: None,
             hintable: Vec::new(),
             skill_admitted: None,
@@ -361,6 +365,13 @@ impl ToolContext {
     /// The same context, its turn woken by `actor_id`'s event.
     pub(crate) fn acting_for(mut self, actor_id: Option<String>) -> Self {
         self.actor_id = actor_id;
+        self
+    }
+
+    /// The same context, its turn opened by an event that carries `report`
+    /// (RFC §10.1.2).
+    pub(crate) fn opened_by(mut self, report: Option<roomkit::model::EventReport>) -> Self {
+        self.report = report;
         self
     }
 

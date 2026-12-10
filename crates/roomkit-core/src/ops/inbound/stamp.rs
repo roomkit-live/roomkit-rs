@@ -14,7 +14,7 @@ use crate::model::{
 use crate::ops::ChannelConfig;
 use crate::rules::transcript::RUNTIME_RECORD;
 use crate::rules::verification::HELD_KEY;
-use crate::rules::{chain_depth, edits, idempotency, instructions, permissions};
+use crate::rules::{chain_depth, edits, idempotency, instructions, permissions, reports};
 
 /// The event a channel that keeps no data of its own parses from `message`:
 /// its content, its provider data, and its sender, in the channel's form
@@ -79,6 +79,8 @@ pub(crate) fn stamp_trigger(
         event.addressed_to.clone_from(&message.addressed_to);
         instructions::stamp(&mut event, &message.metadata, message.standalone);
     }
+    // A report is the caller's word alone (RFC §10.1.2).
+    reports::stamp(&mut event, message);
     instructions::clear_fingerprint(&mut event);
     // Which text is the runtime's (RFC §6.4): never a sender's to say.
     event.metadata.shift_remove(RUNTIME_RECORD);
@@ -355,6 +357,12 @@ pub(crate) fn keep_identity(
         bindings,
     );
     instructions::keep_checked(original, &mut modified);
+    if original.r#type == EventType::Report {
+        // A hook may make a report silent, never heard again, and changes
+        // nothing of its report (RFC §10.1.2 rule 5).
+        let metadata = std::mem::take(&mut modified.metadata);
+        modified.metadata = reports::kept_report(&original.metadata, metadata);
+    }
     if modified.visibility == Visibility::Internal || original.visibility == Visibility::Internal {
         // Only the framework writes `internal`, on its own records, and only
         // it unmarks them: a hook's modify that writes it, or changes it, is

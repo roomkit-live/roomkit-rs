@@ -35,6 +35,10 @@ pub(crate) struct Publishing {
     /// wrote itself (RFC §10.4): the identity step leaves it alone (RFC
     /// §11.6). `false` for a caller's message, whatever its sender id.
     pub(crate) own: bool,
+    /// Whether the message is the record of a report a delivery injects
+    /// into a realtime session (RFC §22.1, Report delivery): it needs no
+    /// address, the session being the agent told (RFC §10.1.2 rule 3).
+    pub(crate) report_record: bool,
 }
 
 /// What belongs to this call before any await, kept through its arrival.
@@ -173,6 +177,7 @@ impl<S: ConversationStore> RoomKit<S> {
                 answers.publication = publication.key;
                 answers.runtime_record = publication.runtime_record;
                 answers.framework_own = publication.own;
+                answers.report_record = publication.report_record;
                 answers
             });
         let ProcessInboundOptions {

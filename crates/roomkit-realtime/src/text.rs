@@ -4,7 +4,7 @@ use crate::{
 };
 use roomkit::{
     Channel, ChannelError,
-    model::{ChannelBinding, RoomContext, RoomEvent},
+    model::{ChannelBinding, EventType, RoomContext, RoomEvent},
     turns::TurnWiring,
     voice::{VoiceSession, VoiceSessionState},
 };
@@ -143,6 +143,11 @@ impl RealtimeVoiceChannel {
         context: &RoomContext,
     ) {
         if event.source.channel_id == self.0.id {
+            return;
+        }
+        if event.r#type == EventType::Report {
+            // A report reaches a session by a delivery alone (RFC §10.1.2
+            // rule 6): the room shows it here, the model is not told twice.
             return;
         }
         let Some(text) =

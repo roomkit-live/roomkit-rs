@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use roomkit_core::model::{ChannelId, DirectEvent, EventContent, Metadata, RoomEvent, RoomId};
+use roomkit_core::model::{
+    ChannelId, DirectEvent, EventContent, EventType, Metadata, RoomEvent, RoomId,
+};
 use roomkit_core::ops::{
     CommitRecord, Entry, Inbound, InboundError, InboundResult, InboundTarget, KIT_CLOSED,
 };
@@ -101,6 +103,14 @@ impl<S: ConversationStore> RoomKit<S> {
         mut event: DirectEvent,
     ) -> Result<RoomEvent, RoomKitError> {
         crate::delivery::refuse_reserved(event.idempotency_key.as_deref())?;
+        if event.event_type == EventType::Report {
+            // A report is stamped from an inbound message's typed fields,
+            // which direct injection has none of (RFC §10.1.2 rule 7).
+            return Err(RoomKitError::Value(
+                "A REPORT enters by process_inbound() or deliver() alone, which stamp its report"
+                    .to_owned(),
+            ));
+        }
         // A content a struct literal built past its model's check is refused
         // before anything is read, as Python's model refuses it when built,
         // and one kept is written as its constructor writes it.

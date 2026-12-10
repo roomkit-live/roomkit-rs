@@ -76,6 +76,31 @@ impl From<&ReconfigureOptions> for ConnectOptions {
 }
 
 pub use roomkit::voice::{InjectionStatus, VoiceInjectionResult};
+
+/// The intent of an event the application reports (RFC §12.4, A reported
+/// event), which [`placed_intent`] places. Python's `EVENT_INTENT`, in
+/// `roomkit/voice/realtime/provider.py`, which its package does not
+/// export: the providers read it.
+#[doc(hidden)]
+pub const EVENT_INTENT: &str = roomkit::voice::EVENT_INTENT;
+
+/// The intent `provider` takes `role` as (RFC §12.4): the
+/// [`EVENT_INTENT`] where its wire takes information
+/// ([`RealtimeVoiceProvider::event_role`]), any other intent as it is. A
+/// provider reads it at the top of its `inject_text`. Python's
+/// `placed_intent`, which its package does not export: the providers read
+/// it.
+#[doc(hidden)]
+pub fn placed_intent<'a, P: RealtimeVoiceProvider + ?Sized>(
+    provider: &'a P,
+    role: &'a str,
+) -> &'a str {
+    if role == EVENT_INTENT {
+        provider.event_role()
+    } else {
+        role
+    }
+}
 /// Optional arguments to an image injection (RFC §12.4).
 #[derive(Clone, Debug)]
 pub struct InjectImageOptions {
@@ -98,7 +123,8 @@ impl Default for InjectImageOptions {
 /// Keyword arguments to a provider text injection.
 #[derive(Clone, Debug)]
 pub struct InjectTextOptions {
-    /// User, system or assistant intent.
+    /// User, system or assistant intent, or the event intent of a reported
+    /// event (RFC §12.4), which each provider places.
     pub role: String,
     /// Add context without requesting a response.
     pub silent: bool,
@@ -126,6 +152,17 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     /// Whether the service models both sides of the conversation simultaneously.
     fn full_duplex(&self) -> bool {
         false
+    }
+    /// Where the provider places the [`EVENT_INTENT`], an event the
+    /// application reports (RFC §12.4): the intent its wire takes
+    /// information as rather than an instruction, read by
+    /// [`placed_intent`] at the top of its `inject_text`. `"system"` for a
+    /// wire with no such place, the marking of the event's text saying what
+    /// it is. Python's class attribute `event_role`, which its signature
+    /// snapshot omits.
+    #[doc(hidden)]
+    fn event_role(&self) -> &'static str {
+        "system"
     }
     /// Whether the provider can safely apply a mid-session configuration.
     fn supports_mid_session_reconfigure(&self) -> bool {

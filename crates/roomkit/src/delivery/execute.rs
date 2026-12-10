@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use roomkit_core::model::SILENT;
 use roomkit_core::model::{
     ChannelId, ChannelType, DeliveryError, EventContent, EventSource, EventStatus, EventType,
     HookAction, RoomContext, RoomEvent, TextContent, Visibility,
@@ -13,7 +14,7 @@ use roomkit_core::model::{
 use roomkit_core::ops::FrameworkEvent as CoreEvent;
 use roomkit_core::rules::hook_chain::HookOutcome;
 use roomkit_core::rules::hook_registry::{HookSpec, HookTrigger};
-use roomkit_core::rules::{idempotency, publications};
+use roomkit_core::rules::{idempotency, publications, reports};
 use serde_json::Value;
 
 use super::item::DeliveryItem;
@@ -128,6 +129,8 @@ async fn run_strategy<S: ConversationStore>(
         session_id: item.session_id.clone(),
         chain_depth: item.chain_depth,
         instruction: item.instruction,
+        report: item.report.clone(),
+        silent: item.silent,
         runtime_record: item.runtime_record.clone(),
         ..DeliveryContext::new(kit.clone(), item.room_id.clone(), String::new())
     };
@@ -151,7 +154,8 @@ pub(crate) fn strategy_failed(error: &RoomKitError) -> DeliveryOutcome {
 /// The refusal of a request its form makes invalid, reported to
 /// `AFTER_DELIVER` before anything is enqueued or executed: a session named
 /// with no channel or with an address, a blank key, which names no
-/// publication (RFC §22.1, §13.4).
+/// publication (RFC §22.1, §13.4), `silent` without a report, and a report
+/// that is also an instruction (RFC §22.1, Report delivery).
 pub(crate) async fn reject_invalid<S: ConversationStore>(
     kit: &RoomKit<S>,
     item: &mut DeliveryItem,
@@ -167,6 +171,12 @@ pub(crate) async fn reject_invalid<S: ConversationStore>(
         .is_some_and(|key| !idempotency::is_key(key))
     {
         "empty_idempotency_key"
+    } else if request.silent && request.report.is_none() {
+        // Shown and read by no agent is a report's alone (RFC §22.1).
+        "silent_without_report"
+    } else if request.instruction && request.report.is_some() {
+        // A report is no instruction (RFC §22.1, Report delivery).
+        "instruction_and_report"
     } else {
         return None;
     };
@@ -193,7 +203,18 @@ async fn before_deliver<S: ConversationStore>(
     let Some(context) = hook_context(inner, item, trigger).await else {
         return Some(item.content.clone());
     };
+    let original = event.metadata.clone();
     let ended = run_chain(inner, event, &context).await;
+    if item.report.is_some()
+        && reports::kept_report(&original, ended.event.metadata.clone())
+            .get(SILENT)
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        // A hook may make a report silent, never heard again (RFC §10.1.2
+        // rule 5): the delivery goes on silent.
+        item.silent = true;
+    }
     if let Some((reason, blocked_by)) = ended.blocked {
         let reason = reason
             .or(blocked_by)
@@ -244,7 +265,8 @@ async fn hook_context<S: ConversationStore>(
 
 /// The event the delivery hooks are handed (RFC §22.3), as the Python
 /// implementation's `build_delivery_hook_event` writes it: the framework's,
-/// visible to no member (`internal`), an `INSTRUCTION` for an instruction;
+/// visible to no member (`internal`), a `REPORT` carrying its report and
+/// its silence for a report, an `INSTRUCTION` for an instruction;
 /// its content, address and key the delivery's, or for `AFTER_DELIVER` the
 /// publication's it reports, the key the application's; its status the
 /// outcome's (`PENDING` before it); its metadata the delivery's, with its
@@ -278,12 +300,16 @@ fn hook_event<S>(inner: &Arc<Inner<S>>, item: &DeliveryItem, trigger: HookTrigge
     let channel_id = request.channel_id.as_ref().map(ToString::to_string);
     metadata.insert("channel_id".to_owned(), Value::from(channel_id));
     metadata.insert("strategy".to_owned(), Value::from(item.strategy_name()));
+    // A report's delivery carries its report and its silence (RFC §22.3).
+    let metadata = reports::report_metadata(metadata, request.report.as_ref(), request.silent);
     let content = published
         .and_then(|event| text_of(&event.content))
         .unwrap_or_else(|| request.content.clone());
     let environment = inner.environment();
     let source = EventSource::new(ChannelId::system(), ChannelType::SYSTEM);
-    let r#type = if request.instruction {
+    let r#type = if request.report.is_some() {
+        EventType::Report
+    } else if request.instruction {
         EventType::Instruction
     } else {
         EventType::Message

@@ -932,10 +932,11 @@ pub trait ConversationStore: Send + Sync + 'static {
         }
     }
 
-    /// The room's conversation: its message events, a blocked one
-    /// included, the newest `limit` in index order, or with `after_index`
-    /// the first `limit` after it. Provided as Python provides it, over
-    /// [`list_events`](Self::list_events).
+    /// The room's conversation: its message events and the events the
+    /// application reported to it (RFC §10.1.2), which the agents read in
+    /// their history, a blocked one included, the newest `limit` in index
+    /// order, or with `after_index` the first `limit` after it. Provided as
+    /// Python provides it, over [`list_events`](Self::list_events).
     fn get_conversation(
         &self,
         room_id: &RoomId,
@@ -943,7 +944,7 @@ pub trait ConversationStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<RoomEvent>, StoreError>> + Send {
         async move {
             let messages = EventFilter {
-                event_types: Some(vec![EventType::Message]),
+                event_types: Some(vec![EventType::Message, EventType::Report]),
                 include_blocked: true,
                 ..EventFilter::default()
             };

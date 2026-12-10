@@ -91,6 +91,7 @@ fn adapt(context: &OwnerToolContext) -> Scope {
             }),
             tools: None,
         },
+        event_report: None,
         room_metadata: context
             .room
             .as_ref()

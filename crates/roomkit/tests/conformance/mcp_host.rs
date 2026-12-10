@@ -209,7 +209,7 @@ async fn operation(provider: &McpToolProvider, op: &Value) -> Result<Value, McpE
     })
 }
 
-fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     fn sorted(value: &Value) -> Value {
         match value {
             Value::Object(map) => {

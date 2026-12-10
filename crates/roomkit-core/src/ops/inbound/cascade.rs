@@ -24,8 +24,8 @@ use crate::model::{
 };
 use crate::ops::protocol::{EffectId, EntryId};
 use crate::ops::{Abort, Cx};
-use crate::rules::chain_depth;
 use crate::rules::permissions::DeliveryPlan;
+use crate::rules::{chain_depth, reports};
 
 /// What the call's trigger decided, and what the call holds for it.
 #[derive(Debug, Default)]
@@ -783,8 +783,12 @@ pub(super) fn replay_result(original: &RoomEvent) -> InboundResult {
 /// The channels `event` addressed that `plan` asks no turn of, in the order
 /// the event names them, as the Python implementation's commit reports
 /// them: an address the room does not bind, an unregistered channel, or a
-/// transport (RFC §10.1 step 18).
+/// transport (RFC §10.1 step 18); none for a silent report, which asks no
+/// agent whatever it addresses (RFC §10.1.2 rule 4).
 fn unavailable_targets(event: &RoomEvent, plan: &DeliveryPlan) -> Vec<ChannelId> {
+    if reports::is_silent_report(event) {
+        return Vec::new();
+    }
     event
         .addressed_to
         .iter()
@@ -804,8 +808,12 @@ fn unavailable_targets(event: &RoomEvent, plan: &DeliveryPlan) -> Vec<ChannelId>
 /// reached, in the order the event names them, as the Python
 /// implementation's `_unavailable_targets` reports them once the set is
 /// over: one the set asks no turn of, and an agent whose channel was not
-/// registered when its turn came (RFC §10.1 step 18).
+/// registered when its turn came (RFC §10.1 step 18); none for a silent
+/// report (RFC §10.1.2 rule 4).
 fn unavailable_after(set: &DeliverySet, outcome: &SetOutcome) -> Vec<ChannelId> {
+    if reports::is_silent_report(set.event()) {
+        return Vec::new();
+    }
     set.event()
         .addressed_to
         .iter()

@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use roomkit_core::model::{ChannelId, Metadata, RoomId};
+use roomkit_core::model::{ChannelId, EventReport, Metadata, RoomId};
 
 use super::outcome::DeliveryOutcome;
 use super::targets::Prepared;
@@ -47,6 +47,12 @@ pub struct DeliveryContext<S = InMemoryStore> {
     pub chain_depth: u32,
     /// Whether it is the application's direction to an agent (RFC §10.1.1).
     pub instruction: bool,
+    /// What happened, when it reports an event (RFC §22.1, Report
+    /// delivery): its publication is a `REPORT` carrying it.
+    pub report: Option<EventReport>,
+    /// A report shown to the room and read by no agent (RFC §10.1.2 rule
+    /// 4).
+    pub silent: bool,
     /// The runtime record of the runtime's own text
     /// ([`DeliveryItem::runtime_record`](crate::DeliveryItem::runtime_record)).
     pub runtime_record: Option<String>,
@@ -69,6 +75,8 @@ impl<S> Clone for DeliveryContext<S> {
             session_id: self.session_id.clone(),
             chain_depth: self.chain_depth,
             instruction: self.instruction,
+            report: self.report.clone(),
+            silent: self.silent,
             runtime_record: self.runtime_record.clone(),
             wait_for_turn: self.wait_for_turn,
             voice: self.voice.clone(),
@@ -88,6 +96,8 @@ impl<S> fmt::Debug for DeliveryContext<S> {
             .field("session_id", &self.session_id)
             .field("chain_depth", &self.chain_depth)
             .field("instruction", &self.instruction)
+            .field("report", &self.report)
+            .field("silent", &self.silent)
             .field("runtime_record", &self.runtime_record)
             .finish_non_exhaustive()
     }
@@ -108,6 +118,8 @@ impl<S: ConversationStore> DeliveryContext<S> {
             session_id: None,
             chain_depth: 0,
             instruction: false,
+            report: None,
+            silent: false,
             runtime_record: None,
             wait_for_turn: true,
             voice: std::sync::OnceLock::new(),

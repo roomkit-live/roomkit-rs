@@ -96,8 +96,8 @@ pub use self::marks::TURN_IMAGES_HEADER;
 #[doc(hidden)]
 pub use self::marks::{DELEGATION_HANDBACK_OPENING, HANDBACK, HANDBACK_OPENING};
 use self::marks::{
-    INSTRUCTION_MARK, NOTES_HEADER, SPEAKER_NOTE, without_copies, without_copies_after,
-    without_header_copies,
+    INSTRUCTION_MARK, NOTES_HEADER, REPORT_MARK, SPEAKER_NOTE, without_copies,
+    without_copies_after, without_header_copies,
 };
 #[doc(hidden)]
 pub use self::quote::FENCED_TAGS;
@@ -110,9 +110,11 @@ use super::authors::{Authors, People, author_name, recorded_author, source_of};
 use super::edits::{is_deleted, opens_no_turn};
 use super::instructions::is_standalone;
 use super::lookalike::person_name;
+use super::reports::event_report;
 use super::transcoding::text_of;
 use crate::model::{
-    ChannelId, EventStatus, EventType, RoomContext, RoomEvent, SUPERSEDED, ToolCall,
+    ChannelId, EventReport, EventStatus, EventType, ReportPriority, RoomContext, RoomEvent,
+    SUPERSEDED, ToolCall,
 };
 
 /// Whose a message of the conversation is, as a model's chat reads it; a
@@ -553,6 +555,9 @@ struct Turn {
     content: TurnContent,
     speaker: Option<Speaker>,
     instruction: bool,
+    /// The report of an event the application reports (RFC §10.1.2), which
+    /// the turn reads marked as one, attributed to no one.
+    report: Option<EventReport>,
     runtime: bool,
     index: u64,
     written_in: Option<String>,
@@ -570,12 +575,32 @@ impl Turn {
         read: &impl Fn(&RoomEvent) -> TurnContent,
     ) -> Self {
         let own = &event.source.channel_id == channel_id;
+        let report = event_report(event);
+        if report.is_some() {
+            // What the application reports reads as its text, nobody's
+            // words (RFC §10.1.2 rule 2).
+            return Self {
+                event_id: Some(event.id.clone()),
+                role: Role::User,
+                content: TurnContent::Text(text_of(&event.content)),
+                speaker: None,
+                instruction: false,
+                report,
+                runtime: written_by_runtime(event),
+                index: event.index,
+                written_in: None,
+                rounds: Vec::new(),
+                said_with_round: false,
+                input: false,
+            };
+        }
         Self {
             event_id: Some(event.id.clone()),
             role: if own { Role::Assistant } else { Role::User },
             content: read(event),
             speaker: if own { None } else { speaker(event, authors) },
             instruction: false,
+            report: None,
             runtime: written_by_runtime(event),
             index: event.index,
             written_in: own.then(|| event.correlation_id.clone()).flatten(),
@@ -593,20 +618,23 @@ impl Turn {
         read: &impl Fn(&RoomEvent) -> TurnContent,
     ) -> Self {
         let instruction = event.r#type == EventType::Instruction;
+        let report = event_report(event);
+        let application_s = instruction || report.is_some();
         Self {
             event_id: None,
             role: Role::User,
-            content: if instruction {
+            content: if application_s {
                 TurnContent::Text(text_of(&event.content))
             } else {
                 read(event)
             },
-            speaker: if instruction {
+            speaker: if application_s {
                 None
             } else {
                 speaker(event, authors)
             },
             instruction,
+            report,
             runtime: written_by_runtime(event),
             index: event.index,
             written_in: None,
@@ -626,6 +654,7 @@ impl Turn {
             content: instruction.content(),
             speaker: None,
             instruction: true,
+            report: None,
             runtime: instruction.runtime,
             index: instruction.index,
             written_in: None,
@@ -786,7 +815,7 @@ fn place(turns: &mut Vec<Turn>, earlier: Earlier, before: Option<u64>) {
 /// room accepted, still present and not marked as superseded before it was heard. An edit is read on the message it
 /// changed; a lifecycle record, a receipt or a reaction is no turn.
 fn is_conversation(event: &RoomEvent) -> bool {
-    event.r#type == EventType::Message
+    matches!(event.r#type, EventType::Message | EventType::Report)
         && event.status != EventStatus::Blocked
         && !is_deleted(event)
         && event
@@ -1038,10 +1067,18 @@ fn rendered(turns: Vec<Turn>, notes: &Notes<'_>) -> TurnConversation {
             .speaker
             .as_ref()
             .filter(|_| notes.labelled && turn.role == Role::User && !turn.instruction)
+            .filter(|_| turn.report.is_none())
             .map(|speaker| speaker.label.as_str());
         let content = match (speaker, turn.content) {
             (_, TurnContent::Text(text)) if turn.instruction => {
                 TurnContent::Text(format!("{INSTRUCTION_MARK}\n{text}"))
+            }
+            (_, TurnContent::Text(text)) if turn.report.is_some() => {
+                let report = turn
+                    .report
+                    .as_ref()
+                    .map_or_else(String::new, |report| mark_report(&text, report));
+                TurnContent::Text(report)
             }
             (Some(speaker), content) => content.labelled(speaker),
             (_, content) => content,
@@ -1189,7 +1226,7 @@ pub fn steered_text(
     context: &RoomContext,
     channel_id: &ChannelId,
 ) -> Option<String> {
-    if opens_no_turn(event) || event.r#type == EventType::Instruction {
+    if opens_no_turn(event) || matches!(event.r#type, EventType::Instruction | EventType::Report) {
         return None;
     }
     let text = text_of(&event.content);
@@ -1220,6 +1257,31 @@ pub fn mark_instruction(text: &str) -> String {
     format!("{INSTRUCTION_MARK}\n{text}")
 }
 
+/// The block what a reported event says is placed in, as text from outside
+/// (RFC §6.4, §10.1.2). Python's `REPORTED_EVENT_TAG`.
+pub const REPORTED_EVENT_TAG: &str = "reported_event";
+
+/// A reported event as a model reads it (RFC §10.1.2 rule 2): its mark,
+/// then its source, its kind unless empty and its priority unless normal,
+/// then what it says in a block of its own. `text` has had its copies of
+/// the runtime's marks replaced; the source and the kind are written on one
+/// line each, a line break in them read as a space. Python's
+/// `mark_report`.
+pub fn mark_report(text: &str, report: &EventReport) -> String {
+    let mut details = vec![format!("Source: {}.", quote::one_line(&report.source))];
+    if !report.kind.is_empty() {
+        details.push(format!("Kind: {}.", quote::one_line(&report.kind)));
+    }
+    if report.priority != ReportPriority::Normal {
+        details.push(format!("Priority: {}.", report.priority.as_str()));
+    }
+    format!(
+        "{REPORT_MARK}\n{}\n{}",
+        details.join(" "),
+        fence(REPORTED_EVENT_TAG, text)
+    )
+}
+
 /// `texts`, those of consecutive user messages a memory built, each
 /// cleaned already, with each copy of a runtime mark that runs over two of
 /// them or more cut where it starts and dropped where it runs on (RFC
@@ -1236,7 +1298,7 @@ pub fn without_split_copies(texts: &[String]) -> Vec<String> {
 /// Python's `handback_text`.
 #[doc(hidden)]
 pub fn handback_text(text: &str) -> String {
-    let opening = [HANDBACK_OPENING, DELEGATION_HANDBACK_OPENING]
+    let opening = [HANDBACK_OPENING, DELEGATION_HANDBACK_OPENING, REPORT_MARK]
         .into_iter()
         .find(|opening| text.starts_with(opening))
         .unwrap_or_default();

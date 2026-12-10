@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::sync::{Arc, PoisonError};
 
-use roomkit_core::model::{ChannelId, DeliveryStatus, Metadata, RoomContext, RoomId};
+use roomkit_core::model::{ChannelId, DeliveryStatus, EventReport, Metadata, RoomContext, RoomId};
 use roomkit_core::rules::hook_registry::{HookExecution, HookSubject, HookTrigger};
 
 use super::options::{GetRoomOptions, ProcessInboundOptions};
@@ -60,6 +60,16 @@ pub struct DeliverOptions<S = InMemoryStore> {
     /// direction to the agents it addresses, an `INSTRUCTION` never stored
     /// (RFC §10.1.1), which needs `addressed_to` and no key.
     pub instruction: bool,
+    /// Python `report=None`: deliver the content as an event that happened,
+    /// which the agents judge, free to say nothing (RFC §22.1, Report
+    /// delivery): a `REPORT` carrying this report, never an instruction.
+    /// Its turn goes to the agent's speak policy, and its text reaches the
+    /// model marked as text from outside (RFC §10.1.2).
+    pub report: Option<EventReport>,
+    /// Python `silent=False`: with `report`, tell the agents without
+    /// opening a turn (RFC §10.1.2 rule 4); without one the delivery is
+    /// `blocked`, `silent_without_report`.
+    pub silent: bool,
     /// Python `organization_id=None`: the organization the caller acts for
     /// (RFC §17.2): the room is read with it before any hook runs.
     pub organization_id: Option<String>,
@@ -76,6 +86,8 @@ impl<S> Default for DeliverOptions<S> {
             session_id: None,
             chain_depth: 0,
             instruction: false,
+            report: None,
+            silent: false,
             organization_id: None,
         }
     }
@@ -92,6 +104,8 @@ impl<S> Clone for DeliverOptions<S> {
             session_id: self.session_id.clone(),
             chain_depth: self.chain_depth,
             instruction: self.instruction,
+            report: self.report.clone(),
+            silent: self.silent,
             organization_id: self.organization_id.clone(),
         }
     }
@@ -111,6 +125,8 @@ impl<S> std::fmt::Debug for DeliverOptions<S> {
             .field("session_id", &self.session_id)
             .field("chain_depth", &self.chain_depth)
             .field("instruction", &self.instruction)
+            .field("report", &self.report)
+            .field("silent", &self.silent)
             .field("organization_id", &self.organization_id)
             .finish_non_exhaustive()
     }
@@ -201,6 +217,8 @@ impl<S: ConversationStore> RoomKit<S> {
             session_id,
             chain_depth,
             instruction,
+            report,
+            silent,
             organization_id,
         } = options;
         if organization_id.is_some() {
@@ -229,6 +247,8 @@ impl<S: ConversationStore> RoomKit<S> {
             session_id,
             chain_depth,
             instruction,
+            report,
+            silent,
             runtime_record,
             strategy: serialize_strategy(Some(&*strategy)),
             ..DeliveryItem::new(room_id.clone(), content)

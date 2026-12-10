@@ -80,6 +80,12 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
         binding: ChannelBinding,
         _: RoomContext,
     ) -> Result<ChannelOutput, ChannelError> {
+        if event.r#type == EventType::Report {
+            // A reported event is never spoken: text from outside, for the
+            // agents to judge, whose answer would be heard after it (RFC
+            // §10.1.2 rule 6).
+            return Ok(ChannelOutput::empty());
+        }
         if let (Some(tts), Some(backend), EventContent::Text(text)) =
             (&self.0.options.tts, &self.0.options.backend, &event.content)
         {

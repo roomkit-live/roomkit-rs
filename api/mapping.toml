@@ -160,6 +160,7 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::model::DeliveryResultStatus" = { field = "roomkit.DeliveryResult.__init__(status)", values = ["sent", "queued", "failed"] }
 "roomkit::model::DeliveryOutcomeStatus" = { field = "roomkit.DeliveryOutcome.__init__(status)", values = ["queued", "sent", "blocked", "unavailable", "failed", "unknown"] }
 "roomkit::model::RichFormat" = { field = "roomkit.models.RichContent.__init__(format)", values = ["html", "markdown"] }
+"roomkit::model::ReportPriority" = { field = "roomkit.EventReport.__init__(priority)", values = ["low", "normal", "high", "critical"] }
 "roomkit::model::ToolCallStatus" = { field = "roomkit.ToolCallContent.__init__(status)", values = ["pending", "completed", "failed"] }
 "roomkit_ai::AiRole" = { field = "roomkit.providers.ai.AIMessage.__init__(role)", values = ["system", "user", "assistant", "tool"] }
 "roomkit::model::LoopEndReason" = { field = "roomkit.models.LoopEndMarker.__init__(reason)", values = ["completed", "max_rounds", "timeout", "budget_exceeded", "truncated", "empty_response", "unfinished", "force_stopped", "cancelled", "error"] }
@@ -1119,6 +1120,12 @@ members = [
 ]
 scope = "tier1b"
 reason = "not in 0.x: sources, and the WebSocket and webhook helpers"
+
+[[missing]]
+python = "roomkit.InboundResult.__init__"
+params = ["delivery_outcome"]
+scope = "tier1b"
+reason = "not in 0.x: sources (RMK-2642), the outcome of the delivery a source attached with a delivery emitted"
 
 [[exception]]
 python = "roomkit.PendingInput.__init__"

@@ -22,7 +22,7 @@ pub(super) fn bounded_text(text: &str, limit: usize) -> String {
 /// `text` on one line, each run of whitespace one space, whitespace as
 /// Python's `str.split()` reads it (the information separators `\x1c` to
 /// `\x1f` among it): Python's `one_line`.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split(is_python_space)
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
@@ -83,6 +83,7 @@ pub const FENCED_TAGS: &[&str] = &[
     "conversation",
     "task_context",
     "previous_tasks",
+    "reported_event",
 ];
 
 /// External `text` quoted inline (RFC §6.4): on one line, within `limit`

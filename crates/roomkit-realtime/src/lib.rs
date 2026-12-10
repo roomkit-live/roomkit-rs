@@ -43,3 +43,7 @@ pub use provider::{
     ConnectOptions, InjectImageOptions, InjectTextOptions, InjectionStatus, RealtimeErrorCallback,
     RealtimeVoiceProvider, ReconfigureOptions, ReconfigureSessionOptions, VoiceInjectionResult,
 };
+// Python's names of `roomkit/voice/realtime/provider.py` its package does not
+// export, which the providers read (RFC §12.4).
+#[doc(hidden)]
+pub use provider::{EVENT_INTENT, placed_intent};

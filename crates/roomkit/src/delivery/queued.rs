@@ -98,9 +98,9 @@ impl<S> Waiting<S> {
         self.result.is_closed()
     }
 
-    /// Whether `other` may be delivered in one batch with it: neither keyed,
-    /// the same kit, room, transport, address, depth, intent, session and
-    /// metadata (RFC §22.2).
+    /// Whether `other` may be delivered in one batch with it: neither keyed
+    /// nor a report, the same kit, room, transport, address, depth, intent,
+    /// session and metadata (RFC §22.2).
     fn compatible(&self, other: &Self) -> bool {
         let (left, right) = (&self.context, &other.context);
         left.idempotency_key.is_none()
@@ -112,6 +112,9 @@ impl<S> Waiting<S> {
             && left.addressed_to == right.addressed_to
             && left.chain_depth == right.chain_depth
             && left.instruction == right.instruction
+            // Each report tells its own event: never batched (RFC §22.2).
+            && left.report.is_none()
+            && right.report.is_none()
             && left.runtime_record == right.runtime_record
             && left.session_id == right.session_id
             && left.metadata == right.metadata

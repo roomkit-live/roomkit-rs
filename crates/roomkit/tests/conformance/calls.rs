@@ -698,6 +698,8 @@ fn deliver_options(run: &Run, spec: &Value) -> Result<DeliverOptions<crate::Stor
         session_id,
         chain_depth: optional(spec, "chain_depth")?.unwrap_or_default(),
         instruction: optional(spec, "instruction")?.unwrap_or_default(),
+        report: optional(spec, "report")?,
+        silent: optional(spec, "silent")?.unwrap_or_default(),
         organization_id: organization_id(spec),
     })
 }

@@ -599,6 +599,8 @@ fn inbound_message() {
             "response_visibility": "transport",
             "chain_depth": 0,
             "standalone": false,
+            "report": null,
+            "silent": false,
             "delivery_key": null,
         }),
     );

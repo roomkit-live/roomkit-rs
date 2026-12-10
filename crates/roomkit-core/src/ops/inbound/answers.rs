@@ -50,6 +50,12 @@ pub struct MessageAnswers {
     /// (RFC §11.6); it never reads the sender `system` for it, which any
     /// caller can write. Python's `is_framework_message`.
     pub framework_own: bool,
+    /// Whether the message is the record of a report a delivery injects
+    /// into a realtime session (RFC §22.1, Report delivery), which the
+    /// delivery path says of its own message alone: it needs no address,
+    /// the session being the agent told (RFC §10.1.2 rule 3). Python's
+    /// `is_injection_record`.
+    pub report_record: bool,
 }
 
 impl MessageAnswers {
@@ -76,6 +82,7 @@ impl MessageAnswers {
             publication: None,
             runtime_record: None,
             framework_own: false,
+            report_record: false,
         }
     }
 

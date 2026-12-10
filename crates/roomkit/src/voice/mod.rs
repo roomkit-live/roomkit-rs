@@ -32,8 +32,8 @@ mod host;
 #[doc(hidden)]
 pub mod orchestration;
 pub use host::{
-    InjectionStatus, RealtimeModelHost, SessionInjectTextOptions, VoiceInjectionResult,
-    WaitIdleOptions, hosts_realtime_model,
+    EVENT_INTENT, InjectionStatus, RealtimeModelHost, SessionInjectTextOptions,
+    VoiceInjectionResult, WaitIdleOptions, hosts_realtime_model,
 };
 pub mod interruption;
 pub mod pipeline;

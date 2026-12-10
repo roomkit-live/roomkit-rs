@@ -146,6 +146,11 @@ pub enum InboundError {
     /// `standalone` belongs to instructions only (RFC §10.1.1 rule 7).
     #[error("only an instruction may stand alone")]
     StandaloneOutsideInstruction,
+    /// A report, or `silent`, where it does not belong, or the type
+    /// `report` without its report (RFC §10.1.2): raised before anything is
+    /// read or written, as Python's model refuses it when built.
+    #[error("{}", .0.message())]
+    ReportMisuse(crate::rules::reports::ReportMisuse),
     /// Only the framework writes the visibility `internal`, on the records
     /// it writes itself (gap G-041): an entry's visibility, or where a
     /// message's answers may go (gap G-073), is never `internal`. Nothing was
