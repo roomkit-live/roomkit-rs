@@ -216,6 +216,18 @@ struct Bound {
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+impl State {
+    fn check_can_bind(&self, session_id: &str) -> Result<(), ChannelError> {
+        if self.closed {
+            return Err("voice channel is closed".into());
+        }
+        if self.sessions.contains_key(session_id) {
+            return Err("voice session is already bound".into());
+        }
+        Ok(())
+    }
+}
+
 impl Bound {
     fn accepts_microphone(&self) -> bool {
         let binding = lock(&self.binding);
@@ -370,12 +382,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             return Err("voice session and binding must belong to this channel and room".into());
         }
         let mut state = lock(&self.0.state);
-        if state.closed {
-            return Err("voice channel is closed".into());
-        }
-        if state.sessions.contains_key(&session.id) {
-            return Err("voice session is already bound".into());
-        }
+        state.check_can_bind(&session.id)?;
         let (audio, rx) = mpsc::channel(128);
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
         let mut capture = self.0.options.capture_stages(&session.id);

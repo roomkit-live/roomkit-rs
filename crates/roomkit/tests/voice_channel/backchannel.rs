@@ -256,3 +256,46 @@ async fn direct_speech_owns_its_cut_while_an_older_answer_is_pending() -> Result
     call.kit.close().await?;
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn sustained_speech_can_cut_as_the_protected_playback_interval_ends()
+-> Result<(), ChannelError> {
+    let pipeline = AudioPipelineConfig {
+        interruption: Some(InterruptionConfig {
+            strategy: InterruptionStrategy::Confirmed,
+            min_speech_ms: 100,
+            allow_during_first_ms: 300,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let start = TranscriptionResult {
+        is_speech_start: true,
+        ..partial("")
+    };
+    let call =
+        open_with_pipeline(vec![start, partial(""), partial("")], true, Some(pipeline)).await?;
+    let clock = |ms| *call.speaker.position.lock().unwrap() = Some(Duration::from_millis(ms));
+    clock(0);
+    let greeting = call.voice.say(&call.session, "Welcome", None);
+    let caller = async {
+        call.speaker.started.notified().await;
+        feed(&call).await?;
+        let pcm = AudioChunk::new(vec![1; 3_200].into());
+        clock(100);
+        call.input.feed_audio(pcm.clone()).await?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(call.speaker.is_playing(&call.session));
+        clock(300);
+        call.input.feed_audio(pcm).await?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(!call.speaker.is_playing(&call.session));
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(greeting, caller)
+    })
+    .await??;
+    call.kit.close().await?;
+    Ok(())
+}

@@ -15,6 +15,7 @@ struct Overlap {
     micros: u64,
     finished: bool,
     heard_words: bool,
+    duration_judged: bool,
     interrupted: bool,
 }
 
@@ -43,10 +44,10 @@ impl SpeechWindow {
                 ..Default::default()
             };
         }
-        let before = state.micros;
-        state.micros += micros;
+        state.micros = state.micros.saturating_add(micros);
         let limit = threshold.as_micros().max(1);
-        u128::from(before) < limit && u128::from(state.micros) >= limit
+        // Continue offering evidence while the opening of the reply is protected.
+        !state.heard_words && !state.duration_judged && u128::from(state.micros) >= limit
     }
 
     fn duration(&self) -> Duration {
@@ -126,10 +127,11 @@ impl BackchannelGate {
 
     pub(crate) fn duration_reached(&self, window: &SpeechWindow, playback: u64) -> bool {
         let duration = {
-            let state = window.state();
-            if state.playback != Some(playback) || state.heard_words {
+            let mut state = window.state();
+            if state.playback != Some(playback) || state.heard_words || state.duration_judged {
                 return false;
             }
+            state.duration_judged = true;
             Duration::from_micros(state.micros)
         };
         let cut = self.cut_without_words(duration);

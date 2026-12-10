@@ -88,9 +88,9 @@ impl SessionPlayback {
             id: self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             direct,
             runtime: tokio::runtime::Handle::current(),
-            claimed: Default::default(),
-            interrupted: Default::default(),
-            finished: Default::default(),
+            claimed: std::sync::atomic::AtomicBool::new(false),
+            interrupted: watch::Sender::default(),
+            finished: watch::Sender::default(),
         });
         let mut owners = self.owner.subscribe();
         let _queue = if direct {

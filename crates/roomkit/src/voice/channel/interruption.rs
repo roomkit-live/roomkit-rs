@@ -157,8 +157,8 @@ pub(super) async fn record<S: ConversationStore>(
         }
         return mark_unheard(kit, session, answers).await;
     }
-    if let Some(answer) = answer
-        && let Some(note) = playback.cut_note(session, answer, heard)
+    if answer.is_some()
+        && let Some(note) = playback.cut_note(session, heard)
     {
         kit.commit_event(&session.room_id, note, CommitEventOptions::default())
             .await?;
@@ -191,30 +191,35 @@ async fn mark_unheard<S: ConversationStore>(
 }
 
 impl Playback {
-    fn cut_note(
-        self,
-        session: &VoiceSession,
-        answer: &RoomEvent,
-        heard: Duration,
-    ) -> Option<RoomEvent> {
-        let expected = self.duration.filter(|d| !d.is_zero());
-        if self.words.trim().is_empty() || expected.is_some_and(|d| heard >= d) {
+    fn cut_note(&self, session: &VoiceSession, heard: Duration) -> Option<RoomEvent> {
+        if self.duration.is_some_and(|d| !d.is_zero() && heard >= d) {
             return None;
         }
-        let mut record = interruption_note(session, &self.words, heard, expected);
-        record.metadata.insert(
-            "answer_channel_id".into(),
-            answer.source.channel_id.as_str().into(),
-        );
-        record.metadata.insert(
-            "answer_responds_to".into(),
-            serde_json::json!(answer.responds_to),
-        );
+        self.interruption_note(session, heard)
+    }
+
+    pub(super) fn interruption_note(
+        &self,
+        session: &VoiceSession,
+        heard: Duration,
+    ) -> Option<RoomEvent> {
+        if self.words.trim().is_empty() {
+            return None;
+        }
+        let mut record = interruption_note(session, &self.words, heard, self.duration);
+        if let Some((channel, responds_to, _)) = &self.answer {
+            record
+                .metadata
+                .insert("answer_channel_id".into(), channel.as_str().into());
+            record
+                .metadata
+                .insert("answer_responds_to".into(), serde_json::json!(responds_to));
+        }
         Some(record)
     }
 }
 
-pub(super) fn interruption_note(
+fn interruption_note(
     session: &VoiceSession,
     words: &str,
     played: Duration,
@@ -290,7 +295,7 @@ mod tests {
         other.correlation_id = Some("second".into());
         assert!(!playback.matches(&other));
         let note = playback
-            .cut_note(&session, &row, Duration::from_millis(25))
+            .cut_note(&session, Duration::from_millis(25))
             .unwrap();
         assert_eq!(note.content, TextContent::new("visible").into());
         assert_eq!(note.metadata["played_ms"], 25);

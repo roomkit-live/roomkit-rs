@@ -1,5 +1,5 @@
 //! Tie an interruption to the speaker write that the caller overlapped.
-use super::{Bound, idle::CallerCut, interruption::interruption_note, lock};
+use super::{Bound, idle::CallerCut, lock};
 use crate::{
     CommitEventOptions, ConversationStore, RoomKit, WeakRoomKit,
     model::ChannelType,
@@ -86,22 +86,27 @@ async fn finish<S: ConversationStore>(
     position: Option<std::time::Duration>,
 ) {
     let session = &bound.session;
-    let timing = lock(&bound.playing).timing(id, position);
-    let Some((heard, duration)) = timing else {
-        return;
+    let (heard, words, note) = {
+        let playing = lock(&bound.playing);
+        let Some((heard, _)) = playing.timing(id, position) else {
+            return;
+        };
+        if !cut.stop() {
+            return;
+        }
+        (
+            heard,
+            playing.words.clone(),
+            playing.interruption_note(session, heard),
+        )
     };
-    if !cut.stop() {
-        return;
-    }
     cut.drained().await;
-    if !event.interrupted_text.is_empty() {
-        let note = interruption_note(session, &event.interrupted_text, heard, duration);
-        if let Err(error) = kit
+    if let Some(note) = note
+        && let Err(error) = kit
             .commit_event(&session.room_id, note, CommitEventOptions::default())
             .await
-        {
-            tracing::warn!(session = %session.id, %error, "could not record interrupted speech");
-        }
+    {
+        tracing::warn!(session = %session.id, %error, "could not record interrupted speech");
     }
     drop(pending);
     let hooks = kit.inner.wiring().channel_hooks(
@@ -112,7 +117,7 @@ async fn finish<S: ConversationStore>(
     let cancelled = TtsCancelledEvent::new(
         event.session,
         "barge_in".into(),
-        event.interrupted_text,
+        words,
         u64::try_from(heard.as_millis()).unwrap_or(u64::MAX),
     );
     hooks.observe_after_context(&cancelled).await;

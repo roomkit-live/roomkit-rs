@@ -399,7 +399,7 @@ async fn native_onset_checks_session_and_the_rendered_position_of_this_reply()
         call.room.clone(),
         call.session.participant_id.clone(),
         call.id.clone(),
-        Default::default(),
+        VoiceSessionOptions::default(),
     ));
     let greeting = call.voice.say(&call.session, "Welcome", None);
     let interrupt = async {
@@ -418,6 +418,45 @@ async fn native_onset_checks_session_and_the_rendered_position_of_this_reply()
         tokio::try_join!(greeting, interrupt)
     })
     .await??;
+    assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 1);
+    call.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_native_cut_of_a_streamed_answer_identifies_the_answer_in_history()
+-> Result<(), ChannelError> {
+    let call = open(vec![word("Tell me a story")], true).await?;
+    call.input
+        .feed_audio(AudioChunk::new(vec![1].into()))
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), call.speaker.started.notified()).await?;
+    let report = call
+        .speaker
+        .onset
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("onset not registered")?;
+    report(Arc::clone(&call.session));
+    call.input.finish_input();
+    tokio::time::timeout(Duration::from_secs(5), call.input.wait()).await??;
+    roomkit::testing::idle(&call.kit).await;
+    let timeline = call
+        .kit
+        .get_timeline(&call.room, roomkit::GetTimelineOptions::default())
+        .await?;
+    let caller = timeline
+        .iter()
+        .find(|e| matches!(&e.content, EventContent::Text(t) if t.body=="Tell me a story"))
+        .ok_or("missing caller turn")?;
+    let notes: Vec<_> = timeline
+        .iter()
+        .filter(|e| e.metadata.get("interrupted") == Some(&json!(true)))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].metadata["answer_channel_id"], "assistant");
+    assert_eq!(notes[0].metadata["answer_responds_to"], json!(caller.id));
     assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 1);
     call.kit.close().await?;
     Ok(())
