@@ -2154,7 +2154,7 @@ reason = "language: synchronized accessors return observations held in Python mo
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "on_barge_in", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "wait_playback"]
+members = ["audio_received_callback", "cancel_audio", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "wait_playback"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
 
@@ -2410,7 +2410,7 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "barge_in_threshold_ms", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "session_ending"]
+params = ["streaming", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "session_ending"]
 scope = "media"
 reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
 
@@ -2468,7 +2468,7 @@ reason = "The local voice pipeline supports gain control, denoising, VAD, diariz
 
 [[missing]]
 python = "roomkit.voice.InterruptionConfig.__init__"
-params = ["allow_during_first_ms", "flush_partial_tts", "keep_partial_transcript", "echo_guard_ms"]
+params = ["flush_partial_tts", "keep_partial_transcript", "echo_guard_ms"]
 scope = "media"
 reason = "Semantic interruption supports both duration thresholds and the backchannel detector. Configurable playback grace, echo timing and cut-output retention are separate voice policies."
 

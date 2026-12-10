@@ -75,6 +75,9 @@ pub(crate) trait TurnObserver: Send + Sync {
     fn backchannel(&self, _text: String, _confidence: f64) -> VoiceFuture<'_> {
         Box::pin(async { Ok(()) })
     }
+    fn allows_cut(&self, _playback: u64) -> bool {
+        true
+    }
     fn caller_spoke(&self, _playback: u64) -> bool {
         false
     }
@@ -363,6 +366,7 @@ impl<'a> DuplexTurns<'a> {
             return false;
         };
         if observer.playback_id() != Some(id)
+            || !observer.allows_cut(id)
             || !self
                 .backchannel
                 .as_ref()
@@ -566,7 +570,8 @@ impl<'a> DuplexTurns<'a> {
         let Some(observer) = &self.observer else {
             return true;
         };
-        let matches_capture = target == observer.playback_id();
+        let matches_capture =
+            target == observer.playback_id() && target.is_none_or(|id| observer.allows_cut(id));
         if let Some(id) = target.filter(|_| matches_capture)
             && observer.caller_spoke(id)
         {

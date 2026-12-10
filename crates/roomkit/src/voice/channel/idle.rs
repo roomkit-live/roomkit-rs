@@ -30,10 +30,11 @@ pub(in crate::voice) struct SessionPlayback {
     writer: Mutex<()>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 struct Utterance {
     id: u64,
     direct: bool,
+    runtime: tokio::runtime::Handle,
     claimed: std::sync::atomic::AtomicBool,
     interrupted: watch::Sender<bool>,
     finished: watch::Sender<bool>,
@@ -64,6 +65,9 @@ impl Drop for Claim<'_> {
 pub(super) struct CallerCut(Arc<Utterance>);
 
 impl CallerCut {
+    pub(super) fn runtime(&self) -> tokio::runtime::Handle {
+        self.0.runtime.clone()
+    }
     pub(super) fn stop(&self) -> bool {
         !*self.0.finished.borrow() && !self.0.interrupted.send_replace(true)
     }
@@ -83,7 +87,10 @@ impl SessionPlayback {
         let utterance = Arc::new(Utterance {
             id: self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             direct,
-            ..Default::default()
+            runtime: tokio::runtime::Handle::current(),
+            claimed: Default::default(),
+            interrupted: Default::default(),
+            finished: Default::default(),
         });
         let mut owners = self.owner.subscribe();
         let _queue = if direct {
@@ -138,9 +145,16 @@ impl SessionPlayback {
             .is_some_and(|u| u.direct && u.id == id)
     }
 
-    pub(super) fn claim_direct_cut(&self, id: u64) -> Option<CallerCut> {
+    pub(super) fn cut_claimed(&self, id: u64) -> bool {
+        self.owner
+            .borrow()
+            .as_ref()
+            .is_some_and(|u| u.id == id && u.claimed.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    pub(super) fn claim_cut(&self, id: u64) -> Option<CallerCut> {
         let owner = self.owner.borrow();
-        let utterance = owner.as_ref().filter(|u| u.direct && u.id == id)?;
+        let utterance = owner.as_ref().filter(|u| u.id == id)?;
         if utterance
             .claimed
             .swap(true, std::sync::atomic::Ordering::AcqRel)

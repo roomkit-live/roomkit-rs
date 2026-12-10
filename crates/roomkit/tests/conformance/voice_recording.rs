@@ -79,6 +79,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "playback_gates",
             "playback_gate",
             "interruption",
+            "barge_in_threshold_ms",
             "backchannels",
             "cancel_audio_gate",
         ],
@@ -111,7 +112,9 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "voice.flush_stt" => &["channel_id", "participant_id", "route"],
         "voice.join" => &["channel_id", "participant_id", "session_id"],
-        "voice.leave" | "voice.clear_stt_buffer" => &["channel_id", "participant_id"],
+        "voice.barge_in" | "voice.leave" | "voice.clear_stt_buffer" => {
+            &["channel_id", "participant_id"]
+        }
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
         _ => return None,
@@ -175,11 +178,7 @@ fn pipeline(
 }
 
 async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
-    if let Some(tts) = spec.get("tts")
-        && tts != &json!({})
-    {
-        return Err("voice format fixture expects the default scripted synthesizer".into());
-    }
+    let tts = Tts::from_spec(spec.get("tts"))?;
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let recorder = Arc::new(Recorder::default());
@@ -195,6 +194,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         gate: optional(spec, "playback_gate")?,
         gates: Mutex::new(optional(spec, "playback_gates")?.unwrap_or_default()),
         cancel_gate: optional(spec, "cancel_audio_gate")?,
+        barge_in: Mutex::default(),
         cancelled: Mutex::default(),
         chunks: Mutex::default(),
         playing: watch::channel(None).0,
@@ -222,9 +222,10 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
                 .map(|s| -> Arc<dyn roomkit::voice::SttProvider> { s })
         }),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
-        tts: Some(Arc::new(Tts)),
+        tts: Some(Arc::new(tts)),
         backend: Some(Arc::<Transport>::clone(&transport)),
-        interruption: Some(interruption::config(spec, detector.clone())?),
+        interruption: interruption::config(spec, detector.clone())?,
+        barge_in_threshold_ms: optional(spec, "barge_in_threshold_ms")?.unwrap_or(200),
         ..Default::default()
     };
     let kit = run.kit();

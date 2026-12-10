@@ -166,7 +166,10 @@ impl Vad {
     }
 }
 
+type BargeIn = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
+
 pub(super) struct Transport {
+    pub(super) barge_in: Mutex<Option<BargeIn>>,
     pub(super) played: echo::Played,
     pub(super) run: std::sync::Weak<Run>,
     pub(super) gate: Option<String>,
@@ -179,6 +182,13 @@ pub(super) struct Transport {
 impl roomkit::voice::VoiceBackend for Transport {
     fn name(&self) -> &'static str {
         "playback"
+    }
+    fn capabilities(&self) -> roomkit::voice::VoiceCapability {
+        roomkit::voice::VoiceCapability::BARGE_IN | roomkit::voice::VoiceCapability::INTERRUPTION
+    }
+    fn on_barge_in(&self, callback: BargeIn) -> Option<Box<dyn FnOnce() + Send>> {
+        *lock(&self.barge_in) = Some(callback);
+        None
     }
     fn feeds_aec_reference(&self) -> bool {
         self.played.feeds_own_reference
@@ -243,7 +253,23 @@ impl roomkit::voice::VoiceBackend for Transport {
     }
 }
 
-pub(super) struct Tts;
+pub(super) struct Tts {
+    word_ms: Option<u16>,
+}
+
+impl Tts {
+    pub(super) fn from_spec(spec: Option<&Value>) -> Result<Self, ChannelError> {
+        let mut params: HashMap<String, u16> = spec
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        let word_ms = params.remove("word_ms");
+        if !params.is_empty() {
+            return Err("unsupported scripted TTS options".into());
+        }
+        Ok(Self { word_ms })
+    }
+}
 impl roomkit::voice::TtsProvider for Tts {
     fn synthesize<'a>(
         &'a self,
@@ -261,10 +287,16 @@ impl roomkit::voice::TtsProvider for Tts {
         use futures_util::StreamExt;
         let mut words = text.split_whitespace().peekable();
         let chunks = std::iter::from_fn(move || {
-            let mut data = format!("mock-audio-{}", words.next()?).into_bytes();
-            if !data.len().is_multiple_of(2) {
-                data.push(0);
-            }
+            let word = words.next()?;
+            let data = if let Some(ms) = self.word_ms {
+                1_i16.to_le_bytes().repeat(16 * usize::from(ms))
+            } else {
+                let mut data = format!("mock-audio-{word}").into_bytes();
+                if !data.len().is_multiple_of(2) {
+                    data.push(0);
+                }
+                data
+            };
             Some(Ok(AudioChunk {
                 is_final: words.peek().is_none(),
                 ..AudioChunk::new(data.into())

@@ -2100,6 +2100,8 @@ fn continuous_voice_channel_defaults() {
     assert!(options.voice_map.is_empty());
     // roomkit.VoiceChannel.__init__(enable_barge_in) = True
     assert!(options.enable_barge_in);
+    // roomkit.VoiceChannel.__init__(barge_in_threshold_ms) = 200
+    assert_eq!(options.barge_in_threshold_ms, 200);
     // roomkit.VoiceChannel.__init__(close_providers) = True
     assert!(options.close_providers);
 }
@@ -2202,6 +2204,8 @@ fn voice_backchannel_defaults() {
     assert_eq!(policy.strategy, InterruptionStrategy::Confirmed);
     // roomkit.voice.InterruptionConfig.__init__(min_speech_ms) = 300
     assert_eq!(policy.min_speech_ms, 300);
+    // roomkit.voice.InterruptionConfig.__init__(allow_during_first_ms) = 0
+    assert_eq!(policy.allow_during_first_ms, 0);
     // roomkit.voice.InterruptionConfig.__init__(transcript_wait_ms) = 1000
     assert_eq!(policy.transcript_wait_ms, 1000);
     // roomkit.voice.InterruptionConfig.__init__(backchannel_detector) = None

@@ -60,9 +60,14 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 Self(inner).unbind_session(&session);
             }
         }));
+        let barge_in = self.subscribe_barge_in(backend.as_ref());
         let taps = self.subscribe_aec_taps(backend.as_ref());
         let mut state = lock(&self.0.state);
-        let remove = audio.into_iter().chain(disconnected).chain(taps);
+        let remove = audio
+            .into_iter()
+            .chain(disconnected)
+            .chain(barge_in)
+            .chain(taps);
         if state.closed {
             drop(state);
             for f in remove {
@@ -72,6 +77,32 @@ impl<S: ConversationStore> VoiceChannel<S> {
             state.unsubscribe.extend(remove);
         }
     }
+    fn subscribe_barge_in(&self, backend: &dyn VoiceBackend) -> Option<Box<dyn FnOnce() + Send>> {
+        use crate::voice::{InterruptionStrategy, VoiceCapability};
+        let options = &self.0.options;
+        let immediate = options
+            .interruption_config()
+            .map_or(options.enable_barge_in, |c| {
+                c.strategy == InterruptionStrategy::Immediate
+            });
+        if !immediate || backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE
+        {
+            return None;
+        }
+        let weak = Arc::downgrade(&self.0);
+        backend.on_barge_in(Arc::new(move |session| {
+            let Some(inner) = weak.upgrade() else { return };
+            let bound = lock(&inner.state).sessions.get(&session.id).cloned();
+            if let Some(bound) =
+                bound.filter(|b| Arc::ptr_eq(&b.session, &session) && !*b.stopped.borrow())
+                && let Some(id) = session.playback.id()
+                && let Some(kit) = inner.kit.get()
+            {
+                super::direct_cut::request(kit, &bound, inner.options.backend.as_ref(), id);
+            }
+        }))
+    }
+
     fn subscribe_aec_taps(&self, backend: &dyn VoiceBackend) -> Option<Box<dyn FnOnce() + Send>> {
         if !self.0.options.native_aec_taps() {
             return None;
@@ -112,10 +143,7 @@ pub(super) fn start<S: ConversationStore>(
     });
     let semantic_enabled = semantic.is_some();
     let pipeline = options.pipeline.as_ref();
-    let interruption = options
-        .interruption
-        .as_ref()
-        .or_else(|| pipeline?.interruption.as_ref());
+    let interruption = options.interruption_config();
     let barge_in = interruption.map_or(options.enable_barge_in, |c| {
         c.strategy != crate::voice::InterruptionStrategy::Disabled
     });
@@ -269,6 +297,14 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
             .await;
             Ok(())
         })
+    }
+    fn allows_cut(&self, id: u64) -> bool {
+        let position = self
+            .backend
+            .and_then(|b| b.rendered_audio(&self.bound.session));
+        lock(&self.bound.playing)
+            .timing(id, position)
+            .is_some_and(|(played, _)| played >= self.bound.played_threshold)
     }
     fn caller_spoke(&self, id: u64) -> bool {
         if !self.barge_in {

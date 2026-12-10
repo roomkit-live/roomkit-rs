@@ -54,7 +54,10 @@ impl BackchannelDetector for Detector {
 pub(super) fn config(
     spec: &Value,
     detector: Option<Arc<Detector>>,
-) -> Result<InterruptionConfig, ChannelError> {
+) -> Result<Option<InterruptionConfig>, ChannelError> {
+    if spec.get("interruption") == Some(&Value::Null) {
+        return Ok(None);
+    }
     let given = &spec["interruption"];
     let default = if detector.is_some() {
         "semantic"
@@ -69,10 +72,12 @@ pub(super) fn config(
         other => return Err(format!("unknown interruption strategy {other}").into()),
     };
     let defaults = InterruptionConfig::default();
-    Ok(InterruptionConfig {
+    Ok(Some(InterruptionConfig {
+        allow_during_first_ms: optional(given, "allow_during_first_ms")?
+            .unwrap_or(defaults.allow_during_first_ms),
         strategy,
         min_speech_ms: optional(given, "min_speech_ms")?.unwrap_or(defaults.min_speech_ms),
         backchannel_detector: detector.map(|d| -> Arc<dyn BackchannelDetector> { d }),
         ..defaults
-    })
+    }))
 }

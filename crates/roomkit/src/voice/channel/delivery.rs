@@ -233,8 +233,8 @@ async fn playback(
         biased;
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
-        result = bound.session.playback.play(false, || backend.interrupt(&bound.session), |_| async move {
-            *lock(&bound.playing) = Playback::new(event, words, backend.rendered_audio(&bound.session));
+        result = bound.session.playback.play(false, || backend.interrupt(&bound.session), |id| async move {
+            *lock(&bound.playing) = Playback::new(id, event, words, backend.rendered_audio(&bound.session));
             send(bound, backend, chunks).await
         }) => result,
     }

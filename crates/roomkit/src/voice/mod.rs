@@ -191,6 +191,13 @@ pub trait VoiceBackend: Send + Sync + 'static {
     ) -> Option<Box<dyn FnOnce() + Send>> {
         None
     }
+    /// Register a native speech-onset observer for this transport's sessions.
+    fn on_barge_in(
+        &self,
+        _callback: Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
     /// Register a remote-disconnect observer. A transport may provide an
     /// unsubscribe operation for channels sharing its lifetime.
     fn on_client_disconnected(

@@ -120,8 +120,9 @@ async fn speak(
         || backend.interrupt(session),
         |id| async move {
             if let Some(bound) = bound {
-                *lock(&bound.playing) = super::interruption::Playback::direct(
+                *lock(&bound.playing) = super::interruption::Playback::new(
                     id,
+                    None,
                     text,
                     backend.rendered_audio(session),
                 );

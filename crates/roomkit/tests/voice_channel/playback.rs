@@ -4,8 +4,13 @@ use roomkit::voice::{PartialTranscriptionEvent, VoiceAudio, VoiceBackend};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
+type NativeOnset = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
+
 #[derive(Default)]
 struct Speaker {
+    onset: Mutex<Option<NativeOnset>>,
+    position: Mutex<Option<Duration>>,
+    cuts: std::sync::atomic::AtomicUsize,
     started: Notify,
     resume: Notify,
     playing: AtomicBool,
@@ -14,6 +19,16 @@ struct Speaker {
 impl VoiceBackend for Speaker {
     fn name(&self) -> &'static str {
         "held"
+    }
+    fn capabilities(&self) -> roomkit::voice::VoiceCapability {
+        roomkit::voice::VoiceCapability::BARGE_IN
+    }
+    fn on_barge_in(&self, report: NativeOnset) -> Option<Box<dyn FnOnce() + Send>> {
+        *self.onset.lock().unwrap() = Some(report);
+        None
+    }
+    fn rendered_audio(&self, _: &VoiceSession) -> Option<Duration> {
+        *self.position.lock().unwrap()
     }
     fn feeds_aec_reference(&self) -> bool {
         true
@@ -38,6 +53,7 @@ impl VoiceBackend for Speaker {
         })
     }
     fn interrupt(&self, _: &VoiceSession) {
+        self.cuts.fetch_add(1, Ordering::SeqCst);
         self.playing.store(false, Ordering::Relaxed);
     }
     fn disconnect<'a>(&'a self, _: &'a VoiceSession) -> VoiceFuture<'a> {
@@ -79,6 +95,8 @@ async fn open_with_pipeline(
             tts: Some(Arc::new(Speech)),
             backend: Some(Arc::<Speaker>::clone(&speaker)),
             enable_barge_in: barge_in,
+            // These caller-turn tests use tiny synthetic PCM payloads.
+            barge_in_threshold_ms: 0,
             pipeline,
             ..Default::default()
         },
@@ -353,3 +371,54 @@ mod backchannel;
 
 #[path = "recording.rs"]
 mod recording;
+
+#[tokio::test]
+async fn native_onset_checks_session_and_the_rendered_position_of_this_reply()
+-> Result<(), ChannelError> {
+    use roomkit::voice::{InterruptionConfig, InterruptionStrategy, pipeline::AudioPipelineConfig};
+    let pipeline = AudioPipelineConfig {
+        interruption: Some(InterruptionConfig {
+            strategy: InterruptionStrategy::Immediate,
+            allow_during_first_ms: 200,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let call = open_with_pipeline(vec![], false, Some(pipeline)).await?;
+    let set_clock = |ms| *call.speaker.position.lock().unwrap() = Some(Duration::from_millis(ms));
+    set_clock(800);
+    let report = call
+        .speaker
+        .onset
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("onset not registered")?;
+    let stale = Arc::new(VoiceSession::new(
+        call.session.id.clone(),
+        call.room.clone(),
+        call.session.participant_id.clone(),
+        call.id.clone(),
+        Default::default(),
+    ));
+    let greeting = call.voice.say(&call.session, "Welcome", None);
+    let interrupt = async {
+        call.speaker.started.notified().await;
+        set_clock(999);
+        report(Arc::clone(&call.session));
+        set_clock(1000);
+        report(stale);
+        roomkit::testing::idle(&call.kit).await;
+        assert!(call.speaker.is_playing(&call.session));
+        report(Arc::clone(&call.session));
+        report(Arc::clone(&call.session));
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(greeting, interrupt)
+    })
+    .await??;
+    assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 1);
+    call.kit.close().await?;
+    Ok(())
+}

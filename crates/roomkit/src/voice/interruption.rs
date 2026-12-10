@@ -21,6 +21,8 @@ pub enum InterruptionStrategy {
 pub struct InterruptionConfig {
     /// How to decide who takes the floor.
     pub strategy: InterruptionStrategy,
+    /// Minimum duration of rendered reply audio before it may be interrupted.
+    pub allow_during_first_ms: u32,
     /// Minimum sustained speech to confirm a duration-based interruption.
     pub min_speech_ms: u32,
     /// How long semantic interruption waits for the first words of ongoing speech.
@@ -34,6 +36,7 @@ impl Default for InterruptionConfig {
         Self {
             strategy: InterruptionStrategy::Confirmed,
             min_speech_ms: 300,
+            allow_during_first_ms: 0,
             transcript_wait_ms: 1000,
             backchannel_detector: None,
         }

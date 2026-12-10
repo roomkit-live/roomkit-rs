@@ -1,4 +1,4 @@
-//! A microphone interruption of direct speech belongs to the playback it overlapped.
+//! Tie an interruption to the speaker write that the caller overlapped.
 use super::{Bound, idle::CallerCut, interruption::interruption_note, lock};
 use crate::{
     CommitEventOptions, ConversationStore, RoomKit, WeakRoomKit,
@@ -22,23 +22,36 @@ pub(super) fn claim<S: ConversationStore>(
     backend: Option<&Arc<dyn VoiceBackend>>,
     id: u64,
 ) -> bool {
-    let Some(cut) = bound.session.playback.claim_direct_cut(id) else {
-        return bound.session.playback.is_direct(id);
-    };
+    if !bound.session.playback.is_direct(id) {
+        return bound.session.playback.cut_claimed(id);
+    }
+    request(weak, bound, backend, id);
+    true
+}
+
+pub(super) fn request<S: ConversationStore>(
+    weak: &WeakRoomKit<S>,
+    bound: &Arc<Bound>,
+    backend: Option<&Arc<dyn VoiceBackend>>,
+    id: u64,
+) {
     let position = backend.and_then(|b| b.rendered_audio(&bound.session));
     let event = {
         let playback = lock(&bound.playing);
-        let Some((heard, _)) = playback.direct_timing(id, position) else {
-            return true;
+        let Some((heard, _)) = playback.timing(id, position) else {
+            return;
         };
+        if heard < bound.played_threshold {
+            return;
+        }
         BargeInEvent::new(
             Arc::clone(&bound.session),
             playback.words.clone(),
             u64::try_from(heard.as_millis()).unwrap_or(u64::MAX),
         )
     };
-    let Some(kit) = weak.upgrade() else {
-        return true;
+    let (Some(kit), Some(cut)) = (weak.upgrade(), bound.session.playback.claim_cut(id)) else {
+        return;
     };
     let s = &bound.session;
     let hooks = kit
@@ -50,6 +63,8 @@ pub(super) fn claim<S: ConversationStore>(
     let bound = Arc::clone(bound);
     let work = hooks.clone();
     let backend = backend.cloned();
+    let runtime = cut.runtime();
+    let _entered = runtime.enter();
     hooks.spawn(Box::pin(async move {
         if work.has_turn_hooks::<BargeInEvent>() {
             work.observe_and_wait(&event).await;
@@ -59,7 +74,6 @@ pub(super) fn claim<S: ConversationStore>(
             .and_then(|b| b.rendered_audio(&bound.session));
         finish(&kit, &bound, id, cut, event, pending, position).await;
     }));
-    true
 }
 
 async fn finish<S: ConversationStore>(
@@ -72,7 +86,7 @@ async fn finish<S: ConversationStore>(
     position: Option<std::time::Duration>,
 ) {
     let session = &bound.session;
-    let timing = lock(&bound.playing).direct_timing(id, position);
+    let timing = lock(&bound.playing).timing(id, position);
     let Some((heard, duration)) = timing else {
         return;
     };

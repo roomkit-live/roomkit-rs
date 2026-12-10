@@ -131,6 +131,15 @@ impl Fixture {
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 self.bind(who, id)?;
             }
+            "voice.barge_in" => {
+                let callback = lock(&self.transport.barge_in).clone();
+                if let Some(report) = callback {
+                    let session = self.active(&who)?.session;
+                    std::thread::spawn(move || report(session))
+                        .join()
+                        .map_err(|_| "transport callback panicked")?;
+                }
+            }
             "voice.leave" => self.leave(&who).await?,
             "voice.say" => {
                 self.channel

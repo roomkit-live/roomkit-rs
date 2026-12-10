@@ -59,6 +59,8 @@ pub struct VoiceChannelOptions {
     pub pipeline_speakers: bool,
     /// Let incoming speech interrupt a response.
     pub enable_barge_in: bool,
+    /// Minimum played milliseconds before a legacy immediate interruption (default 200).
+    pub barge_in_threshold_ms: u32,
     /// Explicit interruption strategy, overriding the pipeline and `enable_barge_in`.
     pub interruption: Option<super::InterruptionConfig>,
     /// TTS voice keyed by the channel that generated the reply.
@@ -68,6 +70,19 @@ pub struct VoiceChannelOptions {
 }
 
 impl VoiceChannelOptions {
+    fn interruption_config(&self) -> Option<&super::InterruptionConfig> {
+        self.interruption
+            .as_ref()
+            .or_else(|| self.pipeline.as_ref()?.interruption.as_ref())
+    }
+
+    fn played_threshold(&self) -> std::time::Duration {
+        let ms = self
+            .interruption_config()
+            .map_or(self.barge_in_threshold_ms, |c| c.allow_during_first_ms);
+        std::time::Duration::from_millis(u64::from(ms))
+    }
+
     fn native_aec_taps(&self) -> bool {
         self.backend
             .as_ref()
@@ -126,6 +141,7 @@ impl Default for VoiceChannelOptions {
             pipeline: None,
             pipeline_speakers: false,
             enable_barge_in: true,
+            barge_in_threshold_ms: 200,
             interruption: None,
             voice_map: HashMap::new(),
             close_providers: true,
@@ -182,6 +198,7 @@ struct Bound {
     pipeline_speakers: bool,
     speakers_enabled: bool,
     speakers: Mutex<speakers::SpeakerTracker>,
+    played_threshold: std::time::Duration,
     release_runtime: Option<tokio::runtime::Handle>,
     vad: Mutex<Option<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
@@ -397,6 +414,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             batch: self.0.options.batch_mode.then(Mutex::default),
             output,
             recording,
+            played_threshold: self.0.options.played_threshold(),
             release_runtime: release_stages
                 .then(tokio::runtime::Handle::try_current)
                 .and_then(Result::ok),

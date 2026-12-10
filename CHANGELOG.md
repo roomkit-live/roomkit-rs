@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice transports can report speech through `VoiceBackend::on_barge_in`. An immediate interruption targets the active utterance once it reaches the configured played duration. The legacy threshold defaults to 200 ms (RFC §12.6, Appendix A.10).
+
 - A provider states the most tools it accepts in one request, and an AI channel holds to it, as in Python (RFC §6.4, §6.7). `AiProvider::max_tools` (`DynAiProvider::dyn_max_tools`) is `None` by default: no maximum known, none enforced. A turn whose tools pass the maximum of the provider it starts on (those its tool policy admits, a skill-gated one included, and `read_stored_result`) runs under Tool Search whatever `tool_search` says, with a warning when nothing else turned it on; a channel whose `tool_search` is `Some(false)` serves `find_tools` and `list_tools` for that turn, and a tool of the turn under one of their names fails it before any request. A request that would declare more tools than its provider's maximum, on the turn's provider or one its router hands the generation to, is never sent: the generation fails with a `ProviderError` (`before_request`, not retryable) naming the provider, the maximum and the count.
 
 - When caller speech interrupts a bound voice channel’s `say()`, the room observes `OnBargeIn` and `OnTtsCancelled` and keeps the direct utterance’s text and played position in its internal timeline.

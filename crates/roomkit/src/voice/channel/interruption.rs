@@ -42,15 +42,21 @@ pub(super) struct Playback {
     pub(super) start: Option<Duration>,
     pub(super) duration: Option<Duration>,
     pub(super) words: String,
-    direct_id: Option<u64>,
+    utterance_id: Option<u64>,
     first_audio: Option<tokio::time::Instant>,
     produced: Option<Duration>,
     answer: Option<(ChannelId, Option<EventId>, Option<String>)>,
 }
 
 impl Playback {
-    pub(super) fn new(event: Option<&RoomEvent>, words: &str, start: Option<Duration>) -> Self {
+    pub(super) fn new(
+        id: u64,
+        event: Option<&RoomEvent>,
+        words: &str,
+        start: Option<Duration>,
+    ) -> Self {
         Self {
+            utterance_id: Some(id),
             start,
             words: words.to_owned(),
             answer: event.map(|e| {
@@ -64,25 +70,18 @@ impl Playback {
         }
     }
 
-    pub(super) fn direct(id: u64, words: &str, start: Option<Duration>) -> Self {
-        Self {
-            direct_id: Some(id),
-            ..Self::new(None, words, start)
-        }
-    }
-
     pub(super) fn note_chunk(&mut self, duration: Option<Duration>) {
         self.first_audio
             .get_or_insert_with(tokio::time::Instant::now);
         self.produced = duration;
     }
 
-    pub(super) fn direct_timing(
+    pub(super) fn timing(
         &self,
         id: u64,
         position: Option<Duration>,
     ) -> Option<(Duration, Option<Duration>)> {
-        (self.direct_id == Some(id)).then(|| (self.played(position), self.duration))
+        (self.utterance_id == Some(id)).then(|| (self.played(position), self.duration))
     }
 
     pub(super) fn played(&self, position: Option<Duration>) -> Duration {
@@ -285,7 +284,7 @@ mod tests {
             TextContent::new("visible [private]"),
         );
         row.correlation_id = Some("first".into());
-        let playback = Playback::new(Some(&row), "visible", Some(Duration::from_millis(7)));
+        let playback = Playback::new(3, Some(&row), "visible", Some(Duration::from_millis(7)));
         assert!(playback.matches(&row));
         let mut other = row.clone();
         other.correlation_id = Some("second".into());
