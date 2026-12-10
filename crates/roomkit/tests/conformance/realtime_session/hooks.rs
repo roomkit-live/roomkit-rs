@@ -29,6 +29,32 @@ impl<const INPUT: bool> Scripted for AudioLevelEvent<INPUT> {
         Ok(self)
     }
 }
+
+impl Scripted for roomkit::voice::VadSilenceEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["silence_duration_ms"] = json!(self.silence_duration_ms);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+
+impl Scripted for roomkit::voice::VadAudioLevelEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["level_db"] = json!(self.level_db);
+        v["is_speech"] = json!(self.is_speech);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+
 macro_rules! recording {
     ($event:ty) => {
         impl Scripted for $event {
@@ -139,6 +165,12 @@ macro_rules! register {
             HookTrigger::OnSpeechEnd => Some($apply!(turn_hook_handler::<SpeechBoundary<false>>(
                 $hook, $run
             ))),
+            HookTrigger::OnVadSilence => Some($apply!(turn_hook_handler::<
+                roomkit::voice::VadSilenceEvent,
+            >($hook, $run))),
+            HookTrigger::OnVadAudioLevel => Some($apply!(turn_hook_handler::<
+                roomkit::voice::VadAudioLevelEvent,
+            >($hook, $run))),
             HookTrigger::OnInputAudioLevel => Some($apply!(turn_hook_handler::<
                 AudioLevelEvent<true>,
             >($hook, $run))),
