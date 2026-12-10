@@ -270,14 +270,17 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
             Ok(())
         })
     }
-    fn caller_spoke(&self, id: u64) {
-        if self.barge_in
-            && !super::direct_cut::claim(self.kit, self.bound, self.backend, id)
-            && self.bound.speakers_enabled
-            && self.bound.session.playback.id() == Some(id)
-        {
+    fn caller_spoke(&self, id: u64) -> bool {
+        if !self.barge_in {
+            return false;
+        }
+        if super::direct_cut::claim(self.kit, self.bound, self.backend, id) {
+            return true;
+        }
+        if self.bound.speakers_enabled && self.bound.session.playback.id() == Some(id) {
             super::interruption::cut_speaker_reply(self.bound, self.backend.map(AsRef::as_ref));
         }
+        false
     }
 
     fn decision(
@@ -408,6 +411,7 @@ async fn route<S: ConversationStore>(
         let Some(kit) = kit.upgrade() else {
             return Ok(());
         };
+        turns.take_direct_cut();
         let turn_start = backend.and_then(|b| b.rendered_audio(&bound.session));
         let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
         let Some((_, handle)) = handle else {
@@ -415,7 +419,12 @@ async fn route<S: ConversationStore>(
         };
         let _guard = super::interruption::Active(handle.clone());
         let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
-        if cut {
+        if cut && turns.take_direct_cut() {
+            // A direct utterance owns its cut and note. Supersede only the older model turn.
+            turns
+                .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
+                .await?;
+        } else if cut {
             let playback = lock(&bound.playing).clone();
             let position = backend.and_then(|b| b.rendered_audio(&bound.session));
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
@@ -496,7 +505,9 @@ pub(super) async fn submit<S: ConversationStore>(
     turn: crate::voice::pipeline::CompletedTurn,
 ) -> Result<Option<(Option<crate::model::EventId>, DeliveryHandle)>, ChannelError> {
     bound
-        .caller_cuts
+        .session
+        .playback
+        .pending_cuts
         .subscribe()
         .wait_for(|pending| *pending == 0)
         .await?;

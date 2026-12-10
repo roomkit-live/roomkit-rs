@@ -90,9 +90,12 @@ impl Fixture {
             })
             .collect();
         let mut result = json!({"stages": rows,"cancel_audio":counts,"chunks":heard});
-        if let Some(detector) = &self.detector {
-            result["backchannel_contexts"] = json!(detector.contexts());
-        }
+        result["backchannel_contexts"] = json!(
+            self.detector
+                .as_ref()
+                .map(|d| d.contexts())
+                .unwrap_or_default()
+        );
         if let Some(stt) = &self.recognizer {
             result["batch_inputs"] = stt.batch_inputs();
         }

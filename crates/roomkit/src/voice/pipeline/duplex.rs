@@ -16,6 +16,7 @@ pub struct DuplexTurns<'a> {
     pub(crate) semantic: Option<SemanticTurns>,
     pub(crate) backchannel: Option<super::backchannel::BackchannelGate>,
     input_closed: bool,
+    interrupted_direct: Option<u64>,
     speech_window: Option<std::sync::Arc<super::backchannel::SpeechWindow>>,
     observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<Recognition, ChannelError>>,
@@ -74,7 +75,9 @@ pub(crate) trait TurnObserver: Send + Sync {
     fn backchannel(&self, _text: String, _confidence: f64) -> VoiceFuture<'_> {
         Box::pin(async { Ok(()) })
     }
-    fn caller_spoke(&self, _playback: u64) {}
+    fn caller_spoke(&self, _playback: u64) -> bool {
+        false
+    }
     fn decision(
         &self,
         _complete: bool,
@@ -111,6 +114,7 @@ impl<'a> DuplexTurns<'a> {
             input_closed: false,
             observer: None,
             speech_window: None,
+            interrupted_direct: None,
             stream,
             segments: Vec::new(),
             ready: VecDeque::new(),
@@ -260,13 +264,7 @@ impl<'a> DuplexTurns<'a> {
             None
         };
         let current = self.observer.as_ref().and_then(|o| o.playback_id());
-        let target = match &result {
-            Recognition::LocalOnset(id) => *id,
-            _ => self
-                .speech_window
-                .as_ref()
-                .map_or(current, |w| w.playback_id()),
-        };
+        let target = self.captured_owner(&result, current);
         let (result, evidence_only, frame) = match result {
             Recognition::SegmentStarted(window, combined_final) => {
                 self.speech_window = Some(std::sync::Arc::clone(&window));
@@ -276,15 +274,7 @@ impl<'a> DuplexTurns<'a> {
                 return Ok(false);
             }
             Recognition::SpeechDuration(window, id) => {
-                let cut = self.observer.as_ref().and_then(|o| o.playback_id()) == Some(id)
-                    && self
-                        .backchannel
-                        .as_ref()
-                        .is_some_and(|gate| gate.duration_reached(&window, id));
-                if cut && let Some(o) = &self.observer {
-                    o.caller_spoke(id);
-                }
-                return Ok(cut);
+                return Ok(self.duration_cut(&window, id));
             }
             Recognition::LocalOnset(overlap) => {
                 if let Some(gate) = self.semantic.as_mut() {
@@ -338,7 +328,7 @@ impl<'a> DuplexTurns<'a> {
             };
         let guarded_reply = onset_reply
             .as_deref()
-            .or_else(|| playing.filter(|_| guard()));
+            .or_else(|| playing.filter(|_| current == target && guard()));
         if result.is_speech_end {
             self.speech_window = None;
         }
@@ -353,6 +343,37 @@ impl<'a> DuplexTurns<'a> {
         }
         self.recognized(result, evidence_only, frame, playback, guarded_reply)
             .await
+    }
+
+    fn captured_owner(&self, event: &Recognition, current: Option<u64>) -> Option<u64> {
+        if let Recognition::LocalOnset(id) = event {
+            return *id;
+        }
+        self.speech_window
+            .as_ref()
+            .map_or(current, |window| window.playback_id())
+    }
+
+    pub(crate) fn take_direct_cut(&mut self) -> bool {
+        self.interrupted_direct.take().is_some()
+    }
+
+    fn duration_cut(&mut self, window: &super::backchannel::SpeechWindow, id: u64) -> bool {
+        let Some(observer) = &self.observer else {
+            return false;
+        };
+        if observer.playback_id() != Some(id)
+            || !self
+                .backchannel
+                .as_ref()
+                .is_some_and(|gate| gate.duration_reached(window, id))
+        {
+            return false;
+        }
+        if observer.caller_spoke(id) {
+            self.interrupted_direct = Some(id);
+        }
+        true
     }
 
     fn remember_onset(
@@ -446,13 +467,17 @@ impl<'a> DuplexTurns<'a> {
         let reference = self
             .observer
             .as_ref()
+            .filter(|o| o.playback_id().is_none_or(|id| playback.target == Some(id)))
             .and_then(|o| o.echo_reference(self.pending_echo && !result.is_speech_start));
         if self.observer.is_some() && self.pending_echo && reference.is_none() {
             self.pending_echo = false;
             self.echo_segments.clear();
         }
         let reference = reference.as_deref().or(guarded_reply);
-        let diarized_reply = if self.speaker_epoch.is_some() && playing_now {
+        let diarized_reply = if self.speaker_epoch.is_some()
+            && playing_now
+            && playback.target == self.observer.as_ref().and_then(|o| o.playback_id())
+        {
             self.observer.as_ref().and_then(|o| o.overlapping_reply())
         } else {
             None
@@ -524,18 +549,33 @@ impl<'a> DuplexTurns<'a> {
         if result.is_speech_end && !self.segments.is_empty() {
             self.finish_utterance(frame)?;
         }
-        if human && let Some(observer) = &self.observer {
-            if let Some(id) = playback
-                .target
-                .filter(|id| observer.playback_id() == Some(*id))
-            {
-                observer.caller_spoke(id);
-            }
-            if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
-                observer.partial(&result).await;
-            }
+        if !human {
+            return Ok(false);
         }
-        Ok(human && playback.target == self.observer.as_ref().and_then(|o| o.playback_id()))
+        Ok(self
+            .caller_spoke(&result, playback.target, evidence_only)
+            .await)
+    }
+
+    async fn caller_spoke(
+        &mut self,
+        result: &TranscriptionResult,
+        target: Option<u64>,
+        evidence_only: bool,
+    ) -> bool {
+        let Some(observer) = &self.observer else {
+            return true;
+        };
+        let matches_capture = target == observer.playback_id();
+        if let Some(id) = target.filter(|_| matches_capture)
+            && observer.caller_spoke(id)
+        {
+            self.interrupted_direct = Some(id);
+        }
+        if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
+            observer.partial(result).await;
+        }
+        matches_capture
     }
 
     #[cfg(test)]
@@ -705,17 +745,41 @@ mod tests {
         let mut turns = results(vec![]);
         turns.speaker_epoch = Some(0);
         turns
-            .diarized_final(labeled("A", "hello"), None, false, None)
+            .diarized_final(
+                labeled("A", "hello"),
+                None,
+                CapturePlayback {
+                    playing_now: false,
+                    target: None,
+                },
+                None,
+            )
             .await?;
         let reply = "the kitchen lamp or the living room lamp";
         assert!(
             !turns
-                .diarized_final(labeled("B", reply), None, true, Some(reply))
+                .diarized_final(
+                    labeled("B", reply),
+                    None,
+                    CapturePlayback {
+                        playing_now: true,
+                        target: None
+                    },
+                    Some(reply)
+                )
                 .await?
         );
         assert!(
             turns
-                .diarized_final(labeled("A", reply), None, true, Some(reply))
+                .diarized_final(
+                    labeled("A", reply),
+                    None,
+                    CapturePlayback {
+                        playing_now: true,
+                        target: None
+                    },
+                    Some(reply)
+                )
                 .await?
         );
         assert_eq!(turns.ready.drain(..).count(), 2);
@@ -858,9 +922,9 @@ mod tests {
                 true
             }
             fn echo_reference(&self, _: bool) -> Option<String> {
-                None
+                Some("stop".into())
             }
-            fn caller_spoke(&self, _: u64) {
+            fn caller_spoke(&self, _: u64) -> bool {
                 panic!("the final interrupted a different playback")
             }
             fn partial<'a>(

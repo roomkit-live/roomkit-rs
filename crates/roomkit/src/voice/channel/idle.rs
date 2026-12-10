@@ -24,6 +24,7 @@ impl Default for WaitPlaybackDoneOptions {
 #[derive(Default, Debug)]
 pub(in crate::voice) struct SessionPlayback {
     owner: watch::Sender<Option<Arc<Utterance>>>,
+    pub(super) pending_cuts: watch::Sender<usize>,
     next: std::sync::atomic::AtomicU64,
     replies: Mutex<()>,
     writer: Mutex<()>,
@@ -128,6 +129,13 @@ impl SessionPlayback {
             _ = cut.wait_for(|v| *v) => { interrupt(); Ok(()) }
             result = audio(claim.utterance.id) => result,
         }
+    }
+
+    pub(super) fn is_direct(&self, id: u64) -> bool {
+        self.owner
+            .borrow()
+            .as_ref()
+            .is_some_and(|u| u.direct && u.id == id)
     }
 
     pub(super) fn claim_direct_cut(&self, id: u64) -> Option<CallerCut> {

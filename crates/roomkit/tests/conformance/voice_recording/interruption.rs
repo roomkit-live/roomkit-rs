@@ -31,11 +31,18 @@ impl BackchannelDetector for Detector {
     }
 
     fn classify(&self, context: &BackchannelContext) -> BackchannelDecision {
-        crate::run::lock(&self.contexts).push(serde_json::json!({
-            "transcript": context.transcript,
+        let text = context.transcript.as_deref().filter(|s| !s.is_empty());
+        let record = serde_json::json!({
+            "transcript": text,
             "is_final": context.is_final,
             "speech_duration_ms": context.speech_duration_ms,
-        }));
+        });
+        let mut seen = crate::run::lock(&self.contexts);
+        if seen.last().is_none_or(|last| {
+            last["transcript"] != record["transcript"] || last["is_final"] != record["is_final"]
+        }) {
+            seen.push(record);
+        }
         BackchannelDecision::new(
             crate::run::lock(&self.decisions)
                 .pop_front()

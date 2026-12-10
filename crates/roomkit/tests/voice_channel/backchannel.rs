@@ -156,3 +156,103 @@ async fn a_stalled_continuous_microphone_leaves_playback_running() -> Result<(),
     call.kit.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn direct_speech_owns_its_cut_while_an_older_answer_is_pending() -> Result<(), ChannelError> {
+    use roomkit::voice::{BargeInEvent, TtsCancelledEvent};
+    use roomkit::{
+        HookExecution, HookOptions, HookTrigger,
+        model::{HookResult, hook::AllowOptions},
+    };
+    let call = open(vec![word("First question"), word("Stop please")], true).await?;
+    let thinking = Arc::new(Notify::new());
+    let finish_model = Arc::new(Notify::new());
+    let entered = Arc::clone(&thinking);
+    let resume = Arc::clone(&finish_model);
+    let first = AtomicBool::new(true);
+    call.kit.hook(
+        HookTrigger::BeforeAiGeneration,
+        move |_: roomkit_ai::AiGenerationEvent, _| {
+            let wait = first.swap(false, Ordering::SeqCst);
+            let entered = Arc::clone(&entered);
+            let resume = Arc::clone(&resume);
+            async move {
+                if wait {
+                    entered.notify_one();
+                    resume.notified().await;
+                }
+                Ok(HookResult::allow(AllowOptions::default()))
+            }
+        },
+        HookOptions::default(),
+    )?;
+    let notified = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let entered = Arc::clone(&notified);
+    let resume = Arc::clone(&release);
+    let options = HookOptions {
+        execution: HookExecution::Async,
+        ..Default::default()
+    };
+    call.kit.hook(
+        HookTrigger::OnBargeIn,
+        move |event: BargeInEvent, _| {
+            let entered = Arc::clone(&entered);
+            let resume = Arc::clone(&resume);
+            async move {
+                assert_eq!(event.interrupted_text, "A direct message");
+                entered.notify_one();
+                resume.notified().await;
+            }
+        },
+        options.clone(),
+    )?;
+    let cancelled = Arc::new(Notify::new());
+    let seen = Arc::clone(&cancelled);
+    call.kit.hook(
+        HookTrigger::OnTtsCancelled,
+        move |event: TtsCancelledEvent, _| {
+            assert_eq!(event.text, "A direct message");
+            seen.notify_one();
+            async {}
+        },
+        options,
+    )?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        feed(&call).await?;
+        thinking.notified().await;
+        let speak = call.voice.say(&call.session, "A direct message", None);
+        let caller = async {
+            call.speaker.started.notified().await;
+            feed(&call).await?;
+            notified.notified().await;
+            assert!(call.speaker.is_playing(&call.session));
+            release.notify_one();
+            cancelled.notified().await;
+            finish_model.notify_one();
+            Ok::<_, ChannelError>(())
+        };
+        tokio::try_join!(speak, caller)?;
+        loop {
+            let timeline = call
+                .kit
+                .get_timeline(&call.room, Default::default())
+                .await?;
+            let note = timeline
+                .iter()
+                .position(|e| e.metadata.get("interrupted") == Some(&json!(true)));
+            if let Some(user) = timeline
+                .iter()
+                .position(|e| matches!(&e.content, EventContent::Text(t) if t.body=="Stop please"))
+            {
+                assert!(note.is_some_and(|n| n < user));
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok::<_, ChannelError>(())
+    })
+    .await??;
+    call.kit.close().await?;
+    Ok(())
+}

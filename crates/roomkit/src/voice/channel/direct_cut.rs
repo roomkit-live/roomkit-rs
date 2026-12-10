@@ -23,7 +23,7 @@ pub(super) fn claim<S: ConversationStore>(
     id: u64,
 ) -> bool {
     let Some(cut) = bound.session.playback.claim_direct_cut(id) else {
-        return false;
+        return bound.session.playback.is_direct(id);
     };
     let position = backend.and_then(|b| b.rendered_audio(&bound.session));
     let event = {
@@ -45,8 +45,8 @@ pub(super) fn claim<S: ConversationStore>(
         .inner
         .wiring()
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
-    bound.caller_cuts.send_modify(|n| *n += 1);
-    let pending = Pending(bound.caller_cuts.clone());
+    bound.session.playback.pending_cuts.send_modify(|n| *n += 1);
+    let pending = Pending(bound.session.playback.pending_cuts.clone());
     let bound = Arc::clone(bound);
     let work = hooks.clone();
     let backend = backend.cloned();
