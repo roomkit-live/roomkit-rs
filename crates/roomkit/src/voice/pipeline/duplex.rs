@@ -16,6 +16,7 @@ pub struct DuplexTurns<'a> {
     pub(crate) semantic: Option<SemanticTurns>,
     pub(crate) backchannel: Option<super::backchannel::BackchannelGate>,
     input_closed: bool,
+    speech_window: Option<std::sync::Arc<super::backchannel::SpeechWindow>>,
     observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<Recognition, ChannelError>>,
     segments: Vec<TranscriptionResult>,
@@ -32,12 +33,18 @@ pub struct DuplexTurns<'a> {
     tail: Option<(String, Instant)>,
 }
 
+#[derive(Clone, Copy)]
+struct CapturePlayback {
+    playing_now: bool,
+    target: Option<u64>,
+}
+
 pub(crate) enum Recognition {
     Words(TranscriptionResult),
     PipelineBoundary(TranscriptionResult, Option<super::PipelineSpeaker>),
     LocalEnd(bool),
     // Local capture can detect the next utterance while the previous STT final is in flight.
-    LocalOnset(bool),
+    LocalOnset(Option<u64>),
     SpeechDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
     SegmentStarted(std::sync::Arc<super::backchannel::SpeechWindow>, bool),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
@@ -67,7 +74,7 @@ pub(crate) trait TurnObserver: Send + Sync {
     fn backchannel(&self, _text: String, _confidence: f64) -> VoiceFuture<'_> {
         Box::pin(async { Ok(()) })
     }
-    fn caller_spoke(&self) {}
+    fn caller_spoke(&self, _playback: u64) {}
     fn decision(
         &self,
         _complete: bool,
@@ -103,6 +110,7 @@ impl<'a> DuplexTurns<'a> {
             backchannel: None,
             input_closed: false,
             observer: None,
+            speech_window: None,
             stream,
             segments: Vec::new(),
             ready: VecDeque::new(),
@@ -251,8 +259,17 @@ impl<'a> DuplexTurns<'a> {
         } else {
             None
         };
+        let current = self.observer.as_ref().and_then(|o| o.playback_id());
+        let target = match &result {
+            Recognition::LocalOnset(id) => *id,
+            _ => self
+                .speech_window
+                .as_ref()
+                .map_or(current, |w| w.playback_id()),
+        };
         let (result, evidence_only, frame) = match result {
             Recognition::SegmentStarted(window, combined_final) => {
+                self.speech_window = Some(std::sync::Arc::clone(&window));
                 if let Some(gate) = &mut self.backchannel {
                     gate.begin_window(window, combined_final);
                 }
@@ -265,7 +282,7 @@ impl<'a> DuplexTurns<'a> {
                         .as_ref()
                         .is_some_and(|gate| gate.duration_reached(&window, id));
                 if cut && let Some(o) = &self.observer {
-                    o.caller_spoke();
+                    o.caller_spoke(id);
                 }
                 return Ok(cut);
             }
@@ -274,10 +291,7 @@ impl<'a> DuplexTurns<'a> {
                     gate.start();
                 }
                 if self.backchannel.is_some() {
-                    if !overlap && let Some(observer) = &self.observer {
-                        observer.caller_spoke();
-                    }
-                    return Ok(!overlap);
+                    return Ok(overlap.is_none() && current.is_none());
                 }
                 let onset = TranscriptionResult {
                     is_speech_start: true,
@@ -325,12 +339,19 @@ impl<'a> DuplexTurns<'a> {
         let guarded_reply = onset_reply
             .as_deref()
             .or_else(|| playing.filter(|_| guard()));
+        if result.is_speech_end {
+            self.speech_window = None;
+        }
+        let playback = CapturePlayback {
+            playing_now,
+            target,
+        };
         if self.speaker_epoch.is_some() && result.is_final && !result.segments.is_empty() {
             return self
-                .diarized_final(result, frame, playing_now, guarded_reply)
+                .diarized_final(result, frame, playback, guarded_reply)
                 .await;
         }
-        self.recognized(result, evidence_only, frame, playing_now, guarded_reply)
+        self.recognized(result, evidence_only, frame, playback, guarded_reply)
             .await
     }
 
@@ -357,6 +378,7 @@ impl<'a> DuplexTurns<'a> {
         Ok(())
     }
     fn close_epoch(&mut self) {
+        self.speech_window = None;
         if let Some(epoch) = self.speaker_epoch {
             if let Some(words) = self.semantic.as_mut().and_then(SemanticTurns::take) {
                 self.ready.push_back(CompletedTurn {
@@ -385,7 +407,7 @@ impl<'a> DuplexTurns<'a> {
         &mut self,
         result: TranscriptionResult,
         frame: Option<AudioFrame>,
-        playing_now: bool,
+        playback: CapturePlayback,
         guarded_reply: Option<&str>,
     ) -> Result<bool, ChannelError> {
         // A single final can contain multiple speakers. Each segment must pass the
@@ -406,7 +428,7 @@ impl<'a> DuplexTurns<'a> {
             words.segments.push(segment);
             words.is_speech_end = true;
             spoke |= self
-                .recognized(words, false, audio.take(), playing_now, guarded_reply)
+                .recognized(words, false, audio.take(), playback, guarded_reply)
                 .await?;
         }
         Ok(spoke)
@@ -417,9 +439,10 @@ impl<'a> DuplexTurns<'a> {
         result: TranscriptionResult,
         evidence_only: bool,
         frame: Option<AudioFrame>,
-        playing_now: bool,
+        playback: CapturePlayback,
         guarded_reply: Option<&str>,
     ) -> Result<bool, ChannelError> {
+        let playing_now = playback.playing_now;
         let reference = self
             .observer
             .as_ref()
@@ -502,12 +525,17 @@ impl<'a> DuplexTurns<'a> {
             self.finish_utterance(frame)?;
         }
         if human && let Some(observer) = &self.observer {
-            observer.caller_spoke();
+            if let Some(id) = playback
+                .target
+                .filter(|id| observer.playback_id() == Some(*id))
+            {
+                observer.caller_spoke(id);
+            }
             if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
                 observer.partial(&result).await;
             }
         }
-        Ok(human)
+        Ok(human && playback.target == self.observer.as_ref().and_then(|o| o.playback_id()))
     }
 
     #[cfg(test)]
@@ -817,6 +845,47 @@ mod tests {
             turns.next_turn().await.unwrap().as_deref(),
             Some("Okay the window")
         );
+    }
+
+    #[tokio::test]
+    async fn a_delayed_final_cannot_interrupt_a_new_speaker_write() {
+        struct NewPlayback;
+        impl TurnObserver for NewPlayback {
+            fn playback_id(&self) -> Option<u64> {
+                Some(2)
+            }
+            fn playing(&self) -> bool {
+                true
+            }
+            fn echo_reference(&self, _: bool) -> Option<String> {
+                None
+            }
+            fn caller_spoke(&self, _: u64) {
+                panic!("the final interrupted a different playback")
+            }
+            fn partial<'a>(
+                &'a self,
+                _: &'a TranscriptionResult,
+            ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+                Box::pin(async {})
+            }
+        }
+        for captured in [None, Some(1)] {
+            let window = super::super::backchannel::SpeechWindow::new(captured);
+            window.finish();
+            let events = stream::iter([
+                Ok(Recognition::SegmentStarted(window, true)),
+                Ok(Recognition::LocalFinal(
+                    result("stop", true, false, true),
+                    None,
+                )),
+            ]);
+            let mut turns = DuplexTurns::from_stream(events.boxed());
+            turns.observe(NewPlayback);
+            assert!(!turns.receive(Some("second reply"), || false).await.unwrap());
+            assert!(!turns.receive(Some("second reply"), || false).await.unwrap());
+            assert_eq!(turns.next_turn().await.unwrap().as_deref(), Some("stop"));
+        }
     }
 
     #[tokio::test]

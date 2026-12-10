@@ -169,6 +169,7 @@ impl Vad {
 pub(super) struct Transport {
     pub(super) played: echo::Played,
     pub(super) run: std::sync::Weak<Run>,
+    pub(super) gate: Option<String>,
     pub(super) gates: Mutex<VecDeque<Option<String>>>,
     pub(super) cancel_gate: Option<String>,
     pub(super) cancelled: Mutex<HashMap<String, usize>>,
@@ -214,7 +215,10 @@ impl roomkit::voice::VoiceBackend for Transport {
                 }
             }
             self.played.render(&session.id, &mut blocks);
-            let gate = lock(&self.gates).pop_front().flatten();
+            let gate = self
+                .gate
+                .clone()
+                .or_else(|| lock(&self.gates).pop_front().flatten());
             if let Some(gate) = gate {
                 let run = self.run.upgrade().ok_or("scenario ended")?;
                 self.playing.send_replace(Some(session.id.clone()));

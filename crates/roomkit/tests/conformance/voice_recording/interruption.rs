@@ -7,21 +7,49 @@ use std::{
 };
 
 #[derive(Debug)]
-struct Detector(Mutex<VecDeque<bool>>);
+pub(super) struct Detector {
+    decisions: Mutex<VecDeque<bool>>,
+    contexts: Mutex<Vec<Value>>,
+}
+impl Detector {
+    pub(super) fn parse(spec: &Value) -> Result<Option<Arc<Self>>, ChannelError> {
+        Ok(optional(spec, "backchannels")?.map(|decisions| {
+            Arc::new(Self {
+                decisions: Mutex::new(decisions),
+                contexts: Mutex::default(),
+            })
+        }))
+    }
+
+    pub(super) fn contexts(&self) -> Vec<Value> {
+        crate::run::lock(&self.contexts).clone()
+    }
+}
 impl BackchannelDetector for Detector {
     fn name(&self) -> &'static str {
         "scripted backchannel detector"
     }
 
-    fn classify(&self, _: &BackchannelContext) -> BackchannelDecision {
-        BackchannelDecision::new(crate::run::lock(&self.0).pop_front().unwrap_or(false))
+    fn classify(&self, context: &BackchannelContext) -> BackchannelDecision {
+        crate::run::lock(&self.contexts).push(serde_json::json!({
+            "transcript": context.transcript,
+            "is_final": context.is_final,
+            "speech_duration_ms": context.speech_duration_ms,
+        }));
+        BackchannelDecision::new(
+            crate::run::lock(&self.decisions)
+                .pop_front()
+                .unwrap_or(false),
+        )
     }
 }
 
-pub(super) fn config(spec: &Value) -> Result<InterruptionConfig, ChannelError> {
-    let decisions = optional::<VecDeque<bool>>(spec, "backchannels")?;
+pub(super) fn config(
+    spec: &Value,
+    detector: Option<Arc<Detector>>,
+) -> Result<InterruptionConfig, ChannelError> {
     let given = &spec["interruption"];
-    let default = if decisions.is_some() {
+    let default = if detector.is_some() {
         "semantic"
     } else {
         "immediate"
@@ -37,19 +65,7 @@ pub(super) fn config(spec: &Value) -> Result<InterruptionConfig, ChannelError> {
     Ok(InterruptionConfig {
         strategy,
         min_speech_ms: optional(given, "min_speech_ms")?.unwrap_or(defaults.min_speech_ms),
-        backchannel_detector: decisions.map(|values| -> Arc<dyn BackchannelDetector> {
-            Arc::new(Detector(Mutex::new(values)))
-        }),
+        backchannel_detector: detector.map(|d| -> Arc<dyn BackchannelDetector> { d }),
         ..defaults
     })
-}
-
-pub(super) fn playback_gates(spec: &Value) -> Result<VecDeque<Option<String>>, ChannelError> {
-    if let Some(gates) = optional(spec, "playback_gates")? {
-        return Ok(gates);
-    }
-    Ok(optional::<String>(spec, "playback_gate")?
-        .map(Some)
-        .into_iter()
-        .collect())
 }

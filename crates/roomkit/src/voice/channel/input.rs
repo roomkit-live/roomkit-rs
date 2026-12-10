@@ -171,7 +171,7 @@ pub(super) fn start<S: ConversationStore>(
                     &bound,
                     rx,
                     barge_in,
-                    backend.as_deref(),
+                    backend.as_ref(),
                     semantic,
                     turns_gate
                 )
@@ -224,7 +224,7 @@ pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
 struct Observer<'a, S: ConversationStore> {
     kit: &'a WeakRoomKit<S>,
     bound: &'a Arc<Bound>,
-    backend: Option<&'a dyn VoiceBackend>,
+    backend: Option<&'a Arc<dyn VoiceBackend>>,
     barge_in: bool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
@@ -270,13 +270,13 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
             Ok(())
         })
     }
-    fn caller_spoke(&self) {
+    fn caller_spoke(&self, id: u64) {
         if self.barge_in
-            && !self.bound.session.playback.interrupt_direct()
+            && !super::direct_cut::claim(self.kit, self.bound, self.backend, id)
             && self.bound.speakers_enabled
-            && self.bound.session.playback.active()
+            && self.bound.session.playback.id() == Some(id)
         {
-            super::interruption::cut_speaker_reply(self.bound, self.backend);
+            super::interruption::cut_speaker_reply(self.bound, self.backend.map(AsRef::as_ref));
         }
     }
 
@@ -386,7 +386,7 @@ async fn route<S: ConversationStore>(
     bound: &Arc<Bound>,
     rx: mpsc::Receiver<Recognition>,
     barge_in: bool,
-    backend: Option<&dyn VoiceBackend>,
+    backend: Option<&Arc<dyn VoiceBackend>>,
     semantic: Option<crate::voice::pipeline::SemanticTurns>,
     backchannel: Option<crate::voice::pipeline::backchannel::BackchannelGate>,
 ) -> Result<(), ChannelError> {
@@ -495,6 +495,11 @@ pub(super) async fn submit<S: ConversationStore>(
     bound: &Bound,
     turn: crate::voice::pipeline::CompletedTurn,
 ) -> Result<Option<(Option<crate::model::EventId>, DeliveryHandle)>, ChannelError> {
+    bound
+        .caller_cuts
+        .subscribe()
+        .wait_for(|pending| *pending == 0)
+        .await?;
     let session = &bound.session;
     let words = turn.words;
     let epoch = turn

@@ -42,6 +42,7 @@ pub(super) struct Playback {
     pub(super) start: Option<Duration>,
     pub(super) duration: Option<Duration>,
     pub(super) words: String,
+    direct_id: Option<u64>,
     first_audio: Option<tokio::time::Instant>,
     produced: Option<Duration>,
     answer: Option<(ChannelId, Option<EventId>, Option<String>)>,
@@ -63,10 +64,25 @@ impl Playback {
         }
     }
 
+    pub(super) fn direct(id: u64, words: &str, start: Option<Duration>) -> Self {
+        Self {
+            direct_id: Some(id),
+            ..Self::new(None, words, start)
+        }
+    }
+
     pub(super) fn note_chunk(&mut self, duration: Option<Duration>) {
         self.first_audio
             .get_or_insert_with(tokio::time::Instant::now);
         self.produced = duration;
+    }
+
+    pub(super) fn direct_timing(
+        &self,
+        id: u64,
+        position: Option<Duration>,
+    ) -> Option<(Duration, Option<Duration>)> {
+        (self.direct_id == Some(id)).then(|| (self.played(position), self.duration))
     }
 
     pub(super) fn played(&self, position: Option<Duration>) -> Duration {
@@ -151,33 +167,6 @@ pub(super) async fn record<S: ConversationStore>(
     Ok(())
 }
 
-pub(super) async fn direct_cut<S: ConversationStore>(
-    kit: &RoomKit<S>,
-    bound: &Bound,
-    words: &str,
-    position: Duration,
-    total: Option<Duration>,
-) -> Result<(), ChannelError> {
-    let session = &bound.session;
-    let hooks = kit.inner.wiring().channel_hooks(
-        &session.room_id,
-        &session.channel_id,
-        &ChannelType::VOICE,
-    );
-    let ms = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
-    let cut = BargeInEvent::new(Arc::clone(session), words.to_owned(), ms);
-    hooks.observe_after_context(&cut).await;
-    if !words.is_empty() {
-        let note = interruption_note(session, words, position, total);
-        kit.commit_event(&session.room_id, note, CommitEventOptions::default())
-            .await?;
-    }
-    hooks
-        .observe_after_context(&crate::voice::TtsCancelledEvent::from(cut))
-        .await;
-    Ok(())
-}
-
 async fn mark_unheard<S: ConversationStore>(
     kit: &RoomKit<S>,
     session: &VoiceSession,
@@ -226,7 +215,7 @@ impl Playback {
     }
 }
 
-fn interruption_note(
+pub(super) fn interruption_note(
     session: &VoiceSession,
     words: &str,
     played: Duration,

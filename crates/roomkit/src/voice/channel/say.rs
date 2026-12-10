@@ -1,11 +1,10 @@
 //! Direct speech to one session, without a room event or model turn.
-use super::{Bound, VoiceChannel, delivery, idle::StopReason, interruption::Playback, lock};
+use super::{Bound, VoiceChannel, delivery, lock};
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
     model::ChannelType,
     voice::{TtsProvider, TtsText, VoiceAudio, VoiceBackend, VoiceSession, tts::refusal},
 };
-use std::time::Duration;
 
 impl<S: ConversationStore> VoiceChannel<S> {
     /// Speak directly to this session, interrupting its current playback.
@@ -57,7 +56,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 return Ok(());
             }
         }
-        let result = speak(
+        if let Err(error) = speak(
             session,
             bound.as_deref(),
             self.0.output.as_ref(),
@@ -66,14 +65,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             &text,
             voice,
         )
-        .await;
-        if let Ok(Some((position, duration))) = result
-            && let Some(bound) = &bound
-            && let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade)
+        .await
         {
-            super::interruption::direct_cut(&kit, bound, &text, position, duration).await?;
-        }
-        if let Err(error) = result {
             tracing::warn!(session = %session.id, provider = tts.name(), %error, "voice synthesis failed");
             if let Some(hooks) = &hooks {
                 hooks
@@ -121,21 +114,17 @@ async fn speak(
     backend: &dyn VoiceBackend,
     text: &str,
     voice: Option<&str>,
-) -> Result<Option<(Duration, Option<Duration>)>, ChannelError> {
+) -> Result<(), ChannelError> {
     let play = session.playback.play(
         true,
-        |reason| {
-            let cut = bound.filter(|_| reason == StopReason::Caller).map(|bound| {
-                let position = backend.rendered_audio(session);
-                let playback = lock(&bound.playing);
-                (playback.played(position), playback.duration)
-            });
-            backend.interrupt(session);
-            cut
-        },
-        async {
+        || backend.interrupt(session),
+        |id| async move {
             if let Some(bound) = bound {
-                *lock(&bound.playing) = Playback::new(None, text, backend.rendered_audio(session));
+                *lock(&bound.playing) = super::interruption::Playback::direct(
+                    id,
+                    text,
+                    backend.rendered_audio(session),
+                );
             }
             backend
                 .send_transcription(session, text, Some("assistant"))
@@ -158,11 +147,11 @@ async fn speak(
         let mut cut = bound.cut.subscribe();
         tokio::select! {
             biased;
-            _ = stopped.wait_for(|v| *v) => Ok(None),
-            _ = cut.changed() => Ok(None),
-            result = play => result.map(Option::flatten),
+            _ = stopped.wait_for(|v| *v) => Ok(()),
+            _ = cut.changed() => Ok(()),
+            result = play => result,
         }
     } else {
-        play.await.map(Option::flatten)
+        play.await
     }
 }

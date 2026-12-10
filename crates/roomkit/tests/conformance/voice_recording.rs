@@ -46,6 +46,7 @@ pub(crate) struct Fixture {
     vad_resets: Option<watch::Receiver<HashMap<String, usize>>>,
     recognizer: Option<Arc<recognizer::Scripted>>,
     transport: Arc<Transport>,
+    detector: Option<Arc<interruption::Detector>>,
     stopped: Option<watch::Receiver<HashMap<String, usize>>>,
 }
 
@@ -191,7 +192,8 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
             ..Default::default()
         },
         run: Arc::downgrade(run),
-        gates: Mutex::new(interruption::playback_gates(spec)?),
+        gate: optional(spec, "playback_gate")?,
+        gates: Mutex::new(optional(spec, "playback_gates")?.unwrap_or_default()),
         cancel_gate: optional(spec, "cancel_audio_gate")?,
         cancelled: Mutex::default(),
         chunks: Mutex::default(),
@@ -206,6 +208,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         .get("stt")
         .map(recognizer::Scripted::from_spec)
         .transpose()?;
+    let detector = interruption::Detector::parse(spec)?;
     let options = VoiceChannelOptions {
         pipeline: Some(AudioPipelineConfig {
             aec: echo
@@ -221,7 +224,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         tts: Some(Arc::new(Tts)),
         backend: Some(Arc::<Transport>::clone(&transport)),
-        interruption: Some(interruption::config(spec)?),
+        interruption: Some(interruption::config(spec, detector.clone())?),
         ..Default::default()
     };
     let kit = run.kit();
@@ -238,6 +241,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         async {}
     })?;
     let fixture = Fixture {
+        detector,
         echo_activity: echo.as_ref().map(|e| e.active.subscribe()),
         channel,
         binding,

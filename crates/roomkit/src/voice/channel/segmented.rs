@@ -201,9 +201,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 self.window.finish();
                 let playback = self.bound.session.playback.id();
                 self.window = SpeechWindow::new(playback);
-                self.tx
-                    .send(Recognition::LocalOnset(playback.is_some()))
-                    .await?;
+                self.tx.send(Recognition::LocalOnset(playback)).await?;
                 self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.

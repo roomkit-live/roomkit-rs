@@ -58,6 +58,10 @@ impl SpeechWindow {
         state.playback.is_some() && !state.interrupted
     }
 
+    pub(crate) fn playback_id(&self) -> Option<u64> {
+        self.state().playback
+    }
+
     pub(crate) fn finished(&self) -> bool {
         self.state().finished
     }

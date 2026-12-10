@@ -29,17 +29,12 @@ pub(in crate::voice) struct SessionPlayback {
     writer: Mutex<()>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum StopReason {
-    Replaced,
-    Caller,
-}
-
 #[derive(Default, Debug)]
 struct Utterance {
     id: u64,
     direct: bool,
-    interrupted: watch::Sender<Option<StopReason>>,
+    claimed: std::sync::atomic::AtomicBool,
+    interrupted: watch::Sender<bool>,
     finished: watch::Sender<bool>,
 }
 
@@ -64,15 +59,21 @@ impl Drop for Claim<'_> {
     }
 }
 
-impl Utterance {
-    fn interrupt(&self, reason: StopReason) -> bool {
-        self.interrupted.send_if_modified(|cut| {
-            if cut.is_some() {
-                return false;
-            }
-            *cut = Some(reason);
-            true
-        })
+/// A decision belongs to this utterance even when its hook outlives the speaker.
+pub(super) struct CallerCut(Arc<Utterance>);
+
+impl CallerCut {
+    pub(super) fn stop(&self) -> bool {
+        !*self.0.finished.borrow() && !self.0.interrupted.send_replace(true)
+    }
+    pub(super) async fn drained(&self) {
+        let mut finished = self.0.finished.subscribe();
+        drop(finished.wait_for(|done| *done).await);
+    }
+}
+impl Drop for CallerCut {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -95,7 +96,7 @@ impl SessionPlayback {
                     if !direct {
                         return false;
                     }
-                    previous.interrupt(StopReason::Replaced);
+                    previous.interrupted.send_replace(true);
                 }
                 *owner = Some(Arc::clone(&utterance));
                 true
@@ -109,33 +110,36 @@ impl SessionPlayback {
         }
     }
 
-    pub(super) async fn play<T>(
+    pub(super) async fn play<F: Future<Output = Result<(), crate::ChannelError>>>(
         &self,
         direct: bool,
-        interrupt: impl FnOnce(StopReason) -> T,
-        audio: impl Future<Output = Result<(), crate::ChannelError>>,
-    ) -> Result<Option<T>, crate::ChannelError> {
+        interrupt: impl FnOnce(),
+        audio: impl FnOnce(u64) -> F,
+    ) -> Result<(), crate::ChannelError> {
         let claim = self.claim(direct).await;
         let mut cut = claim.utterance.interrupted.subscribe();
         let _writer = tokio::select! {
             biased;
-            _ = cut.wait_for(Option::is_some) => return Ok(None),
+            _ = cut.wait_for(|v| *v) => return Ok(()),
             writer = self.writer.lock() => writer,
         };
         tokio::select! {
             biased;
-            reason = cut.wait_for(Option::is_some) => {
-                Ok(reason?.map(interrupt))
-            }
-            result = audio => result.map(|()| None),
+            _ = cut.wait_for(|v| *v) => { interrupt(); Ok(()) }
+            result = audio(claim.utterance.id) => result,
         }
     }
 
-    pub(super) fn interrupt_direct(&self) -> bool {
-        self.owner
-            .borrow()
-            .as_ref()
-            .is_some_and(|u| u.direct && u.interrupt(StopReason::Caller))
+    pub(super) fn claim_direct_cut(&self, id: u64) -> Option<CallerCut> {
+        let owner = self.owner.borrow();
+        let utterance = owner.as_ref().filter(|u| u.direct && u.id == id)?;
+        if utterance
+            .claimed
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return None;
+        }
+        Some(CallerCut(Arc::clone(utterance)))
     }
 
     pub(super) fn id(&self) -> Option<u64> {
