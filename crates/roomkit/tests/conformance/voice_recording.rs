@@ -8,6 +8,7 @@ mod format;
 mod lifecycle;
 mod members;
 mod notifications;
+mod recognizer;
 mod reset;
 mod session;
 mod stages;
@@ -41,7 +42,8 @@ pub(crate) struct Fixture {
     sessions: Mutex<HashMap<String, members::Member>>,
     recorder: Arc<Recorder>,
     echo_activity: Option<watch::Receiver<std::collections::HashSet<String>>>,
-    vad_resets: watch::Receiver<HashMap<String, usize>>,
+    vad_resets: Option<watch::Receiver<HashMap<String, usize>>>,
+    recognizer: Option<Arc<recognizer::Scripted>>,
     transport: Arc<Transport>,
     stopped: Option<watch::Receiver<HashMap<String, usize>>>,
 }
@@ -70,6 +72,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "vad",
             "vad_config",
             "transcripts",
+            "batch_mode",
+            "stt",
             "playback_gates",
             "cancel_audio_gate",
         ],
@@ -98,9 +102,11 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "sample_rate",
             "channels",
             "timestamp_ms",
+            "sample_width",
         ],
+        "voice.flush_stt" => &["channel_id", "participant_id", "route"],
         "voice.join" => &["channel_id", "participant_id", "session_id"],
-        "voice.leave" => &["channel_id", "participant_id"],
+        "voice.leave" | "voice.clear_stt_buffer" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
         _ => return None,
@@ -133,7 +139,7 @@ fn pipeline(
                 Arc::<Recorder>::clone(recorder)
             }),
         recording_config: spec.get("recorder").map(|_| config),
-        vad: Some(vad),
+        vad: (spec.get("vad").is_some() || spec.get("stt").is_none()).then_some(vad),
         vad_config: spec.get("vad_config").map(stages::vad_config).transpose()?,
         dtmf: dtmf::detector(spec, recorder)?,
         turn_detector: channel_stages::Turns::from_spec(spec, recorder)?,
@@ -190,7 +196,12 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
         .map(|words| -> Arc<dyn roomkit::voice::SttProvider> { Arc::new(Stt(Mutex::new(words))) });
     let vad = Arc::new(Vad::from_steps(spec.get("vad"), Arc::clone(&recorder))?);
-    let vad_resets = vad.resets.subscribe();
+    let vad_resets =
+        (spec.get("vad").is_some() || spec.get("stt").is_none()).then(|| vad.resets.subscribe());
+    let recognizer = spec
+        .get("stt")
+        .map(recognizer::Scripted::from_spec)
+        .transpose()?;
     let options = VoiceChannelOptions {
         pipeline: Some(AudioPipelineConfig {
             aec: echo
@@ -198,7 +209,12 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
                 .map(|e| -> Arc<dyn roomkit::voice::AecProvider> { e }),
             ..pipeline(spec, &recorder, vad)?
         }),
-        stt,
+        stt: stt.or_else(|| {
+            recognizer
+                .clone()
+                .map(|s| -> Arc<dyn roomkit::voice::SttProvider> { s })
+        }),
+        batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         tts: Some(Arc::new(Tts)),
         backend: Some(Arc::<Transport>::clone(&transport)),
         interruption: Some(InterruptionConfig {
@@ -227,6 +243,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         sessions: Mutex::default(),
         recorder,
         vad_resets,
+        recognizer,
         transport,
         stopped: spec.get("recorder").map(|_| stopped),
     };

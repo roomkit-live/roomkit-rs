@@ -2411,7 +2411,7 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "barge_in_threshold_ms", "batch_mode", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "session_ending"]
+params = ["streaming", "barge_in_threshold_ms", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "session_ending"]
 scope = "media"
 reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
 
@@ -2423,9 +2423,9 @@ reason = "Each Rust channel currently uses one backend across its bound sessions
 
 [[missing]]
 python = "roomkit.VoiceChannel"
-members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "clear_stt_buffer", "flush_stt", "get_stt_language", "hang_up", "interrupt", "interrupt_all", "play", "send_dtmf", "set_bridge_filter", "set_stt_language", "stt_buffer_size", "update_voice_map"]
+members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "get_stt_language", "hang_up", "interrupt", "interrupt_all", "play", "send_dtmf", "set_bridge_filter", "set_stt_language", "update_voice_map"]
 scope = "media"
-reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, buffered STT, runtime reconfiguration and media taps are separate media features."
+reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, runtime reconfiguration and media taps are separate media features."
 
 [[exception]]
 rust = "roomkit::voice::VoiceChannelSession"

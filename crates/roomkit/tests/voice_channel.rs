@@ -296,3 +296,6 @@ mod text_filter;
 mod pipeline_speakers;
 #[path = "voice_channel/speakers.rs"]
 mod speakers;
+
+#[path = "voice_channel/batch.rs"]
+mod batch;

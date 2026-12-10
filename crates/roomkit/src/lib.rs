@@ -111,7 +111,7 @@ pub mod voice;
 pub use delivery::voice_record::VoiceDeliveryRecord;
 #[doc(inline)]
 pub use voice::{
-    RealtimeModelHost, SimpleAgcProvider, SimpleAgcProviderOptions, VoiceChannel,
+    FlushSttOptions, RealtimeModelHost, SimpleAgcProvider, SimpleAgcProviderOptions, VoiceChannel,
     VoiceChannelOptions, WaitPlaybackDoneOptions, get_current_voice_session, hosts_realtime_model,
 };
 

@@ -61,7 +61,7 @@ impl Fixture {
         let active = Active {
             session,
             input,
-            resets_at_bind: count(&self.vad_resets, &id),
+            resets_at_bind: self.vad_resets.as_ref().map_or(0, |r| count(r, &id)),
             stops_at_bind: self.stopped.as_ref().map_or(0, |rx| count(rx, &id)),
         };
         members.insert(
@@ -89,7 +89,9 @@ impl Fixture {
         active.session.set_state(VoiceSessionState::Ended)?;
         self.channel.unbind_session(&active.session);
         let id = &active.session.id;
-        next_count(&self.vad_resets, id, active.resets_at_bind).await?;
+        if let Some(resets) = &self.vad_resets {
+            next_count(resets, id, active.resets_at_bind).await?;
+        }
         if let Some(stopped) = &self.stopped {
             next_count(stopped, id, active.stops_at_bind).await?;
         }

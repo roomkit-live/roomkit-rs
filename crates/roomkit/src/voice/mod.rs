@@ -19,7 +19,8 @@ pub use events::{
 mod channel;
 pub use channel::SpeakerChangeEvent;
 pub use channel::{
-    VoiceChannel, VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions,
+    FlushSttOptions, VoiceChannel, VoiceChannelOptions, VoiceChannelSession,
+    WaitPlaybackDoneOptions,
 };
 mod context;
 mod ending;

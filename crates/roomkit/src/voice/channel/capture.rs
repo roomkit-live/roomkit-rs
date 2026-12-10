@@ -39,6 +39,7 @@ impl NativeInputs {
 
 /// Keep the capture inputs alongside the chunk until the pipeline processes it.
 pub(super) struct Input {
+    pub(super) buffered: Option<tokio::sync::oneshot::Sender<()>>,
     pub(super) native: Option<Arc<(AudioFrame, AudioFrame)>>,
     pub(super) chunk: AudioChunk,
     pub(super) normalized: Option<AudioFrame>,

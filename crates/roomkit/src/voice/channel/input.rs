@@ -136,6 +136,9 @@ pub(super) fn start<S: ConversationStore>(
         let mut stopped = bound.stopped.subscribe();
         let (tx, rx) = mpsc::channel(32);
         let work = async {
+            if let Some(buffer) = &bound.batch {
+                return super::batch::capture(&kit, &bound, audio, buffer).await;
+            }
             let input = async {
                 if local {
                     super::segmented::listen(
@@ -487,7 +490,7 @@ async fn wait_for_reply<S: ConversationStore>(
     outcome
 }
 
-async fn submit<S: ConversationStore>(
+pub(super) async fn submit<S: ConversationStore>(
     kit: &RoomKit<S>,
     bound: &Bound,
     turn: crate::voice::pipeline::CompletedTurn,
@@ -545,7 +548,7 @@ async fn submit<S: ConversationStore>(
     Ok(result.delivery.map(|h| (result.event.map(|e| e.id), h)))
 }
 
-async fn wait(handle: &DeliveryHandle) -> Result<(), ChannelError> {
+pub(super) async fn wait(handle: &DeliveryHandle) -> Result<(), ChannelError> {
     let result = handle.wait().await?;
     if let Some(error) = result.error {
         return Err(error.message.into());

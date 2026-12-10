@@ -43,12 +43,18 @@ impl VoiceChannelSession {
             .as_ref()
             .filter(|r| r.accepts_input())
             .cloned();
-        let _order = if normalize {
+        let order = if normalize {
             Some(bound.feed_order.lock().await)
         } else {
             None
         };
+        let receipt = bound
+            .batch
+            .as_ref()
+            .map(|_| tokio::sync::oneshot::channel());
+        let (buffered, done) = receipt.unzip();
         let mut input = super::capture::Input {
+            buffered,
             chunk,
             native,
             normalized: None,
@@ -72,10 +78,15 @@ impl VoiceChannelSession {
             })
             .await??;
         }
-        Ok(sender
+        sender
             .send(input)
             .await
-            .map_err(|_| "voice recognition stopped")?)
+            .map_err(|_| "voice recognition stopped")?;
+        drop(order);
+        if let Some(done) = done {
+            done.await.map_err(|_| "voice batch capture stopped")?;
+        }
+        Ok(())
     }
 
     /// End a finite audio source. Recognition and the last delivery can drain.

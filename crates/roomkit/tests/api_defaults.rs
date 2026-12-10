@@ -2090,6 +2090,10 @@ fn continuous_voice_channel_defaults() {
     assert!(options.stt.is_none());
     // roomkit.VoiceChannel.__init__(tts) = None
     assert!(options.tts.is_none());
+    // roomkit.VoiceChannel.__init__(batch_mode) = False
+    assert!(!options.batch_mode);
+    // roomkit.VoiceChannel.flush_stt(route) = False
+    assert!(!roomkit::FlushSttOptions::default().route);
     // roomkit.VoiceChannel.__init__(pipeline_speakers) = False
     assert!(!options.pipeline_speakers);
     // roomkit.VoiceChannel.__init__(voice_map) = None

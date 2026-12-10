@@ -1,4 +1,5 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
+mod batch;
 mod capture;
 mod delivery;
 mod diarization;
@@ -14,6 +15,7 @@ mod say;
 mod segmented;
 mod session;
 mod speakers;
+pub use batch::FlushSttOptions;
 pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
 pub use session::VoiceChannelSession;
@@ -35,9 +37,15 @@ use tokio::sync::{mpsc, watch};
 
 /// Settings of a cascaded voice channel (RFC §12.2, continuous recognition).
 #[derive(Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent options mirror VoiceChannel's Python constructor"
+)]
 pub struct VoiceChannelOptions {
     /// Recognize incoming audio.
     pub stt: Option<Arc<dyn SttProvider>>,
+    /// Accumulate processed microphone audio until the application calls `flush_stt`.
+    pub batch_mode: bool,
     /// Speak text delivered by the room.
     pub tts: Option<Arc<dyn TtsProvider>>,
     /// Optional filter applied to the spoken copy of each reply (RFC §12.2).
@@ -110,6 +118,7 @@ impl Default for VoiceChannelOptions {
     fn default() -> Self {
         Self {
             stt: None,
+            batch_mode: false,
             tts: None,
             tts_filter: None,
             backend: None,
@@ -159,6 +168,7 @@ struct State {
 }
 
 struct Bound {
+    batch: Option<Mutex<batch::Buffer>>,
     recording: Option<Arc<recording::Recording>>,
     output: Option<Arc<output::OutputStream>>,
     capture: Mutex<capture::CaptureStages>,
@@ -234,7 +244,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     /// Create a voice channel. Devices and providers are used when a session binds.
     ///
     /// # Errors
-    /// Unsegmented input requires streaming STT. Speaker labels require a continuous streaming recognizer.
+    /// Continuous input requires streaming STT. Batch input requires a plain STT and no VAD. Speaker labels require a continuous streaming recognizer.
     /// Transport output must be 16-bit PCM. Format and VAD errors are reported before opening the microphone.
     pub fn new(
         channel_id: ChannelId,
@@ -244,6 +254,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             formats::prepare(pipeline)?;
             pipeline.prepare_gain()?;
         }
+        batch::validate(&options)?;
         let pipeline = options.pipeline.as_ref();
         if options.pipeline_speakers && pipeline.is_none_or(|p| p.diarization.is_none()) {
             return Err("pipeline_speakers requires a diarization stage".into());
@@ -261,7 +272,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     "diarizing STT requires continuous streaming or session-scoped recognition with a local VAD".into(),
                 );
             }
-            if !stt.supports_streaming() && vad.is_none() {
+            if !options.batch_mode && !stt.supports_streaming() && vad.is_none() {
                 return Err("continuous voice input requires streaming STT".into());
             }
         }
@@ -382,6 +393,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let output = self.bind_output(&session, &mut capture)?;
         let bound = Arc::new(Bound {
+            batch: self.0.options.batch_mode.then(Mutex::default),
             output,
             recording,
             release_runtime: release_stages
@@ -467,6 +479,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             return;
         }
         lock(&bound.audio).take();
+        if let Some(buffer) = &bound.batch {
+            *lock(buffer) = batch::Buffer::default();
+        }
         bound.cut.send_modify(|v| *v = v.wrapping_add(1));
         if let Some(backend) = &self.0.options.backend {
             backend.interrupt(&bound.session);

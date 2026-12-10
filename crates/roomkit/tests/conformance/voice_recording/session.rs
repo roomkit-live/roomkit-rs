@@ -40,6 +40,13 @@ async fn feed(input: &VoiceChannelSession, spec: &Value) -> Result<(), ChannelEr
         let mut chunk = AudioChunk::new(STANDARD.decode(frame)?.into());
         chunk.sample_rate = optional(spec, "sample_rate")?.unwrap_or(chunk.sample_rate);
         chunk.channels = optional(spec, "channels")?.unwrap_or(chunk.channels);
+        chunk.format = match optional(spec, "sample_width")?.unwrap_or(2_u16) {
+            1 => "pcm_s8",
+            2 => "pcm_s16le",
+            4 => "pcm_s32le",
+            width => return Err(format!("unsupported PCM width {width}").into()),
+        }
+        .into();
         chunk.timestamp_ms = optional(spec, "timestamp_ms")?;
         input.feed_audio(chunk).await?;
         drain_capture(input).await?;
@@ -82,7 +89,11 @@ impl Fixture {
                 )
             })
             .collect();
-        Ok(json!({"stages": rows,"cancel_audio":counts,"chunks":heard}))
+        let mut result = json!({"stages": rows,"cancel_audio":counts,"chunks":heard});
+        if let Some(stt) = &self.recognizer {
+            result["batch_inputs"] = stt.batch_inputs();
+        }
+        Ok(result)
     }
 
     pub(super) async fn run(
@@ -123,6 +134,24 @@ impl Fixture {
                         None,
                     )
                     .await?;
+            }
+            "voice.clear_stt_buffer" => {
+                return Ok(
+                    json!({"bytes":self.channel.clear_stt_buffer(&self.active(&who)?.session)?}),
+                );
+            }
+            "voice.flush_stt" => {
+                let session = self.active(&who)?.session;
+                let words = self
+                    .channel
+                    .flush_stt(
+                        &session,
+                        roomkit::FlushSttOptions {
+                            route: optional(spec, "route")?.unwrap_or(false),
+                        },
+                    )
+                    .await?;
+                return Ok(json!({"text": words.text}));
             }
             "voice.feed" => feed(&self.active(&who)?.input, spec).await?,
             _ => return Err(format!("unsupported voice operation {name}").into()),
