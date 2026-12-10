@@ -34,6 +34,9 @@ pub trait DynAiProvider: Send + Sync + 'static {
     /// [`AiProvider::supports_deferred_tools`].
     fn dyn_supports_deferred_tools(&self) -> bool;
 
+    /// [`AiProvider::max_tools`].
+    fn dyn_max_tools(&self) -> Option<usize>;
+
     /// [`AiProvider::generate_structured_stream`].
     fn dyn_generate_structured_stream<'a>(&'a self, context: &'a AiContext) -> ProviderStream<'a>;
 
@@ -69,6 +72,10 @@ impl<P: AiProvider> DynAiProvider for P {
 
     fn dyn_supports_deferred_tools(&self) -> bool {
         self.supports_deferred_tools()
+    }
+
+    fn dyn_max_tools(&self) -> Option<usize> {
+        self.max_tools()
     }
 
     fn dyn_generate_structured_stream<'a>(&'a self, context: &'a AiContext) -> ProviderStream<'a> {

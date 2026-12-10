@@ -177,6 +177,18 @@ pub trait AiProvider: Send + Sync + 'static {
         false
     }
 
+    /// The most tools the configured model's vendor accepts in one request
+    /// (RFC §6.7), Python's `max_tools`: a vendor refuses a request that
+    /// declares more, whatever it asks. Past it an AI channel runs the turn
+    /// under Tool Search whatever its `tool_search` says, and never makes a
+    /// request that would declare more: the generation fails before it
+    /// (RFC §6.4). `None` by default: no maximum known, none enforced. A
+    /// provider whose maximum differs per model reads its catalogue here, as
+    /// [`context_window`](Self::context_window) does.
+    fn max_tools(&self) -> Option<usize> {
+        None
+    }
+
     /// One whole generation answering `context`.
     fn generate<'a>(
         &'a self,

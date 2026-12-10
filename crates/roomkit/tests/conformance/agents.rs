@@ -61,6 +61,9 @@ pub(crate) struct Paced {
     pricing: Option<ModelPricing>,
     /// The model's context window (README: `model.context_window`).
     context_window: Option<u64>,
+    /// The most tools its provider accepts in one request (README:
+    /// `model.max_tools`).
+    max_tools: Option<usize>,
     /// Set once the model is closed, when it fails from then on (README:
     /// `model.fails_once_closed`), shared by its copies.
     closed: Option<Arc<AtomicBool>>,
@@ -94,6 +97,10 @@ impl AiProvider for Paced {
 
     fn supports_deferred_tools(&self) -> bool {
         self.deferred_tools
+    }
+
+    fn max_tools(&self) -> Option<usize> {
+        self.max_tools
     }
 
     fn supports_vision(&self) -> bool {
@@ -1123,6 +1130,9 @@ pub(crate) fn scripted_model(
         deferred_tools: spec["deferred_tools"] == true,
         pricing,
         context_window: spec["context_window"].as_u64(),
+        max_tools: spec["max_tools"]
+            .as_u64()
+            .and_then(|max_tools| usize::try_from(max_tools).ok()),
         closed,
     };
     Ok((model, paced))

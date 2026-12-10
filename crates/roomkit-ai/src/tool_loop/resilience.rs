@@ -19,10 +19,11 @@ use super::rules::Limits;
 use super::text_window::RoundWindows;
 use super::{Loop, TurnItem};
 use crate::error::AiError;
-use crate::provider::{AiContext, DynAiProvider, ProviderError};
+use crate::provider::{AiContext, DynAiProvider, ProviderError, ProviderStream, StreamEvent};
 use crate::router::{AiRouter, RouteRequest};
 use crate::steering::Steering;
-use crate::stream::Yielder;
+use crate::stream::{Yielder, items};
+use crate::tool_search::{max_tools_refusal, past_max_tools};
 use crate::tools::AiTool;
 use crate::turn_budget::warn_if_priced_otherwise;
 
@@ -134,7 +135,7 @@ impl Loop {
                 self.provider.dyn_supports_deferred_tools(),
                 &context,
             );
-            let stream = self.provider.dyn_generate_structured_stream(&sending);
+            let stream = request(&*self.provider, &sending);
             let reading = (steering, out, prefix, &mut *window, limits, provider_calls);
             let asked = Attempt {
                 held: context.response_schema.is_some(),
@@ -219,6 +220,25 @@ impl Loop {
     }
 }
 
+/// `provider`'s structured stream on `context`, unless `context` declares
+/// more tools than `provider` accepts in one request, a tool held unseen
+/// counted: that request is never made, and the stream fails before it with
+/// an error not worth another try (RFC §6.4). Python's `_structured_stream`.
+fn request<'a>(provider: &'a dyn DynAiProvider, context: &'a AiContext) -> ProviderStream<'a> {
+    let declared = context.tools.len();
+    match provider.dyn_max_tools() {
+        Some(max_tools) if past_max_tools(declared, Some(max_tools)) => {
+            let refused = max_tools_refusal(provider.dyn_name(), max_tools, declared);
+            Box::pin(items(
+                move |out: Yielder<Result<StreamEvent, ProviderError>>| async move {
+                    out.give(Err(refused)).await;
+                },
+            ))
+        }
+        _ => provider.dyn_generate_structured_stream(context),
+    }
+}
+
 /// `provider`'s generation on `context`, the one attempt the router handed
 /// it once the turn's provider spent its retries on `spent` with nothing
 /// handed: Python's `_rerouted_stream`. It is a second chance, not the
@@ -236,7 +256,7 @@ async fn rerouted(
 ) -> Result<Generation, Failed> {
     tracing::warn!(target: "roomkit::ai", error = %spent.error, provider = provider.dyn_name(), "retries spent: the router hands the generation over");
     let context = super::deferred::declared_for(provider.dyn_supports_deferred_tools(), context);
-    let stream = provider.dyn_generate_structured_stream(&context);
+    let stream = request(provider, &context);
     let attempt = Attempt {
         held: context.response_schema.is_some(),
         served_by: (provider.dyn_model_name(), provider.dyn_name()),

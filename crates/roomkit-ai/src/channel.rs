@@ -55,7 +55,7 @@ use crate::tool_loop::{
 use crate::tool_search::{
     DEFAULT_TOOL_SEARCH_THRESHOLD, DEFAULT_TOOL_SEARCH_THRESHOLD_PCT,
     DEFAULT_TOOL_SEARCH_THRESHOLD_TOKENS, TOOL_SEARCH_INFRA_TOOL_NAMES, TOOL_SEARCH_PREAMBLE,
-    ToolSearch, TurnSearch,
+    ToolLimit, ToolSearch, TurnSearch,
 };
 use crate::tool_usage::{ToolUsageMemory, TurnMedia, used_tools};
 use crate::tools::source::{Given, HostTools, TurnHostTools};
@@ -1242,12 +1242,18 @@ impl<P: AiProvider> AiChannel<P> {
     /// tools the room used stay declared unless the turn stands alone. Within a
     /// kit they are read from the room's stored rows the first time; a channel
     /// driven directly has no store to read, as Python's has no loader.
+    ///
+    /// Past the most tools the turn's provider accepts in one request, the
+    /// tools `policy` admits counted, it hides the catalogue whatever the
+    /// channel's `tool_search` says; off, the channel serves its discovery
+    /// tools for this turn, and a tool of the turn under one of their names
+    /// fails it before any request (RFC §6.4).
     fn turn_search(
         &self,
         toolbox: Arc<Toolbox>,
-        (context, provider): (&RoomContext, &dyn DynAiProvider),
+        (context, provider, policy): (&RoomContext, &dyn DynAiProvider, &ToolPolicy),
         (stands_alone, in_kit): (bool, bool),
-    ) -> Result<(Arc<Toolbox>, Arc<TurnSearch>), AiError> {
+    ) -> Result<(Arc<Toolbox>, Arc<TurnSearch>), ChannelError> {
         let memory = &self.media.tool_usage;
         if in_kit {
             let rows = self
@@ -1260,11 +1266,29 @@ impl<P: AiProvider> AiChannel<P> {
         }
         let window = provider.dyn_context_window();
         let room = &context.room.id;
-        let search = self
-            .tool_search
-            .open(&toolbox, window, room, (memory, stands_alone));
+        let admitted = toolbox.declared(policy).len();
+        let reread = toolbox.reread().is_some()
+            && (admitted > 0 || self.eviction.has_evicted(room.as_str()));
+        let limit = ToolLimit {
+            provider: provider.dyn_name().to_owned(),
+            max_tools: provider.dyn_max_tools(),
+            declared: admitted + usize::from(reread),
+        };
+        let search =
+            self.tool_search
+                .open(&toolbox, (window, &limit), room, (memory, stands_alone));
         if !search.active() {
             return Ok((toolbox, search));
+        }
+        if limit.passed() && !self.tool_search.reserves_names() {
+            let names = toolbox.names();
+            let taken: Vec<&str> = TOOL_SEARCH_INFRA_TOOL_NAMES
+                .into_iter()
+                .filter(|name| names.contains(*name))
+                .collect();
+            if !taken.is_empty() {
+                return Err(Box::new(limit.names_taken(&taken)));
+            }
         }
         let own: Arc<dyn DynToolset> = Arc::<TurnSearch>::clone(&search);
         let with_tools = toolbox.with_discovery(own)?;
@@ -2027,7 +2051,8 @@ impl<P: AiProvider> AiChannel<P> {
         let toolbox = self.sandbox_definitions(toolbox)?;
         let stands_alone = stands_alone(event);
         let vision = started.provider.dyn_supports_vision();
-        let window = (&context, &*started.provider);
+        let admits = self.turn_policy(role)?;
+        let window = (&context, &*started.provider, &admits);
         let (toolbox, search) =
             self.turn_search(toolbox, window, (stands_alone, turn.is_some()))?;
         let shown = (stands_alone, search.active(), &*toolbox);

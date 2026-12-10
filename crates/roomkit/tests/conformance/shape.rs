@@ -261,6 +261,7 @@ const MODEL: &[&str] = &[
     "vision",
     "pricing",
     "context_window",
+    "max_tools",
     "fails_once_closed",
     "name",
     "provider",

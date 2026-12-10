@@ -331,6 +331,43 @@ fn context_window_none_when_model_absent() {
     assert_eq!(Bare.context_window(), None);
 }
 
+// Python: tests/test_provider_max_tools.py::test_a_provider_states_no_maximum_by_default
+#[test]
+fn a_provider_states_no_maximum_of_tools_by_default() {
+    assert_eq!(Bare.max_tools(), None);
+    assert_eq!(
+        MockAiProvider::new(MockAiProviderOptions::default()).max_tools(),
+        None
+    );
+}
+
+/// A provider stating a maximum of tools per request (RFC §6.7).
+struct Limited;
+
+impl AiProvider for Limited {
+    fn model_name(&self) -> &'static str {
+        "limited"
+    }
+
+    fn max_tools(&self) -> Option<usize> {
+        Some(128)
+    }
+
+    fn generate<'a>(
+        &'a self,
+        _context: &'a AiContext,
+    ) -> impl Future<Output = Result<AiResponse, ProviderError>> + Send + 'a {
+        std::future::ready(Ok(AiResponse::new("")))
+    }
+}
+
+// Python: AIProvider.max_tools, read on whichever provider a request goes to
+#[test]
+fn a_provider_held_as_an_object_states_its_maximum() {
+    let held: std::sync::Arc<dyn crate::DynAiProvider> = std::sync::Arc::new(Limited);
+    assert_eq!(held.dyn_max_tools(), Some(128));
+}
+
 // Python: tests/test_providers/test_ai_models.py::test_catalog_entry_returns_the_active_models_metadata
 #[test]
 fn catalog_entry_returns_the_active_models_metadata() {
