@@ -93,9 +93,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         backend.on_barge_in(Arc::new(move |session| {
             let Some(inner) = weak.upgrade() else { return };
             let bound = lock(&inner.state).sessions.get(&session.id).cloned();
-            if let Some(bound) =
-                bound.filter(|b| Arc::ptr_eq(&b.session, &session) && !*b.stopped.borrow())
-                && let Some(id) = session.playback.id()
+            if let Some(bound) = bound.filter(|b| {
+                Arc::ptr_eq(&b.session, &session) && !*b.stopped.borrow() && b.accepts_microphone()
+            }) && let Some(id) = session.playback.id()
                 && let Some(kit) = inner.kit.get()
             {
                 super::direct_cut::request(kit, &bound, inner.options.backend.as_ref(), id);

@@ -408,8 +408,15 @@ async fn native_onset_checks_session_and_the_rendered_position_of_this_reply()
         report(Arc::clone(&call.session));
         set_clock(1000);
         report(stale);
+        call.kit
+            .mute(&call.room, &call.id, roomkit::MuteOptions::default())
+            .await?;
+        report(Arc::clone(&call.session));
         roomkit::testing::idle(&call.kit).await;
         assert!(call.speaker.is_playing(&call.session));
+        call.kit
+            .unmute(&call.room, &call.id, roomkit::UnmuteOptions::default())
+            .await?;
         report(Arc::clone(&call.session));
         report(Arc::clone(&call.session));
         Ok(())

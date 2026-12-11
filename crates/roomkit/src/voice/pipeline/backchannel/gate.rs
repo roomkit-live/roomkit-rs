@@ -14,8 +14,8 @@ struct Overlap {
     playback: Option<u64>,
     micros: u64,
     finished: bool,
-    heard_words: bool,
-    duration_judged: bool,
+    // Words or a duration verdict close the duration-only decision for this window.
+    duration_decided: bool,
     interrupted: bool,
 }
 
@@ -47,7 +47,7 @@ impl SpeechWindow {
         state.micros = state.micros.saturating_add(micros);
         let limit = threshold.as_micros().max(1);
         // Continue offering evidence while the opening of the reply is protected.
-        !state.heard_words && !state.duration_judged && u128::from(state.micros) >= limit
+        !state.duration_decided && u128::from(state.micros) >= limit
     }
 
     fn duration(&self) -> Duration {
@@ -121,17 +121,17 @@ impl BackchannelGate {
 
     pub(crate) fn received_words(&mut self) {
         if let Some(window) = &self.window {
-            window.state().heard_words = true;
+            window.state().duration_decided = true;
         }
     }
 
     pub(crate) fn duration_reached(&self, window: &SpeechWindow, playback: u64) -> bool {
         let duration = {
             let mut state = window.state();
-            if state.playback != Some(playback) || state.heard_words || state.duration_judged {
+            if state.playback != Some(playback) || state.duration_decided {
                 return false;
             }
-            state.duration_judged = true;
+            state.duration_decided = true;
             Duration::from_micros(state.micros)
         };
         let cut = self.cut_without_words(duration);

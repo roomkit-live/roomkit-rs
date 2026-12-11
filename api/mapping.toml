@@ -2470,7 +2470,7 @@ reason = "The local voice pipeline supports gain control, denoising, VAD, diariz
 python = "roomkit.voice.InterruptionConfig.__init__"
 params = ["flush_partial_tts", "keep_partial_transcript", "echo_guard_ms"]
 scope = "media"
-reason = "Semantic interruption supports both duration thresholds and the backchannel detector. Configurable playback grace, echo timing and cut-output retention are separate voice policies."
+reason = "Semantic interruption supports both duration thresholds and the backchannel detector. Echo timing and cut-output retention are separate voice policies."
 
 [[exception]]
 rust = "roomkit::voice::ResamplerProvider::reset"
