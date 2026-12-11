@@ -418,7 +418,7 @@ async fn a_pause_joins_streamed_segments_and_the_model_receives_one_turn()
 async fn an_incomplete_local_turn_is_released_in_silence() -> Result<(), ChannelError> {
     let pipeline = AudioPipelineConfig {
         turn_detector: Some(Arc::new(WaitForSecond::default())),
-        turn_incomplete_wait_ms: 20,
+        turn_incomplete_wait_ms: 20.0,
         vad: Some(Arc::new(EnergyVadProvider::default())),
         ..Default::default()
     };

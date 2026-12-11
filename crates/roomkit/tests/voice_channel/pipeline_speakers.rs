@@ -381,7 +381,7 @@ async fn the_same_speaker_label_cannot_merge_two_routed_participants() -> Result
             pipeline: Some(AudioPipelineConfig {
                 diarization: Some(Arc::new(Scripted::new(&json!([label, label])))),
                 turn_detector: Some(Arc::new(Incomplete)),
-                turn_incomplete_wait_ms: 10,
+                turn_incomplete_wait_ms: 10.0,
                 ..Default::default()
             }),
             pipeline_speakers: true,

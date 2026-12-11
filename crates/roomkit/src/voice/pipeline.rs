@@ -94,7 +94,7 @@ pub struct AudioPipelineConfig {
     /// Optional semantic endpoint following recognition.
     pub turn_detector: Option<Arc<dyn TurnDetector>>,
     /// Silence to wait after an incomplete judgment, in milliseconds.
-    pub turn_incomplete_wait_ms: u32,
+    pub turn_incomplete_wait_ms: f64,
     /// Overrides applied to the detector before any session starts.
     pub vad_config: Option<VadConfig>,
 }
@@ -120,7 +120,7 @@ impl Default for AudioPipelineConfig {
             vad: None,
             vad_config: None,
             turn_detector: None,
-            turn_incomplete_wait_ms: 1500,
+            turn_incomplete_wait_ms: 1500.0,
         }
     }
 }

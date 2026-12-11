@@ -2,7 +2,7 @@
 use super::{TurnContext, TurnDecision, TurnDetector, TurnEntry, complete};
 use crate::{
     ChannelError,
-    clock::Clock,
+    clock::{Clock, Sleep},
     voice::{AudioFrame, TranscriptionResult},
 };
 use bytes::Bytes;
@@ -17,10 +17,10 @@ pub(crate) struct SemanticTurns {
     detector: Arc<dyn TurnDetector>,
     context: TurnContext,
     parts: Vec<TranscriptionResult>,
-    wait: Duration,
+    wait_ms: f64,
     clock: Arc<dyn Clock>,
-    deadline: Option<Instant>,
-    quiet_wait: Duration,
+    silence: Option<Sleep>,
+    quiet_wait: Option<Duration>,
     speaking: bool,
     awaiting_stt: usize,
     job: Option<JoinHandle<Result<TurnDecision, ChannelError>>>,
@@ -31,11 +31,10 @@ impl SemanticTurns {
     pub(crate) fn new(
         detector: Arc<dyn TurnDetector>,
         session: String,
-        wait_ms: u32,
+        wait_ms: f64,
         clock: Arc<dyn Clock>,
         judgments: Arc<tokio::sync::RwLock<()>>,
     ) -> Self {
-        let wait = Duration::from_millis(u64::from(wait_ms));
         Self {
             detector,
             context: TurnContext {
@@ -43,10 +42,10 @@ impl SemanticTurns {
                 ..Default::default()
             },
             parts: Vec::new(),
-            wait,
+            wait_ms,
             clock,
-            deadline: None,
-            quiet_wait: wait,
+            silence: None,
+            quiet_wait: None,
             speaking: false,
             awaiting_stt: 0,
             job: None,
@@ -61,8 +60,8 @@ impl SemanticTurns {
     pub(super) fn end(&mut self, transcribing: bool) {
         self.speaking = false;
         self.awaiting_stt += usize::from(transcribing);
-        if self.deadline.is_some() {
-            self.deadline = Some(self.clock.now() + self.quiet_wait);
+        if self.silence.is_some() {
+            self.arm_silence();
         }
     }
     pub(super) fn recognized(&mut self) {
@@ -100,7 +99,7 @@ impl SemanticTurns {
             duration_ms: duration,
         });
         self.parts.push(words);
-        self.deadline = None;
+        self.silence = None;
         if self.job.is_none() {
             self.judge();
         }
@@ -156,22 +155,17 @@ impl SemanticTurns {
         if let Some(job) = self.job.as_mut() {
             return Ok(Wake::Judged(job.await??));
         }
-        if let Some(deadline) = self.deadline {
-            let remaining = deadline.saturating_duration_since(self.clock.now());
-            if !remaining.is_zero() {
-                self.clock.sleep(remaining).await;
-            }
-            if self.idle() {
-                return Ok(Wake::Silence);
-            }
-            // Speech or its pending transcript keeps the turn open. Its next
-            // recognition event wakes the duplex loop and rechecks the wait.
+        if self.idle()
+            && let Some(timer) = &mut self.silence
+        {
+            timer.await;
+            return Ok(Wake::Silence);
         }
         pending().await
     }
     pub(super) fn decide(&mut self, wake: Wake) -> Option<(bool, f64)> {
         let Wake::Judged(decision) = wake else {
-            tracing::debug!(target: "roomkit::voice::turn", wait_ms = self.quiet_wait.as_millis(),
+            tracing::debug!(target: "roomkit::voice::turn", wait_ms = self.quiet_wait.map(|wait| wait.as_millis()),
                 "Local turn released after silence");
             return Some((true, 0.0));
         };
@@ -183,18 +177,21 @@ impl SemanticTurns {
         if decision.is_complete && self.idle() {
             return Some((true, decision.confidence));
         }
-        self.quiet_wait = decision
-            .suggested_wait_ms
-            .filter(|ms| ms.is_finite() && *ms >= 0.0)
-            .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
-            .filter(|d| self.clock.now().checked_add(*d).is_some())
-            .unwrap_or(self.wait);
-        self.deadline = Some(self.clock.now() + self.quiet_wait);
+        let ms = decision.suggested_wait_ms.unwrap_or(self.wait_ms);
+        self.quiet_wait = Duration::try_from_secs_f64(ms.max(0.0) / 1000.0)
+            .ok()
+            .filter(|wait| self.clock.now().checked_add(*wait).is_some());
+        self.arm_silence();
         if decision.is_complete {
             None
         } else {
             Some((false, decision.confidence))
         }
+    }
+    fn arm_silence(&mut self) {
+        // Arm once at the verdict or speech end. Receiving other events can
+        // cancel wake(), but must not move this deadline.
+        self.silence = self.quiet_wait.map(|wait| self.clock.sleep(wait));
     }
     pub(super) fn words(&self) -> String {
         self.parts
@@ -209,7 +206,7 @@ impl SemanticTurns {
             .is_some_and(|part| part.speaker() != next.speaker())
     }
     pub(super) fn take(&mut self) -> Option<TranscriptionResult> {
-        self.deadline = None;
+        self.silence = None;
         if let Some(job) = self.job.take() {
             job.abort();
         }
@@ -248,7 +245,7 @@ mod tests {
         let mut gate = SemanticTurns::new(
             Arc::new(Complete),
             "one".into(),
-            20,
+            20.0,
             Arc::new(crate::clock::TokioClock),
             Arc::default(),
         );
@@ -276,7 +273,7 @@ mod tests {
         let mut gate = SemanticTurns::new(
             Arc::new(Complete),
             "one".into(),
-            20,
+            20.0,
             Arc::new(crate::clock::TokioClock),
             Arc::default(),
         );
@@ -309,6 +306,69 @@ mod tests {
         }
     }
 
+    // Python: tests/test_turn_detection.py (endless and NaN turn waits).
+    #[tokio::test(start_paused = true)]
+    async fn nonfinite_turn_waits_follow_the_detector_or_channel_setting()
+    -> Result<(), ChannelError> {
+        for (suggested, expires) in [(None, false), (Some(f64::NAN), true)] {
+            let mut gate = SemanticTurns::new(
+                Arc::new(Incomplete(suggested)),
+                "one".into(),
+                f64::INFINITY,
+                Arc::new(crate::clock::TokioClock),
+                Arc::default(),
+            );
+            gate.append(TranscriptionResult::new("first"), None)?;
+            let verdict = gate.wake().await?;
+            assert_eq!(gate.decide(verdict), Some((false, 1.0)));
+            let wake = tokio::time::timeout(Duration::from_secs(86_400), gate.wake()).await;
+            assert_eq!(matches!(wake, Ok(Ok(Wake::Silence))), expires);
+        }
+        Ok(())
+    }
+
+    #[derive(Debug, Default)]
+    struct CountedClock(std::sync::atomic::AtomicUsize);
+    impl Clock for CountedClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+        fn sleep(&self, duration: Duration) -> Sleep {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(tokio::time::sleep(duration))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polling_again_keeps_the_silence_timer_armed_at_the_verdict() -> Result<(), ChannelError>
+    {
+        use futures_util::FutureExt;
+        use std::sync::atomic::Ordering;
+
+        let clock = Arc::new(CountedClock::default());
+        let mut gate = SemanticTurns::new(
+            Arc::new(Incomplete(None)),
+            "one".into(),
+            50.0,
+            clock.clone(),
+            Arc::default(),
+        );
+        gate.append(TranscriptionResult::new("first"), None)?;
+        let decision = gate.wake().await?;
+        assert_eq!(gate.decide(decision), Some((false, 1.0)));
+        assert_eq!(clock.0.load(Ordering::Relaxed), 1);
+        assert!(gate.wake().now_or_never().is_none());
+        tokio::time::advance(Duration::from_millis(49)).await;
+        assert!(gate.wake().now_or_never().is_none());
+        assert_eq!(clock.0.load(Ordering::Relaxed), 1);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(matches!(
+            gate.wake().now_or_never(),
+            Some(Ok(Wake::Silence))
+        ));
+        Ok(())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn shared_silence_scenario_uses_the_suggested_or_default_wait() -> Result<(), ChannelError>
     {
@@ -322,7 +382,7 @@ mod tests {
             .filter(|s| s["call"] == "voice.open")
         {
             let room = step["room_id"].as_str().unwrap();
-            let wait: u32 = serde_json::from_value(step["turn_incomplete_wait_ms"].clone())?;
+            let wait: f64 = serde_json::from_value(step["turn_incomplete_wait_ms"].clone())?;
             let suggested = step["turn_decisions"][0]["suggested_wait_ms"].as_f64();
             let mut gate = SemanticTurns::new(
                 Arc::new(Incomplete(suggested)),
@@ -337,7 +397,10 @@ mod tests {
             assert_eq!(gate.decide(wake), Some((false, 1.0)));
             let start = Instant::now();
             let wake = gate.wake().await?;
-            assert_eq!(start.elapsed(), Duration::from_millis(50));
+            assert_eq!(
+                start.elapsed(),
+                Duration::from_secs_f64(suggested.unwrap_or(wait).ceil() / 1000.0)
+            );
             assert_eq!(gate.decide(wake), Some((true, 0.0)));
             assert_eq!(
                 gate.take().unwrap().text,

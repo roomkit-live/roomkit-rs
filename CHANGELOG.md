@@ -524,7 +524,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Cascaded voice channels use the kit clock for semantic turn silence deadlines (§12.3.12), including when speech resumes during evaluation.
+- Cascaded voice channels measure semantic turn silence on the kit clock (§12.3.12). `AudioPipelineConfig::turn_incomplete_wait_ms` now accepts fractional milliseconds as in Python. Rust callers setting it explicitly use an `f64`, for example `50.0`.
 
 - A model's call of an MCP tool has its channel's bound and no other, longer
   than 30 seconds where `tool_timeouts` says so: the provider's handler ended
