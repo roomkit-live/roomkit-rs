@@ -92,7 +92,9 @@ async fn poll_listener(
             ()=&mut listener => return,
             r=requests.recv() => {
                 let Some(done)=r else {return};
-                let ended=futures_util::poll!(listener.as_mut()).is_ready();
+                // Polled once, without the futures macros' feature, which a
+                // host building roomkit outside this workspace may not enable.
+                let ended=futures_util::FutureExt::now_or_never(listener.as_mut()).is_some();
                 let _ = done.send(());
                 if ended { return }
             }

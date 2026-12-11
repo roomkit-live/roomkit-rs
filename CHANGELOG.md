@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A source decides its reports outside the futures crate's macros, so roomkit builds in a host that does not enable them.
+
 - Attach asynchronous event sources to the inbound pipeline or route their observations as reports to selected room agents (RFC §6.5).
 
 - Voice transports can report speech through `VoiceBackend::on_barge_in`. An immediate interruption targets the active utterance once it reaches the configured played duration. The legacy threshold defaults to 200 ms (RFC §12.6, Appendix A.10).
