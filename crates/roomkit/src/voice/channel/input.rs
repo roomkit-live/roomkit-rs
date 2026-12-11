@@ -130,7 +130,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
 pub(super) fn start<S: ConversationStore>(
     kit: WeakRoomKit<S>,
     options: &super::VoiceChannelOptions,
-    stt: Option<Arc<dyn SttProvider>>,
+    recognizer: super::BoundRecognizer,
     bound: Arc<Bound>,
     audio: mpsc::Receiver<super::capture::Input>,
     judgments: Arc<tokio::sync::RwLock<()>>,
@@ -159,7 +159,8 @@ pub(super) fn start<S: ConversationStore>(
     });
     let local_wait = turns_gate
         .as_ref()
-        .map(|gate| gate.local_wait(bound.streams_words));
+        .map(|gate| gate.local_wait(recognizer.streams_words));
+    let stt = recognizer.provider;
     let backend = options.backend.clone();
     tokio::spawn(async move {
         let mut stopped = bound.stopped.subscribe();

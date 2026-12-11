@@ -114,12 +114,9 @@ impl VoiceChannelOptions {
         capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None, taps)
     }
 
-    fn recognizer_for_binding(
-        &self,
-        local: bool,
-    ) -> Result<(bool, Option<Arc<dyn SttProvider>>), ChannelError> {
+    fn recognizer_for_binding(&self, local: bool) -> Result<BoundRecognizer, ChannelError> {
         let Some(stt) = &self.stt else {
-            return Ok((false, None));
+            return Ok(BoundRecognizer::default());
         };
         let native = stt.supports_diarization();
         let recognizer = if local && native {
@@ -127,7 +124,14 @@ impl VoiceChannelOptions {
         } else {
             Arc::clone(stt)
         };
-        Ok((native, Some(recognizer)))
+        // A diarizing recognizer behind a local VAD receives complete segments.
+        let streams_words =
+            !(self.batch_mode || local && native) && recognizer.supports_streaming();
+        Ok(BoundRecognizer {
+            provider: Some(recognizer),
+            diarizes: native,
+            streams_words,
+        })
     }
 }
 
@@ -185,6 +189,13 @@ struct State {
     unsubscribe: Vec<Box<dyn FnOnce() + Send>>,
 }
 
+#[derive(Default)]
+struct BoundRecognizer {
+    provider: Option<Arc<dyn SttProvider>>,
+    diarizes: bool,
+    streams_words: bool,
+}
+
 struct Bound {
     native_report: Option<native_report::Monitor>,
     batch: Option<Mutex<batch::Buffer>>,
@@ -199,7 +210,6 @@ struct Bound {
     diarization: Option<Arc<diarization::Stage>>,
     pipeline_speakers: bool,
     speakers_enabled: bool,
-    streams_words: bool,
     speakers: Mutex<speakers::SpeakerTracker>,
     played_threshold: std::time::Duration,
     release_runtime: Option<tokio::runtime::Handle>,
@@ -391,8 +401,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let mut capture = self.0.options.capture_stages(&session.id);
         let pipeline = self.0.options.pipeline.as_ref();
         let diarizer = pipeline.and_then(|p| p.diarization.clone());
-        let (native, recognizer) = self.0.options.recognizer_for_binding(vad.is_some())?;
-        let naming = self.0.options.pipeline_speakers && !native;
+        let recognizer = self.0.options.recognizer_for_binding(vad.is_some())?;
+        let naming = self.0.options.pipeline_speakers && !recognizer.diarizes;
         let dsp = capture.filters_audio() || self.0.output.as_ref().is_some_and(|o| o.runs_aec());
         let (stopped, stop_signal) = watch::channel(false);
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
@@ -402,18 +412,14 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || speech_taps.is_some()
             || diarizer.is_some()
             || recording.is_some();
-        // With a local VAD, a diarizing STT receives completed segments. Without
-        // one, the same provider can emit partials on its continuous stream.
-        let streams_words = !self.0.options.batch_mode
-            && !(vad.is_some() && native)
-            && recognizer
-                .as_deref()
-                .is_some_and(SttProvider::supports_streaming);
-        let monitor =
-            native_report::Monitor::configured(&self.0.options, &session.id, streams_words);
+        let monitor = native_report::Monitor::configured(
+            &self.0.options,
+            &session.id,
+            recognizer.streams_words,
+        );
         let active = monitor.is_some()
             || pipeline.is_some_and(|p| p.contract.is_some())
-            || recognizer.is_some()
+            || recognizer.provider.is_some()
             || vad.is_some()
             || diarizer.is_some()
             || dsp
@@ -442,8 +448,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             diarization: diarizer
                 .map(|p| Arc::new(diarization::Stage::new(p, &session.id, naming))),
             pipeline_speakers: naming,
-            speakers_enabled: native,
-            streams_words,
+            speakers_enabled: recognizer.diarizes,
             speakers: Mutex::default(),
             vad: Mutex::new(vad),
             capture: Mutex::new(capture),
