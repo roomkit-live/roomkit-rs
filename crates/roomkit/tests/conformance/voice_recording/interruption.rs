@@ -7,6 +7,7 @@ use std::{
 };
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ScriptedDecision {
     transcript: Option<String>,
     is_backchannel: bool,
