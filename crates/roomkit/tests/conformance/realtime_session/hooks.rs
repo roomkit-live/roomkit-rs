@@ -87,19 +87,24 @@ impl Scripted for roomkit::voice::DtmfDetectedEvent {
         Ok(self)
     }
 }
-impl Scripted for roomkit::voice::BackchannelEvent {
-    const MEMBER: &'static str = "voice";
-    fn record(&self) -> Value {
-        let mut v = voice(&self.session);
-        v["text"] = json!(self.text);
-        v["confidence"] = json!(self.confidence);
-        v
-    }
-    fn patched(self, _: &Value) -> Result<Self, String> {
-        Ok(self)
-    }
+macro_rules! voice_text_verdict {
+    ($event:ty) => {
+        impl Scripted for $event {
+            const MEMBER: &'static str = "voice";
+            fn record(&self) -> Value {
+                let mut v = voice(&self.session);
+                v["text"] = json!(self.text);
+                v["confidence"] = json!(self.confidence);
+                v
+            }
+            fn patched(self, _: &Value) -> Result<Self, String> {
+                Ok(self)
+            }
+        }
+    };
 }
-
+voice_text_verdict!(roomkit::voice::BackchannelEvent);
+voice_text_verdict!(roomkit::voice::TurnCompleteEvent);
 impl Scripted for roomkit::voice::TtsCancelledEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -209,6 +214,9 @@ macro_rules! register {
             >($hook, $run))),
             HookTrigger::OnDtmf => Some($apply!(turn_hook_handler::<
                 roomkit::voice::DtmfDetectedEvent,
+            >($hook, $run))),
+            HookTrigger::OnTurnComplete => Some($apply!(turn_hook_handler::<
+                roomkit::voice::TurnCompleteEvent,
             >($hook, $run))),
             HookTrigger::OnBackchannel => Some($apply!(turn_hook_handler::<
                 roomkit::voice::BackchannelEvent,

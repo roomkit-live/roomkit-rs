@@ -13,6 +13,7 @@ mod recognizer;
 mod reset;
 mod session;
 mod stages;
+mod turns;
 use crate::{
     calls::{Called, Unreadable, field, optional},
     run::{Run, lock},
@@ -59,6 +60,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "session_ids",
             "tones",
             "turns",
+            "turn_decisions",
+            "turn_incomplete_wait_ms",
             "dtmf_redaction",
             "recorder",
             "tts",
@@ -134,6 +137,7 @@ fn audio_format(spec: &Value) -> Result<AudioFormat, ChannelError> {
 }
 
 fn pipeline(
+    run: &Arc<Run>,
     spec: &Value,
     recorder: &Arc<Recorder>,
     vad: Arc<Vad>,
@@ -152,7 +156,7 @@ fn pipeline(
         vad: (spec.get("vad").is_some() || spec.get("stt").is_none()).then_some(vad),
         vad_config: spec.get("vad_config").map(stages::vad_config).transpose()?,
         dtmf: dtmf::detector(spec, recorder)?,
-        turn_detector: channel_stages::Turns::from_spec(spec, recorder)?,
+        turn_detector: turns::Detector::from_spec(run, spec, recorder)?,
         agc: channel_stages::Filter::from_spec(spec, "agc", recorder)?
             .map(|p| -> Arc<dyn roomkit::voice::AgcProvider> { p }),
         denoiser: channel_stages::Filter::from_spec(spec, "denoiser", recorder)?
@@ -161,6 +165,9 @@ fn pipeline(
         dtmf_redaction: dtmf::redaction(spec)?,
         ..Default::default()
     };
+    if let Some(wait) = optional(spec, "turn_incomplete_wait_ms")? {
+        pipeline.turn_incomplete_wait_ms = wait;
+    }
     if let Some(contract) = spec.get("contract") {
         pipeline.contract = Some(AudioPipelineContract {
             internal_format: audio_format(&contract["internal_format"])?,
@@ -216,7 +223,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
             aec: echo
                 .clone()
                 .map(|e| -> Arc<dyn roomkit::voice::AecProvider> { e }),
-            ..pipeline(spec, &recorder, vad)?
+            ..pipeline(run, spec, &recorder, vad)?
         }),
         stt: stt.or_else(|| {
             recognizer
