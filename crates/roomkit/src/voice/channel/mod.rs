@@ -376,6 +376,22 @@ impl<S: ConversationStore> VoiceChannel<S> {
         Ok(output)
     }
 
+    fn check_binding(
+        &self,
+        session: &VoiceSession,
+        room_id: &RoomId,
+        binding: &ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        if session.room_id != *room_id
+            || binding.room_id != *room_id
+            || binding.channel_id != self.0.id
+            || session.channel_id != self.0.id
+        {
+            return Err("voice session and binding must belong to this channel and room".into());
+        }
+        Ok(())
+    }
+
     /// Bind an accepted transport session to its room and start continuous recognition.
     ///
     /// # Errors
@@ -387,13 +403,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        if session.room_id != *room_id
-            || binding.room_id != *room_id
-            || binding.channel_id != self.0.id
-            || session.channel_id != self.0.id
-        {
-            return Err("voice session and binding must belong to this channel and room".into());
-        }
+        self.check_binding(&session, room_id, &binding)?;
         let mut state = lock(&self.0.state);
         state.check_can_bind(&session.id)?;
         let (audio, rx) = mpsc::channel(128);
