@@ -111,7 +111,8 @@ impl Registry {
     }
 
     fn take(&self, id: &ChannelId) -> Option<Arc<Attachment>> {
-        let entry = lock(&self.slots).get_mut(id)?.current.take()?;
+        let mut slots = lock(&self.slots);
+        let entry = slots.get_mut(id)?.current.take()?;
         entry.news.cancel_pending_status();
         entry.removed();
         Some(entry)
@@ -213,7 +214,12 @@ impl<S: ConversationStore> RoomKit<S> {
             .sources
             .take(channel_id)
             .ok_or_else(|| RoomKitError::SourceNotFound(channel_id.clone()))?;
-        teardown::stop(entry, self.inner.sources.deadline.subscribe()).await
+        teardown::stop(
+            entry,
+            self.inner.sources.deadline.subscribe(),
+            Arc::clone(&self.inner.tasks),
+        )
+        .await
     }
 
     /// Lists attached sources with their connection status.
@@ -266,13 +272,21 @@ impl<S: ConversationStore> RoomKit<S> {
                 })
                 .collect()
         };
-        let stops = entries
-            .into_iter()
-            .map(|e| teardown::stop(e, self.inner.sources.deadline.subscribe()));
+        let stops = entries.into_iter().map(|e| {
+            teardown::stop(
+                e,
+                self.inner.sources.deadline.subscribe(),
+                Arc::clone(&self.inner.tasks),
+            )
+        });
         for failure in join_all(stops).await.into_iter().filter_map(Result::err) {
             tracing::warn!(%failure,"source failed to stop");
         }
-        self.inner.sources.runs.cut_retired(&self.inner.tasks).await;
+        self.inner
+            .sources
+            .runs
+            .cut_retired(&self.inner.tasks, grace)
+            .await;
         let ends: Vec<_> = lock(&self.inner.sources.slots)
             .values()
             .map(|s| s.end.clone())

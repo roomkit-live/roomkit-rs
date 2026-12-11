@@ -111,6 +111,23 @@ fn archive_room_options_defaults_as_python() {
 }
 
 #[test]
+fn attach_source_options_defaults_as_python() {
+    let defaults = roomkit::sources::AttachSourceOptions::<InMemoryStore>::default();
+    // roomkit.RoomKit.attach_source(auto_restart) = True
+    assert!(defaults.auto_restart);
+    // roomkit.RoomKit.attach_source(restart_delay) = 5.0
+    assert_eq!(defaults.restart_delay, Duration::from_secs(5));
+    // roomkit.RoomKit.attach_source(max_restart_delay) = 300.0
+    assert_eq!(defaults.max_restart_delay, Duration::from_secs(300));
+    // roomkit.RoomKit.attach_source(max_restart_attempts) = None
+    assert!(defaults.max_restart_attempts.is_none());
+    // roomkit.RoomKit.attach_source(max_concurrent_emits) = 10
+    assert_eq!(defaults.max_concurrent_emits, Some(10));
+    // roomkit.RoomKit.attach_source(delivery) = None
+    assert!(defaults.delivery.is_none());
+}
+
+#[test]
 fn attach_channel_options_defaults_as_python() {
     let defaults = AttachChannelOptions::default();
     // roomkit.RoomKit.attach_channel(access) = <Access.READ_WRITE: 'read_write'>

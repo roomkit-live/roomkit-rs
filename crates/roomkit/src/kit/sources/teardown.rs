@@ -49,14 +49,22 @@ impl Runs {
         *lock(&entry.task) = Some(task);
     }
 
-    pub(super) async fn cut_retired(&self, tasks: &Tasks) {
+    pub(super) async fn cut_retired(&self, tasks: &Tasks, grace: Instant) {
         let retired = std::mem::take(&mut *lock(&self.0));
-        for mut run in retired {
-            if !tasks.is_close_caller(run.task.id()) {
-                run.task.abort();
-                let _ = run.end.changed().await;
+        futures_util::future::join_all(retired.into_iter().map(|mut run| async move {
+            if tasks.is_close_caller(run.task.id()) {
+                return;
             }
-        }
+            if tokio::time::timeout_at(grace, run.end.changed())
+                .await
+                .is_err()
+                && !tasks.is_close_caller(run.task.id())
+            {
+                run.task.abort();
+                drop(tokio::time::timeout(crate::tasks::CUT_UNWIND, run.end.changed()).await);
+            }
+        }))
+        .await;
     }
 }
 
@@ -71,6 +79,7 @@ impl Drop for Runs {
 pub(super) async fn stop(
     entry: Arc<Attachment>,
     mut deadline: watch::Receiver<Option<Instant>>,
+    tasks: Arc<Tasks>,
 ) -> Result<(), RoomKitError> {
     let caller = tokio::task::try_id();
     let (waiting, cancelled) = oneshot::channel::<()>();
@@ -87,7 +96,7 @@ pub(super) async fn stop(
             ()=cutoff=>Ok(()),
         };
         let task = lock(&entry.task).take();
-        if let Some(task) = task && Some(task.id()) != caller {
+        if let Some(task) = task && Some(task.id()) != caller && !tasks.is_close_caller(task.id()) {
             task.abort();
             drop(task.await);
         }

@@ -250,8 +250,12 @@ impl SourceProvider for SelfDetaching {
 
 #[tokio::test(start_paused = true)]
 async fn a_self_detached_run_finishes_before_reuse_and_is_owned_until_close() {
+    let grace = Duration::from_millis(50);
     for release in [true, false] {
-        let kit = RoomKit::new(RoomKitOptions::default());
+        let kit = RoomKit::new(RoomKitOptions {
+            close_grace: grace,
+            ..Default::default()
+        });
         let (ended, mut ends) = mpsc::unbounded_channel();
         let source = Arc::new(SelfDetaching {
             kit: kit.clone(),
@@ -279,7 +283,14 @@ async fn a_self_detached_run_finishes_before_reuse_and_is_owned_until_close() {
                 .unwrap();
             ends.recv().await.unwrap();
         }
+        let closing = tokio::time::Instant::now();
         kit.close().await.unwrap();
+        if !release {
+            assert!(
+                closing.elapsed() >= grace,
+                "the retired run gets the shutdown grace"
+            );
+        }
         assert_eq!(ends.try_recv(), Ok(()));
     }
 }
@@ -321,4 +332,35 @@ async fn detaching_drops_an_unannounced_connection_while_the_attach_handler_wait
     assert_eq!(events.recv().await.as_deref(), Some("source_detached"));
     kit.close().await.unwrap();
     assert!(events.try_recv().is_err());
+}
+
+struct ClosingSource(RoomKit, Notify);
+
+impl SourceProvider for ClosingSource {
+    fn name(&self) -> &'static str {
+        "closer"
+    }
+    fn start(&self, _: EmitCallback) -> SourceFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            self.0.close().await.unwrap();
+            self.1.notify_one();
+            Ok(())
+        })
+    }
+    fn stop(&self) -> SourceFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_can_close_the_kit_and_return_from_close() {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let source = Arc::new(ClosingSource(kit.clone(), Notify::new()));
+    let provider = Arc::clone(&source);
+    kit.attach_source(channel(), provider, AttachSourceOptions::default())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), source.1.notified())
+        .await
+        .unwrap();
 }
