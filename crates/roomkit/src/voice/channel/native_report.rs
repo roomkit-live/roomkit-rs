@@ -139,6 +139,13 @@ impl Monitor {
         self.clear_words();
     }
 
+    fn owns_report(&self, audio: &watch::Receiver<Option<Duration>>) -> bool {
+        lock(&self.capture)
+            .report
+            .as_ref()
+            .is_some_and(|tx| tx.subscribe().same_channel(audio))
+    }
+
     fn take_report(&self, audio: &watch::Receiver<Option<Duration>>) -> bool {
         lock(&self.capture)
             .report
@@ -184,7 +191,8 @@ impl Monitor {
             let Some(monitor) = &bound.native_report else {
                 return;
             };
-            let cut = heard.is_some_and(|duration| monitor.policy.cut_without_words(duration));
+            let cut = monitor.owns_report(&audio)
+                && heard.is_some_and(|duration| monitor.policy.cut_without_words(duration));
             if monitor.take_report(&audio)
                 && cut
                 && bound.accepts_microphone()

@@ -146,6 +146,11 @@ impl BackchannelGate {
         if streaming { self.wait } else { self.minimum }
     }
 
+    pub(crate) fn received_echo(&mut self) {
+        self.latest.clear();
+        self.received_words();
+    }
+
     pub(crate) fn received_words(&mut self) {
         if let Some(window) = &self.window {
             window.state().duration_decided = true;

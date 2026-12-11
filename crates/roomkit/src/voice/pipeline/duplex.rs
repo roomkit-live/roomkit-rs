@@ -563,7 +563,7 @@ impl<'a> DuplexTurns<'a> {
                 });
         let held = self.backchannel.as_mut().is_some_and(|gate| {
             if echoed {
-                gate.received_words();
+                gate.received_echo();
                 if result.is_speech_end {
                     gate.begin(None);
                 }

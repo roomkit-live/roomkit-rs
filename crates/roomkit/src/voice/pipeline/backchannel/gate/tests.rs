@@ -101,3 +101,24 @@ async fn only_the_semantic_strategy_uses_the_detector() {
     assert!(!gate.hold(&endpoint, true, None, &mut admitted, &mut report));
     assert_eq!(admitted[0].text, "oui");
 }
+
+#[test]
+fn a_new_echo_supersedes_the_words_a_transport_report_would_recheck() {
+    let config = InterruptionConfig {
+        strategy: InterruptionStrategy::Semantic,
+        backchannel_detector: Some(Arc::new(PhraseBackchannelDetector::new(
+            PhraseBackchannelDetectorOptions::default(),
+        ))),
+        ..Default::default()
+    };
+    let mut gate = BackchannelGate::configured(&config, None, "call".into()).unwrap();
+    gate.begin_window(SpeechWindow::new(Some(1)), false);
+    let words = TranscriptionResult {
+        is_final: false,
+        ..TranscriptionResult::new("mm-hmm")
+    };
+    gate.hold(&words, true, None, &mut Vec::new(), &mut None);
+    assert!(gate.classify_latest().is_some());
+    gate.received_echo();
+    assert!(gate.classify_latest().is_none());
+}
