@@ -64,6 +64,9 @@ impl SourceProvider for Scripted {
     }
     fn start(&self, emit: EmitCallback) -> SourceFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            if let Some(run) = self.run.upgrade() {
+                lock(&run.source_callbacks).insert(self.id.clone(), emit.clone());
+            }
             self.record("start");
             let mut cut = Cut(Some(self));
             let reaction = self.react(&self.start, true).await?;
@@ -205,6 +208,7 @@ pub(crate) async fn attach(run: &Arc<Run>, spec: &Value) -> Result<Called, Unrea
 pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
     match name {
         "attach_source" => Some(&["source"]),
+        "source.emit" => Some(&["channel_id", "message"]),
         "detach_source" | "source_health" => Some(&["channel_id"]),
         _ => None,
     }
@@ -213,6 +217,19 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     if name == "attach_source" {
         return attach(run, &spec["source"]).await;
+    }
+    if name == "source.emit" {
+        let channel: String = field(spec, "channel_id")?;
+        let emit = lock(&run.source_callbacks)
+            .get(&channel)
+            .cloned()
+            .ok_or_else(|| format!("source {channel} has not started"))?;
+        return Ok(finish(
+            run,
+            name,
+            emit.emit(field(spec, "message")?).await,
+            inbound_result,
+        ));
     }
     let id = field(spec, "channel_id")?;
     let kit = run.kit_of(spec)?;
