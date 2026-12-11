@@ -122,3 +122,38 @@ fn a_new_echo_supersedes_the_words_a_transport_report_would_recheck() {
     gate.received_echo();
     assert!(gate.classify_latest().is_none());
 }
+
+#[test]
+fn a_local_final_acknowledgement_belongs_to_the_playback_that_heard_it() {
+    use crate::voice::BackchannelDecision;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Debug, Default)]
+    struct AcknowledgeOnce(AtomicBool);
+    impl BackchannelDetector for AcknowledgeOnce {
+        fn name(&self) -> &str {
+            "acknowledge-once"
+        }
+        fn classify(&self, _: &BackchannelContext) -> BackchannelDecision {
+            BackchannelDecision::new(!self.0.swap(true, Ordering::Relaxed))
+        }
+    }
+
+    let config = InterruptionConfig {
+        strategy: InterruptionStrategy::Semantic,
+        ..Default::default()
+    };
+    let mut gate = BackchannelGate::configured(
+        &config,
+        Some(Arc::new(AcknowledgeOnce::default())),
+        "call".into(),
+    )
+    .unwrap();
+    let window = SpeechWindow::new(Some(1));
+    gate.begin_window(Arc::clone(&window), true);
+    let mut words = TranscriptionResult::new("okay");
+    assert!(gate.hold(&words, true, None, &mut Vec::new(), &mut None));
+    window.advance(20_000, 2, gate.wait);
+    words.is_speech_end = true;
+    assert!(!gate.hold(&words, true, None, &mut Vec::new(), &mut None));
+}

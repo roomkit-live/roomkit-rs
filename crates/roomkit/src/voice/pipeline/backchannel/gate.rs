@@ -80,6 +80,7 @@ pub(crate) struct BackchannelGate {
     session_id: String,
     overlap: Option<bool>,
     reported: bool,
+    acknowledged_final: Option<(u64, String)>,
     window: Option<Arc<SpeechWindow>>,
     // Local recognition supplies one combined final. Continuous STT emits stable
     // segments followed by an endpoint, sometimes with no text in that endpoint.
@@ -108,6 +109,7 @@ impl BackchannelGate {
             session_id,
             overlap: None,
             reported: false,
+            acknowledged_final: None,
             wait: Duration::from_millis(u64::from(wait_ms)),
             combined_final: false,
             minimum: Duration::from_millis(u64::from(c.min_speech_ms)),
@@ -147,6 +149,7 @@ impl BackchannelGate {
     }
 
     pub(crate) fn received_echo(&mut self) {
+        self.acknowledged_final = None;
         self.latest.clear();
         self.received_words();
     }
@@ -220,6 +223,7 @@ impl BackchannelGate {
         self.window = None;
         self.overlap = overlap;
         self.reported = false;
+        self.acknowledged_final = None;
         self.held.clear();
         self.latest.clear();
         self.combined_final = false;
@@ -241,6 +245,45 @@ impl BackchannelGate {
         words.into()
     }
 
+    fn hold_words(
+        &mut self,
+        words: &str,
+        result: &TranscriptionResult,
+        frame: Option<&AudioFrame>,
+        report: &mut Option<(String, f64, bool)>,
+    ) -> bool {
+        let transcript = words.trim();
+        let Some(detector) = &self.detector else {
+            return self.elapsed() < self.wait;
+        };
+        if transcript.is_empty() {
+            return true;
+        }
+        // Local VAD sends a combined final when capture closes. A final the
+        // detector already acknowledged needs no second verdict if no words followed.
+        let playback = self.window.as_ref().and_then(|w| w.playback_id());
+        let acknowledged = self.acknowledged_final.take();
+        if result.is_speech_end
+            && acknowledged.is_some_and(|(id, text)| Some(id) == playback && text == transcript)
+        {
+            return true;
+        }
+        let final_words = result.is_speech_end || (self.combined_final && result.is_final);
+        let decision = detector.classify(&self.context(words.to_owned(), final_words, frame));
+        self.received_words();
+        if !decision.is_backchannel {
+            return decision.pending && !final_words;
+        }
+        if self.combined_final && final_words && !result.is_speech_end {
+            self.acknowledged_final = playback.map(|id| (id, transcript.to_owned()));
+        }
+        if !self.reported {
+            *report = Some((transcript.to_owned(), decision.confidence, final_words));
+            self.reported = true;
+        }
+        true
+    }
+
     /// Returns true while this evidence must stay out of playback cancellation and room history.
     pub(crate) fn hold(
         &mut self,
@@ -248,7 +291,7 @@ impl BackchannelGate {
         playing: bool,
         frame: Option<&AudioFrame>,
         admitted: &mut Vec<TranscriptionResult>,
-        report: &mut Option<(String, f64)>,
+        report: &mut Option<(String, f64, bool)>,
     ) -> bool {
         if self.overlap.is_none() {
             self.begin(Some(playing));
@@ -269,28 +312,7 @@ impl BackchannelGate {
             return false;
         }
         let words = self.evidence(result);
-        let has_words = !words.trim().is_empty();
-        let decision = self
-            .detector
-            .as_ref()
-            .filter(|_| has_words)
-            .map(|detector| {
-                detector.classify(&self.context(words.to_string(), result.is_speech_end, frame))
-            });
-        if self.detector.is_some() && has_words {
-            self.received_words();
-        }
-        let hold = match decision {
-            None => self.detector.is_some() || self.elapsed() < self.wait,
-            Some(d) if d.is_backchannel => {
-                if !self.reported {
-                    *report = Some((words.trim().into(), d.confidence));
-                    self.reported = true;
-                }
-                true
-            }
-            Some(d) => d.pending && !result.is_speech_end,
-        };
+        let hold = self.hold_words(&words, result, frame, report);
         if !hold {
             if !self.combined_final {
                 admitted.append(&mut self.held);

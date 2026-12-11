@@ -741,6 +741,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With local VAD, semantic interruption considers a final STT transcript as soon as it arrives. A pending detector verdict on those final words can interrupt playback (RFC §12.3.13).
+
 - Diagnostic WAV files encode signed 8-bit audio with silence at 128, preserving microphone, VAD and playback levels.
 
 - Closing a voice session from a capture listener discards its remaining frame and DTMF notifications, including when the same session ID immediately reopens.

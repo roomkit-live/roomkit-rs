@@ -582,8 +582,8 @@ impl<'a> DuplexTurns<'a> {
                 self.pending_echo = false;
                 self.echo_segments.clear();
             }
-            if let Some((text, confidence)) = report
-                && !reference.is_some_and(|r| echoes(&text, r, !result.is_speech_end))
+            if let Some((text, confidence, final_words)) = report
+                && !reference.is_some_and(|r| echoes(&text, r, !final_words))
                 && let Some(observer) = &self.observer
             {
                 observer.backchannel(text, confidence).await?;
