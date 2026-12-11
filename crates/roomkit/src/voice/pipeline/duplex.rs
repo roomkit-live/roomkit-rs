@@ -46,6 +46,7 @@ pub(crate) enum Recognition {
     LocalEnd(bool),
     // Local capture can detect the next utterance while the previous STT final is in flight.
     LocalOnset(Option<u64>),
+    TransportReport(std::sync::Arc<super::backchannel::WordReports>),
     SpeechDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
     SegmentStarted(std::sync::Arc<super::backchannel::SpeechWindow>, bool),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
@@ -276,6 +277,9 @@ impl<'a> DuplexTurns<'a> {
                 }
                 return Ok(false);
             }
+            Recognition::TransportReport(report) => {
+                return self.transport_report(&report).await;
+            }
             Recognition::SpeechDuration(window, id) => {
                 return Ok(self.duration_cut(&window, id));
             }
@@ -359,6 +363,48 @@ impl<'a> DuplexTurns<'a> {
 
     pub(crate) fn take_direct_cut(&mut self) -> bool {
         self.interrupted_direct.take().is_some()
+    }
+
+    async fn transport_report(
+        &mut self,
+        request: &super::backchannel::WordReports,
+    ) -> Result<bool, ChannelError> {
+        let (Some(observer), Some(window)) = (&self.observer, &self.speech_window) else {
+            return Ok(false);
+        };
+        let id = request.playback;
+        let valid = || {
+            request.matches(window, id)
+                && !window.finished()
+                && observer.playback_id() == Some(id)
+                && observer.allows_cut(id)
+        };
+        if !valid() {
+            return Ok(false);
+        }
+        let Some(gate) = self.backchannel.as_mut() else {
+            return Ok(false);
+        };
+        let Some(decision) = gate.classify_latest() else {
+            return Ok(false);
+        };
+        if !valid() {
+            return Ok(false);
+        }
+        if decision.is_backchannel {
+            if let Some(words) = gate.acknowledge_latest() {
+                observer.backchannel(words, decision.confidence).await?;
+            }
+            return Ok(false);
+        }
+        if decision.pending {
+            return Ok(false);
+        }
+        gate.take_floor();
+        if observer.caller_spoke(id) {
+            self.interrupted_direct = Some(id);
+        }
+        Ok(true)
     }
 
     fn duration_cut(&mut self, window: &super::backchannel::SpeechWindow, id: u64) -> bool {

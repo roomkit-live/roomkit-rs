@@ -84,6 +84,7 @@ pub(crate) struct BackchannelGate {
     // Local recognition supplies one combined final. Continuous STT emits stable
     // segments followed by an endpoint, sometimes with no text in that endpoint.
     held: Vec<TranscriptionResult>,
+    latest: String,
 }
 
 impl BackchannelGate {
@@ -112,7 +113,33 @@ impl BackchannelGate {
             minimum: Duration::from_millis(u64::from(c.min_speech_ms)),
             window: None,
             held: Vec::new(),
+            latest: String::new(),
         })
+    }
+
+    pub(crate) fn has_detector(&self) -> bool {
+        self.detector.is_some()
+    }
+
+    pub(crate) fn classify_latest(&self) -> Option<super::BackchannelDecision> {
+        let detector = self.detector.as_ref()?;
+        (!self.latest.is_empty())
+            .then(|| detector.classify(&self.context(self.latest.clone(), false, None)))
+    }
+
+    pub(crate) fn acknowledge_latest(&mut self) -> Option<String> {
+        if self.reported {
+            return None;
+        }
+        self.reported = true;
+        Some(self.latest.clone())
+    }
+
+    pub(crate) fn take_floor(&mut self) {
+        if let Some(window) = &self.window {
+            window.state().interrupted = true;
+        }
+        self.overlap = Some(false);
     }
 
     pub(crate) fn local_wait(&self, streaming: bool) -> Duration {
@@ -189,6 +216,7 @@ impl BackchannelGate {
         self.overlap = overlap;
         self.reported = false;
         self.held.clear();
+        self.latest.clear();
         self.combined_final = false;
     }
 
@@ -222,6 +250,9 @@ impl BackchannelGate {
         }
         if let Some(local) = &self.window {
             self.overlap = Some(local.overlapping());
+        }
+        if self.has_detector() && !self.combined_final && !result.text.trim().is_empty() {
+            self.latest = self.evidence(result).trim().to_owned();
         }
         if self.overlap != Some(true) {
             if !self.combined_final {
@@ -259,11 +290,7 @@ impl BackchannelGate {
             if !self.combined_final {
                 admitted.append(&mut self.held);
             }
-            if let Some(window) = &self.window {
-                window.state().interrupted = true;
-            }
-            // A caller who has taken the floor owns it until this utterance ends.
-            self.overlap = Some(false);
+            self.take_floor();
         } else if result.is_final && !result.is_speech_end && !result.text.trim().is_empty() {
             self.held.push(result.clone());
         }

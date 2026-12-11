@@ -401,7 +401,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || speech_taps.is_some()
             || diarizer.is_some()
             || recording.is_some();
-        let active = pipeline.is_some_and(|p| p.contract.is_some())
+        let monitor = native_report::Monitor::configured(&self.0.options, &session.id, native);
+        let active = monitor.is_some()
+            || pipeline.is_some_and(|p| p.contract.is_some())
             || recognizer.is_some()
             || vad.is_some()
             || diarizer.is_some()
@@ -420,7 +422,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let output = self.bind_output(&session, &mut capture)?;
         let bound = Arc::new(Bound {
-            native_report: native_report::Monitor::configured(&self.0.options, &session.id),
+            native_report: monitor,
             batch: self.0.options.batch_mode.then(Mutex::default),
             output,
             recording,

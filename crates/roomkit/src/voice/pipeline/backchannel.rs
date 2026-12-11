@@ -1,11 +1,13 @@
 //! Recognize spoken acknowledgements while someone else is speaking.
 mod gate;
 mod phrases;
+mod transport;
 use crate::model::Metadata;
 use bytes::Bytes;
 pub(crate) use gate::{BackchannelGate, SpeechWindow};
 pub use phrases::{ENGLISH_BACKCHANNELS, FRENCH_BACKCHANNELS};
 use std::collections::HashSet;
+pub(crate) use transport::WordReports;
 
 /// Input to a backchannel classifier for one utterance.
 #[derive(Clone, Debug)]

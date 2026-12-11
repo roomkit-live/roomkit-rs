@@ -302,6 +302,9 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         })
     }
     fn allows_cut(&self, id: u64) -> bool {
+        if !self.bound.accepts_microphone() {
+            return false;
+        }
         let position = self
             .backend
             .and_then(|b| b.rendered_audio(&self.bound.session));
@@ -432,7 +435,14 @@ async fn route<S: ConversationStore>(
     semantic: Option<crate::voice::pipeline::SemanticTurns>,
     backchannel: Option<crate::voice::pipeline::backchannel::BackchannelGate>,
 ) -> Result<(), ChannelError> {
-    let events = stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) });
+    let checks = bound
+        .native_report
+        .as_ref()
+        .and_then(super::native_report::Monitor::checks);
+    let events = stream::unfold((rx, checks), |(mut rx, mut checks)| async move {
+        let event = super::native_report::next_event(&mut rx, checks.as_mut()).await?;
+        Some((event, (rx, checks)))
+    });
     let mut turns = DuplexTurns::from_stream(events.map(Ok).boxed());
     turns.speaker_epoch = bound.speakers_enabled.then_some(0);
     turns.semantic = semantic;

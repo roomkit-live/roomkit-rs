@@ -4,7 +4,7 @@ use crate::{
     ConversationStore, WeakRoomKit,
     voice::{
         AudioChunk, VoiceBackend, VoiceCapability,
-        pipeline::backchannel::{BackchannelGate, SpeechWindow},
+        pipeline::backchannel::{BackchannelGate, SpeechWindow, WordReports},
     },
 };
 use std::{
@@ -17,6 +17,7 @@ pub(super) struct Monitor {
     policy: BackchannelGate,
     threshold: Duration,
     capture: Mutex<Capture>,
+    recheck: Option<watch::Sender<WordCheck>>,
 }
 
 #[derive(Default)]
@@ -38,7 +39,11 @@ impl Bound {
 }
 
 impl Monitor {
-    pub(super) fn configured(options: &VoiceChannelOptions, session: &str) -> Option<Self> {
+    pub(super) fn configured(
+        options: &VoiceChannelOptions,
+        session: &str,
+        diarized: bool,
+    ) -> Option<Self> {
         let backend = options.backend.as_ref()?;
         if backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE {
             return None;
@@ -49,15 +54,20 @@ impl Monitor {
             .and_then(|p| p.backchannel_detector.clone());
         let policy =
             BackchannelGate::configured(options.interruption_config()?, detector, session.into())?;
-        let streaming = options
-            .stt
-            .as_ref()
-            .is_some_and(|stt| stt.supports_streaming())
+        let streaming = !diarized
+            && options
+                .stt
+                .as_ref()
+                .is_some_and(|stt| stt.supports_streaming())
             && !options.batch_mode;
         Some(Self {
             threshold: policy.local_wait(streaming),
-            policy,
             capture: Mutex::default(),
+            recheck: (streaming
+                && options.pipeline.as_ref().is_none_or(|p| p.vad.is_none())
+                && policy.has_detector())
+            .then(watch::Sender::default),
+            policy,
         })
     }
 
@@ -65,6 +75,7 @@ impl Monitor {
         let mut capture = lock(&self.capture);
         capture.segment = Arc::downgrade(segment);
         capture.report = None;
+        self.clear_words();
     }
 
     pub(super) fn audio(&self, chunk: &AudioChunk) {
@@ -91,20 +102,47 @@ impl Monitor {
 
     fn arm(&self, id: u64) -> Option<watch::Receiver<Option<Duration>>> {
         let mut capture = lock(&self.capture);
-        if capture
-            .segment
-            .upgrade()
-            .is_some_and(|s| !s.finished() && s.playback_id() == Some(id))
-        {
-            return None;
+        if let Some(segment) = capture.segment.upgrade().filter(|s| !s.finished()) {
+            if let Some(recheck) = &self.recheck {
+                recheck.send_modify(|slot| {
+                    if let Some(request) = slot
+                        && request.matches(&segment, id)
+                    {
+                        request.add();
+                    } else {
+                        if let Some(old) = slot {
+                            old.revoke();
+                        }
+                        *slot = Some(WordReports::new(&segment, id));
+                    }
+                });
+                return None;
+            }
+            if segment.playback_id() == Some(id) {
+                return None;
+            }
         }
         let (tx, rx) = watch::channel(capture.heard.then_some(Duration::ZERO));
         capture.report = Some(tx);
         Some(rx)
     }
 
+    pub(super) fn checks(&self) -> Option<watch::Receiver<WordCheck>> {
+        self.recheck.as_ref().map(watch::Sender::subscribe)
+    }
+
+    fn clear_words(&self) {
+        if let Some(recheck) = &self.recheck
+            && let Some(old) = recheck.send_replace(None)
+        {
+            old.revoke();
+        }
+    }
+
     pub(super) fn withdraw(&self) {
-        lock(&self.capture).report = None;
+        let mut capture = lock(&self.capture);
+        capture.report = None;
+        self.clear_words();
     }
 
     fn take_report(&self, audio: &watch::Receiver<Option<Duration>>) -> bool {
@@ -152,11 +190,11 @@ impl Monitor {
             let Some(monitor) = &bound.native_report else {
                 return;
             };
+            let cut = heard.is_some_and(|duration| monitor.policy.cut_without_words(duration));
             if monitor.take_report(&audio)
-                && let Some(heard) = heard
+                && cut
                 && bound.accepts_microphone()
                 && bound.session.playback.id() == Some(id)
-                && monitor.policy.cut_without_words(heard)
             {
                 direct_cut::request(&weak, &bound, backend.as_ref(), id);
             }
@@ -183,4 +221,26 @@ async fn sustained(
         .await
         .ok()
         .and_then(|d| *d)
+}
+
+type WordCheck = Option<Arc<WordReports>>;
+
+/// Recognition owns the stretch's words and its one acknowledgement. Deliver a
+/// native report on the same worker, after already queued partial transcripts.
+pub(super) async fn next_event(
+    input: &mut tokio::sync::mpsc::Receiver<crate::voice::pipeline::Recognition>,
+    checks: Option<&mut watch::Receiver<WordCheck>>,
+) -> Option<crate::voice::pipeline::Recognition> {
+    let Some(checks) = checks else {
+        return input.recv().await;
+    };
+    tokio::select! {
+        biased;
+        event = input.recv() => event,
+        update = checks.wait_for(|slot| slot.as_ref().is_some_and(|r| r.pending())) => {
+            let report = Arc::clone(update.ok()?.as_ref()?);
+            report.consume();
+            Some(crate::voice::pipeline::Recognition::TransportReport(report))
+        }
+    }
 }

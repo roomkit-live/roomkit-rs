@@ -81,6 +81,18 @@ async fn open_with_pipeline(
     barge_in: bool,
     pipeline: Option<roomkit::voice::pipeline::AudioPipelineConfig>,
 ) -> Result<Call, ChannelError> {
+    let stt = Arc::new(Script {
+        explicit: true,
+        results: Mutex::new(script.into()),
+    });
+    open_with_stt(Some(stt), barge_in, pipeline).await
+}
+
+async fn open_with_stt(
+    stt: Option<Arc<dyn SttProvider>>,
+    barge_in: bool,
+    pipeline: Option<roomkit::voice::pipeline::AudioPipelineConfig>,
+) -> Result<Call, ChannelError> {
     let kit = RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("phone")?;
     let room = RoomId::new("voice")?;
@@ -88,10 +100,7 @@ async fn open_with_pipeline(
     let voice = VoiceChannel::new(
         id.clone(),
         VoiceChannelOptions {
-            stt: Some(Arc::new(Script {
-                explicit: true,
-                results: Mutex::new(script.into()),
-            })),
+            stt,
             tts: Some(Arc::new(Speech)),
             backend: Some(Arc::<Speaker>::clone(&speaker)),
             enable_barge_in: barge_in,
@@ -497,6 +506,36 @@ async fn a_pending_native_report_cannot_interrupt_the_next_reply() -> Result<(),
         tokio::try_join!(play, listen)
     }))
     .await??;
+    call.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_playback_only_channel_uses_pcm_when_the_transport_supplies_it()
+-> Result<(), ChannelError> {
+    let pipeline = roomkit::voice::pipeline::AudioPipelineConfig {
+        interruption: Some(roomkit::voice::InterruptionConfig::default()),
+        ..Default::default()
+    };
+    let call = open_with_stt(None, false, Some(pipeline)).await?;
+    let report = call.speaker.onset.lock().unwrap().clone().unwrap();
+    let play = call.voice.say(&call.session, "Welcome", None);
+    let listen = async {
+        call.speaker.started.notified().await;
+        let pcm = AudioChunk::new(vec![0; 9_600].into());
+        call.input.feed_audio(pcm.clone()).await?;
+        report(Arc::clone(&call.session));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        roomkit::testing::idle(&call.kit).await;
+        assert!(call.speaker.is_playing(&call.session));
+        call.input.feed_audio(pcm).await?;
+        Ok::<_, ChannelError>(())
+    };
+    Box::pin(tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(play, listen)
+    }))
+    .await??;
+    assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 1);
     call.kit.close().await?;
     Ok(())
 }
