@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- A local voice session lowers the other applications while it lasts, as in Python (RFC §12.13). `AudioFocus::new(provider, AudioFocusOptions::default())` lowers them through a `DuckingProvider` while one holder at least holds it (`request`, `abandon`, `holders`, `lowered`, `error`, `close`), one provider call at a time; a provider's failure fails no holder, and a request dropped before it returned leaves no hold. `AudioFocusConfig::new` refuses a level outside -60 to 0 dB or a fade above 5000 ms (`RoomKitError::Value`). `MockDuckingProvider::new(MockDuckingProviderOptions)` records its calls and fails where it is told to.
+
 - A source decides its reports outside the futures crate's macros, so roomkit builds in a host that does not enable them.
 
 - Attach asynchronous event sources to the inbound pipeline or route their observations as reports to selected room agents (RFC §6.5).

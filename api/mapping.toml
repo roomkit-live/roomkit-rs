@@ -2323,6 +2323,23 @@ approved = "2026-12-02"
 reason = "language: Public observations filled by subscribe correspond to Python instance attributes."
 
 [[exception]]
+rust = "roomkit::voice::AudioFocusConfig::new"
+params = ["level_db", "fade_ms"]
+approved = "2026-12-11"
+reason = "Default supplies both Python defaults. The immutable configuration's validated constructor takes both values explicitly, as BackgroundSetup's (HITL bb81f9ca); a value out of its bounds is RoomKitError::Value, Python's ValueError (RMK-2655)."
+
+[[exception]]
+rust = "roomkit::voice::MockDuckingProvider"
+members = ["calls", "set_fail_lower", "set_fail_restore"]
+approved = "2026-12-11"
+reason = "Python's mock records its calls in its instance attribute calls, and a test assigns its attributes fail_lower and fail_restore after building it; the snapshot lists no attribute. Rust reads the calls through a method and sets the two flags through methods, the mock shared behind an Arc (RMK-2655)."
+
+[[exception]]
+rust = "roomkit::voice::DuckingCall"
+approved = "2026-12-11"
+reason = "language: an entry of Python's MockDuckingProvider.calls, a tuple ('lower', level_db, fade_ms), ('restore', fade_ms) or ('close',), is an enum (RMK-2655)"
+
+[[exception]]
 rust = "roomkit::voice::MockCaptureSource"
 members = ["started", "start_count", "feed_frame"]
 approved = "2026-12-02"

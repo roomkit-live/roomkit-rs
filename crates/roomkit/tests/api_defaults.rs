@@ -2346,3 +2346,19 @@ fn dtmf_defaults_match_python() {
     // roomkit.voice.DTMFDetectedEvent.__init__(timestamp) = <factory>
     assert!(event.timestamp > roomkit::model::Timestamp::UNIX_EPOCH);
 }
+
+#[test]
+fn audio_focus_defaults_as_python() {
+    let options = roomkit::voice::AudioFocusOptions::default();
+    // roomkit.voice.AudioFocus.__init__(config) = None
+    assert_eq!(options.config, roomkit::voice::AudioFocusConfig::default());
+    // roomkit.voice.AudioFocusConfig.__init__(level_db) = -15.0
+    assert_eq!(options.config.level_db().to_bits(), (-15.0_f64).to_bits());
+    // roomkit.voice.AudioFocusConfig.__init__(fade_ms) = 300
+    assert_eq!(options.config.fade_ms(), 300);
+    let mock = roomkit::voice::MockDuckingProviderOptions::default();
+    // roomkit.voice.MockDuckingProvider.__init__(fail_lower) = False
+    assert!(!mock.fail_lower);
+    // roomkit.voice.MockDuckingProvider.__init__(fail_restore) = False
+    assert!(!mock.fail_restore);
+}

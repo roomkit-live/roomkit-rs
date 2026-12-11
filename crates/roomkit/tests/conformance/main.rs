@@ -21,6 +21,7 @@ mod acp_fixture_tests;
 mod agent_model_tests;
 mod agents;
 mod ai_hooks;
+mod audio_focus;
 mod audits;
 mod below_kit;
 mod calls;

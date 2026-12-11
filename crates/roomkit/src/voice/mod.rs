@@ -4,10 +4,15 @@ mod aec;
 pub use aec::AecProvider;
 mod audio;
 mod capture;
+mod focus;
 pub use capture::{
     AudioCaptureSource, CaptureBuffer, CaptureFrameCallback, CaptureMark, CaptureOptions,
     CaptureSubscribeOptions, CaptureSubscription, FeedBlocksOptions, MockCaptureSource, WakeWord,
     WakeWordDetection, WakeWordDetector, WakeWordListener, WakeWordListenerOptions,
+};
+pub use focus::{
+    AudioFocus, AudioFocusConfig, AudioFocusOptions, DuckingCall, DuckingProvider,
+    MockDuckingProvider, MockDuckingProviderOptions,
 };
 mod events;
 pub use events::{

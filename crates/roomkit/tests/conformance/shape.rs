@@ -631,6 +631,11 @@ const CHANNEL_CALL: &[&str] = &[
     "capture_error",
 ];
 
+/// A capture source's or an audio focus's arguments.
+fn device_arguments(name: &str) -> Option<&'static [&'static str]> {
+    crate::capture::arguments(name).or_else(|| crate::audio_focus::arguments(name))
+}
+
 fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
         "close"
@@ -680,9 +685,7 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "set_room_timers" => &["room_id", "timers"],
         "set_agent_response_policy" => &["room_id", "policy"],
         "send_greeting" => &["room_id", "channel_id", "agent_id", "greeting"],
-        name if crate::capture::arguments(name).is_some() => {
-            crate::capture::arguments(name).unwrap_or_default()
-        }
+        name if device_arguments(name).is_some() => device_arguments(name).unwrap_or_default(),
         name if crate::realtime_session::arguments(name).is_some() => {
             crate::realtime_session::arguments(name).unwrap_or_default()
         }

@@ -385,6 +385,17 @@ async fn cancel_or_steer(
     Ok(Ok(json!(cancelled)))
 }
 
+/// A capture source's or an audio focus's call, when `name` is one.
+async fn device_call(run: &Run, name: &str, spec: &Value) -> Option<Result<Called, Unreadable>> {
+    if crate::capture::arguments(name).is_some() {
+        return Some(crate::capture::call(run, name, spec).await);
+    }
+    if crate::audio_focus::arguments(name).is_some() {
+        return Some(crate::audio_focus::call(run, name, spec).await);
+    }
+    None
+}
+
 /// A process's close, a discussion's or a handoff's call, or a call of the
 /// room's lifecycle.
 async fn other_call(
@@ -399,8 +410,8 @@ async fn other_call(
     if crate::voice_recording::arguments(name).is_some() {
         return crate::voice_recording::call(run, name, spec).await;
     }
-    if crate::capture::arguments(name).is_some() {
-        return crate::capture::call(run, name, spec).await;
+    if let Some(called) = device_call(run, name, spec).await {
+        return called;
     }
     if crate::realtime_session::arguments(name).is_some() {
         return crate::realtime_session::call(run, name, spec).await;
