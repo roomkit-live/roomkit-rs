@@ -2,23 +2,50 @@
 use super::{ChannelError, InterruptionConfig, InterruptionStrategy, Value, optional};
 use roomkit::voice::pipeline::{BackchannelContext, BackchannelDecision, BackchannelDetector};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
+#[derive(serde::Deserialize)]
+struct ScriptedDecision {
+    transcript: Option<String>,
+    is_backchannel: bool,
+    #[serde(default)]
+    pending: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct Detector {
-    decisions: Mutex<VecDeque<bool>>,
+    by_words: HashMap<String, BackchannelDecision>,
+    decisions: Mutex<VecDeque<BackchannelDecision>>,
     contexts: Mutex<Vec<Value>>,
 }
 impl Detector {
     pub(super) fn parse(spec: &Value) -> Result<Option<Arc<Self>>, ChannelError> {
-        Ok(optional(spec, "backchannels")?.map(|decisions| {
-            Arc::new(Self {
-                decisions: Mutex::new(decisions),
-                contexts: Mutex::default(),
-            })
-        }))
+        let mut by_words = HashMap::new();
+        let mut decisions = VecDeque::new();
+        if let Some(script) = optional::<Vec<ScriptedDecision>>(spec, "backchannel_decisions")? {
+            for item in script {
+                let decision = BackchannelDecision {
+                    pending: item.pending,
+                    ..BackchannelDecision::new(item.is_backchannel)
+                };
+                if let Some(words) = item.transcript {
+                    by_words.insert(words, decision);
+                } else {
+                    decisions.push_back(decision);
+                }
+            }
+        } else if let Some(flags) = optional::<Vec<bool>>(spec, "backchannels")? {
+            decisions.extend(flags.into_iter().map(BackchannelDecision::new));
+        } else {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(Self {
+            by_words,
+            decisions: Mutex::new(decisions),
+            contexts: Mutex::default(),
+        })))
     }
 
     pub(super) fn contexts(&self) -> Vec<Value> {
@@ -43,11 +70,11 @@ impl BackchannelDetector for Detector {
         }) {
             seen.push(record);
         }
-        BackchannelDecision::new(
-            crate::run::lock(&self.decisions)
-                .pop_front()
-                .unwrap_or(false),
-        )
+        self.by_words
+            .get(text.unwrap_or_default())
+            .cloned()
+            .or_else(|| crate::run::lock(&self.decisions).pop_front())
+            .unwrap_or_else(|| BackchannelDecision::new(false))
     }
 }
 
@@ -80,4 +107,37 @@ pub(super) fn config(
         backchannel_detector: detector.map(|d| -> Arc<dyn BackchannelDetector> { d }),
         ..defaults
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_words_leave_the_next_unkeyed_decision_available() -> Result<(), ChannelError> {
+        let detector = Detector::parse(&serde_json::json!({
+            "backchannel_decisions": [
+                {"transcript": "D", "is_backchannel": false, "pending": true},
+                {"is_backchannel": true}
+            ]
+        }))?
+        .unwrap();
+        let words = BackchannelContext {
+            transcript: Some("D".into()),
+            ..Default::default()
+        };
+        assert!(detector.classify(&words).pending);
+        assert!(detector.classify(&words).pending);
+        assert!(
+            detector
+                .classify(&BackchannelContext::default())
+                .is_backchannel
+        );
+        assert!(
+            !detector
+                .classify(&BackchannelContext::default())
+                .is_backchannel
+        );
+        Ok(())
+    }
 }

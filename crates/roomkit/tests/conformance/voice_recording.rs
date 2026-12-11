@@ -81,6 +81,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "interruption",
             "barge_in_threshold_ms",
             "backchannels",
+            "backchannel_decisions",
             "cancel_audio_gate",
         ],
         "voice.reset_pipeline" => &["streams"],
@@ -207,7 +208,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         (spec.get("vad").is_some() || spec.get("stt").is_none()).then(|| vad.resets.subscribe());
     let recognizer = spec
         .get("stt")
-        .map(recognizer::Scripted::from_spec)
+        .map(|spec| recognizer::Scripted::from_spec(run, spec))
         .transpose()?;
     let detector = interruption::Detector::parse(spec)?;
     let options = VoiceChannelOptions {

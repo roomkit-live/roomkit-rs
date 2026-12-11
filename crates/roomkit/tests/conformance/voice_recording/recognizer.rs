@@ -1,15 +1,15 @@
 //! Scripted streaming results and observable batch inputs at the public STT boundary.
-use super::{ChannelError, STANDARD, Value, VoiceFuture, json, lock};
+use super::{ChannelError, Run, STANDARD, Value, VoiceFuture, json, lock};
 use base64::Engine;
 use futures_util::{
-    StreamExt,
+    StreamExt, TryStreamExt,
     stream::{self, BoxStream},
 };
 use roomkit::voice::{AudioChunk, SttAudio, SttProvider, TranscriptionResult};
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 #[derive(Deserialize)]
@@ -28,6 +28,7 @@ struct Script {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Words {
+    gate: Option<String>,
     text: String,
     #[serde(rename = "final")]
     is_final: Option<bool>,
@@ -43,14 +44,16 @@ impl Words {
 }
 
 pub(super) struct Scripted {
+    run: Weak<Run>,
     scripts: Mutex<VecDeque<Script>>,
     batches: Mutex<Vec<Value>>,
 }
 
 impl Scripted {
-    pub(super) fn from_spec(spec: &Value) -> Result<Arc<Self>, ChannelError> {
+    pub(super) fn from_spec(run: &Arc<Run>, spec: &Value) -> Result<Arc<Self>, ChannelError> {
         let config: Config = serde_json::from_value(spec.clone())?;
         Ok(Arc::new(Self {
+            run: Arc::downgrade(run),
             scripts: Mutex::new(config.streams),
             batches: Mutex::default(),
         }))
@@ -96,15 +99,20 @@ impl SttProvider for Scripted {
             at_end,
         } = self.next();
         audio
-            .filter_map(move |chunk| {
-                let words = match chunk {
-                    Ok(chunk) if chunk.data.iter().any(|b| *b != 0) => {
-                        results.pop_front().map(|w| Ok(w.into_result()))
-                    }
-                    Ok(_) => None,
-                    Err(error) => Some(Err(error)),
+            .try_filter_map(move |chunk| {
+                let words = if chunk.data.iter().any(|b| *b != 0) {
+                    results.pop_front()
+                } else {
+                    None
                 };
-                std::future::ready(words)
+                async move {
+                    let Some(words) = words else { return Ok(None) };
+                    if let Some(gate) = &words.gate {
+                        let run = self.run.upgrade().ok_or("scenario ended")?;
+                        run.gates.hold(gate).await;
+                    }
+                    Ok(Some(words.into_result()))
+                }
             })
             .chain(stream::iter(
                 at_end.into_iter().map(|w| Ok(w.into_result())),
