@@ -2,7 +2,8 @@
 //! channel's circuit breaker measures its cooldown on it (RFC §13.1), and a
 //! binding's retry policy waits out its delays on it (RFC §13.2), as
 //! roomkit's private `roomkit._clock` seam has them read theirs. So does a
-//! realtime voice session that ends by itself (RFC §12.2).
+//! realtime voice session that ends by itself (§12.2) and a cascaded voice
+//! channel waiting for silence before it routes an unfinished turn (§12.3.12).
 //!
 //! The default is tokio's clock, so nothing changes for an integrator; a
 //! test sets a clock of its own on a kit with

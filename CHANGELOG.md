@@ -524,6 +524,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Cascaded voice channels use the kit clock for semantic turn silence deadlines (§12.3.12), including when speech resumes during evaluation.
+
 - A model's call of an MCP tool has its channel's bound and no other, longer
   than 30 seconds where `tool_timeouts` says so: the provider's handler ended
   each call after 30 (RFC §21.2, RMK-2623).

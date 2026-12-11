@@ -2,14 +2,12 @@
 use super::{TurnContext, TurnDecision, TurnDetector, TurnEntry, complete};
 use crate::{
     ChannelError,
+    clock::Clock,
     voice::{AudioFrame, TranscriptionResult},
 };
 use bytes::Bytes;
 use std::{future::pending, sync::Arc, time::Duration};
-use tokio::{
-    task::JoinHandle,
-    time::{Instant, sleep_until},
-};
+use tokio::{task::JoinHandle, time::Instant};
 
 pub(super) enum Wake {
     Judged(TurnDecision),
@@ -20,6 +18,7 @@ pub(crate) struct SemanticTurns {
     context: TurnContext,
     parts: Vec<TranscriptionResult>,
     wait: Duration,
+    clock: Arc<dyn Clock>,
     deadline: Option<Instant>,
     quiet_wait: Duration,
     speaking: bool,
@@ -33,6 +32,7 @@ impl SemanticTurns {
         detector: Arc<dyn TurnDetector>,
         session: String,
         wait_ms: u32,
+        clock: Arc<dyn Clock>,
         judgments: Arc<tokio::sync::RwLock<()>>,
     ) -> Self {
         let wait = Duration::from_millis(u64::from(wait_ms));
@@ -44,6 +44,7 @@ impl SemanticTurns {
             },
             parts: Vec::new(),
             wait,
+            clock,
             deadline: None,
             quiet_wait: wait,
             speaking: false,
@@ -61,7 +62,7 @@ impl SemanticTurns {
         self.speaking = false;
         self.awaiting_stt += usize::from(transcribing);
         if self.deadline.is_some() {
-            self.deadline = Some(Instant::now() + self.quiet_wait);
+            self.deadline = Some(self.clock.now() + self.quiet_wait);
         }
     }
     pub(super) fn recognized(&mut self) {
@@ -155,11 +156,16 @@ impl SemanticTurns {
         if let Some(job) = self.job.as_mut() {
             return Ok(Wake::Judged(job.await??));
         }
-        if self.idle()
-            && let Some(deadline) = self.deadline
-        {
-            sleep_until(deadline).await;
-            return Ok(Wake::Silence);
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(self.clock.now());
+            if !remaining.is_zero() {
+                self.clock.sleep(remaining).await;
+            }
+            if self.idle() {
+                return Ok(Wake::Silence);
+            }
+            // Speech or its pending transcript keeps the turn open. Its next
+            // recognition event wakes the duplex loop and rechecks the wait.
         }
         pending().await
     }
@@ -181,9 +187,9 @@ impl SemanticTurns {
             .suggested_wait_ms
             .filter(|ms| ms.is_finite() && *ms >= 0.0)
             .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
-            .filter(|d| Instant::now().checked_add(*d).is_some())
+            .filter(|d| self.clock.now().checked_add(*d).is_some())
             .unwrap_or(self.wait);
-        self.deadline = Some(Instant::now() + self.quiet_wait);
+        self.deadline = Some(self.clock.now() + self.quiet_wait);
         if decision.is_complete {
             None
         } else {
@@ -239,7 +245,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn speech_during_judgment_holds_completion_until_its_late_transcript()
     -> Result<(), ChannelError> {
-        let mut gate = SemanticTurns::new(Arc::new(Complete), "one".into(), 20, Arc::default());
+        let mut gate = SemanticTurns::new(
+            Arc::new(Complete),
+            "one".into(),
+            20,
+            Arc::new(crate::clock::TokioClock),
+            Arc::default(),
+        );
         gate.append(TranscriptionResult::new("first"), None)?;
         gate.start();
         let wake = gate.wake().await?;
@@ -261,7 +273,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_rejected_onset_releases_the_original_words_after_silence() -> Result<(), ChannelError>
     {
-        let mut gate = SemanticTurns::new(Arc::new(Complete), "one".into(), 20, Arc::default());
+        let mut gate = SemanticTurns::new(
+            Arc::new(Complete),
+            "one".into(),
+            20,
+            Arc::new(crate::clock::TokioClock),
+            Arc::default(),
+        );
         gate.append(TranscriptionResult::new("first"), None)?;
         gate.start();
         let wake = gate.wake().await?;
@@ -310,6 +328,7 @@ mod tests {
                 Arc::new(Incomplete(suggested)),
                 room.into(),
                 wait,
+                Arc::new(crate::clock::TokioClock),
                 Arc::default(),
             );
             let text = step["transcripts"][0].as_str().unwrap();

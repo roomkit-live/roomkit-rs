@@ -141,6 +141,7 @@ pub(super) fn start<S: ConversationStore>(
             p.turn_detector.clone()?,
             bound.session.id.clone(),
             p.turn_incomplete_wait_ms,
+            kit.upgrade()?.inner.sends.clock(),
             judgments,
         ))
     });
