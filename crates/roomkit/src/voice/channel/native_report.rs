@@ -42,7 +42,7 @@ impl Monitor {
     pub(super) fn configured(
         options: &VoiceChannelOptions,
         session: &str,
-        diarized: bool,
+        streaming: bool,
     ) -> Option<Self> {
         let backend = options.backend.as_ref()?;
         if backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE {
@@ -54,12 +54,6 @@ impl Monitor {
             .and_then(|p| p.backchannel_detector.clone());
         let policy =
             BackchannelGate::configured(options.interruption_config()?, detector, session.into())?;
-        let streaming = !diarized
-            && options
-                .stt
-                .as_ref()
-                .is_some_and(|stt| stt.supports_streaming())
-            && !options.batch_mode;
         Some(Self {
             threshold: policy.local_wait(streaming),
             capture: Mutex::default(),

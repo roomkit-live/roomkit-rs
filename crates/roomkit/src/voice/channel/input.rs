@@ -157,11 +157,9 @@ pub(super) fn start<S: ConversationStore>(
             bound.session.id.clone(),
         )
     });
-    let local_wait = turns_gate.as_ref().map(|gate| {
-        gate.local_wait(
-            !bound.speakers_enabled && stt.as_deref().is_some_and(SttProvider::supports_streaming),
-        )
-    });
+    let local_wait = turns_gate
+        .as_ref()
+        .map(|gate| gate.local_wait(bound.streams_words));
     let backend = options.backend.clone();
     tokio::spawn(async move {
         let mut stopped = bound.stopped.subscribe();

@@ -199,6 +199,7 @@ struct Bound {
     diarization: Option<Arc<diarization::Stage>>,
     pipeline_speakers: bool,
     speakers_enabled: bool,
+    streams_words: bool,
     speakers: Mutex<speakers::SpeakerTracker>,
     played_threshold: std::time::Duration,
     release_runtime: Option<tokio::runtime::Handle>,
@@ -401,7 +402,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || speech_taps.is_some()
             || diarizer.is_some()
             || recording.is_some();
-        let monitor = native_report::Monitor::configured(&self.0.options, &session.id, native);
+        // With a local VAD, a diarizing STT receives completed segments. Without
+        // one, the same provider can emit partials on its continuous stream.
+        let streams_words = !self.0.options.batch_mode
+            && !(vad.is_some() && native)
+            && recognizer
+                .as_deref()
+                .is_some_and(SttProvider::supports_streaming);
+        let monitor =
+            native_report::Monitor::configured(&self.0.options, &session.id, streams_words);
         let active = monitor.is_some()
             || pipeline.is_some_and(|p| p.contract.is_some())
             || recognizer.is_some()
@@ -434,6 +443,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 .map(|p| Arc::new(diarization::Stage::new(p, &session.id, naming))),
             pipeline_speakers: naming,
             speakers_enabled: native,
+            streams_words,
             speakers: Mutex::default(),
             vad: Mutex::new(vad),
             capture: Mutex::new(capture),
