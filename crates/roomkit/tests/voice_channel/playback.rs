@@ -422,7 +422,7 @@ async fn native_onset_checks_session_and_the_rendered_position_of_this_reply()
         Ok(())
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::try_join!(greeting, interrupt)
+        tokio::try_join!(greeting, Box::pin(interrupt))
     })
     .await??;
     assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 1);
