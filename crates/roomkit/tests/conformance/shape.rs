@@ -23,6 +23,7 @@ const TOP: &[&str] = &[
     "expect",
 ];
 const SETUP: &[&str] = &[
+    "sources",
     "kit",
     "channels",
     "rooms",
@@ -505,6 +506,8 @@ const INJECTED: &[&str] = &["event", "target_channel_ids"];
 const OUTCOME: &[&str] = &["result", "error"];
 const ERROR: &[&str] = &["name", "reason"];
 const EXPECT: &[&str] = &[
+    "sources",
+    "source_emits",
     "timeline",
     "rooms",
     "bindings",
@@ -597,6 +600,7 @@ fn arguments(call: &str) -> Option<&'static [&'static str]> {
         .or_else(|| crate::platform::arguments(call))
         .or_else(|| crate::below_kit::arguments(call))
         .or_else(|| crate::delivery_strategy::arguments(call))
+        .or_else(|| crate::sources::arguments(call))
         .or_else(|| base_arguments(call))
 }
 

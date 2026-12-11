@@ -27,7 +27,14 @@ const CALL_BOUND: Duration = Duration::from_secs(10);
 
 /// The framework events of the RFC §26.1 table, and Processing timeout's
 /// (RFC §8.2).
-const LEVEL_0_EVENTS: [&str; 21] = [
+const LEVEL_0_EVENTS: [&str; 28] = [
+    "source_attached",
+    "source_connected",
+    "source_disconnected",
+    "source_detached",
+    "source_error",
+    "source_exhausted",
+    "source_decision_failed",
     "room_created",
     "room_paused",
     "room_closed",
@@ -547,6 +554,10 @@ impl Run {
             }
             scalar @ (Value::Null | Value::Bool(_) | Value::Number(_)) => scalar,
         }
+    }
+
+    pub(crate) fn track_source_emits(&self, work: JoinHandle<()>) {
+        lock(&self.spawned).push(work);
     }
 
     pub(crate) fn problem(&self, problem: String) {

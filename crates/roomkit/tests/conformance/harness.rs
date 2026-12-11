@@ -472,6 +472,11 @@ async fn set_up(run: &Arc<Run>, setup: &Value) -> Result<(), String> {
     for handler in setup["event_handlers"].as_array().into_iter().flatten() {
         crate::scripted::register_event_handler(run, handler)?;
     }
+    for source in setup["sources"].as_array().into_iter().flatten() {
+        crate::sources::attach(run, source)
+            .await?
+            .map_err(|error| format!("attach source: {error}"))?;
+    }
     // Entered, as Python's `async with` starts its delivery backend.
     run.kit()
         .start()

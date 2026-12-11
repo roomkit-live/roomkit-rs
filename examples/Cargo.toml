@@ -156,6 +156,10 @@ name = "send_event"
 path = "send_event.rs"
 
 [[example]]
+name = "file_event_source"
+path = "file_event_source.rs"
+
+[[example]]
 name = "host_post"
 path = "host_post.rs"
 

@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use crate::channel::BoxFuture;
 use crate::context::ExecutionContext;
 use crate::start_order::StartOrder;
-use crate::tasks::{Kind, Tasks};
+use crate::tasks::{Kind, Tasks, Unit};
 use crate::unwind::{message, unwinding};
 
 /// A framework event (RFC §8.2), Python's `FrameworkEvent(*, type,
@@ -240,6 +240,16 @@ impl Handlers {
         event: FrameworkEvent,
         floor: Option<u32>,
     ) -> Option<Handled> {
+        self.emit_in_unit(tasks, event, floor, Unit::new())
+    }
+
+    pub(crate) fn emit_in_unit(
+        &self,
+        tasks: &Arc<Tasks>,
+        event: FrameworkEvent,
+        floor: Option<u32>,
+        unit: Unit,
+    ) -> Option<Handled> {
         tracing::debug!(target: "roomkit::events", r#type = %event.r#type, "framework event");
         let handlers: Vec<Handler> = self
             .registered
@@ -286,8 +296,9 @@ impl Handlers {
             }
             ended.send_replace(true);
         };
-        tasks.spawn_alone(
+        tasks.spawn_in_unit(
             Kind::Observer,
+            unit,
             self.starts.in_turn(crate::voice::within_event(running)),
         )?;
         Some(Handled(end))

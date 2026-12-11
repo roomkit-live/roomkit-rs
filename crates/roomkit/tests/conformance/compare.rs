@@ -38,6 +38,8 @@ pub(crate) fn compare(run: &Run, scenario: &Value, observed: &Observed) -> Vec<S
         found,
         names,
     };
+    comparison.per_name("sources", &observed.sources);
+    comparison.per_name("source_emits", &observed.source_emits);
     comparison.records();
     comparison.hooks();
     comparison.channel_calls();

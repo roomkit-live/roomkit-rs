@@ -25,6 +25,7 @@
 pub(crate) mod addresses;
 mod agent_presence;
 mod background;
+mod sources;
 pub use agent_presence::AgentPresenceOptions;
 pub(crate) mod background_tools;
 mod bindings;
@@ -216,6 +217,7 @@ impl<S> Clone for RoomKit<S> {
 
 /// The kit's shared state; the driver reads it while it runs an operation.
 pub(crate) struct Inner<S> {
+    pub(crate) sources: sources::Registry,
     pub(crate) turn_wiring: RwLock<crate::turns::TurnWiring>,
     config: RwLock<Arc<KitConfig>>,
     channels: RwLock<HashMap<ChannelId, Arc<dyn DynChannel>>>,
@@ -442,6 +444,7 @@ impl<S: ConversationStore> RoomKit<S> {
         config.persistence_policy = persistence_policy;
         config.records_delivery_results_alone = store.records_delivery_results_alone();
         let inner = Arc::new_cyclic(|kit: &Weak<Inner<S>>| Inner {
+            sources: sources::Registry::default(),
             turn_wiring: RwLock::new(crate::turns::TurnWiring::for_kit(Weak::clone(kit))),
             config: RwLock::new(Arc::new(config)),
             channels: RwLock::new(HashMap::new()),

@@ -79,6 +79,7 @@ fn four_workers() -> tokio::runtime::Runtime {
 /// Optional capabilities implemented by the shared Rust runner on every backend.
 const PROVIDED_FEATURES: &[&str] = &[
     "capture_source",
+    "source_provider",
     "stt_provider",
     "voice_session_recording",
     "voice_pipeline_format",

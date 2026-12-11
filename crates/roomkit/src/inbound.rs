@@ -27,6 +27,8 @@ pub use report::CascadeReport;
 /// Python implementation's `InboundResult` reports it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboundResult {
+    /// Outcome when a source submitted the message as a reported delivery.
+    pub delivery_outcome: Option<Box<crate::model::DeliveryOutcome>>,
     /// The committed event: delivered, or the record stored `BLOCKED` when a
     /// hook or the source's permissions refused it (gap G-026). `None` when
     /// nothing was committed, as when the room refused the message or step
@@ -118,6 +120,7 @@ impl InboundResult {
             response_metadata,
             response_events,
             delivery_results,
+            delivery_outcome: None,
             delivery,
         }
     }

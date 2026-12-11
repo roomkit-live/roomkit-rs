@@ -175,7 +175,11 @@ impl<S: ConversationStore> RoomKit<S> {
                 tracing::warn!(target: "roomkit::kit", "stopping the discussions outlasted the grace");
             }
         };
-        tokio::join!(stopping, self.close_kit_work(grace));
+        tokio::join!(
+            stopping,
+            self.close_kit_work(grace),
+            self.close_sources(grace)
+        );
         let readers_done = || turns.reads_none();
         let waited = tasks.unspared_idle(readers_done, turns.reads_changed());
         drop(tokio::time::timeout_at(grace, waited).await);

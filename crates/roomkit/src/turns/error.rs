@@ -571,6 +571,8 @@ pub(crate) fn variant_name(error: &RoomKitError) -> &'static str {
 fn variant_of(error: &RoomKitError) -> (&'static str, Metadata) {
     let mut fields = Metadata::new();
     let variant = match error {
+        RoomKitError::SourceAlreadyAttached(_) => "SourceAlreadyAttached",
+        RoomKitError::SourceNotFound(_) => "SourceNotFound",
         RoomKitError::RoomNotFound(room_id) => {
             fields.insert("room_id".to_owned(), Value::from(room_id.as_str()));
             "RoomNotFound"

@@ -13,6 +13,8 @@ the mapping and its tests. The check does not generate or update this document.
 
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
+| `roomkit::sources::SourceRouting`, `roomkit::sources::SourceDecision` | `attach_source(delivery=...)` | `Fixed` accepts a destination. `Decide` accepts a per-message callback returning an optional destination. Both publish through `deliver`. |
+| `roomkit::sources::SourceFuture`, `roomkit::sources::SourceProvider::tracks_status`, `roomkit::sources::EmitCallback` | `SourceProvider`, `BaseSourceProvider`, `EmitCallback` | A boxed future lets the kit share providers through a trait object. Status-aware providers can opt into failure tracking before their first connection and report transitions on the attachment's callback. |
 | `roomkit::VoiceChannel::say`, `roomkit::voice::VoiceChannel::say`, `roomkit::voice::VoiceBackend::send_transcription` | `VoiceChannel.say`, `VoiceBackend.send_transcription` | Pass `None` to use the provider's voice or the transcript's default user role, respectively. |
 | `roomkit::voice::pipeline::PipelineSession` | `AudioPipeline.on_session_active(session)` | Pass `&Arc<VoiceSession>` when observing recordings so the stop callback receives the original session even at pipeline close. Ordinary processing and unobserved recordings accept a borrowed session. For a dereference wrapper such as a mutex guard, pass `&*guard`. Recording callbacks return `None` for inline work or `Some(Box::pin(...))` for asynchronous work. |
 | `roomkit::voice::ResamplerProvider::reset`, `roomkit::voice::pipeline::ResamplerProvider::reset` | `ResamplerProvider.reset(stream=None)` | Pass `None` to clear all stream histories, or `Some(stream)` to clear one. |

@@ -193,6 +193,7 @@ and skip counts for each runtime (CONTRIBUTING.md, "Conformance results").
 | --- | --- |
 | [realtime_mock](examples/realtime_mock.rs) | A realtime voice session exchanging PCM offline |
 | [voice_session_ending](examples/voice_session_ending.rs) | A call that ends after a silence, or when the model hangs up |
+| [file_event_source](examples/file_event_source.rs) | A host attaches a file-change source and delivers a report to one agent. Run `cargo run --example file_event_source -- path/to/file` and edit that file. |
 | [echo_room](examples/echo_room.rs) | A room and its channels |
 | [agent_chain](examples/agent_chain.rs) | Two agents answering each other, within the chain depth |
 | [ai_router_local_or_hosted](examples/ai_router_local_or_hosted.rs) | A router choosing the model of each turn |

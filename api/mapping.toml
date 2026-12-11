@@ -44,6 +44,7 @@ builtin_payloads = ["roomkit::model::Visibility::Channels"]
 # The Python packages a Rust module's items are looked for in, in order. A
 # module not listed takes its closest listed parent's.
 [rules.packages]
+"roomkit::sources" = ["roomkit.sources"]
 roomkit = ["roomkit"]
 "roomkit::model" = ["roomkit", "roomkit.models"]
 "roomkit::testing" = ["roomkit.testing"]
@@ -186,6 +187,8 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 # architecture table's "Errors"), a tuple variant's payload by position
 # (`0`), as rustdoc names a tuple's fields.
 [rules.error_families."roomkit::RoomKitError"]
+"roomkit.SourceAlreadyAttachedError" = ["0"]
+"roomkit.SourceNotFoundError" = ["0"]
 "roomkit.RoomNotFoundError" = ["0"]
 "roomkit.RoomAlreadyExistsError" = ["0"]
 "roomkit.RoomClosedError" = ["room_id"]
@@ -1113,18 +1116,11 @@ reason = "not in 0.x: recording"
 [[missing]]
 python = "roomkit.RoomKit"
 members = [
-    "attach_source", "connect_websocket", "detach_source",
-    "disconnect_websocket", "list_sources", "source_health",
+    "connect_websocket", "disconnect_websocket",
     "subscribe_websocket", "unsubscribe_websocket",
 ]
 scope = "tier1b"
-reason = "not in 0.x: sources, and the WebSocket and webhook helpers"
-
-[[missing]]
-python = "roomkit.InboundResult.__init__"
-params = ["delivery_outcome"]
-scope = "tier1b"
-reason = "not in 0.x: sources (RMK-2642), the outcome of the delivery a source attached with a delivery emitted"
+reason = "not in 0.x: WebSocket connection and subscription helpers"
 
 [[exception]]
 python = "roomkit.PendingInput.__init__"
@@ -2528,3 +2524,18 @@ rust = "roomkit::voice::pipeline::AudioPipeline::set_aec_active"
 params = ["source"]
 approved = "2026-12-08"
 reason = "language: the same optional playback source under the pipeline module path."
+
+[[exception]]
+rust = "roomkit::sources::SourceFuture"
+approved = "2026-12-11"
+reason = "language: A boxed Send future makes asynchronous provider methods callable through a trait object."
+
+[[exception]]
+rust = "roomkit::sources::SourceRouting"
+approved = "2026-12-11"
+reason = "language: Rust represents the union of a fixed SourceDelivery and a callable SourceDecision with an enum."
+
+[[exception]]
+rust = "roomkit::sources::SourceProvider::tracks_status"
+approved = "2026-12-11"
+reason = "language: The trait declares whether to track failures before the first status report, equivalent to opting into BaseSourceProvider in Python."

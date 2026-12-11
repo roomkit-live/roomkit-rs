@@ -84,10 +84,11 @@ pub(crate) fn dump<T: serde::Serialize>(value: &T) -> Value {
 }
 
 /// An inbound result in the serialized form (RFC §10.1 `InboundResult`).
-fn inbound_result(result: &InboundResult) -> Value {
+pub(crate) fn inbound_result(result: &InboundResult) -> Value {
     json!({
         "event": result.event.as_ref().map(dump),
         "blocked": result.blocked,
+        "delivery_outcome":result.delivery_outcome,
         "duplicate": result.duplicate,
         "reason": result.reason,
         "error": result.error.as_ref().map(|record| record.message.clone()),
@@ -143,21 +144,9 @@ pub(crate) async fn call(
     let name = spec["call"].as_str().unwrap_or_default();
     let event_of = |value: &Value| value.get("id").and_then(Value::as_str).map(str::to_owned);
     Ok(match name {
-        "process_inbound" => {
-            let message: InboundMessage = field(spec, "message")?;
-            let options = ProcessInboundOptions {
-                room_id: optional(spec, "room_id")?,
-                organization_id: organization_id(spec),
-                defer_delivery: optional::<bool>(spec, "defer_delivery")?.unwrap_or(false),
-            };
-            let outcome = run.kit_of(spec)?.process_inbound(message, options).await;
-            keep_handle(run, spec, &outcome);
-            let id = outcome
-                .as_ref()
-                .ok()
-                .and_then(|r| r.event.as_ref())
-                .map(|e| e.id.to_string());
-            (finish(run, name, outcome, inbound_result), id)
+        "process_inbound" => process_inbound(run, spec).await?,
+        source if crate::sources::arguments(source).is_some() => {
+            (crate::sources::call(run, source, spec).await?, None)
         }
         "send_event" => {
             let room = room_id(spec)?;
@@ -238,6 +227,26 @@ pub(crate) async fn call(
         "regenerate_response" | "regenerate_target" => regenerate_call(run, name, spec).await?,
         _ => (other_call(run, name, spec).await?, None),
     })
+}
+
+async fn process_inbound(
+    run: &std::sync::Arc<Run>,
+    spec: &Value,
+) -> Result<(Called, Option<String>), Unreadable> {
+    let message: InboundMessage = field(spec, "message")?;
+    let options = ProcessInboundOptions {
+        room_id: optional(spec, "room_id")?,
+        organization_id: organization_id(spec),
+        defer_delivery: optional::<bool>(spec, "defer_delivery")?.unwrap_or(false),
+    };
+    let outcome = run.kit_of(spec)?.process_inbound(message, options).await;
+    keep_handle(run, spec, &outcome);
+    let id = outcome
+        .as_ref()
+        .ok()
+        .and_then(|r| r.event.as_ref())
+        .map(|e| e.id.to_string());
+    Ok((finish(run, "process_inbound", outcome, inbound_result), id))
 }
 
 /// `regenerate_response` or `regenerate_target` (RFC §13.6), its label

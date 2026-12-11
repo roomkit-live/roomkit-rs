@@ -77,6 +77,7 @@ mod served_call_tests;
 mod shape;
 mod skill_registry;
 mod skills;
+mod sources;
 mod speaking;
 mod store_calls;
 mod store_faults;

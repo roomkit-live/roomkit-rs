@@ -85,6 +85,7 @@ pub async fn idle<S>(kit: &RoomKit<S>) {
     // stored meanwhile (RFC §19.7.5 rule 16).
     kit.inner.discussions.rouse_all();
     loop {
+        kit.inner.sources.settle().await;
         kit.inner.tasks.idle().await;
         kit.inner.status_bus.idle().await;
         // A status callback can start a kit task, which can post again.

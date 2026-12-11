@@ -32,6 +32,12 @@ use crate::turns;
 #[derive(Debug, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum RoomKitError {
+    /// A source is already attached under this id.
+    #[error("Source already attached to channel {0}")]
+    SourceAlreadyAttached(ChannelId),
+    /// No source is attached under this id.
+    #[error("No source attached to channel {0}")]
+    SourceNotFound(ChannelId),
     /// Python's `RoomNotFoundError`: the room does not exist, or belongs to
     /// another organization than the one the call acts for (RFC §17.2).
     #[error("room {0} not found")]
@@ -412,7 +418,9 @@ impl RoomKitError {
             Self::Type(_) => "TypeError".to_owned(),
             Self::Store(_) => turns::CHANNEL_ERROR.to_owned(),
             Self::Realtime(failure) => turns::record_of(&**failure).error_type,
-            Self::RoomNotFound(_)
+            Self::SourceAlreadyAttached(_)
+            | Self::SourceNotFound(_)
+            | Self::RoomNotFound(_)
             | Self::RoomAlreadyExists(_)
             | Self::RoomClosed { .. }
             | Self::TransitionRefused { .. }

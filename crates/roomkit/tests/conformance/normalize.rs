@@ -32,6 +32,8 @@ pub(crate) fn is_lifecycle_record(event: &Value) -> bool {
 /// What a run produced, in the RFC's serialized form, before normalization.
 #[derive(Debug, Default)]
 pub(crate) struct Observed {
+    pub(crate) sources: BTreeMap<String, Vec<Value>>,
+    pub(crate) source_emits: BTreeMap<String, Vec<Value>>,
     pub(crate) realtime_sessions: HashMap<String, String>,
     pub(crate) literal_rooms: BTreeSet<String>,
     pub(crate) created_rooms: Vec<String>,
