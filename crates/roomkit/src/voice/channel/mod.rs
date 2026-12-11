@@ -9,6 +9,7 @@ mod formats;
 mod idle;
 mod input;
 mod interruption;
+mod native_report;
 pub(in crate::voice) mod output;
 mod pcm_chunks;
 mod recording;
@@ -185,6 +186,7 @@ struct State {
 }
 
 struct Bound {
+    native_report: Option<native_report::Monitor>,
     batch: Option<Mutex<batch::Buffer>>,
     recording: Option<Arc<recording::Recording>>,
     output: Option<Arc<output::OutputStream>>,
@@ -418,6 +420,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let output = self.bind_output(&session, &mut capture)?;
         let bound = Arc::new(Bound {
+            native_report: native_report::Monitor::configured(&self.0.options, &session.id),
             batch: self.0.options.batch_mode.then(Mutex::default),
             output,
             recording,

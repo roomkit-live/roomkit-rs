@@ -119,7 +119,7 @@ async fn recognize<S: ConversationStore>(
                 && (result.is_speech_start
                     || (!result.text.trim().is_empty() && lock(&current).is_none()))
             {
-                let window = SpeechWindow::new(bound.session.playback.id());
+                let window = bound.begin_speech(bound.session.playback.id());
                 *lock(&current) = Some(Arc::clone(&window));
                 tx.send(Recognition::SegmentStarted(window, false)).await?;
             }

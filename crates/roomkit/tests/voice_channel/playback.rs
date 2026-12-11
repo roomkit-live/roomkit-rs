@@ -468,3 +468,35 @@ async fn a_native_cut_of_a_streamed_answer_identifies_the_answer_in_history()
     call.kit.close().await?;
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_native_report_cannot_interrupt_the_next_reply() -> Result<(), ChannelError> {
+    let config = roomkit::voice::pipeline::AudioPipelineConfig {
+        interruption: Some(roomkit::voice::InterruptionConfig::default()),
+        ..Default::default()
+    };
+    let call = open_with_pipeline(vec![], false, Some(config)).await?;
+    let report = call.speaker.onset.lock().unwrap().clone().unwrap();
+    let play = async {
+        call.voice.say(&call.session, "First", None).await?;
+        call.voice.say(&call.session, "Second", None).await
+    };
+    let listen = async {
+        call.speaker.started.notified().await;
+        report(Arc::clone(&call.session));
+        call.speaker.resume.notify_one();
+        call.speaker.started.notified().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        roomkit::testing::idle(&call.kit).await;
+        assert!(call.speaker.is_playing(&call.session));
+        assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 0);
+        call.speaker.resume.notify_one();
+        Ok::<_, ChannelError>(())
+    };
+    Box::pin(tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(play, listen)
+    }))
+    .await??;
+    call.kit.close().await?;
+    Ok(())
+}

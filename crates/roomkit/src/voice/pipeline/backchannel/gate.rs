@@ -143,7 +143,7 @@ impl BackchannelGate {
         cut
     }
 
-    fn cut_without_words(&self, duration: Duration) -> bool {
+    pub(crate) fn cut_without_words(&self, duration: Duration) -> bool {
         self.detector.as_ref().is_none_or(|d| {
             !d.classify(&BackchannelContext {
                 transcript: None,

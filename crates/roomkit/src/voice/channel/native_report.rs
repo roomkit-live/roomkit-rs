@@ -1,0 +1,186 @@
+//! Confirm speech reported by a transport against the bound session's capture.
+use super::{Bound, VoiceChannelOptions, direct_cut, formats, lock};
+use crate::{
+    ConversationStore, WeakRoomKit,
+    voice::{
+        AudioChunk, VoiceBackend, VoiceCapability,
+        pipeline::backchannel::{BackchannelGate, SpeechWindow},
+    },
+};
+use std::{
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::sync::watch;
+
+pub(super) struct Monitor {
+    policy: BackchannelGate,
+    threshold: Duration,
+    capture: Mutex<Capture>,
+}
+
+#[derive(Default)]
+struct Capture {
+    heard: bool,
+    segment: Weak<SpeechWindow>,
+    // Dropping this sender withdraws the report when recognition takes ownership.
+    report: Option<watch::Sender<Option<Duration>>>,
+}
+
+impl Bound {
+    pub(super) fn begin_speech(&self, playback: Option<u64>) -> Arc<SpeechWindow> {
+        let segment = SpeechWindow::new(playback);
+        if let Some(monitor) = &self.native_report {
+            monitor.segment_started(&segment);
+        }
+        segment
+    }
+}
+
+impl Monitor {
+    pub(super) fn configured(options: &VoiceChannelOptions, session: &str) -> Option<Self> {
+        let backend = options.backend.as_ref()?;
+        if backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE {
+            return None;
+        }
+        let detector = options
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.backchannel_detector.clone());
+        let policy =
+            BackchannelGate::configured(options.interruption_config()?, detector, session.into())?;
+        let streaming = options
+            .stt
+            .as_ref()
+            .is_some_and(|stt| stt.supports_streaming())
+            && !options.batch_mode;
+        Some(Self {
+            threshold: policy.local_wait(streaming),
+            policy,
+            capture: Mutex::default(),
+        })
+    }
+
+    fn segment_started(&self, segment: &Arc<SpeechWindow>) {
+        let mut capture = lock(&self.capture);
+        capture.segment = Arc::downgrade(segment);
+        capture.report = None;
+    }
+
+    pub(super) fn audio(&self, chunk: &AudioChunk) {
+        let Some(width) = formats::sample_width(&chunk.format) else {
+            return;
+        };
+        let stride = usize::from(width) * usize::from(chunk.channels);
+        if stride == 0 || chunk.sample_rate == 0 || chunk.data.len() < stride {
+            return;
+        }
+        let mut capture = lock(&self.capture);
+        capture.heard = true;
+        if let Some(report) = &capture.report {
+            let micros =
+                (chunk.data.len() / stride) as u64 * 1_000_000 / u64::from(chunk.sample_rate);
+            report.send_modify(|v| {
+                *v = Some(
+                    v.unwrap_or_default()
+                        .saturating_add(Duration::from_micros(micros)),
+                );
+            });
+        }
+    }
+
+    fn arm(&self, id: u64) -> Option<watch::Receiver<Option<Duration>>> {
+        let mut capture = lock(&self.capture);
+        if capture
+            .segment
+            .upgrade()
+            .is_some_and(|s| !s.finished() && s.playback_id() == Some(id))
+        {
+            return None;
+        }
+        let (tx, rx) = watch::channel(capture.heard.then_some(Duration::ZERO));
+        capture.report = Some(tx);
+        Some(rx)
+    }
+
+    pub(super) fn withdraw(&self) {
+        lock(&self.capture).report = None;
+    }
+
+    fn take_report(&self, audio: &watch::Receiver<Option<Duration>>) -> bool {
+        lock(&self.capture)
+            .report
+            .take_if(|tx| tx.subscribe().same_channel(audio))
+            .is_some()
+    }
+
+    pub(super) fn report<S: ConversationStore>(
+        &self,
+        weak: &WeakRoomKit<S>,
+        bound: &Arc<Bound>,
+        backend: Option<&Arc<dyn VoiceBackend>>,
+        id: u64,
+    ) {
+        let Some((runtime, mut finished)) = bound.session.playback.watch_utterance(id) else {
+            return;
+        };
+        let Some(kit) = weak.upgrade() else { return };
+        let position = backend.and_then(|b| b.rendered_audio(&bound.session));
+        if lock(&bound.playing)
+            .timing(id, position)
+            .is_none_or(|(played, _)| played < bound.played_threshold)
+        {
+            return;
+        }
+        let Some(mut audio) = self.arm(id) else {
+            return;
+        };
+        let mut stopped = bound.stopped.subscribe();
+        let wait = self.threshold;
+        let _entered = runtime.enter();
+        let delay = kit.inner.sends.clock().sleep(wait);
+        let weak = weak.clone();
+        let bound = Arc::clone(bound);
+        let backend = backend.cloned();
+        runtime.spawn(async move {
+            let heard = tokio::select! {
+                biased;
+                _ = stopped.wait_for(|v| *v) => None,
+                _ = finished.wait_for(|v| *v) => None,
+                heard = sustained(&mut audio, delay, wait) => heard,
+            };
+            let Some(monitor) = &bound.native_report else {
+                return;
+            };
+            if monitor.take_report(&audio)
+                && let Some(heard) = heard
+                && bound.accepts_microphone()
+                && bound.session.playback.id() == Some(id)
+                && monitor.policy.cut_without_words(heard)
+            {
+                direct_cut::request(&weak, &bound, backend.as_ref(), id);
+            }
+        });
+    }
+}
+
+async fn sustained(
+    audio: &mut watch::Receiver<Option<Duration>>,
+    deadline: crate::clock::Sleep,
+    threshold: Duration,
+) -> Option<Duration> {
+    // Only a transport whose PCM never reached the channel can use elapsed time.
+    tokio::select! {
+        biased;
+        evidence = audio.wait_for(|d| d.is_some_and(|v| v >= threshold)) => return evidence.ok().and_then(|d| *d),
+        () = deadline => {},
+    }
+    if audio.borrow().is_none() {
+        return Some(threshold);
+    }
+    audio
+        .wait_for(|d| d.is_some_and(|v| v >= threshold))
+        .await
+        .ok()
+        .and_then(|d| *d)
+}

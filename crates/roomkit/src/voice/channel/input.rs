@@ -80,13 +80,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
     fn subscribe_barge_in(&self, backend: &dyn VoiceBackend) -> Option<Box<dyn FnOnce() + Send>> {
         use crate::voice::{InterruptionStrategy, VoiceCapability};
         let options = &self.0.options;
-        let immediate = options
+        let enabled = options
             .interruption_config()
             .map_or(options.enable_barge_in, |c| {
-                c.strategy == InterruptionStrategy::Immediate
+                c.strategy != InterruptionStrategy::Disabled
             });
-        if !immediate || backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE
-        {
+        if !enabled || backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE {
             return None;
         }
         let weak = Arc::downgrade(&self.0);
@@ -98,7 +97,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
             }) && let Some(id) = session.playback.id()
                 && let Some(kit) = inner.kit.get()
             {
-                super::direct_cut::request(kit, &bound, inner.options.backend.as_ref(), id);
+                if let Some(monitor) = &bound.native_report {
+                    monitor.report(kit, &bound, inner.options.backend.as_ref(), id);
+                } else {
+                    super::direct_cut::request(kit, &bound, inner.options.backend.as_ref(), id);
+                }
             }
         }))
     }

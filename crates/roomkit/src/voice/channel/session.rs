@@ -78,10 +78,14 @@ impl VoiceChannelSession {
             })
             .await??;
         }
-        sender
-            .send(input)
+        let slot = sender
+            .reserve()
             .await
             .map_err(|_| "voice recognition stopped")?;
+        if let Some(monitor) = &bound.native_report {
+            monitor.audio(&input.chunk);
+        }
+        slot.send(input);
         drop(order);
         if let Some(done) = done {
             done.await.map_err(|_| "voice batch capture stopped")?;

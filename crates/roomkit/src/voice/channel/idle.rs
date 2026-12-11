@@ -145,6 +145,15 @@ impl SessionPlayback {
             .is_some_and(|u| u.direct && u.id == id)
     }
 
+    pub(super) fn watch_utterance(
+        &self,
+        id: u64,
+    ) -> Option<(tokio::runtime::Handle, watch::Receiver<bool>)> {
+        let owner = self.owner.borrow();
+        let utterance = owner.as_ref().filter(|u| u.id == id)?;
+        Some((utterance.runtime.clone(), utterance.finished.subscribe()))
+    }
+
     pub(super) fn cut_claimed(&self, id: u64) -> bool {
         self.owner
             .borrow()

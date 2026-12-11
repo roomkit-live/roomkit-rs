@@ -200,7 +200,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 // The duplex path applies the same playback echo guard as a remote onset.
                 self.window.finish();
                 let playback = self.bound.session.playback.id();
-                self.window = SpeechWindow::new(playback);
+                self.window = self.bound.begin_speech(playback);
                 self.tx.send(Recognition::LocalOnset(playback)).await?;
                 self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;

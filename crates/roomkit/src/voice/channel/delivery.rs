@@ -54,7 +54,13 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
     }
     fn update_binding(&self, room: &RoomId, binding: &ChannelBinding) -> Result<(), ChannelError> {
         for bound in self.sessions(room) {
-            *lock(&bound.binding) = binding.clone();
+            let mut current = lock(&bound.binding);
+            *current = binding.clone();
+            if (binding.muted || !binding.access.writes())
+                && let Some(monitor) = &bound.native_report
+            {
+                monitor.withdraw();
+            }
         }
         Ok(())
     }

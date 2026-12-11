@@ -36,7 +36,9 @@ async fn send_empty(input: &VoiceChannelSession, data: bytes::Bytes) -> Result<(
 }
 
 async fn feed(input: &VoiceChannelSession, spec: &Value) -> Result<(), ChannelError> {
-    for frame in field::<Vec<String>>(spec, "frames")? {
+    let frames: Vec<String> = field(spec, "frames")?;
+    let repeat = optional::<usize>(spec, "repeat")?.unwrap_or(1);
+    for frame in (0..repeat).flat_map(|_| &frames) {
         let mut chunk = AudioChunk::new(STANDARD.decode(frame)?.into());
         chunk.sample_rate = optional(spec, "sample_rate")?.unwrap_or(chunk.sample_rate);
         chunk.channels = optional(spec, "channels")?.unwrap_or(chunk.channels);

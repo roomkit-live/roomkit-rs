@@ -102,6 +102,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
         "voice.say" => &["channel_id", "participant_id", "text"],
         "voice.feed" => &[
+            "repeat",
             "channel_id",
             "participant_id",
             "frames",

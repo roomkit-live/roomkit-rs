@@ -29,6 +29,17 @@ struct Script {
 #[serde(deny_unknown_fields)]
 struct Words {
     text: String,
+    #[serde(rename = "final")]
+    is_final: Option<bool>,
+}
+
+impl Words {
+    fn into_result(self) -> TranscriptionResult {
+        TranscriptionResult {
+            is_final: self.is_final.unwrap_or(true),
+            ..TranscriptionResult::new(self.text)
+        }
+    }
 }
 
 pub(super) struct Scripted {
@@ -71,9 +82,7 @@ impl SttProvider for Scripted {
             lock(&self.batches).push(json!({"data":STANDARD.encode(&frame.data), "sample_rate":frame.sample_rate,"channels":frame.channels,"sample_width":frame.sample_width}));
             let script = self.next();
             let result = script.results.into_iter().chain(script.at_end).next();
-            Ok(TranscriptionResult::new(
-                result.map_or_else(String::new, |r| r.text),
-            ))
+            Ok(result.map_or_else(|| TranscriptionResult::new(""), Words::into_result))
         })
     }
 
@@ -89,18 +98,16 @@ impl SttProvider for Scripted {
         audio
             .filter_map(move |chunk| {
                 let words = match chunk {
-                    Ok(chunk) if chunk.data.iter().any(|b| *b != 0) => results
-                        .pop_front()
-                        .map(|w| Ok(TranscriptionResult::new(w.text))),
+                    Ok(chunk) if chunk.data.iter().any(|b| *b != 0) => {
+                        results.pop_front().map(|w| Ok(w.into_result()))
+                    }
                     Ok(_) => None,
                     Err(error) => Some(Err(error)),
                 };
                 std::future::ready(words)
             })
             .chain(stream::iter(
-                at_end
-                    .into_iter()
-                    .map(|w| Ok(TranscriptionResult::new(w.text))),
+                at_end.into_iter().map(|w| Ok(w.into_result())),
             ))
             .boxed()
     }
