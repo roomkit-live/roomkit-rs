@@ -321,7 +321,7 @@ mod tests {
             gate.append(TranscriptionResult::new("first"), None)?;
             let verdict = gate.wake().await?;
             assert_eq!(gate.decide(verdict), Some((false, 1.0)));
-            let wake = tokio::time::timeout(Duration::from_secs(86_400), gate.wake()).await;
+            let wake = tokio::time::timeout(Duration::from_hours(24), gate.wake()).await;
             assert_eq!(matches!(wake, Ok(Ok(Wake::Silence))), expires);
         }
         Ok(())
@@ -350,7 +350,7 @@ mod tests {
             Arc::new(Incomplete(None)),
             "one".into(),
             50.0,
-            clock.clone(),
+            Arc::<CountedClock>::clone(&clock),
             Arc::default(),
         );
         gate.append(TranscriptionResult::new("first"), None)?;
