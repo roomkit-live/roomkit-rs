@@ -84,7 +84,11 @@ impl SttProvider for Scripted {
             };
             lock(&self.batches).push(json!({"data":STANDARD.encode(&frame.data), "sample_rate":frame.sample_rate,"channels":frame.channels,"sample_width":frame.sample_width}));
             let script = self.next();
-            let result = script.results.into_iter().chain(script.at_end).next();
+            let result = script
+                .results
+                .into_iter()
+                .chain(script.at_end)
+                .find(|words| words.is_final.unwrap_or(true));
             Ok(result.map_or_else(|| TranscriptionResult::new(""), Words::into_result))
         })
     }
