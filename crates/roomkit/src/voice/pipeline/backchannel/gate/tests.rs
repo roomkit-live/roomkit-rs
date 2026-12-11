@@ -131,7 +131,7 @@ fn a_local_final_acknowledgement_belongs_to_the_playback_that_heard_it() {
     #[derive(Debug, Default)]
     struct AcknowledgeOnce(AtomicBool);
     impl BackchannelDetector for AcknowledgeOnce {
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "acknowledge-once"
         }
         fn classify(&self, _: &BackchannelContext) -> BackchannelDecision {
