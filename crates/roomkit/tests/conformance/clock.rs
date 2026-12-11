@@ -87,7 +87,6 @@ impl VirtualClock {
                 resumed().await;
             }
         }
-        lock(&self.state).moved = target;
         resumed().await;
     }
 
@@ -95,32 +94,31 @@ impl VirtualClock {
     /// set to its due time.
     fn next_due(&self, target: Duration) -> Option<Timer> {
         let mut state = lock(&self.state);
-        let position = state
+        let Some(position) = state
             .timers
             .iter()
             .enumerate()
             .filter(|(_, timer)| timer.due <= target)
             .min_by_key(|(_, timer)| (timer.due, timer.order))
-            .map(|(position, _)| position)?;
+            .map(|(position, _)| position)
+        else {
+            // Publish the new time before a concurrent wait can register.
+            state.moved = state.moved.max(target);
+            return None;
+        };
         let timer = state.timers.swap_remove(position);
         state.moved = state.moved.max(timer.due);
         Some(timer)
     }
-}
 
-impl Clock for VirtualClock {
-    fn now(&self) -> Instant {
-        self.start + lock(&self.state).moved
-    }
-
-    fn sleep(&self, duration: Duration) -> Sleep {
-        if duration.is_zero() {
-            return Box::pin(tokio::task::yield_now());
-        }
+    fn schedule(&self, deadline: impl FnOnce(Duration) -> Duration) -> Sleep {
         let (wake, woken) = oneshot::channel();
         {
             let mut state = lock(&self.state);
-            let due = state.moved + duration;
+            let due = deadline(state.moved);
+            if due <= state.moved {
+                return Box::pin(tokio::task::yield_now());
+            }
             let order = state.made;
             state.made += 1;
             state.timers.push(Timer { due, order, wake });
@@ -141,6 +139,36 @@ async fn resumed() {
     for _ in 0..RESUMED_ROUNDS {
         tokio::task::yield_now().await;
     }
+}
+
+impl Clock for VirtualClock {
+    fn now(&self) -> Instant {
+        self.start + lock(&self.state).moved
+    }
+
+    fn sleep(&self, duration: Duration) -> Sleep {
+        self.schedule(|now| now + duration)
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Sleep {
+        self.schedule(|_| deadline.saturating_duration_since(self.start))
+    }
+}
+
+#[tokio::test]
+async fn a_captured_deadline_can_be_registered_before_or_after_it_passes() {
+    use futures_util::FutureExt;
+
+    let clock = VirtualClock::new();
+    let deadline = clock.now() + Duration::from_millis(500);
+    clock.advance(Duration::from_millis(400)).await;
+    let mut wait = clock.sleep_until(deadline);
+    assert!(wait.as_mut().now_or_never().is_none());
+    clock.advance(Duration::from_millis(100)).await;
+    assert!(wait.now_or_never().is_some());
+    tokio::time::timeout(Duration::from_secs(1), clock.sleep_until(deadline))
+        .await
+        .expect("an elapsed deadline needs no further advance");
 }
 
 /// `clock.advance` (README, "Calls"): with `waiters`, first waits until that

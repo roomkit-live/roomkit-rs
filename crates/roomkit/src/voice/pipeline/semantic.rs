@@ -20,6 +20,7 @@ pub(crate) struct SemanticTurns {
     wait_ms: f64,
     clock: Arc<dyn Clock>,
     silence: Option<Sleep>,
+    resumed_end: Option<Instant>,
     quiet_wait: Option<Duration>,
     speaking: bool,
     awaiting_stt: usize,
@@ -45,6 +46,7 @@ impl SemanticTurns {
             wait_ms,
             clock,
             silence: None,
+            resumed_end: None,
             quiet_wait: None,
             speaking: false,
             awaiting_stt: 0,
@@ -54,14 +56,31 @@ impl SemanticTurns {
         }
     }
 
+    pub(crate) fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
+    pub(super) fn boundary(&mut self, words: &TranscriptionResult) {
+        if words.is_speech_start {
+            self.start();
+        }
+        if words.is_speech_end {
+            self.end(false, None);
+        }
+    }
+
     pub(super) fn start(&mut self) {
         self.speaking = true;
+        self.resumed_end = None;
     }
-    pub(super) fn end(&mut self, transcribing: bool) {
+    pub(super) fn end(&mut self, transcribing: bool, ended_at: Option<Instant>) {
         self.speaking = false;
         self.awaiting_stt += usize::from(transcribing);
         if self.silence.is_some() {
-            self.arm_silence();
+            self.arm_silence(ended_at);
+        } else if self.job.is_some() {
+            // A new segment can end before the detector gives us the wait.
+            self.resumed_end = ended_at;
         }
     }
     pub(super) fn recognized(&mut self) {
@@ -138,6 +157,7 @@ impl SemanticTurns {
         self.context.audio_sample_rate = frame.sample_rate;
     }
     fn judge(&mut self) {
+        self.resumed_end = None;
         self.judged_entries = self.parts.len();
         let detector = Arc::clone(&self.detector);
         let permit = Arc::clone(&self.judgments).try_read_owned();
@@ -177,21 +197,31 @@ impl SemanticTurns {
         if decision.is_complete && self.idle() {
             return Some((true, decision.confidence));
         }
-        let ms = decision.suggested_wait_ms.unwrap_or(self.wait_ms);
+        let ms = if decision.is_complete {
+            self.wait_ms
+        } else {
+            decision.suggested_wait_ms.unwrap_or(self.wait_ms)
+        };
         self.quiet_wait = Duration::try_from_secs_f64(ms.max(0.0) / 1000.0)
             .ok()
             .filter(|wait| self.clock.now().checked_add(*wait).is_some());
-        self.arm_silence();
+        let resumed_end = self.resumed_end.take();
+        self.arm_silence(resumed_end);
         if decision.is_complete {
             None
         } else {
             Some((false, decision.confidence))
         }
     }
-    fn arm_silence(&mut self) {
+    fn arm_silence(&mut self, ended_at: Option<Instant>) {
         // Arm once at the verdict or speech end. Receiving other events can
         // cancel wake(), but must not move this deadline.
-        self.silence = self.quiet_wait.map(|wait| self.clock.sleep(wait));
+        self.silence = self.quiet_wait.and_then(|wait| {
+            Some(match ended_at {
+                Some(end) => self.clock.sleep_until(end.checked_add(wait)?),
+                None => self.clock.sleep(wait),
+            })
+        });
     }
     pub(super) fn words(&self) -> String {
         self.parts
@@ -207,6 +237,7 @@ impl SemanticTurns {
     }
     pub(super) fn take(&mut self) -> Option<TranscriptionResult> {
         self.silence = None;
+        self.resumed_end = None;
         if let Some(job) = self.job.take() {
             job.abort();
         }
@@ -253,7 +284,7 @@ mod tests {
         gate.start();
         let wake = gate.wake().await?;
         assert!(gate.decide(wake).is_none());
-        gate.end(true);
+        gate.end(true, None);
         assert!(
             tokio::time::timeout(Duration::from_millis(100), gate.wake())
                 .await
@@ -286,8 +317,14 @@ mod tests {
                 .await
                 .is_err()
         );
-        gate.end(false);
-        let wake = gate.wake().await?;
+        // The local capture worker saw speech end before the turn worker
+        // dequeued that event. Only the remaining silence is due.
+        let captured = Instant::now();
+        tokio::time::advance(Duration::from_millis(15)).await;
+        gate.end(false, Some(captured));
+        let wake =
+            tokio::time::timeout_at(captured + Duration::from_millis(25), gate.wake()).await??;
+        assert!(captured.elapsed() >= Duration::from_millis(20));
         assert_eq!(gate.decide(wake), Some((true, 0.0)));
         assert_eq!(gate.take().unwrap().text, "first");
         Ok(())

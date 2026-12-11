@@ -749,6 +749,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With local VAD, the silence wait after resumed speech counts from the captured speech end, including time queued for turn processing. A complete verdict held during renewed speech uses the configured wait (RFC §12.3.12).
+
 - With local VAD, semantic interruption considers a final STT transcript as soon as it arrives. A pending detector verdict on those final words can interrupt playback (RFC §12.3.13).
 
 - Diagnostic WAV files encode signed 8-bit audio with silence at 128, preserving microphone, VAD and playback levels.

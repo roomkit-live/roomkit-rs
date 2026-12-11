@@ -4,6 +4,7 @@ use super::{Bound, input::boundary_hook, lock};
 use crate::voice::pipeline::backchannel::SpeechWindow;
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
+    clock::Clock,
     model::ChannelType,
     voice::{
         AudioChunk, AudioFrame, SttProvider, VadAudioLevelEvent, VadSilenceEvent,
@@ -12,6 +13,7 @@ use crate::{
 };
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 struct Segment {
     audio: Utterance,
@@ -53,10 +55,11 @@ pub(super) async fn listen<S: ConversationStore>(
     bound: &Arc<Bound>,
     audio: mpsc::Receiver<super::capture::Input>,
     tx: mpsc::Sender<Recognition>,
-    semantic_enabled: bool,
+    turn_clock: Option<Arc<dyn Clock>>,
     local_wait: Option<std::time::Duration>,
 ) -> Result<(), ChannelError> {
     let (utterances, segments) = mpsc::channel(32);
+    let semantic_enabled = turn_clock.is_some();
     let capture = Capture {
         kit,
         bound,
@@ -69,7 +72,7 @@ pub(super) async fn listen<S: ConversationStore>(
             window.finish();
             window
         },
-        semantic_enabled: semantic_enabled || local_wait.is_some(),
+        turn_clock,
         local_wait,
     };
     tokio::try_join!(
@@ -133,7 +136,7 @@ struct Capture<'a, S: ConversationStore> {
     utterances: mpsc::Sender<Segment>,
     speaking: Option<Speaking>,
     window: Arc<SpeechWindow>,
-    semantic_enabled: bool,
+    turn_clock: Option<Arc<dyn Clock>>,
     local_wait: Option<std::time::Duration>,
 }
 impl<S: ConversationStore> Capture<'_, S> {
@@ -160,19 +163,13 @@ impl<S: ConversationStore> Capture<'_, S> {
                 let Some(vad) = vad.as_ref() else {
                     break;
                 };
-                if self.semantic_enabled {
+                if self.turn_clock.is_some() || self.local_wait.is_some() {
                     vad.process_with_rejections(&frame, &self.bound.session.id)?
                 } else {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
-            if let Some(tap) = &self.bound.speech_taps
-                && let Some(end) = event
-                    .as_ref()
-                    .filter(|e| e.r#type == VadEventType::SpeechEnd)
-            {
-                tap.speech_end(end, &frame);
-            }
+            let ended_at = self.observe_end(event.as_ref(), &frame);
             let frame =
                 super::diarization::analyze(self.kit, self.bound, frame, event.clone()).await?;
             if let Some(stage) = &self.bound.diarization {
@@ -183,9 +180,19 @@ impl<S: ConversationStore> Capture<'_, S> {
                         .is_some_and(|e| e.r#type == VadEventType::SpeechStart),
                 )?;
             }
-            self.consume(event, chunk, frame).await?;
+            self.consume(event, chunk, frame, ended_at).await?;
         }
         Ok(())
+    }
+
+    fn observe_end(&self, event: Option<&VadEvent>, frame: &AudioFrame) -> Option<Instant> {
+        let end = event.filter(|e| e.r#type == VadEventType::SpeechEnd)?;
+        // Neither diarization nor a busy turn worker should extend silence.
+        let captured = self.turn_clock.as_ref().map(|clock| clock.now());
+        if let Some(tap) = &self.bound.speech_taps {
+            tap.speech_end(end, frame);
+        }
+        captured
     }
 
     async fn consume(
@@ -193,6 +200,7 @@ impl<S: ConversationStore> Capture<'_, S> {
         event: Option<VadEvent>,
         chunk: AudioChunk,
         frame: AudioFrame,
+        ended_at: Option<Instant>,
     ) -> Result<(), ChannelError> {
         match event {
             Some(e) if e.r#type == VadEventType::SpeechStart => {
@@ -213,7 +221,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 }
             }
             Some(e) if e.r#type == VadEventType::SpeechEnd => {
-                self.end(e, chunk, frame).await?;
+                self.end(e, chunk, frame, ended_at).await?;
             }
             event => {
                 self.measure(&frame).await?;
@@ -252,12 +260,14 @@ impl<S: ConversationStore> Capture<'_, S> {
         e: VadEvent,
         chunk: AudioChunk,
         frame: AudioFrame,
+        ended_at: Option<Instant>,
     ) -> Result<(), ChannelError> {
         self.window.finish();
         self.tx
-            .send(Recognition::LocalEnd(
-                e.audio_bytes.is_some() && self.stt.is_some(),
-            ))
+            .send(Recognition::LocalEnd {
+                transcribing: e.audio_bytes.is_some() && self.stt.is_some(),
+                ended_at,
+            })
             .await?;
         if let Some(data) = e.audio_bytes {
             tracing::debug!(target: "roomkit::voice::vad", duration_ms = e.duration_ms, "Local speech end");

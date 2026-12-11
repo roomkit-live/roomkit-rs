@@ -105,6 +105,7 @@ macro_rules! voice_text_verdict {
 }
 voice_text_verdict!(roomkit::voice::BackchannelEvent);
 voice_text_verdict!(roomkit::voice::TurnCompleteEvent);
+voice_text_verdict!(roomkit::voice::TurnIncompleteEvent);
 impl Scripted for roomkit::voice::TtsCancelledEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -217,6 +218,9 @@ macro_rules! register {
             >($hook, $run))),
             HookTrigger::OnTurnComplete => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TurnCompleteEvent,
+            >($hook, $run))),
+            HookTrigger::OnTurnIncomplete => Some($apply!(turn_hook_handler::<
+                roomkit::voice::TurnIncompleteEvent,
             >($hook, $run))),
             HookTrigger::OnBackchannel => Some($apply!(turn_hook_handler::<
                 roomkit::voice::BackchannelEvent,

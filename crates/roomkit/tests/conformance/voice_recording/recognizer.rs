@@ -22,6 +22,7 @@ struct Config {
 #[serde(default, deny_unknown_fields)]
 struct Script {
     results: VecDeque<Words>,
+    gate: Option<String>,
     at_end: Vec<Words>,
 }
 
@@ -63,6 +64,14 @@ impl Scripted {
         lock(&self.scripts).pop_front().unwrap_or_default()
     }
 
+    async fn hold(&self, gate: Option<&str>) -> Result<(), ChannelError> {
+        if let Some(name) = gate {
+            let run = self.run.upgrade().ok_or("scenario ended")?;
+            run.gates.hold(name).await;
+        }
+        Ok(())
+    }
+
     pub(super) fn batch_inputs(&self) -> Value {
         json!(*lock(&self.batches))
     }
@@ -84,6 +93,7 @@ impl SttProvider for Scripted {
             };
             lock(&self.batches).push(json!({"data":STANDARD.encode(&frame.data), "sample_rate":frame.sample_rate,"channels":frame.channels,"sample_width":frame.sample_width}));
             let script = self.next();
+            self.hold(script.gate.as_deref()).await?;
             let result = script
                 .results
                 .into_iter()
@@ -100,6 +110,7 @@ impl SttProvider for Scripted {
     ) -> BoxStream<'a, Result<TranscriptionResult, ChannelError>> {
         let Script {
             mut results,
+            gate,
             at_end,
         } = self.next();
         audio
@@ -111,16 +122,15 @@ impl SttProvider for Scripted {
                 };
                 async move {
                     let Some(words) = words else { return Ok(None) };
-                    if let Some(gate) = &words.gate {
-                        let run = self.run.upgrade().ok_or("scenario ended")?;
-                        run.gates.hold(gate).await;
-                    }
+                    self.hold(words.gate.as_deref()).await?;
                     Ok(Some(words.into_result()))
                 }
             })
-            .chain(stream::iter(
-                at_end.into_iter().map(|w| Ok(w.into_result())),
-            ))
+            // A stream gate delays finalization even when it yields no words.
+            .chain(stream::once(async move {
+                self.hold(gate.as_deref()).await?;
+                Ok::<_, ChannelError>(stream::iter(at_end.into_iter().map(|w| Ok(w.into_result()))))
+            }).try_flatten())
             .boxed()
     }
 }

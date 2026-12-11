@@ -70,7 +70,7 @@ pub struct TurnDecision {
     pub confidence: f64,
     /// Human-readable explanation.
     pub reason: Option<String>,
-    /// Override the pipeline's silence wait for this decision.
+    /// Override the pipeline's silence wait for an incomplete decision.
     pub suggested_wait_ms: Option<f64>,
 }
 impl TurnDecision {

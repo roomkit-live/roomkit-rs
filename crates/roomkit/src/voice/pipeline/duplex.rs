@@ -43,7 +43,10 @@ struct CapturePlayback {
 pub(crate) enum Recognition {
     Words(TranscriptionResult),
     PipelineBoundary(TranscriptionResult, Option<super::PipelineSpeaker>),
-    LocalEnd(bool),
+    LocalEnd {
+        transcribing: bool,
+        ended_at: Option<Instant>,
+    },
     // Local capture can detect the next utterance while the previous STT final is in flight.
     LocalOnset(Option<u64>),
     TransportReport(std::sync::Arc<super::backchannel::WordReports>),
@@ -300,18 +303,16 @@ impl<'a> DuplexTurns<'a> {
             Recognition::PipelineBoundary(words, _) | Recognition::Words(words) => {
                 self.remember_onset(&words, playing_now, playing.filter(|_| guard()))?;
                 if let Some(gate) = self.semantic.as_mut() {
-                    if words.is_speech_start {
-                        gate.start();
-                    }
-                    if words.is_speech_end {
-                        gate.end(false);
-                    }
+                    gate.boundary(&words);
                 }
                 (words, false, None)
             }
-            Recognition::LocalEnd(due) => {
+            Recognition::LocalEnd {
+                transcribing,
+                ended_at,
+            } => {
                 if let Some(gate) = self.semantic.as_mut() {
-                    gate.end(due);
+                    gate.end(transcribing, ended_at);
                 }
                 return Ok(false);
             }
@@ -466,7 +467,7 @@ impl<'a> DuplexTurns<'a> {
             gate.begin(None);
         }
         if let Some(gate) = self.semantic.as_mut() {
-            gate.end(false);
+            gate.end(false, None);
         }
         self.pending_echo = false;
         self.echo_segments.clear();

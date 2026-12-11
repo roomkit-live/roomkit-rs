@@ -145,7 +145,9 @@ pub(super) fn start<S: ConversationStore>(
             judgments,
         ))
     });
-    let semantic_enabled = semantic.is_some();
+    let turn_clock = semantic
+        .as_ref()
+        .map(crate::voice::pipeline::SemanticTurns::clock);
     let pipeline = options.pipeline.as_ref();
     let interruption = options.interruption_config();
     let barge_in = interruption.map_or(options.enable_barge_in, |c| {
@@ -178,7 +180,7 @@ pub(super) fn start<S: ConversationStore>(
                         &bound,
                         audio,
                         tx,
-                        semantic_enabled,
+                        turn_clock,
                         local_wait,
                     )
                     .await
@@ -189,7 +191,7 @@ pub(super) fn start<S: ConversationStore>(
                         &bound,
                         audio,
                         tx,
-                        semantic_enabled,
+                        turn_clock.is_some(),
                         local_wait,
                     )
                     .await

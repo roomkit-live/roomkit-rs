@@ -35,6 +35,12 @@ pub trait Clock: fmt::Debug + Send + Sync {
     /// A wait that ends once `duration` passed on this clock: Python's
     /// `_clock.sleep()`. Its due time is read when it is made.
     fn sleep(&self, duration: Duration) -> Sleep;
+
+    /// A wait anchored to a previously observed boundary. Clocks that can
+    /// advance concurrently register the absolute deadline directly.
+    fn sleep_until(&self, deadline: Instant) -> Sleep {
+        self.sleep(deadline.saturating_duration_since(self.now()))
+    }
 }
 
 /// The default: tokio's own clock, which a paused runtime's test moves.
@@ -48,5 +54,9 @@ impl Clock for TokioClock {
 
     fn sleep(&self, duration: Duration) -> Sleep {
         Box::pin(tokio::time::sleep(duration))
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Sleep {
+        Box::pin(tokio::time::sleep_until(deadline))
     }
 }
