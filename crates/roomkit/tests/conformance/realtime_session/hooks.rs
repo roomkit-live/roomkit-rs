@@ -140,6 +140,7 @@ impl Scripted for PartialTranscriptionEvent {
         v["role"] = json!(self.role);
         v["confidence"] = json!(self.confidence);
         v["is_stable"] = json!(self.is_stable);
+        v["language"] = json!(self.language);
         v
     }
     fn patched(self, _: &Value) -> Result<Self, String> {
@@ -162,12 +163,41 @@ impl Scripted for roomkit::voice::TranscriptionEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
         let mut v = voice(&self.session);
+        v["speaker"] = json!(self.speaker);
+        v["speaker_epoch"] = json!(self.speaker_epoch);
+        v["sender_name"] = json!(self.sender_name);
+        v["language"] = json!(self.language);
+        if let Some(id) = &self.participant_id {
+            v["participant_id"] = json!(id);
+        }
         v["text"] = json!(self.text);
         v
     }
     fn patched(mut self, patch: &Value) -> Result<Self, String> {
         if let Some(text) = patch.get("text") {
             self.text = serde_json::from_value(text.clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(name) = patch.get("sender_name") {
+            self.sender_name = serde_json::from_value(name.clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(id) = patch.get("participant_id") {
+            self.participant_id = serde_json::from_value(id.clone()).map_err(|e| e.to_string())?;
+        }
+        Ok(self)
+    }
+}
+impl Scripted for roomkit::voice::BridgeAudioEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        voice(&self.session)
+    }
+    fn patched(mut self, patch: &Value) -> Result<Self, String> {
+        use base64::Engine as _;
+        if let Some(data) = patch["frame"]["data"].as_str() {
+            self.frame.data = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|e| e.to_string())?
+                .into();
         }
         Ok(self)
     }
@@ -189,6 +219,7 @@ impl Scripted for roomkit::voice::SpeakerChangeEvent {
         v["source"] = json!(self.source);
         v["confidence"] = json!(self.confidence);
         v["is_new_speaker"] = json!(self.is_new_speaker);
+        v["speaker_epoch"] = json!(self.speaker_epoch);
         v
     }
     fn patched(self, _: &Value) -> Result<Self, String> {
@@ -196,12 +227,12 @@ impl Scripted for roomkit::voice::SpeakerChangeEvent {
     }
 }
 impl Scripted for roomkit::voice::TtsText<true> {
-    const MEMBER: &'static str = "text";
+    const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
-        json!(self.0)
+        json!({"text":self.0})
     }
     fn patched(self, patch: &Value) -> Result<Self, String> {
-        serde_json::from_value(patch.clone())
+        serde_json::from_value(patch.get("text").unwrap_or(patch).clone())
             .map(Self)
             .map_err(|e| e.to_string())
     }
@@ -293,6 +324,9 @@ macro_rules! register {
             >($hook, $run))),
             HookTrigger::AfterTts => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TtsText<false>,
+            >($hook, $run))),
+            HookTrigger::BeforeBridgeAudio => Some($apply!(turn_hook_handler::<
+                roomkit::voice::BridgeAudioEvent,
             >($hook, $run))),
             HookTrigger::BeforeTts => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TtsText<true>,

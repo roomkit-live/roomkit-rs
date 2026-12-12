@@ -14,6 +14,7 @@ mod reset;
 mod session;
 mod stages;
 mod synthesis;
+mod transport;
 mod turns;
 mod unheard;
 use crate::{
@@ -45,12 +46,16 @@ pub(crate) struct Fixture {
     channel: VoiceChannel<crate::Store>,
     binding: ChannelBinding,
     sessions: Mutex<HashMap<String, members::Member>>,
+    history: Mutex<HashMap<String, Vec<Arc<VoiceSession>>>>,
     recorder: Arc<Recorder>,
     echo_activity: Option<watch::Receiver<std::collections::HashSet<String>>>,
     vad_resets: Option<watch::Receiver<HashMap<String, usize>>>,
     recognizer: Option<Arc<recognizer::Scripted>>,
     batch: bool,
+    turn_wait: Option<std::time::Duration>,
     transport: Arc<Transport>,
+    transports: Mutex<HashMap<String, Arc<Transport>>>,
+    pushed: Mutex<HashMap<String, (Arc<Transport>, Arc<VoiceSession>)>>,
     tts: Arc<Tts>,
     detector: Option<Arc<interruption::Detector>>,
     stopped: Option<watch::Receiver<HashMap<String, usize>>>,
@@ -62,6 +67,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "channel_id",
             "room_id",
             "participants",
+            "bridge",
+            "sample_rates",
             "capabilities",
             "pipeline_speakers",
             "partials",
@@ -87,15 +94,24 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "vad_config",
             "transcripts",
             "batch_mode",
+            "max_sentences",
+            "session_ending",
             "stt",
             "playback_gates",
             "playback_gate",
+            "playback_fails",
             "interruption",
             "barge_in_threshold_ms",
             "backchannels",
             "backchannel_decisions",
             "cancel_audio_gate",
         ],
+        "voice.hang_up" => &["channel_id", "participant_id", "within"],
+        "voice.set_state" => &["channel_id", "participant_id", "state"],
+        "voice.set_stt_language" => &["channel_id", "participant_id", "language"],
+        "voice.stream" => &["channel_id", "chunks"],
+        "voice.list_voices" => &["channel_id", "language", "gender", "query"],
+        "voice.synthesize_dialogue" => &["channel_id", "turns", "voices"],
         "voice.reset_pipeline" => &["streams"],
         "voice.debug_takes" => &["takes"],
         "voice.transport_taps" => &["blocks"],
@@ -127,7 +143,24 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "sample_width",
         ],
         "voice.flush_stt" => &["channel_id", "participant_id", "route"],
-        "voice.join" => &["channel_id", "participant_id", "session_id"],
+        "voice.join" => &[
+            "channel_id",
+            "participant_id",
+            "session_id",
+            "room_id",
+            "push",
+            "backend",
+        ],
+        "voice.add_backend" => &[
+            "channel_id",
+            "backend",
+            "capabilities",
+            "session_ids",
+            "playback_gate",
+        ],
+        "voice.connect" => &["channel_id", "backend", "participant_id"],
+        "voice.client_disconnected" => &["channel_id", "participant_id"],
+        "voice.dtmf_received" => &["channel_id", "participant_id", "digit", "duration_ms"],
         "voice.barge_in" | "voice.leave" | "voice.clear_stt_buffer" => {
             &["channel_id", "participant_id"]
         }
@@ -198,30 +231,15 @@ fn pipeline(
 }
 
 async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
-    let tts = Arc::new(Tts::from_spec(run, spec.get("tts"))?);
+    let tts = Arc::new(Tts::from_spec(
+        run,
+        spec.get("tts").filter(|s| !s.is_null()),
+    )?);
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let recorder = Arc::new(Recorder::default());
     let echo = echo::Echo::from_spec(spec, &recorder)?;
-    let transport = Arc::new(Transport {
-        capabilities: dtmf::capabilities(spec)?,
-        digits: Mutex::default(),
-        played: echo::Played {
-            enabled: optional(spec, "playback_callback")?.unwrap_or(false),
-            continuous: optional(spec, "reference_continues")?.unwrap_or(false),
-            feeds_own_reference: optional(spec, "feeds_aec_reference")?.unwrap_or(false),
-            ..Default::default()
-        },
-        run: Arc::downgrade(run),
-        gate: optional(spec, "playback_gate")?,
-        gates: Mutex::new(optional(spec, "playback_gates")?.unwrap_or_default()),
-        cancel_gate: optional(spec, "cancel_audio_gate")?,
-        barge_in: Mutex::default(),
-        cancelled: Mutex::default(),
-        chunks: Mutex::default(),
-        audio: Mutex::default(),
-        playing: watch::channel(None).0,
-    });
+    let transport = transport::new(Arc::downgrade(run), spec)?;
     let partials = optional(spec, "partials")?;
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?.map(
         |words| -> Arc<dyn roomkit::voice::SttProvider> {
@@ -250,15 +268,51 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         }),
         pipeline_speakers: optional(spec, "pipeline_speakers")?.unwrap_or(false),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
-        tts: Some(Arc::<Tts>::clone(&tts)),
+        max_sentences: optional(spec, "max_sentences")?,
+        session_ending: spec
+            .get("session_ending")
+            .map(|limits| {
+                let delay = |key: &str| {
+                    limits[key]
+                        .as_f64()
+                        .map(std::time::Duration::try_from_secs_f64)
+                        .transpose()
+                };
+                Ok::<_, ChannelError>(roomkit::voice::SessionEnding {
+                    silence_seconds: delay("silence_seconds")?,
+                    unanswered_seconds: delay("unanswered_seconds")?,
+                    max_duration_seconds: delay("max_duration_seconds")?,
+                })
+            })
+            .transpose()?,
+        tts: (!spec.get("tts").is_some_and(Value::is_null))
+            .then(|| -> Arc<dyn roomkit::voice::TtsProvider> { Arc::<Tts>::clone(&tts) }),
         tts_context: optional(spec, "tts_context")?.unwrap_or_default(),
         backend: Some(Arc::<Transport>::clone(&transport)),
+        bridge: spec
+            .get("bridge")
+            .filter(|v| v.as_bool() != Some(false))
+            .map(|v| {
+                let mut c = roomkit::voice::AudioBridgeConfig::default();
+                if let Some(enabled) = optional(v, "enabled")? {
+                    c.enabled = enabled;
+                }
+                if let Some(limit) = optional(v, "max_participants")? {
+                    c.max_participants = limit;
+                }
+                if let Some(strategy) = optional(v, "mixing_strategy")? {
+                    c.mixing_strategy = strategy;
+                }
+                Ok::<_, ChannelError>(c)
+            })
+            .transpose()?,
         interruption: interruption::config(spec, detector.clone())?,
         barge_in_threshold_ms: optional(spec, "barge_in_threshold_ms")?.unwrap_or(200),
         ..Default::default()
     };
     let kit = run.kit();
-    let channel = VoiceChannel::new(id.clone(), options)?;
+    let channel = VoiceChannel::new(id.clone(), options)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     kit.register_channel(framework_aware(channel.clone()))?;
     let binding = kit
         .attach_channel(&room, &id, AttachChannelOptions::default())
@@ -271,23 +325,28 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         async {}
     })?;
     let fixture = Fixture {
+        turn_wait: optional::<f64>(spec, "turn_incomplete_wait_ms")?
+            .filter(|_| run.clock.is_none())
+            .map(|ms| std::time::Duration::try_from_secs_f64(ms / 1000.0))
+            .transpose()?,
         tts,
         detector,
         echo_activity: echo.as_ref().map(|e| e.active.subscribe()),
         channel,
         binding,
         sessions: Mutex::default(),
+        history: Mutex::default(),
         recorder,
         vad_resets,
         recognizer,
         batch: optional(spec, "batch_mode")?.unwrap_or(false),
+        transports: Mutex::new(HashMap::from([("primary".into(), transport.clone())])),
+        pushed: Mutex::default(),
         transport,
         stopped: spec.get("recorder").map(|_| stopped),
     };
     for participant in field::<Vec<String>>(spec, "participants")? {
-        let session_id = optional(&spec["session_ids"], &participant)?
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        fixture.bind(participant, session_id)?;
+        fixture.bind(run, participant, &Value::Null).await?;
     }
     lock(&run.recording_channels).insert(id.to_string(), Arc::new(fixture));
     Ok(())
@@ -324,7 +383,13 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
                 .downcast_ref::<std::io::Error>()
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::Unsupported) =>
         {
-            Ok(Err(crate::errors::named("not_supported")))
+            Ok(Err(crate::errors::named(
+                if name == "voice.set_stt_language" {
+                    "language_override_unsupported"
+                } else {
+                    "not_supported"
+                },
+            )))
         }
         Err(error)
             if error
@@ -332,6 +397,17 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
                 .is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidInput) =>
         {
             Ok(Err(crate::errors::named("invalid_argument")))
+        }
+        Err(error) if error.is::<roomkit::ClassedError>() => {
+            match error
+                .downcast_ref::<roomkit::ClassedError>()
+                .map(roomkit::ClassedError::class)
+            {
+                Some("BridgeFull") => Ok(Err(crate::errors::named("bridge_full"))),
+                Some("NotImplementedError") => Ok(Err(crate::errors::named("not_supported"))),
+                Some("ValueError") => Ok(Err(crate::errors::named("invalid_argument"))),
+                _ => Err(error.to_string()),
+            }
         }
         other => other.map(Ok).map_err(|e| e.to_string()),
     }

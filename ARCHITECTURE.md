@@ -33,6 +33,21 @@ Hosts supply credentials and decide which providers, tools, transports and store
 to expose. The framework does not read an application's secret files implicitly.
 Closing the kit and adapters is part of the host's resource lifecycle.
 
+## Cascaded voice
+
+The voice channel owns session lifetimes and chooses a transport for each
+participant. The audio bridge excludes the source from each mix and uses the
+listener's output rate. STT, TTS, transport and mixer implementations live
+behind traits.
+
+| Python call | Rust equivalent |
+| --- | --- |
+| `bind_session(..., backend=...)` | `bind_session_with_backend` selects a transport explicitly. The three-argument `bind_session` keeps its original signature. |
+| Optional transport callbacks | `VoiceBackend::start_listening` and `on_dtmf_received` have defaults so transports can opt in without dynamic lookup. |
+
+Room-wide recording (§12.11, RMK-2661) remains a separate capability from
+session recording and diagnostic WAV taps.
+
 ## Realtime voice
 
 `roomkit::voice` defines the shared session, PCM formats and transport interface.

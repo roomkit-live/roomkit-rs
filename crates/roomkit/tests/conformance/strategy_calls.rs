@@ -40,7 +40,14 @@ pub(crate) const STRATEGY: &[&str] = &[
     "discussion",
 ];
 pub(crate) const SWARM: &[&str] = &["agents", "entry"];
-pub(crate) const PIPELINE: &[&str] = &["agents", "supervisor_id", "voice_channel_id"];
+pub(crate) const PIPELINE: &[&str] = &[
+    "agents",
+    "supervisor_id",
+    "voice_channel_id",
+    "greet_on_handoff",
+    "greeting_prompt",
+    "farewell_prompt",
+];
 pub(crate) const LOOP: &[&str] = &[
     "agent",
     "reviewer",
@@ -163,6 +170,10 @@ pub(crate) fn strategies(
             let options = roomkit::orchestration::PipelineOptions {
                 supervisor_id: crate::calls::optional::<ChannelId>(pipeline, "supervisor_id")?,
                 voice_channel_id: crate::calls::optional(pipeline, "voice_channel_id")?,
+                greet_on_handoff: crate::calls::optional(pipeline, "greet_on_handoff")?
+                    .unwrap_or(false),
+                greeting_prompt: crate::calls::optional(pipeline, "greeting_prompt")?,
+                farewell_prompt: crate::calls::optional(pipeline, "farewell_prompt")?,
             };
             strategies.insert(id, Arc::new(roomkit::Pipeline::new(agents, options)));
             continue;

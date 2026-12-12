@@ -12,17 +12,24 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     #[serde(default)]
     supports_diarization: bool,
     #[serde(default)]
     keeps_stream_across_turns: bool,
+    #[serde(default)]
+    supports_segmented_diarization: bool,
+    #[serde(default)]
+    supports_speech_end: bool,
+    #[serde(default)]
+    supports_language_override: bool,
+    #[serde(default)]
     streams: VecDeque<Script>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Script {
     then: Option<End>,
@@ -31,7 +38,7 @@ struct Script {
     at_end: Vec<Words>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Words {
     #[serde(default)]
@@ -47,14 +54,14 @@ struct Words {
     is_final: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum End {
     End,
     Fail,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Segment {
     speaker: Option<String>,
@@ -89,10 +96,13 @@ pub(super) struct Scripted {
     run: Weak<Run>,
     scripts: Mutex<VecDeque<Script>>,
     diarization: bool,
+    segmented: bool,
+    speech_end: bool,
+    language: bool,
     continuous: bool,
     pub(super) frames: tokio::sync::watch::Sender<u64>,
-    batches: Mutex<Vec<Value>>,
-    pub(super) streams: Mutex<Vec<Value>>,
+    batches: Arc<Mutex<Vec<Value>>>,
+    pub(super) streams: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Scripted {
@@ -102,10 +112,13 @@ impl Scripted {
             run: Arc::downgrade(run),
             scripts: Mutex::new(config.streams),
             diarization: config.supports_diarization,
+            segmented: config.supports_segmented_diarization,
+            speech_end: config.supports_speech_end,
+            language: config.supports_language_override,
             continuous: config.keeps_stream_across_turns,
             frames: tokio::sync::watch::Sender::default(),
-            batches: Mutex::default(),
-            streams: Mutex::default(),
+            batches: Arc::default(),
+            streams: Arc::default(),
         }))
     }
 
@@ -127,6 +140,29 @@ impl Scripted {
 }
 
 impl SttProvider for Scripted {
+    fn supports_language_override(&self) -> bool {
+        self.language
+    }
+    fn supports_speech_end(&self) -> bool {
+        self.speech_end
+    }
+    fn supports_segmented_diarization(&self) -> bool {
+        self.segmented
+    }
+    fn open_diarization_session(&self) -> Result<Arc<dyn SttProvider>, ChannelError> {
+        Ok(Arc::new(Self {
+            run: Weak::clone(&self.run),
+            scripts: Mutex::new(lock(&self.scripts).clone()),
+            diarization: true,
+            segmented: true,
+            continuous: self.continuous,
+            speech_end: self.speech_end,
+            language: self.language,
+            frames: self.frames.clone(),
+            batches: Arc::clone(&self.batches),
+            streams: Arc::clone(&self.streams),
+        }))
+    }
     fn supports_diarization(&self) -> bool {
         self.diarization
     }
@@ -140,15 +176,29 @@ impl SttProvider for Scripted {
     fn transcribe<'a>(
         &'a self,
         audio: SttAudio,
-        _: Option<&'a str>,
+        language: Option<&'a str>,
     ) -> VoiceFuture<'a, TranscriptionResult> {
         Box::pin(async move {
             let SttAudio::Frame(frame) = audio else {
                 return Err("batch requires a captured frame".into());
             };
+            let duration = f64::from(u32::try_from(frame.data.len()).unwrap_or(u32::MAX)) * 1000.0
+                / (f64::from(frame.sample_rate)
+                    * f64::from(frame.channels)
+                    * f64::from(frame.sample_width));
+            let mut record = json!({"language":language,"sample_rate":frame.sample_rate,"sound_ms":0.0,"silence_ms":0.0});
+            record[if frame.data.iter().any(|b| *b != 0) {
+                "sound_ms"
+            } else {
+                "silence_ms"
+            }] = json!(duration);
+            lock(&self.streams).push(record);
             lock(&self.batches).push(json!({"data":STANDARD.encode(&frame.data), "sample_rate":frame.sample_rate,"channels":frame.channels,"sample_width":frame.sample_width}));
             let script = self.next();
             self.hold(script.gate.as_deref()).await?;
+            if matches!(script.then, Some(End::Fail)) {
+                return Err("scripted recognizer failure".into());
+            }
             let result = script
                 .results
                 .into_iter()

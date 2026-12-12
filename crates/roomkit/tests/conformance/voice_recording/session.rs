@@ -56,7 +56,7 @@ async fn feed(
         .into();
         chunk.timestamp_ms = optional(spec, "timestamp_ms")?;
         let mut read = recognizer
-            .filter(|_| !local && !chunk.data.is_empty())
+            .filter(|_| !local && !chunk.data.is_empty() && repeat == 1)
             .map(|r| r.frames.subscribe());
         input.feed_audio(chunk).await?;
         if let Some(read) = &mut read {
@@ -106,6 +106,7 @@ impl Fixture {
             })
             .collect();
         let mut result = json!({"stages": rows,"cancel_audio":counts,"chunks":heard});
+        result["sessions"]=lock(&self.history).iter().map(|(who,history)|(who.clone(),json!(history.iter().map(|s|json!({"session_id":s.id,"state":s.state(),"room_id":s.room_id,"participant_id":s.participant_id,"channel_id":s.channel_id})).collect::<Vec<_>>()))).collect();
         let digits = lock(&self.transport.digits);
         result["dtmf_sent"] = sessions
             .iter()
@@ -118,15 +119,23 @@ impl Fixture {
             .collect();
         result["tts_contexts"] = json!(*lock(&self.tts.contexts));
         result["released_contexts"] = json!(*lock(&self.tts.released));
+        result["synthesized_voices"] = json!(*lock(&self.tts.voices));
         result["synthesized"] = json!(*lock(&self.tts.calls));
-        let audio = lock(&self.transport.audio);
+        result["transports"] = lock(&self.transports)
+            .iter()
+            .map(|(name, t)| (name.clone(), json!(*lock(&t.connection.calls))))
+            .collect();
         result["audio"] = sessions
             .iter()
             .map(|(who, member)| {
+                let audio = lock(&member.transport.audio);
                 let sent = audio.get(&member.id).map(Vec::as_slice).unwrap_or_default();
                 (who.clone(), json!(sent))
             })
             .collect();
+        for who in lock(&self.pushed).keys() {
+            result["audio"][who] = json!([]);
+        }
         result["backchannel_contexts"] = json!(
             self.detector
                 .as_ref()
@@ -145,10 +154,20 @@ impl Fixture {
             .values()
             .filter_map(|m| m.active.as_ref().map(|a| a.input.clone()))
             .collect::<Vec<_>>();
-        for input in inputs {
-            roomkit::testing::settle_voice_input(&input).await;
+        for input in &inputs {
+            roomkit::testing::settle_voice_input(input).await;
         }
-        roomkit::testing::idle(run.kit()).await;
+        // A real-clock detector may still have a final pending for its configured wait.
+        if let Some(wait) = self.turn_wait {
+            tokio::time::sleep(wait).await;
+            for input in &inputs {
+                roomkit::testing::settle_voice_input(input).await;
+            }
+        }
+        // A script may deliberately hold a non-voice task until after this step.
+        if !run.gates.has_waiters() {
+            roomkit::testing::idle(run.kit()).await;
+        }
         if self.transport.played.continuous
             && let Some(mut active) = self.echo_activity.clone()
         {
@@ -167,6 +186,12 @@ impl Fixture {
         name: &str,
         spec: &Value,
     ) -> Result<Value, ChannelError> {
+        if matches!(
+            name,
+            "voice.stream" | "voice.list_voices" | "voice.synthesize_dialogue"
+        ) {
+            return self.synthesis(run, name, spec).await;
+        }
         if name == "voice.read" {
             return self.read(spec);
         }
@@ -174,20 +199,58 @@ impl Fixture {
             self.settle(run).await?;
             return Ok(Value::Null);
         }
+        if name == "voice.add_backend" {
+            return self.add_transport(spec);
+        }
         let who: String = field(spec, "participant_id")?;
         match name {
-            "voice.join" => {
-                let id = optional(spec, "session_id")?
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                self.bind(who, id)?;
+            "voice.hang_up" => {
+                let mut options = roomkit::voice::HangUpOptions::default();
+                if let Some(secs) = optional(spec, "within")? {
+                    options.within = std::time::Duration::try_from_secs_f64(secs)?;
+                }
+                self.channel
+                    .hang_up(&self.active(&who)?.session, options)
+                    .await;
+            }
+            "voice.set_state" => self
+                .active(&who)?
+                .session
+                .set_state(field(spec, "state")?)?,
+            "voice.set_stt_language" => self
+                .channel
+                .set_stt_language(&self.active(&who)?.session, spec["language"].as_str())?,
+            "voice.join" => self.bind(run, who, spec).await?,
+            "voice.connect" => self.connect(who, spec).await?,
+            "voice.client_disconnected" => {
+                let active = self.active(&who)?;
+                let callback = lock(&lock(&self.sessions)[&who].transport.connection.end)
+                    .clone()
+                    .ok_or("no disconnect receiver")?;
+                callback(active.session);
+            }
+            "voice.dtmf_received" => {
+                let active = self.active(&who)?;
+                let callback = lock(&lock(&self.sessions)[&who].transport.connection.digits)
+                    .clone()
+                    .ok_or("no digit receiver")?;
+                callback(
+                    active.session,
+                    roomkit::voice::DtmfEvent::new(
+                        field::<String>(spec, "digit")?,
+                        field(spec, "duration_ms")?,
+                    ),
+                );
             }
             "voice.barge_in" => {
-                let callback = lock(&self.transport.barge_in).clone();
+                let callback = lock(&lock(&self.sessions)[&who].transport.barge_in).clone();
                 if let Some(report) = callback {
                     let session = self.active(&who)?.session;
                     std::thread::spawn(move || report(session))
                         .join()
                         .map_err(|_| "transport callback panicked")?;
+                    // Give the posted event and its observers a turn before the next step.
+                    roomkit::testing::settle_voice_input(&self.active(&who)?.input).await;
                 }
             }
             "voice.send_dtmf" => {
@@ -206,7 +269,7 @@ impl Fixture {
                         }),
                 )?;
             }
-            "voice.leave" => self.leave(&who).await?,
+            "voice.leave" => self.leave(run, &who).await?,
             "voice.play" => {
                 let audio = STANDARD.decode(field::<String>(spec, "audio")?)?;
                 self.channel
@@ -247,8 +310,31 @@ impl Fixture {
                 return Ok(json!({"text": words.text}));
             }
             "voice.feed" => {
+                let pending = lock(&self.pushed).get(&who).cloned();
+                if let Some((transport, session)) = pending {
+                    let callbacks = lock(&transport.connection.audio).clone();
+                    for data in field::<Vec<String>>(spec, "frames")? {
+                        for callback in &callbacks {
+                            callback(session.clone(), STANDARD.decode(&data)?.into()).await?;
+                        }
+                    }
+                    return Ok(Value::Null);
+                }
+                let active = self.active(&who)?;
+                let transport = lock(&self.sessions)[&who].transport.clone();
+                if !Arc::ptr_eq(&transport, &self.transport) {
+                    let callbacks = lock(&transport.connection.audio).clone();
+                    for frame in field::<Vec<String>>(spec, "frames")? {
+                        for callback in &callbacks {
+                            callback(active.session.clone(), STANDARD.decode(&frame)?.into())
+                                .await?;
+                        }
+                        drain_capture(&active.input).await?;
+                    }
+                    return Ok(Value::Null);
+                }
                 feed(
-                    &self.active(&who)?.input,
+                    &active.input,
                     spec,
                     self.vad_resets.is_some(),
                     self.recognizer.as_deref().filter(|_| !self.batch),

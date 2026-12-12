@@ -45,6 +45,7 @@ pub(crate) struct Observed {
     pub(crate) ai_events: Vec<Value>,
     /// The framework events of a voice session, apart (README, `media_events`).
     pub(crate) media_events: Vec<Value>,
+    pub(crate) voice_events: Vec<Value>,
     pub(crate) hooks: BTreeMap<String, Vec<Value>>,
     pub(crate) hook_order: Vec<String>,
     /// The scripted channels whose close ran, in order (README,
@@ -297,6 +298,9 @@ impl Normalizer {
         // §5.5, §5.6), and an ACP option's id, are not event ids.
         let own_id = object.contains_key("identification")
             || object.contains_key("channel_addresses")
+            || (object.contains_key("gender")
+                && object.contains_key("language")
+                && object.contains_key("name"))
             || (matches!(
                 object.get("type").and_then(Value::as_str),
                 Some("select" | "boolean")

@@ -514,6 +514,7 @@ const EXPECT: &[&str] = &[
     "framework_events",
     "ai_events",
     "media_events",
+    "voice_events",
     "hooks",
     "hook_order",
     "channel_closes",

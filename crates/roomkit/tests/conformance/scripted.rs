@@ -135,6 +135,14 @@ impl Gates {
             .is_some_and(|(a, b)| a < b)
     }
 
+    pub(crate) fn has_waiters(&self) -> bool {
+        self.gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|gate| gate.opened.receiver_count() > 0 && !*gate.opened.borrow())
+    }
+
     pub(crate) fn open(&self, name: &str) {
         self.gate(name).opened.send_replace(true);
     }

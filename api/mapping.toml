@@ -935,18 +935,6 @@ members = ["emit_trace", "on_trace", "resolve_trace_room", "trace_enabled"]
 scope = "tier1b"
 reason = "not in 0.x: protocol traces (tier 1b, RMK-1544)"
 
-[[missing]]
-python = "roomkit.Pipeline.__init__"
-params = ["greet_on_handoff", "greeting_prompt", "farewell_prompt"]
-scope = "media"
-reason = "The room-scoped pipeline does not configure greeting or farewell prompts for a traditional voice channel."
-
-[[missing]]
-python = "roomkit.ConversationPipeline.install"
-params = ["farewell_prompt"]
-scope = "media"
-reason = "The voice_channel_id, greet_on_handoff and greeting_prompt options configure realtime voice sessions. Traditional text-to-speech handoffs also support a spoken farewell."
-
 [[exception]]
 rust = "roomkit::HandoffHandler"
 members = ["set_greeting_map", "set_agents", "set_on_handoff_complete"]
@@ -1045,7 +1033,7 @@ reason = "language: the same connection block under the store module path (appro
 [[missing]]
 python = "roomkit.HookTrigger"
 members = [
-    "BEFORE_BRIDGE_AUDIO", "BEFORE_BRIDGE_VIDEO",
+    "BEFORE_BRIDGE_VIDEO",
     "ON_ACTIVE_SPEAKER_CHANGED",
     "ON_CONFERENCE_PARTICIPANT_JOINED", "ON_CONFERENCE_PARTICIPANT_LEFT",
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
@@ -1138,7 +1126,7 @@ reason = "Python's private dataclass fields, the delivery path's own, held priva
 python = "roomkit.RoomKit"
 members = [
     "bind_voice_session", "connect_video", "connect_voice", "disconnect_video",
-    "disconnect_voice", "join", "leave",
+    "disconnect_voice",
     "stt", "synthesize", "transcribe",
     "tts", "voice",
 ]
@@ -2153,18 +2141,6 @@ members = ["calls", "sent_audio", "sent_messages"]
 approved = "2026-12-01"
 reason = "language: synchronized accessors return observations held in Python mock instance attributes."
 
-[[missing]]
-python = "roomkit.voice.VoiceBackend"
-members = ["audio_received_callback", "cancel_audio", "on_session_ready", "on_speaker_change", "send_audio_sync", "set_input_gated", "wait_playback"]
-scope = "media"
-reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and playback operations remain outside this slice of the media port."
-
-[[missing]]
-python = "roomkit.voice.VoiceBackend"
-members = ["auto_connect", "connect", "get_session", "list_sessions", "set_trace_emitter"]
-scope = "media"
-reason = "Realtime session lifecycle is implemented. Transport-managed sessions, telephony and traces remain outside this slice of the media port."
-
 [[exception]]
 rust = "roomkit_realtime::SkillDeliveryMode"
 approved = "2026-12-02"
@@ -2428,21 +2404,51 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "session_ending"]
+params = ["recording"]
 scope = "media"
-reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
+reason = "Room-wide recording (§12.11) is separate from the session recorder in the audio pipeline."
 
-[[missing]]
+[[exception]]
 python = "roomkit.VoiceChannel.bind_session"
 params = ["backend"]
-scope = "media"
-reason = "Each Rust channel currently uses one backend across its bound sessions."
+approved = "2026-12-12"
+reason = "language: Rust keeps the original three-argument method. bind_session_with_backend takes an explicit backend."
+
+[[exception]]
+rust = "roomkit::VoiceChannel"
+members = ["bind_session_with_backend"]
+approved = "2026-12-12"
+reason = "language: the explicit transport variant is also available at the crate root."
+
+[[exception]]
+rust = "roomkit::voice::VoiceChannel"
+members = ["bind_session_with_backend"]
+approved = "2026-12-12"
+reason = "language: Rust has no optional positional arguments. The explicit variant names the transport."
+
+[[exception]]
+rust = "roomkit::voice::AudioBridge::new"
+params = ["config"]
+approved = "2026-12-12"
+reason = "language: None selects the default bridge configuration."
+
+[[exception]]
+rust = "roomkit::voice::VoiceBackend::connect"
+params = ["metadata"]
+approved = "2026-12-12"
+reason = "language: None omits connection metadata."
+
+[[exception]]
+rust = "roomkit::voice::VoiceBackend"
+members = ["start_listening", "on_dtmf_received"]
+approved = "2026-12-12"
+reason = "language: the Python channel discovers these optional transport methods at runtime. Rust requires trait methods with no-op defaults."
 
 [[missing]]
-python = "roomkit.VoiceChannel"
-members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "get_stt_language", "hang_up", "interrupt", "interrupt_all", "set_bridge_filter", "set_stt_language", "update_voice_map"]
+python = "roomkit.RoomKit.join"
+params = ["connection"]
 scope = "media"
-reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, runtime reconfiguration and media taps are separate media features."
+reason = "The realtime transport connection belongs to the realtime session API."
 
 [[exception]]
 rust = "roomkit::voice::VoiceChannelSession"

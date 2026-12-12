@@ -82,6 +82,7 @@ const PROVIDED_FEATURES: &[&str] = &[
     "audio_focus",
     "source_provider",
     "stt_provider",
+    "voice",
     "voice_session_recording",
     "voice_pipeline_format",
     "voice_pipeline_processed_frame",

@@ -178,6 +178,10 @@ impl Vad {
 type BargeIn = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
 pub(super) struct Transport {
+    pub(super) connection: transport::Connection,
+    pub(super) ids: Mutex<HashMap<String, String>>,
+    pub(super) rates: HashMap<String, roomkit::model::Metadata>,
+    pub(super) fails: Vec<String>,
     pub(super) capabilities: roomkit::voice::VoiceCapability,
     pub(super) digits: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) barge_in: Mutex<Option<BargeIn>>,
@@ -227,12 +231,80 @@ impl roomkit::voice::VoiceBackend for Transport {
         *lock(&self.played.callback) = Some(callback);
         None
     }
+    fn connect<'a>(
+        &'a self,
+        room: &'a RoomId,
+        pid: &'a ParticipantId,
+        channel: &'a ChannelId,
+        _: Option<roomkit::model::Metadata>,
+    ) -> VoiceFuture<'a, Arc<VoiceSession>> {
+        Box::pin(async move { Ok(self.originate(room, pid, channel)) })
+    }
+    fn start_listening<'a>(&'a self, s: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.log("start_listening", s);
+        Box::pin(async { Ok(()) })
+    }
+    fn get_session(&self, id: &str) -> Option<Arc<VoiceSession>> {
+        lock(&self.played.sessions).get(id)?.upgrade()
+    }
+    fn on_audio_received(
+        &self,
+        c: roomkit::voice::AudioReceivedCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        lock(&self.connection.audio).push(c);
+        None
+    }
+    fn on_client_disconnected(
+        &self,
+        c: roomkit::voice::TransportDisconnectCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        *lock(&self.connection.end) = Some(c);
+        None
+    }
+    fn on_dtmf_received(
+        &self,
+        c: Arc<dyn Fn(Arc<VoiceSession>, roomkit::voice::DtmfEvent) + Send + Sync>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        *lock(&self.connection.digits) = Some(c);
+        None
+    }
+    fn send_transcription<'a>(
+        &'a self,
+        s: &'a VoiceSession,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> VoiceFuture<'a> {
+        self.log("send_transcription", s);
+        Box::pin(async { Ok(()) })
+    }
+    fn send_audio_sync(
+        self: Arc<Self>,
+        s: Arc<VoiceSession>,
+        chunk: AudioChunk,
+    ) -> Result<(), ChannelError> {
+        self.log("send_audio_sync", &s);
+        lock(&self.audio)
+            .entry(s.id.clone())
+            .or_default()
+            .push(STANDARD.encode(&chunk.data));
+        lock(&self.chunks).entry(s.id.clone()).or_default().push(json!({"data":STANDARD.encode(&chunk.data),"channels":chunk.channels,"sample_rate":chunk.sample_rate,"format":chunk.format}));
+        Ok(())
+    }
+    fn close(&self) -> VoiceFuture<'_> {
+        lock(&self.connection.calls).push(json!({"call":"close"}));
+        Box::pin(async { Ok(()) })
+    }
     fn send_audio<'a>(
         &'a self,
         session: &'a VoiceSession,
         audio: roomkit::voice::VoiceAudio<'a>,
     ) -> VoiceFuture<'a> {
         Box::pin(async move {
+            self.log("send_audio", session);
+            let who = session.participant_id.as_str();
+            if self.fails.iter().any(|id| id == who) {
+                return Err(format!("the playback to {who} fails").into());
+            }
             let mut blocks = Vec::new();
             let mut sent = Vec::new();
             if let roomkit::voice::VoiceAudio::Stream(mut chunks) = audio {
@@ -272,13 +344,19 @@ impl roomkit::voice::VoiceBackend for Transport {
         self.playing.borrow().as_deref() == Some(&session.id)
     }
     fn interrupt(&self, session: &VoiceSession) {
+        if self.is_playing(session) {
+            self.log("cancel_audio", session);
+        }
         *lock(&self.cancelled).entry(session.id.clone()).or_default() += 1;
         self.playing.send_replace(None);
         if let (Some(run), Some(gate)) = (self.run.upgrade(), &self.cancel_gate) {
             run.gates.reach(gate);
         }
     }
-    fn disconnect<'a>(&'a self, _: &'a VoiceSession) -> VoiceFuture<'a> {
+    fn disconnect<'a>(&'a self, s: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.log("disconnect", s);
+        lock(&self.played.sessions).remove(&s.id);
+        s.set_state(roomkit::voice::VoiceSessionState::Ended).ok();
         Box::pin(async { Ok(()) })
     }
 }

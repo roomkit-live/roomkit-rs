@@ -1,6 +1,5 @@
 //! Session identities retained for observations, with a fresh input on every bind.
 use super::*;
-use roomkit::voice::VoiceSessionState;
 
 #[derive(Clone)]
 pub(super) struct Active {
@@ -11,6 +10,7 @@ pub(super) struct Active {
 }
 
 pub(super) struct Member {
+    pub(super) transport: Arc<Transport>,
     pub(super) id: String,
     pub(super) active: Option<Active>,
     pub(super) session: Arc<VoiceSession>,
@@ -35,30 +35,53 @@ async fn next_count(
 }
 
 impl Fixture {
-    pub(super) fn bind(&self, participant: String, id: String) -> Result<(), ChannelError> {
-        let mut members = lock(&self.sessions);
-        if members
+    pub(super) async fn bind(
+        &self,
+        run: &Run,
+        participant: String,
+        spec: &Value,
+    ) -> Result<(), ChannelError> {
+        if lock(&self.sessions)
             .get(&participant)
             .is_some_and(|m| m.active.is_some())
         {
             return Err("participant already has a bound session".into());
         }
-        let session = Arc::new(VoiceSession::new(
-            id.clone(),
-            self.binding.room_id.clone(),
-            ParticipantId::new(participant.clone())?,
-            self.binding.channel_id.clone(),
-            VoiceSessionOptions {
-                state: VoiceSessionState::Active,
-                ..Default::default()
-            },
-        ));
-        let input = self.channel.bind_session(
-            Arc::clone(&session),
-            &self.binding.room_id,
-            self.binding.clone(),
-        )?;
-        lock(&self.transport.played.sessions).insert(id.clone(), Arc::downgrade(&session));
+        let mut options = roomkit::voice::JoinOptions::default();
+        let transport = if spec["push"].as_bool() == Some(true) {
+            let (backend, session) = lock(&self.pushed)
+                .get(&participant)
+                .cloned()
+                .ok_or("missing incoming session")?;
+            options.session = Some(session);
+            backend
+        } else {
+            let backend = self.transport_for(spec)?;
+            if let Some(id) = optional(spec, "session_id")? {
+                lock(&backend.ids).insert(participant.clone(), id);
+            }
+            if spec.get("backend").is_some() {
+                options.backend = Some(backend.clone());
+            }
+            options.participant_id = Some(ParticipantId::new(participant.clone())?);
+            backend
+        };
+        let room = optional(spec, "room_id")?.unwrap_or_else(|| self.binding.room_id.clone());
+        let session = run
+            .kit()
+            .join(&room, &self.binding.channel_id, options)
+            .await?;
+        lock(&self.pushed).remove(&participant);
+        let id = session.id.clone();
+        let input = self
+            .channel
+            .bound_input(&session)
+            .ok_or("missing voice input")?;
+        let mut members = lock(&self.sessions);
+        lock(&self.history)
+            .entry(participant.clone())
+            .or_default()
+            .push(Arc::clone(&session));
         let active = Active {
             session,
             input,
@@ -68,6 +91,7 @@ impl Fixture {
         members.insert(
             participant,
             Member {
+                transport,
                 id,
                 session: Arc::clone(&active.session),
                 active: Some(active),
@@ -83,13 +107,12 @@ impl Fixture {
             .ok_or_else(|| "participant has no bound session".into())
     }
 
-    pub(super) async fn leave(&self, who: &str) -> Result<(), ChannelError> {
+    pub(super) async fn leave(&self, run: &Run, who: &str) -> Result<(), ChannelError> {
         let active = lock(&self.sessions)
             .get_mut(who)
             .and_then(|m| m.active.take())
             .ok_or("participant has no bound session")?;
-        active.session.set_state(VoiceSessionState::Ended)?;
-        self.channel.unbind_session(&active.session);
+        run.kit().leave(&active.session).await?;
         let id = &active.session.id;
         if let Some(resets) = &self.vad_resets {
             next_count(resets, id, active.resets_at_bind).await?;
@@ -104,7 +127,8 @@ impl Fixture {
         let retired = Arc::downgrade(&active.session);
         drop(active);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while retired.strong_count() > 1 {
+            // Both the last member and the session history retain the ended handle.
+            while retired.strong_count() > 2 {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
         })

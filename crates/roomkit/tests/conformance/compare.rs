@@ -227,6 +227,12 @@ impl Comparison<'_> {
         self.found.extend(events);
         let events = framework_events(
             (&mut self.normalizer, &mut self.names),
+            &self.observed.voice_events,
+            (&expect["voice_events"], "voice_events"),
+        );
+        self.found.extend(events);
+        let events = framework_events(
+            (&mut self.normalizer, &mut self.names),
             &self.observed.media_events,
             (&expect["media_events"], "media_events"),
         );

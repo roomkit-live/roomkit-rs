@@ -65,7 +65,15 @@ const BREAKER_EVENTS: [&str; 2] = ["circuit_breaker_opened", "circuit_breaker_cl
 
 /// The framework events of a voice session (RFC §8.2, Level 3), recorded
 /// apart, under `media_events`.
-const MEDIA_EVENTS: [&str; 2] = ["voice_session_started", "voice_session_ended"];
+const MEDIA_EVENTS: [&str; 6] = [
+    "voice_session_started",
+    "voice_session_ended",
+    "voice_session_ready",
+    "recording_started",
+    "recording_stopped",
+    "stt_error",
+];
+const VOICE_EVENTS: [&str; 1] = ["tts_error"];
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -316,6 +324,7 @@ impl Run {
             .chain(&crate::locks::LOCK_EVENTS)
             .chain(&BREAKER_EVENTS)
             .chain(&MEDIA_EVENTS)
+            .chain(&VOICE_EVENTS)
             .copied()
             .collect();
         let events = EventTap::on(&kit, &tapped);
@@ -1001,6 +1010,8 @@ impl Run {
         }
         if crate::ai_hooks::AI_EVENTS.contains(&event.r#type.as_str()) {
             observed.ai_events.push(Value::Object(flat));
+        } else if VOICE_EVENTS.contains(&event.r#type.as_str()) {
+            observed.voice_events.push(Value::Object(flat));
         } else if MEDIA_EVENTS.contains(&event.r#type.as_str()) {
             observed.media_events.push(Value::Object(flat));
         } else {

@@ -1770,6 +1770,8 @@ fn conversation_pipeline_install_options_defaults_as_python() {
     assert!(!defaults.greet_on_handoff);
     // roomkit.ConversationPipeline.install(greeting_prompt) = None
     assert!(defaults.greeting_prompt.is_none());
+    // roomkit.ConversationPipeline.install(farewell_prompt) = None
+    assert!(defaults.farewell_prompt.is_none());
     // roomkit.ConversationPipeline.install(agent_aliases) = None
     assert!(defaults.agent_aliases.is_none());
     // roomkit.ConversationPipeline.install(hook_priority) = -100
@@ -1808,6 +1810,12 @@ fn pipeline_options_defaults_as_python() {
     let defaults = orchestration::PipelineOptions::default();
     // roomkit.Pipeline.__init__(voice_channel_id) = None
     assert!(defaults.voice_channel_id.is_none());
+    // roomkit.Pipeline.__init__(greet_on_handoff) = False
+    assert!(!defaults.greet_on_handoff);
+    // roomkit.Pipeline.__init__(greeting_prompt) = None
+    assert!(defaults.greeting_prompt.is_none());
+    // roomkit.Pipeline.__init__(farewell_prompt) = None
+    assert!(defaults.farewell_prompt.is_none());
     // roomkit.Pipeline.__init__(supervisor_id) = None
     assert!(defaults.supervisor_id.is_none());
 }
@@ -2109,6 +2117,30 @@ fn continuous_voice_channel_defaults() {
     assert!(options.stt.is_none());
     // roomkit.VoiceChannel.__init__(tts) = None
     assert!(options.tts.is_none());
+    // roomkit.VoiceChannel.__init__(bridge) = None
+    assert!(options.bridge.is_none());
+    // roomkit.VoiceChannel.__init__(streaming) = True
+    assert!(options.streaming);
+    // roomkit.VoiceChannel.__init__(max_sentences) = None
+    assert!(options.max_sentences.is_none());
+    // roomkit.VoiceChannel.__init__(max_audio_frames_per_second) = None
+    assert!(options.max_audio_frames_per_second.is_none());
+    // roomkit.VoiceChannel.__init__(session_ending) = None
+    assert!(options.session_ending.is_none());
+    // roomkit.VoiceChannel.__init__(stt_language_lock) = None
+    assert!(options.stt_language_lock.is_none());
+    // roomkit.VoiceChannel.hang_up(within) = 5.0
+    assert_eq!(
+        roomkit::HangUpOptions::default().within,
+        Duration::from_secs(5)
+    );
+    // roomkit.VoiceChannel.interrupt(reason) = 'explicit'
+    assert_eq!(roomkit::InterruptOptions::default().reason, "explicit");
+    // roomkit.VoiceChannel.interrupt_all(reason) = 'task_delivery'
+    assert_eq!(
+        roomkit::InterruptAllOptions::default().reason,
+        "task_delivery"
+    );
     // roomkit.VoiceChannel.__init__(batch_mode) = False
     assert!(!options.batch_mode);
     // roomkit.VoiceChannel.flush_stt(route) = False
@@ -2123,6 +2155,21 @@ fn continuous_voice_channel_defaults() {
     assert_eq!(options.barge_in_threshold_ms, 200);
     // roomkit.VoiceChannel.__init__(close_providers) = True
     assert!(options.close_providers);
+}
+
+#[test]
+fn stt_language_defaults() {
+    let options = roomkit::SttLanguageLockOptions::default();
+    // roomkit.STTLanguageLock.__init__(detect_language) = 'multi'
+    assert_eq!(options.detect_language, "multi");
+    // roomkit.STTLanguageLock.__init__(prefer) = <factory>
+    assert!(options.prefer.is_empty());
+    // roomkit.STTLanguageLock.__init__(lock_after) = 1
+    assert_eq!(options.lock_after, 1);
+    // roomkit.STTLanguageLock.__init__(release_after) = 2
+    assert_eq!(options.release_after, 2);
+    // roomkit.STTLanguageLock.__init__(min_confidence) = 0.5
+    assert_eq!(options.min_confidence.to_bits(), 0.5_f64.to_bits());
 }
 
 #[test]
@@ -2396,4 +2443,19 @@ fn playback_and_outgoing_tones() {
     assert_eq!(roomkit::SendDtmfOptions::default().duration_ms, 160);
     // roomkit.voice.VoiceBackend.send_dtmf(duration_ms) = 160
     assert_eq!(roomkit::voice::SendDtmfOptions::default().duration_ms, 160);
+}
+
+#[test]
+fn classic_voice_join_defaults() {
+    let options = roomkit::voice::JoinOptions::default();
+    // roomkit.RoomKit.join(session) = None
+    assert!(options.session.is_none());
+    // roomkit.RoomKit.join(participant_id) = None
+    assert!(options.participant_id.is_none());
+    // roomkit.RoomKit.join(metadata) = None
+    assert!(options.metadata.is_none());
+    // roomkit.RoomKit.join(backend) = None
+    assert!(options.backend.is_none());
+    // roomkit.RoomKit.join(organization_id) = None
+    assert!(options.organization_id.is_none());
 }

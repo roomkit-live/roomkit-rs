@@ -5,6 +5,12 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct Script {
     word_ms: Option<u16>,
+    format: Option<String>,
+    fails: Option<String>,
+    #[serde(default)]
+    max_dialogue_speakers: usize,
+    #[serde(default)]
+    voices: Vec<roomkit::voice::VoiceInfo>,
     supports_streaming_input: Option<bool>,
     #[serde(default)]
     context_level: roomkit::voice::TtsContextLevel,
@@ -15,6 +21,7 @@ struct Script {
 pub(super) struct Tts {
     run: std::sync::Weak<Run>,
     pub(super) calls: Mutex<Vec<String>>,
+    pub(super) voices: Mutex<Vec<Option<String>>>,
     script: Script,
     pub(super) contexts: Mutex<Vec<Value>>,
     pub(super) released: Mutex<Vec<String>>,
@@ -25,6 +32,7 @@ impl Tts {
         Ok(Self {
             run: Arc::downgrade(run),
             calls: Mutex::default(),
+            voices: Mutex::default(),
             contexts: Mutex::default(),
             released: Mutex::default(),
             script: spec
@@ -36,6 +44,24 @@ impl Tts {
     }
 }
 impl roomkit::voice::TtsProvider for Tts {
+    fn max_dialogue_speakers(&self) -> usize {
+        self.script.max_dialogue_speakers
+    }
+    fn list_voices<'a>(
+        &'a self,
+        language: Option<&'a str>,
+        gender: Option<&'a str>,
+        query: Option<&'a str>,
+    ) -> VoiceFuture<'a, Vec<roomkit::voice::VoiceInfo>> {
+        Box::pin(async move {
+            Ok(roomkit::voice::filter_voices(
+                self.script.voices.clone(),
+                language,
+                gender,
+                query,
+            ))
+        })
+    }
     fn context_level(&self) -> roomkit::voice::TtsContextLevel {
         self.script.context_level
     }
@@ -52,11 +78,11 @@ impl roomkit::voice::TtsProvider for Tts {
     fn synthesize_stream<'a>(
         &'a self,
         text: &'a str,
-        _: Option<&'a str>,
+        voice: Option<&'a str>,
         context: Option<&'a roomkit::voice::TtsContext>,
     ) -> futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>> {
         self.remember(context);
-        self.sentence(text)
+        self.sentence(text, voice)
     }
 
     fn supports_streaming_input(&self) -> bool {
@@ -66,13 +92,13 @@ impl roomkit::voice::TtsProvider for Tts {
     fn synthesize_stream_input<'a>(
         &'a self,
         text: futures_util::stream::BoxStream<'a, Result<String, ChannelError>>,
-        _: Option<&'a str>,
+        voice: Option<&'a str>,
         context: Option<&'a roomkit::voice::TtsContext>,
     ) -> futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>> {
         use futures_util::StreamExt;
         self.remember(context);
         text.flat_map(move |part| match part {
-            Ok(sentence) => self.sentence(sentence.trim()),
+            Ok(sentence) => self.sentence(sentence.trim(), voice),
             Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
         })
         .boxed()
@@ -94,9 +120,11 @@ impl Tts {
     fn sentence(
         &self,
         text: &str,
+        voice: Option<&str>,
     ) -> futures_util::stream::BoxStream<'_, Result<AudioChunk, ChannelError>> {
         use futures_util::StreamExt;
         let text = text.to_owned();
+        let voice = voice.map(str::to_owned);
         let mut words = text
             .split_whitespace()
             .map(str::to_owned)
@@ -116,6 +144,11 @@ impl Tts {
             };
             Some(Ok(AudioChunk {
                 is_final: words.peek().is_none(),
+                format: self
+                    .script
+                    .format
+                    .clone()
+                    .unwrap_or_else(|| "pcm_s16le".into()),
                 ..AudioChunk::new(data.into())
             }))
         });
@@ -123,6 +156,7 @@ impl Tts {
             let index = {
                 let mut calls = lock(&self.calls);
                 calls.push(text);
+                lock(&self.voices).push(voice);
                 calls.len() - 1
             };
             if let Some(Some(name)) = self.script.gates.get(index)
@@ -130,9 +164,86 @@ impl Tts {
             {
                 run.gates.hold(name).await;
             }
-            futures_util::stream::iter(chunks)
+            if let Some(message) = &self.script.fails {
+                let err = roomkit::ClassedError::new(
+                    "ScriptedSynthesisError",
+                    std::io::Error::other(message.clone()),
+                );
+                return futures_util::stream::once(async move {
+                    Err::<AudioChunk, ChannelError>(Box::new(err))
+                })
+                .boxed();
+            }
+            futures_util::stream::iter(chunks).boxed()
         })
         .flatten()
         .boxed()
+    }
+}
+
+impl Fixture {
+    pub(super) async fn synthesis(
+        &self,
+        run: &Run,
+        name: &str,
+        spec: &Value,
+    ) -> Result<Value, ChannelError> {
+        use roomkit::{
+            Channel, ConversationStore,
+            model::{ChannelType, EventSource, RoomContext, RoomEvent, TextContent},
+            voice::{DialogueTurn, TtsProvider},
+        };
+        match name {
+            "voice.list_voices" => {
+                let voices = self
+                    .tts
+                    .list_voices(
+                        spec["language"].as_str(),
+                        spec["gender"].as_str(),
+                        spec["query"].as_str(),
+                    )
+                    .await?;
+                Ok(json!({"voices":voices}))
+            }
+            "voice.synthesize_dialogue" => {
+                let turns = field::<Vec<Value>>(spec, "turns")?
+                    .into_iter()
+                    .map(|t| {
+                        Ok(DialogueTurn::new(
+                            field::<String>(&t, "speaker")?,
+                            field::<String>(&t, "text")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, ChannelError>>()?;
+                let voices = field(spec, "voices")?;
+                let audio = self.tts.synthesize_dialogue(&turns, &voices).await?;
+                Ok(json!(audio))
+            }
+            _ => {
+                let id = &self.binding.room_id;
+                let room = run
+                    .kit()
+                    .store()
+                    .get_room(id)
+                    .await?
+                    .ok_or("missing voice room")?;
+                let mut context = RoomContext::new(room);
+                context.bindings.push(self.binding.clone());
+                let event = RoomEvent::new(
+                    id.clone(),
+                    EventSource::new(ChannelId::new("assistant")?, ChannelType::AI),
+                    TextContent::new(""),
+                );
+                self.channel
+                    .deliver_stream(
+                        field::<Vec<String>>(spec, "chunks")?.into(),
+                        event,
+                        self.binding.clone(),
+                        context,
+                    )
+                    .await?;
+                Ok(Value::Null)
+            }
+        }
     }
 }
