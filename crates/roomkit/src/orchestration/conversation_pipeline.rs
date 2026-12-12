@@ -78,12 +78,14 @@ pub struct ConversationPipelineOptions {
 /// hook_priority=-100)`.
 #[derive(Clone, Debug)]
 pub struct InstallOptions {
-    /// Speech-to-speech channel whose sessions follow their room's active agent.
+    /// Voice channel whose sessions follow their room's active agent.
     pub voice_channel_id: Option<ChannelId>,
-    /// Give the new agent a turn to introduce itself after a realtime handoff.
+    /// Give the new agent a turn to introduce itself after a handoff.
     pub greet_on_handoff: bool,
     /// Optional instruction for that introduction.
     pub greeting_prompt: Option<String>,
+    /// Speech played before the introduction on traditional voice channels.
+    pub farewell_prompt: Option<String>,
     /// Each alias's agent id.
     pub agent_aliases: Option<HashMap<String, String>>,
     /// The priority of the router's hook.
@@ -98,6 +100,7 @@ impl Default for InstallOptions {
             voice_channel_id: None,
             greet_on_handoff: false,
             greeting_prompt: None,
+            farewell_prompt: None,
         }
     }
 }
@@ -350,8 +353,21 @@ impl ConversationPipeline {
         }
         kit.refuse_handoffs(agents)?;
         kit.register_strategy_agents(agents)?;
+        configure_voices(kit, agents, options.voice_channel_id.as_ref());
         let router = self.to_router();
         kit.install_router_hook(&router, options.hook_priority)?;
+        if options.greet_on_handoff
+            && let Some(id) = &options.voice_channel_id
+        {
+            super::voice_greeting::install(
+                kit,
+                None,
+                id,
+                options.greeting_prompt.as_deref(),
+                options.farewell_prompt.as_deref(),
+                options.hook_priority,
+            )?;
+        }
         let handler = self.handler(kit, router.clone(), options.agent_aliases);
         handler.keep_agents(agents, &held_agents)?;
         for agent in agents {
@@ -360,6 +376,24 @@ impl ConversationPipeline {
         }
         Ok((router, handler))
     }
+}
+
+pub(super) fn configure_voices<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    agents: &[StrategyAgent],
+    id: Option<&ChannelId>,
+) {
+    let Some(channel) = id.and_then(|id| kit.inner.channel(id)) else {
+        return;
+    };
+    let entries = agents
+        .iter()
+        .filter_map(|agent| {
+            let profile = super::realtime::session_agent(kit, agent).ok()?;
+            Some((agent.channel_id().to_string(), profile.voice()?))
+        })
+        .collect();
+    channel.classic_voices(entries);
 }
 
 #[cfg(test)]

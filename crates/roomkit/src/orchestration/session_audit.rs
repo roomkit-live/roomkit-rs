@@ -126,6 +126,30 @@ pub trait SessionAuditor: Send + Sync + 'static {
                 ..HookOptions::default()
             },
         )?;
+        let barge_name = format!("session_audit_barge_{:x}", Arc::as_ptr(&self).addr());
+        let barge = Arc::clone(&self);
+        kit.hook(
+            HookTrigger::OnBargeIn,
+            move |_: crate::voice::BargeInEvent, _context: RoomContext| {
+                barge.record(SessionAuditEntry {
+                    role: Some("user".to_owned()),
+                    ..SessionAuditEntry::new(
+                        SystemEnvironment.now().to_iso_offset(),
+                        "barge_in",
+                        "User interrupted",
+                    )
+                });
+                async {}
+            },
+            HookOptions {
+                execution: HookExecution::Async,
+                name: barge_name.clone(),
+                ..HookOptions::default()
+            },
+        )
+        .inspect_err(|_| {
+            kit.hook_engine().remove_global_hook(&speech_name);
+        })?;
         kit.hook(
             HookTrigger::OnSessionStarted,
             move |session: SessionStartedEvent, _context: RoomContext| {
@@ -139,6 +163,7 @@ pub trait SessionAuditor: Send + Sync + 'static {
             },
         )
         .inspect_err(|_| {
+            kit.hook_engine().remove_global_hook(&barge_name);
             kit.hook_engine().remove_global_hook(&speech_name);
         })
     }

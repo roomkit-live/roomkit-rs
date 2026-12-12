@@ -23,6 +23,12 @@ pub struct PipelineOptions {
     pub supervisor_id: Option<ChannelId>,
     /// Voice channel named by this strategy. A realtime host requires a channel-wide conversation pipeline.
     pub voice_channel_id: Option<ChannelId>,
+    /// Ask the incoming agent to introduce itself on the voice channel.
+    pub greet_on_handoff: bool,
+    /// Instruction for the incoming agent.
+    pub greeting_prompt: Option<String>,
+    /// Speech played before the introduction.
+    pub farewell_prompt: Option<String>,
 }
 
 /// The pipeline strategy (RFC §19.7.1): Python's `roomkit.Pipeline(agents)`.
@@ -50,8 +56,7 @@ pub struct PipelineOptions {
 #[derive(Clone, Debug)]
 pub struct Pipeline {
     agents: Vec<StrategyAgent>,
-    supervisor_id: Option<ChannelId>,
-    voice_channel_id: Option<ChannelId>,
+    options: PipelineOptions,
 }
 
 impl Pipeline {
@@ -60,11 +65,7 @@ impl Pipeline {
     /// none, its install refuses, as Python's.
     #[must_use]
     pub fn new(agents: Vec<StrategyAgent>, options: PipelineOptions) -> Self {
-        Self {
-            agents,
-            supervisor_id: options.supervisor_id,
-            voice_channel_id: options.voice_channel_id,
-        }
+        Self { agents, options }
     }
 
     async fn install_in<S: ConversationStore>(
@@ -72,7 +73,12 @@ impl Pipeline {
         kit: &RoomKit<S>,
         room_id: &RoomId,
     ) -> Result<(), RoomKitError> {
-        if let Some(id) = &self.voice_channel_id
+        if self.options.greet_on_handoff && self.options.voice_channel_id.is_none() {
+            return Err(RoomKitError::Value(
+                "greet_on_handoff=True requires voice_channel_id".into(),
+            ));
+        }
+        if let Some(id) = &self.options.voice_channel_id
             && kit.get_channel(id).is_some_and(|ch| {
                 *ch.channel_type() == roomkit_core::model::ChannelType::REALTIME_VOICE
             })
@@ -94,10 +100,15 @@ impl Pipeline {
             .map(|agent| held(kit, agent))
             .collect::<Result<Vec<HeldAgent>, _>>()?;
         kit.register_strategy_agents(&self.agents)?;
+        crate::orchestration::conversation_pipeline::configure_voices(
+            kit,
+            &self.agents,
+            self.options.voice_channel_id.as_ref(),
+        );
         let pipeline = ConversationPipeline::new(
             build_stages(&agents),
             ConversationPipelineOptions {
-                supervisor_id: self.supervisor_id.clone(),
+                supervisor_id: self.options.supervisor_id.clone(),
                 ..ConversationPipelineOptions::default()
             },
         )?;
@@ -114,6 +125,18 @@ impl Pipeline {
             )
         };
         kit.hook_engine().replace_room_hook(room_id, hook)?;
+        if self.options.greet_on_handoff
+            && let Some(id) = &self.options.voice_channel_id
+        {
+            crate::orchestration::voice_greeting::install(
+                kit,
+                Some(room_id),
+                id,
+                self.options.greeting_prompt.as_deref(),
+                self.options.farewell_prompt.as_deref(),
+                -100,
+            )?;
+        }
         let handoffs: Vec<(ChannelId, Value)> = agents
             .iter()
             .map(|agent| {

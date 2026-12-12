@@ -36,21 +36,27 @@ impl GreetingGates {
         }
     }
 
-    pub(crate) async fn wait(&self, room: &RoomId) {
+    pub(crate) async fn wait_on(&self, room: &RoomId, clock: &dyn crate::clock::Clock) {
         let release = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(room)
             .map(|gate| gate.release.subscribe());
-        if let Some(mut release) = release
-            && tokio::time::timeout(Duration::from_secs(30), release.changed())
-                .await
-                .is_err()
-        {
-            tracing::warn!(%room, "voice greeting timed out");
-            self.finish(room, &release, true);
+        if let Some(mut release) = release {
+            tokio::select! {
+                biased;
+                _=release.changed()=>{},
+                ()=clock.sleep(Duration::from_secs(30))=>{
+                    tracing::warn!(%room,"voice greeting timed out");
+                    self.finish(room,&release,true);
+                }
+            }
         }
+    }
+    #[cfg(test)]
+    async fn wait(&self, room: &RoomId) {
+        self.wait_on(room, &crate::clock::TokioClock).await;
     }
 
     pub(crate) fn close(&self) {

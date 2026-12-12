@@ -52,6 +52,18 @@ impl<S: ConversationStore> RoomKit<S> {
                     channel_id: session.channel_id.clone(),
                     error: crate::turns::record_of(err.as_ref()),
                 })?;
+        } else if let Some(channel) = self.inner.channel(&session.channel_id) {
+            let voice = self
+                .inner
+                .channel(agent_id)
+                .and_then(|agent| agent.session_agent())
+                .and_then(|profile| profile.voice());
+            if let Some(greet) = channel.classic_greeting(session, text, voice.as_deref()) {
+                greet.await.map_err(|err| RoomKitError::Channel {
+                    channel_id: session.channel_id.clone(),
+                    error: crate::turns::record_of(err.as_ref()),
+                })?;
+            }
         }
         Ok(true)
     }
