@@ -298,14 +298,8 @@ impl<'a> DuplexTurns<'a> {
                 playback: overlap,
                 held,
             } => {
-                if let Some(gate) = self.semantic.as_mut() {
-                    gate.start();
-                }
-                if held || self.observer.as_ref().is_some_and(|o| o.holding_reply()) {
-                    return Ok(false);
-                }
-                if self.backchannel.is_some() {
-                    return Ok(overlap.is_none() && current.is_none());
+                if let Some(cut) = self.local_onset(overlap, current, held) {
+                    return Ok(cut);
                 }
                 let onset = TranscriptionResult {
                     is_speech_start: true,
@@ -364,6 +358,25 @@ impl<'a> DuplexTurns<'a> {
         }
         self.recognized(result, evidence_only, frame, playback, guarded_reply)
             .await
+    }
+
+    // A held reply has no echo. Only an unclassified onset needs the
+    // ordinary playback and echo checks in receive.
+    fn local_onset(
+        &mut self,
+        overlap: Option<u64>,
+        current: Option<u64>,
+        held: bool,
+    ) -> Option<bool> {
+        if let Some(gate) = self.semantic.as_mut() {
+            gate.start();
+        }
+        if held || self.observer.as_ref().is_some_and(|o| o.holding_reply()) {
+            return Some(false);
+        }
+        self.backchannel
+            .as_ref()
+            .map(|_| overlap.is_none() && current.is_none())
     }
 
     fn onset_reply(&mut self, result: &TranscriptionResult) -> Option<String> {
