@@ -200,6 +200,9 @@ impl Monitor {
             };
             let cut = monitor.owns_report(&audio)
                 && heard.is_some_and(|duration| monitor.policy.cut_without_words(duration));
+            // Reserve the cut before retiring the evidence. A concurrent
+            // admission must not overtake the interrupted turn's history.
+            let _handoff = cut.then(|| direct_cut::Pending::begin(&bound));
             if monitor.take_report(&audio)
                 && cut
                 && bound.accepts_microphone()

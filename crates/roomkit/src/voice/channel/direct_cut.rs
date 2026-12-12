@@ -9,7 +9,16 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 /// New caller turns wait until the interrupted words have reached history.
-struct Pending(watch::Sender<usize>);
+pub(super) struct Pending(watch::Sender<usize>);
+
+impl Pending {
+    pub(super) fn begin(bound: &Bound) -> Self {
+        let cuts = &bound.session.playback.pending_cuts;
+        cuts.send_modify(|n| *n += 1);
+        Self(cuts.clone())
+    }
+}
+
 impl Drop for Pending {
     fn drop(&mut self) {
         self.0.send_modify(|n| *n -= 1);
@@ -61,8 +70,7 @@ pub(super) fn request<S: ConversationStore>(
         .inner
         .wiring()
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
-    bound.session.playback.pending_cuts.send_modify(|n| *n += 1);
-    let pending = Pending(bound.session.playback.pending_cuts.clone());
+    let pending = Pending::begin(bound);
     let bound = Arc::clone(bound);
     let work = hooks.clone();
     // Without an observing hook there is no suspension before the cut. Claim the

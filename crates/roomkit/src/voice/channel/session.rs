@@ -22,11 +22,11 @@ impl VoiceChannelSession {
     pub(crate) fn pending_work(&self, include_turns: bool) -> bool {
         let bound = &self.0;
         !*bound.stopped.borrow()
-            && (*bound.session.playback.pending_cuts.borrow() != 0
-                || bound
-                    .native_report
-                    .as_ref()
-                    .is_some_and(super::native_report::Monitor::ready)
+            && (bound
+                .native_report
+                .as_ref()
+                .is_some_and(super::native_report::Monitor::ready)
+                || *bound.session.playback.pending_cuts.borrow() != 0
                 || include_turns && bound.unheard.working())
     }
 
