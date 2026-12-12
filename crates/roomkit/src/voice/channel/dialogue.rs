@@ -76,12 +76,7 @@ impl Dialogue {
             .filter(|_| config.enabled)
             .map(|t| t.context_level())
             .unwrap_or_default();
-        let user_audio = config.include_audio
-            && level == TtsContextLevel::Audio
-            && options
-                .pipeline
-                .as_ref()
-                .is_none_or(|p| p.dtmf_redaction.is_none());
+        let user_audio = config.include_audio && level == TtsContextLevel::Audio;
         Self {
             config,
             level,
@@ -124,7 +119,12 @@ impl Dialogue {
             return;
         }
         let mut turn = ConversationTurn::new(next_id(), TranscriptionRole::User, speaker, text);
-        turn.audio = audio.filter(|f| self.user_audio && f.channels == 1 && f.sample_width == 2);
+        turn.audio = audio.filter(|f| {
+            self.user_audio
+                && f.channels == 1
+                && f.sample_width == 2
+                && !f.metadata.contains_key("dtmf")
+        });
         self.append(&mut lock(&self.state), turn);
     }
 
@@ -143,15 +143,21 @@ impl Dialogue {
             || chunk.sample_rate == 0
             || chunk.format != "pcm_s16le"
             || *pending.rate.get_or_insert(chunk.sample_rate) != chunk.sample_rate
-            || seconds(
-                pcm.len().saturating_add(chunk.data.len()),
-                chunk.sample_rate,
-            ) > self.config.max_audio_seconds
         {
             pending.pcm = None;
             return;
         }
-        pcm.extend_from_slice(&chunk.data);
+        // Keep the start even when more audio was queued than the listener heard.
+        let samples = Duration::try_from_secs_f64(self.config.max_audio_seconds)
+            .unwrap_or(Duration::MAX)
+            .as_nanos()
+            .saturating_mul(u128::from(chunk.sample_rate))
+            / 1_000_000_000;
+        let budget = usize::try_from(samples.saturating_mul(2)).unwrap_or(usize::MAX);
+        let keep = budget.saturating_sub(pcm.len()).min(chunk.data.len());
+        if let Some(bytes) = chunk.data.get(..keep) {
+            pcm.extend_from_slice(bytes);
+        }
     }
 
     pub(super) fn finish(&self, text: &str, played: Duration, interrupted: bool) {
@@ -240,7 +246,7 @@ mod tests {
     fn the_next_synthesis_only_receives_pcm_that_played() {
         let dialogue = conversation();
         let first = dialogue.begin("call", "agent").unwrap();
-        dialogue.capture(&AudioChunk::new(vec![1; 3200].into()));
+        dialogue.capture(&AudioChunk::new(vec![1; 6400].into()));
         dialogue.finish("One two", Duration::from_millis(40), true);
         let next = dialogue.begin("call", "agent").unwrap();
         assert_eq!(next.turns.len(), 1);

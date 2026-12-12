@@ -58,6 +58,7 @@ pub struct VoiceSession {
     pub(super) playback: SessionPlayback,
     pub(super) output: Mutex<Option<Arc<OutputStream>>>,
     state: Mutex<VoiceSessionState>,
+    pub(super) readiness: tokio::sync::watch::Sender<VoiceSessionState>,
     last_usage: Mutex<Metadata>,
     end_reason: Mutex<Option<SessionEndReason>>,
     pub(super) span: Mutex<Option<crate::telemetry::OpenSpan>>,
@@ -106,6 +107,7 @@ impl VoiceSession {
             playback: SessionPlayback::default(),
             output: Mutex::default(),
             state: Mutex::new(options.state),
+            readiness: tokio::sync::watch::channel(options.state).0,
             last_usage: Mutex::default(),
             end_reason: Mutex::default(),
             span: Mutex::default(),
@@ -168,6 +170,9 @@ impl VoiceSession {
             tracing::warn!(session = %self.id, from = ?*state, to = ?next, "undocumented voice session transition");
         }
         *state = next;
+        if matches!(next, Active | Ended) {
+            self.readiness.send_replace(next);
+        }
         drop(state);
         if next == Ended
             && let Some(output) = self

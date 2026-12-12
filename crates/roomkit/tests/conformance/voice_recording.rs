@@ -49,6 +49,7 @@ pub(crate) struct Fixture {
     echo_activity: Option<watch::Receiver<std::collections::HashSet<String>>>,
     vad_resets: Option<watch::Receiver<HashMap<String, usize>>>,
     recognizer: Option<Arc<recognizer::Scripted>>,
+    batch: bool,
     transport: Arc<Transport>,
     tts: Arc<Tts>,
     detector: Option<Arc<interruption::Detector>>,
@@ -279,6 +280,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         recorder,
         vad_resets,
         recognizer,
+        batch: optional(spec, "batch_mode")?.unwrap_or(false),
         transport,
         stopped: spec.get("recorder").map(|_| stopped),
     };

@@ -3,6 +3,56 @@
 use crate::{ChannelError, voice::AudioChunk};
 use bytes::Bytes;
 
+/// Local PCM16 WAV passed to a voice channel.
+#[derive(Clone, Debug)]
+pub enum WavSource {
+    /// Complete RIFF file in memory.
+    Bytes(Bytes),
+    /// Local file path. The read runs outside the async executor.
+    Path(std::path::PathBuf),
+}
+
+impl From<Bytes> for WavSource {
+    fn from(data: Bytes) -> Self {
+        Self::Bytes(data)
+    }
+}
+impl From<Vec<u8>> for WavSource {
+    fn from(data: Vec<u8>) -> Self {
+        Self::Bytes(data.into())
+    }
+}
+impl From<std::path::PathBuf> for WavSource {
+    fn from(path: std::path::PathBuf) -> Self {
+        Self::Path(path)
+    }
+}
+impl From<&std::path::Path> for WavSource {
+    fn from(path: &std::path::Path) -> Self {
+        Self::Path(path.to_owned())
+    }
+}
+impl From<&str> for WavSource {
+    fn from(path: &str) -> Self {
+        Self::Path(path.into())
+    }
+}
+impl From<String> for WavSource {
+    fn from(path: String) -> Self {
+        Self::Path(path.into())
+    }
+}
+impl WavSource {
+    pub(super) async fn read(self) -> Result<AudioChunk, ChannelError> {
+        match self {
+            Self::Bytes(data) => decode(&data),
+            Self::Path(path) => {
+                tokio::task::spawn_blocking(move || decode(&std::fs::read(path)?.into())).await?
+            }
+        }
+    }
+}
+
 fn size(data: &[u8]) -> Result<usize, ChannelError> {
     let bytes = data.get(4..8).ok_or("truncated WAV chunk")?;
     Ok(usize::try_from(u32::from_le_bytes(bytes.try_into()?))?)
@@ -53,6 +103,17 @@ pub(super) fn decode(data: &Bytes) -> Result<AudioChunk, ChannelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Python: tests/test_voice_say_play.py::test_play_wav_file_path
+    #[tokio::test]
+    async fn reads_a_local_path_and_the_same_bytes() -> Result<(), ChannelError> {
+        let path = std::env::temp_dir().join(format!("roomkit-{}.wav", uuid::Uuid::new_v4()));
+        let data=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\x01\x02";
+        std::fs::write(&path, data)?;
+        let read = WavSource::from(path.as_path()).read().await;
+        std::fs::remove_file(&path)?;
+        assert_eq!(read?, WavSource::from(data.to_vec()).read().await?);
+        Ok(())
+    }
     #[test]
     fn honors_chunk_padding_and_rejects_truncation_and_stereo() {
         let mut file=b"RIFF0\0\0\0WAVEJUNK\x01\0\0\0x\0fmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\x01\x02".to_vec();

@@ -29,6 +29,7 @@ pub use idle::WaitPlaybackDoneOptions;
 pub use say::{PlayOptions, SendDtmfOptions};
 pub use session::VoiceChannelSession;
 pub use speakers::SpeakerChangeEvent;
+pub use wav::WavSource;
 
 use super::pipeline::{AudioPipelineConfig, PipelineDebugTaps, VadProvider};
 use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
@@ -517,8 +518,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .insert(bound.session.id.clone(), Arc::clone(&bound));
         drop(state);
         self.start_recording(&bound, kit);
-        if let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade) {
-            Self::announce_start(&kit, &bound.session);
+        if let Some(kit) = self.0.kit.get() {
+            Self::when_ready(kit, &bound);
         }
         Ok(VoiceChannelSession(bound))
     }
@@ -542,6 +543,34 @@ impl<S: ConversationStore> VoiceChannel<S> {
             *lock(&bound.worker) = Some(worker);
         } else {
             bound.finished.send_replace(Some(Ok(())));
+        }
+    }
+
+    // The transport can become ready either before or after binding. A waiter
+    // must never hold the kit open or delay the drain of unrelated room hooks.
+    fn when_ready(kit: &WeakRoomKit<S>, bound: &Bound) {
+        use super::VoiceSessionState::{Active, Ended};
+        let mut ready = bound.session.readiness.subscribe();
+        let state = *ready.borrow_and_update();
+        if state == Active {
+            if let Some(kit) = kit.upgrade() {
+                Self::announce_start(&kit, &bound.session);
+            }
+        } else if state != Ended {
+            let kit = kit.clone();
+            let session = Arc::clone(&bound.session);
+            let mut stopped = bound.stopped.subscribe();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _=stopped.wait_for(|done|*done)=>{},
+                    _=ready.changed()=>{
+                        if *ready.borrow()==Active && let Some(kit)=kit.upgrade(){
+                            Self::announce_start(&kit,&session);
+                        }
+                    }
+                }
+            });
         }
     }
 

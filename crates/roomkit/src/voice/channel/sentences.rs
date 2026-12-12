@@ -1,88 +1,59 @@
-//! Feed a sentence at a time to providers that accept complete text only.
-//! A single interruptible transport write spans the whole answer.
-use super::{Bound, VoiceChannel, delivery::send, lock};
-use crate::{
-    ChannelError, ConversationStore,
-    model::RoomEvent,
-    voice::{TtsProvider, VoiceBackend},
-};
-use futures_util::{StreamExt, stream};
-use tokio::sync::mpsc;
+//! Run the sentence hook once before fan-out. Without a hook the first token can
+//! reach a streaming synthesizer immediately.
+use super::distribution::send_piece;
+use crate::{turns::ChannelTurnHooks, voice::TtsText};
+use tokio::sync::mpsc::Sender;
 
-pub(super) struct SentenceSynthesis<'a, S: ConversationStore> {
-    pub(super) channel: &'a VoiceChannel<S>,
-    pub(super) bound: &'a Bound,
-    pub(super) tts: &'a dyn TtsProvider,
-    pub(super) backend: &'a dyn VoiceBackend,
-    pub(super) voice: Option<&'a str>,
-    pub(super) event: &'a RoomEvent,
+pub(super) struct Sentences {
+    gate: Option<ChannelTurnHooks>,
+    buffer: String,
+    spoken: bool,
 }
-impl<S: ConversationStore> SentenceSynthesis<'_, S> {
-    pub(super) async fn speak(
-        self,
-        mut buffer: String,
-        mut text: mpsc::Receiver<String>,
-        context: Option<crate::voice::TtsContext>,
-        gate: Option<super::unheard::FirstAudio<'_>>,
-    ) -> Result<(), ChannelError> {
-        let Self {
-            channel,
-            bound,
-            tts,
-            backend,
-            voice,
-            event,
-        } = self;
-        let (pcm, rx) = mpsc::channel(2);
-        let chunks = stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        })
-        .boxed();
-        let synthesize = async move {
-            let mut end = false;
-            loop {
-                let part = if let Some(n) = boundary(&buffer, end) {
-                    buffer.drain(..n).collect::<String>()
-                } else if end {
-                    break;
-                } else {
-                    if let Some(piece) = text.recv().await {
-                        buffer.push_str(&piece);
-                    } else {
-                        end = true;
-                    }
-                    continue;
-                };
-                if part.trim().is_empty() {
-                    continue;
-                }
-                let Some(sentence) = channel.before_tts(event, part.trim()).await else {
-                    continue;
-                };
-                {
-                    let mut playing = lock(&bound.playing);
-                    if !playing.words.is_empty() {
-                        playing.words.push(' ');
-                    }
-                    playing.words.push_str(&sentence);
-                }
-                let mut audio = tts.synthesize_stream(&sentence, voice, context.as_ref());
-                while let Some(chunk) = audio.next().await {
-                    if pcm.send(chunk).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        };
-        let output = send(bound, backend, chunks, gate);
-        tokio::pin!(output);
-        tokio::select! {
-            biased;
-            result=&mut output=>result,
-            ()=synthesize=>output.await,
+
+impl Sentences {
+    pub(super) fn new(gate: Option<ChannelTurnHooks>) -> Self {
+        Self {
+            gate,
+            buffer: String::new(),
+            spoken: false,
         }
     }
+
+    pub(super) async fn send(
+        &mut self,
+        mut listeners: Vec<Sender<String>>,
+        text: &str,
+        end: bool,
+    ) -> Vec<Sender<String>> {
+        let Some(hooks) = &self.gate else {
+            return send_piece(listeners, text).await;
+        };
+        self.buffer.push_str(text);
+        while !listeners.is_empty() {
+            let Some(n) = boundary(&self.buffer, end) else {
+                break;
+            };
+            let sentence = self.buffer.drain(..n).collect::<String>();
+            if sentence.trim().is_empty() {
+                continue;
+            }
+            let decision = hooks
+                .decide(TtsText::<true>(sentence.trim().to_owned()))
+                .await;
+            if decision.blocked.is_some() || decision.payload.0.trim().is_empty() {
+                continue;
+            }
+            let mut piece = decision.payload.0;
+            if self.spoken {
+                piece.insert(0, ' ');
+            }
+            self.spoken = true;
+            listeners = send_piece(listeners, &piece).await;
+        }
+        listeners
+    }
 }
+
 fn boundary(text: &str, end: bool) -> Option<usize> {
     for (i, c) in text.char_indices() {
         if c == '\n' {

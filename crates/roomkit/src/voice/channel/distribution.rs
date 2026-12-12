@@ -7,18 +7,21 @@ pub(super) async fn distribute(
     mut items: DeliveryStream,
     mut senders: Vec<mpsc::Sender<String>>,
     prototype: Option<&dyn TtsStreamFilter>,
+    gate: Option<crate::turns::ChannelTurnHooks>,
 ) -> Result<(), ChannelError> {
     let mut filter = prototype.map(|p| {
         let mut f = p.clone_filter();
         f.reset();
         f
     });
+    let mut sentences = super::sentences::Sentences::new(gate);
     let mut in_text = false;
     while !senders.is_empty() {
         let next = tokio::select! {
             _ = future::join_all(senders.iter().map(mpsc::Sender::closed)) => return Ok(()),
             next = items.next() => next,
         };
+        let boundary = matches!(next, Some(Ok(StreamItem::Row(_))));
         let piece = match next {
             Some(Ok(StreamItem::Text(piece))) => {
                 in_text |= !piece.is_empty();
@@ -32,20 +35,22 @@ pub(super) async fn distribute(
                 .map_or_else(String::new, |f| f.end_segment()),
             Some(Ok(_)) => continue,
             end => {
-                if !items.cut()
-                    && let Some(f) = filter.as_mut()
-                {
-                    send_piece(senders, &f.flush()).await;
+                if !items.cut() {
+                    let tail = filter.as_mut().map_or_else(String::new, |f| f.flush());
+                    sentences.send(senders, &tail, true).await;
                 }
                 return end.transpose().map(|_| ());
             }
         };
-        senders = send_piece(senders, &piece).await;
+        senders = sentences.send(senders, &piece, boundary).await;
     }
     Ok(())
 }
 
-async fn send_piece(senders: Vec<mpsc::Sender<String>>, piece: &str) -> Vec<mpsc::Sender<String>> {
+pub(super) async fn send_piece(
+    senders: Vec<mpsc::Sender<String>>,
+    piece: &str,
+) -> Vec<mpsc::Sender<String>> {
     if piece.is_empty() {
         return senders;
     }
@@ -61,7 +66,69 @@ async fn send_piece(senders: Vec<mpsc::Sender<String>>, piece: &str) -> Vec<mpsc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::hook::{BlockOptions, ModifyOptions};
     use crate::model::{ChannelId, ChannelType, EventSource, RoomEvent, RoomId, TextContent};
+
+    // Python: tests/test_voice_stream_before_tts.py::test_the_hook_runs_once_per_sentence_for_every_session
+    #[tokio::test]
+    async fn sentence_decisions_are_shared_and_blocked_words_never_reach_a_listener()
+    -> Result<(), ChannelError> {
+        use crate::{
+            HookOptions, HookTrigger, RoomKit, RoomKitOptions, model::HookResult, voice::TtsText,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let kit: RoomKit = RoomKit::new(RoomKitOptions::default());
+        let room = kit
+            .create_room(crate::CreateRoomOptions::default())
+            .await?
+            .id;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        kit.hook(
+            HookTrigger::BeforeTts,
+            move |piece: TtsText<true>, _: crate::model::RoomContext| {
+                count.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if piece.0 == "Secret." {
+                        HookResult::block("private", BlockOptions::default())
+                    } else {
+                        HookResult::modify(
+                            TtsText::<true>(piece.0.to_uppercase()),
+                            ModifyOptions::default(),
+                        )
+                    }
+                }
+            },
+            HookOptions::default(),
+        )?;
+        let hooks =
+            kit.inner
+                .wiring()
+                .channel_hooks(&room, &ChannelId::new("phone")?, &ChannelType::VOICE);
+        let (a, mut first) = mpsc::channel(4);
+        let (b, mut second) = mpsc::channel(4);
+        let items = ["Sec", "ret. Hel", "lo!"]
+            .into_iter()
+            .map(|s| Ok(StreamItem::Text(s.into())))
+            .collect();
+        distribute(
+            DeliveryStream::scripted(items, false),
+            vec![a, b],
+            None,
+            Some(hooks),
+        )
+        .await?;
+        for rx in [&mut first, &mut second] {
+            assert_eq!(rx.recv().await.as_deref(), Some("HELLO!"));
+            assert!(rx.recv().await.is_none());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        kit.close().await?;
+        Ok(())
+    }
 
     #[derive(Clone, Default)]
     struct Buffered(String);
@@ -88,6 +155,7 @@ mod tests {
             DeliveryStream::scripted(items, cut),
             vec![tx],
             Some(&prototype),
+            None,
         )
         .await;
         let mut spoken = String::new();

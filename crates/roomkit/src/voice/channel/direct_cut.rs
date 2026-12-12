@@ -88,6 +88,51 @@ pub(super) fn request<S: ConversationStore>(
     }));
 }
 
+pub(super) struct Replacement {
+    event: TtsCancelledEvent,
+    note: Option<crate::model::RoomEvent>,
+}
+
+pub(super) fn replacement(bound: &Bound, backend: &dyn VoiceBackend) -> Replacement {
+    let position = backend.rendered_audio(&bound.session);
+    let mut playing = lock(&bound.playing);
+    let heard = playing.freeze(position);
+    let note = if bound.playback_history.keep_partial {
+        playing.interruption_note(&bound.session, heard)
+    } else {
+        None
+    };
+    let event = TtsCancelledEvent::new(
+        Arc::clone(&bound.session),
+        "new_tts".into(),
+        playing.words.clone(),
+        u64::try_from(heard.as_millis()).unwrap_or(u64::MAX),
+    );
+    Replacement { event, note }
+}
+
+pub(super) async fn report_replacement<S: ConversationStore>(
+    kit: Option<&WeakRoomKit<S>>,
+    replaced: Option<Replacement>,
+) -> Result<(), crate::ChannelError> {
+    if let Some(Replacement { event, note }) = replaced
+        && let Some(kit) = kit.and_then(WeakRoomKit::upgrade)
+    {
+        let session = &event.session;
+        if let Some(note) = note {
+            kit.commit_event(&session.room_id, note, CommitEventOptions::default())
+                .await?;
+        }
+        let hooks = kit.inner.wiring().channel_hooks(
+            &session.room_id,
+            &session.channel_id,
+            &ChannelType::VOICE,
+        );
+        hooks.observe_after_context(&event).await;
+    }
+    Ok(())
+}
+
 struct Snapshot {
     heard: std::time::Duration,
     words: String,

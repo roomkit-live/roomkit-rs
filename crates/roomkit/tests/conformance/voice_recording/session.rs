@@ -212,7 +212,7 @@ impl Fixture {
                 self.channel
                     .play(
                         &self.active(&who)?.session,
-                        audio.into(),
+                        audio,
                         roomkit::PlayOptions {
                             text: optional(spec, "text")?,
                         },
@@ -251,7 +251,7 @@ impl Fixture {
                     &self.active(&who)?.input,
                     spec,
                     self.vad_resets.is_some(),
-                    self.recognizer.as_deref(),
+                    self.recognizer.as_deref().filter(|_| !self.batch),
                 )
                 .await?;
             }

@@ -44,7 +44,13 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
         }
     }
     fn supports_streaming_delivery(&self) -> bool {
-        self.0.options.backend.is_some() && self.0.options.tts.is_some()
+        self.0.options.backend.is_some()
+            && self
+                .0
+                .options
+                .tts
+                .as_ref()
+                .is_some_and(|tts| tts.supports_streaming_input())
     }
     fn update_binding(&self, room: &RoomId, binding: &ChannelBinding) -> Result<(), ChannelError> {
         for bound in self.sessions(room) {
@@ -111,6 +117,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
             let calls = targets.into_iter().map(|bound| async move {
                 let bound = &bound;
                 playback(
+                    self.0.kit.get(),
                     bound,
                     backend.as_ref(),
                     Some(event),
@@ -149,7 +156,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                 let (tx, rx) = mpsc::channel(8);
                 senders.push(tx);
                 plays.push(stream_reply(
-                    self,
+                    self.0.kit.get(),
                     target,
                     tts.as_ref(),
                     backend.as_ref(),
@@ -158,8 +165,23 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                     rx,
                 ));
             }
+            let gate = self
+                .0
+                .kit
+                .get()
+                .and_then(crate::WeakRoomKit::upgrade)
+                .map(|kit| {
+                    kit.inner.wiring().channel_hooks(
+                        &event.room_id,
+                        &self.0.id,
+                        &ChannelType::VOICE,
+                    )
+                })
+                .filter(
+                    crate::turns::ChannelTurnHooks::has_turn_hooks::<crate::voice::TtsText<true>>,
+                );
             let (distributed, results) = tokio::join!(
-                distribute(stream, senders, self.0.options.tts_filter.as_deref()),
+                distribute(stream, senders, self.0.options.tts_filter.as_deref(), gate),
                 future::join_all(plays)
             );
             distributed?;
@@ -201,7 +223,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
 }
 
 async fn stream_reply<S: ConversationStore>(
-    channel: &VoiceChannel<S>,
+    kit: Option<&crate::WeakRoomKit<S>>,
     bound: Arc<Bound>,
     tts: &dyn TtsProvider,
     backend: &dyn VoiceBackend,
@@ -219,22 +241,12 @@ async fn stream_reply<S: ConversationStore>(
         };
         let listener = &*bound;
         playback(
+            kit,
             listener,
             backend,
             Some(event),
             "",
             |context, gate| async move {
-                if !tts.supports_streaming_input() {
-                    let synthesis = super::sentences::SentenceSynthesis {
-                        channel,
-                        bound: listener,
-                        tts,
-                        backend,
-                        voice,
-                        event,
-                    };
-                    return synthesis.speak(first, rx, context, gate).await;
-                }
                 let text = stream::once(async move { Ok(first) })
                     .chain(stream::unfold(rx, |mut rx| async move {
                         rx.recv().await.map(|text| (Ok(text), rx))
@@ -255,7 +267,8 @@ async fn stream_reply<S: ConversationStore>(
     }
 }
 
-async fn playback<'a, F: Future<Output = Result<(), ChannelError>>>(
+async fn playback<'a, S: ConversationStore, F: Future<Output = Result<(), ChannelError>>>(
+    kit: Option<&crate::WeakRoomKit<S>>,
     bound: &'a Bound,
     backend: &dyn VoiceBackend,
     event: Option<&RoomEvent>,
@@ -278,17 +291,40 @@ async fn playback<'a, F: Future<Output = Result<(), ChannelError>>>(
         }
     };
     let gate = first.clone();
+    let mut replaced = None;
+    let output = bound.session.playback.play(
+        super::idle::Kind::Reply,
+        |barge_in| {
+            if !barge_in {
+                replaced = Some(super::direct_cut::replacement(bound, backend));
+            }
+            if !barge_in || bound.playback_history.flush {
+                backend.interrupt(&bound.session);
+            }
+        },
+        |id| async move {
+            // Only locally segmented speech is queued by DISABLED. A continuous
+            // recognizer can still admit the next turn while a response drains.
+            let _announcement = lock(&bound.vad)
+                .is_some()
+                .then(|| bound.session.playback.announce());
+            *lock(&bound.playing) =
+                Playback::new(id, event, words, backend.rendered_audio(&bound.session));
+            let speaker = event.map_or(bound.session.channel_id.as_str(), |e| {
+                e.source.channel_id.as_str()
+            });
+            let context = bound.dialogue.begin(&bound.session.id, speaker);
+            synthesize(context, gate).await
+        },
+    );
     tokio::select! {
         biased;
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
         () = cancelled => Ok(()),
-        result = bound.session.playback.play(false, |barge_in| if !barge_in || bound.playback_history.flush {backend.interrupt(&bound.session);}, |id| async move {
-            *lock(&bound.playing) = Playback::new(id, event, words, backend.rendered_audio(&bound.session));
-            let context=bound.dialogue.begin(&bound.session.id,event.map_or(bound.session.channel_id.as_str(),|e|e.source.channel_id.as_str()));
-            synthesize(context,gate).await
-        }) => result,
-    }
+        result = output => result,
+    }?;
+    super::direct_cut::report_replacement(kit, replaced).await
 }
 
 pub(super) async fn send(

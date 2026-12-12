@@ -383,9 +383,23 @@ impl<'a> DuplexTurns<'a> {
         if held || self.observer.as_ref().is_some_and(|o| o.holding_reply()) {
             return Some(false);
         }
-        self.backchannel
-            .as_ref()
-            .map(|_| overlap.is_none() && current.is_none())
+        if self.backchannel.is_some() {
+            return Some(overlap.is_none() && current.is_none());
+        }
+        // Local IMMEDIATE yields to the VAD before the recognizer can tell an echo.
+        if let (Some(id), Some(observer)) = (overlap, &self.observer)
+            && current == Some(id)
+            && self.speaker_epoch.is_none()
+        {
+            if !observer.allows_cut(id) {
+                return Some(false);
+            }
+            if observer.caller_spoke(id) {
+                self.interrupted_direct = Some(id);
+            }
+            return Some(true);
+        }
+        None
     }
 
     fn onset_reply(&mut self, result: &TranscriptionResult) -> Option<String> {

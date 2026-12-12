@@ -478,3 +478,68 @@ fn channel_configuration_identifies_the_unsupported_transport_width() -> Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn the_transport_and_binding_must_both_be_ready_before_the_start_hook()
+-> Result<(), ChannelError> {
+    use roomkit::voice::VoiceSessionState::{Active, Ended, Paused};
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let id = ChannelId::new("voice")?;
+    let channel = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::new(Transport::default())),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(channel.clone()))?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    let binding = kit
+        .attach_channel(&room, &id, AttachChannelOptions::default())
+        .await?;
+    let (started, mut events) = tokio::sync::mpsc::unbounded_channel();
+    kit.hook(
+        HookTrigger::OnSessionStarted,
+        move |event: roomkit::SessionStartedEvent, _| {
+            if let Some(session) = event.session {
+                started.send(session.id.clone()).unwrap();
+            }
+            async {}
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
+    let first = caller(&id, room.clone(), "first")?;
+    let second = caller(&id, room.clone(), "second")?;
+    channel.bind_session(Arc::clone(&first), &room, binding.clone())?;
+    roomkit::testing::idle(&kit).await;
+    assert!(events.try_recv().is_err());
+    first.set_state(Active)?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await?
+            .as_deref(),
+        Some("first")
+    );
+    first.set_state(Paused)?;
+    first.set_state(Active)?;
+    second.set_state(Active)?;
+    channel.bind_session(second, &room, binding.clone())?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await?
+            .as_deref(),
+        Some("second")
+    );
+    let gone = caller(&id, room.clone(), "gone")?;
+    channel.bind_session(Arc::clone(&gone), &room, binding)?;
+    gone.set_state(Ended)?;
+    kit.close().await?;
+    assert!(events.try_recv().is_err());
+    Ok(())
+}

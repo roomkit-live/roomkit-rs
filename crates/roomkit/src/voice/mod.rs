@@ -25,7 +25,7 @@ mod channel;
 pub use channel::SpeakerChangeEvent;
 pub use channel::{
     FlushSttOptions, PlayOptions, SendDtmfOptions, TtsContextConfig, VoiceChannel,
-    VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions,
+    VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions, WavSource,
 };
 mod context;
 mod ending;

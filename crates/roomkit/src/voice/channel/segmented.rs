@@ -74,6 +74,7 @@ pub(super) async fn listen<S: ConversationStore>(
         },
         turn_clock,
         confirmation: None,
+        dtmf_seen: false,
         local_wait,
     };
     tokio::try_join!(
@@ -139,6 +140,7 @@ struct Capture<'a, S: ConversationStore> {
     window: Arc<SpeechWindow>,
     turn_clock: Option<Arc<dyn Clock>>,
     confirmation: Option<crate::clock::Sleep>,
+    dtmf_seen: bool,
     local_wait: Option<std::time::Duration>,
 }
 impl<S: ConversationStore> Capture<'_, S> {
@@ -174,6 +176,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
+            self.dtmf_seen |= frame.metadata.contains_key("dtmf");
             let ended_at = self.observe_boundary(event.as_ref(), &frame);
             let frame =
                 super::diarization::analyze(self.kit, self.bound, frame, event.clone()).await?;
@@ -199,22 +202,32 @@ impl<S: ConversationStore> Capture<'_, S> {
         while let Some(delay) = self.confirmation.as_mut() {
             tokio::select! {
                 biased;
-                ()=delay=> {
-                    self.confirmation=None;
-                    let Some(wait)=self.local_wait else {continue};
-                    let Some(id)=self.bound.session.playback.id() else {continue};
-                    if let Some(duration)=self.window.undecided_duration(id) {
-                        if duration>=wait {
-                            self.tx.send(Recognition::SpeechDuration(Arc::clone(&self.window),id)).await?;
-                        }else if let Some(kit)=self.kit.upgrade(){
-                            self.confirmation=Some(kit.inner.sends.clock().sleep(wait.saturating_sub(duration)));
-                        }
-                    }
-                }
-                input=audio.recv()=>return Ok(input),
+                () = delay => self.confirm_speech().await?,
+                input = audio.recv() => return Ok(input),
             }
         }
         Ok(audio.recv().await)
+    }
+
+    async fn confirm_speech(&mut self) -> Result<(), ChannelError> {
+        self.confirmation = None;
+        let Some(wait) = self.local_wait else {
+            return Ok(());
+        };
+        let Some(id) = self.bound.session.playback.id() else {
+            return Ok(());
+        };
+        if let Some(duration) = self.window.undecided_duration(id) {
+            if duration >= wait {
+                self.tx
+                    .send(Recognition::SpeechDuration(Arc::clone(&self.window), id))
+                    .await?;
+            } else if let Some(kit) = self.kit.upgrade() {
+                self.confirmation =
+                    Some(kit.inner.sends.clock().sleep(wait.saturating_sub(duration)));
+            }
+        }
+        Ok(())
     }
 
     fn observe_boundary(&self, event: Option<&VadEvent>, frame: &AudioFrame) -> Option<Instant> {
@@ -251,7 +264,6 @@ impl<S: ConversationStore> Capture<'_, S> {
         match event {
             Some(e) if e.r#type == VadEventType::SpeechStart => {
                 tracing::debug!(target: "roomkit::voice::vad", "Local speech start");
-                // The duplex path applies the same playback echo guard as a remote onset.
                 self.window.finish();
                 let held = self.bound.unheard.held();
                 let playback = self.bound.session.playback.id().filter(|_| !held);
@@ -327,6 +339,13 @@ impl<S: ConversationStore> Capture<'_, S> {
         if let Some(data) = e.audio_bytes {
             tracing::debug!(target: "roomkit::voice::vad", duration_ms = e.duration_ms, "Local speech end");
             boundary_hook::<S, false>(self.kit, self.bound).await;
+            let mut frame = frame;
+            if std::mem::take(&mut self.dtmf_seen) {
+                frame
+                    .metadata
+                    .entry("dtmf")
+                    .or_insert(serde_json::Value::Null);
+            }
             let frame = FinalAudio {
                 frame: AudioFrame { data, ..frame },
                 speaker: self

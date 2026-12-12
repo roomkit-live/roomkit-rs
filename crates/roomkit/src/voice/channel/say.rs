@@ -142,14 +142,14 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         Ok(())
     }
-    /// Play the bytes of a mono PCM16 WAV. A transcript, when supplied, goes to the transport.
+    /// Play a mono PCM16 WAV from memory or a local file. A transcript, when supplied, goes to the transport.
     ///
     /// # Errors
     /// The clip is malformed, the backend is unavailable, or playback fails.
     pub async fn play(
         &self,
         session: &VoiceSession,
-        audio: bytes::Bytes,
+        audio: impl Into<super::WavSource>,
         options: PlayOptions,
     ) -> Result<(), ChannelError> {
         let backend = self.backend().map(AsRef::as_ref).ok_or_else(|| {
@@ -158,6 +158,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 "No voice backend configured",
             )
         })?;
+        let clip = audio.into().read().await?;
         let bound = self.speech_binding(session)?;
         let _announcement = session.playback.announce();
         self.direct(
@@ -165,7 +166,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             bound.as_deref(),
             backend,
             options.text.as_deref(),
-            Source::Clip(super::wav::decode(&audio)?),
+            Source::Clip(clip),
         )
         .await
     }
@@ -180,16 +181,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
     ) -> Result<(), ChannelError> {
         let mut replaced = None;
         {
+            let kind = match &source {
+                Source::Speech(..) => super::idle::Kind::Speech,
+                Source::Clip(_) => super::idle::Kind::Clip,
+            };
             let play = session.playback.play(
-                true,
+                kind,
                 |barge_in| {
                     if !barge_in && let Some(bound) = bound {
-                        let position = backend.rendered_audio(session);
-                        let mut playing = lock(&bound.playing);
-                        let heard = playing.freeze(position);
-                        if bound.playback_history.keep_partial {
-                            replaced = playing.interruption_note(session, heard);
-                        }
+                        replaced = Some(super::direct_cut::replacement(bound, backend));
                     }
                     if !barge_in || bound.is_none_or(|b| b.playback_history.flush) {
                         backend.interrupt(session);
@@ -252,14 +252,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 play.await?;
             }
         }
-        if let Some(note) = replaced
-            && let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade)
-        {
-            kit.commit_event(&session.room_id, note, crate::CommitEventOptions::default())
-                .await?;
-        }
-        Ok(())
+        super::direct_cut::report_replacement(self.0.kit.get(), replaced).await
     }
+
     fn speech_binding(
         &self,
         session: &VoiceSession,

@@ -20,7 +20,7 @@ struct Rendered {
 pub(super) struct History {
     pub(super) flush: bool,
     pub(super) keep_partial: bool,
-    guard: Option<Duration>,
+    guard: Duration,
     wait: Option<Duration>,
     clock: Arc<dyn Clock>,
     rendered: Mutex<Rendered>,
@@ -33,9 +33,13 @@ impl History {
             flush: policy.is_none_or(|c| c.flush_partial_tts),
             keep_partial: policy.is_none_or(|c| c.keep_partial_transcript),
             wait: policy
-                .filter(|c| c.strategy != crate::voice::InterruptionStrategy::Disabled)
-                .map(|c| Duration::from_millis(u64::from(c.transcript_wait_ms))),
-            guard: policy.map(|c| Duration::from_millis(u64::from(c.echo_guard_ms))),
+                .map_or(options.enable_barge_in, |c| {
+                    c.strategy != crate::voice::InterruptionStrategy::Disabled
+                })
+                .then(|| {
+                    Duration::from_millis(u64::from(policy.map_or(1000, |c| c.transcript_wait_ms)))
+                }),
+            guard: Duration::from_millis(u64::from(policy.map_or(6000, |c| c.echo_guard_ms))),
             clock: clock.unwrap_or_else(|| Arc::new(TokioClock)),
             rendered: Mutex::default(),
         }
@@ -47,9 +51,7 @@ impl History {
 
     pub(super) fn awaits_words(&self, duration: Duration, current: Duration) -> bool {
         self.wait.is_some_and(|wait| duration < wait)
-            && self
-                .guard
-                .is_some_and(|limit| lock(&self.rendered).total.saturating_add(current) < limit)
+            && lock(&self.rendered).total.saturating_add(current) < self.guard
     }
 
     pub(super) fn reference(
@@ -67,10 +69,8 @@ impl History {
         }
         if audible
             && playing.start.zip(position).is_none_or(|(a, b)| b > a)
-            && self.guard.map_or_else(
-                || backend.feeds_aec_reference(),
-                |limit| history.total.saturating_add(playing.played(position)) < limit,
-            )
+            && ((pending && history.candidate)
+                || history.total.saturating_add(playing.played(position)) < self.guard)
         {
             history.candidate = true;
             history.tail = None;

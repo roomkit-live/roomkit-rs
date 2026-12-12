@@ -5,6 +5,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 struct Script {
     word_ms: Option<u16>,
+    supports_streaming_input: Option<bool>,
     #[serde(default)]
     context_level: roomkit::voice::TtsContextLevel,
     #[serde(default)]
@@ -54,8 +55,54 @@ impl roomkit::voice::TtsProvider for Tts {
         _: Option<&'a str>,
         context: Option<&'a roomkit::voice::TtsContext>,
     ) -> futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        self.remember(context);
+        self.sentence(text)
+    }
+
+    fn supports_streaming_input(&self) -> bool {
+        self.script.supports_streaming_input.unwrap_or(true)
+    }
+
+    fn synthesize_stream_input<'a>(
+        &'a self,
+        text: futures_util::stream::BoxStream<'a, Result<String, ChannelError>>,
+        _: Option<&'a str>,
+        context: Option<&'a roomkit::voice::TtsContext>,
+    ) -> futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>> {
         use futures_util::StreamExt;
-        let mut words = text.split_whitespace().peekable();
+        self.remember(context);
+        text.flat_map(move |part| match part {
+            Ok(sentence) => self.sentence(sentence.trim()),
+            Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
+        })
+        .boxed()
+    }
+}
+
+impl Tts {
+    fn remember(&self, context: Option<&roomkit::voice::TtsContext>) {
+        lock(&self.contexts).push(context.map_or(Value::Null,|c|json!({
+                "context_id":c.context_id,"next_turn_id":c.next_turn_id,
+                "turns":c.turns.iter().map(|t| json!({
+                    "turn_id":t.turn_id,"role":t.role,"participant_id":t.participant_id,"text":t.text,
+                    "played_ms":t.played_ms,"interrupted":t.interrupted,
+                    "audio":t.audio.as_ref().map(|a| STANDARD.encode(&a.data))
+                })).collect::<Vec<_>>()
+            })));
+    }
+
+    fn sentence(
+        &self,
+        text: &str,
+    ) -> futures_util::stream::BoxStream<'_, Result<AudioChunk, ChannelError>> {
+        use futures_util::StreamExt;
+        let text = text.to_owned();
+        let mut words = text
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .peekable();
         let chunks = std::iter::from_fn(move || {
             let word = words.next()?;
             let data = if let Some(ms) = self.script.word_ms {
@@ -73,17 +120,9 @@ impl roomkit::voice::TtsProvider for Tts {
             }))
         });
         futures_util::stream::once(async move {
-            lock(&self.contexts).push(context.map_or(Value::Null,|c|json!({
-                "context_id":c.context_id,"next_turn_id":c.next_turn_id,
-                "turns":c.turns.iter().map(|t| json!({
-                    "turn_id":t.turn_id,"role":t.role,"participant_id":t.participant_id,"text":t.text,
-                    "played_ms":t.played_ms,"interrupted":t.interrupted,
-                    "audio":t.audio.as_ref().map(|a| STANDARD.encode(&a.data))
-                })).collect::<Vec<_>>()
-            })));
             let index = {
                 let mut calls = lock(&self.calls);
-                calls.push(text.to_owned());
+                calls.push(text);
                 calls.len() - 1
             };
             if let Some(Some(name)) = self.script.gates.get(index)

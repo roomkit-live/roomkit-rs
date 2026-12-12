@@ -31,10 +31,17 @@ pub(in crate::voice) struct SessionPlayback {
     writer: Mutex<()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Reply,
+    Speech,
+    Clip,
+}
+
 #[derive(Debug)]
 struct Utterance {
     id: u64,
-    direct: bool,
+    kind: Kind,
     runtime: tokio::runtime::Handle,
     claimed: std::sync::atomic::AtomicBool,
     interrupted: watch::Sender<bool>,
@@ -101,25 +108,25 @@ impl SessionPlayback {
         drop(self.announcements.subscribe().wait_for(|n| *n == 0).await);
     }
 
-    async fn claim(&self, direct: bool) -> Claim<'_> {
+    async fn claim(&self, kind: Kind) -> Claim<'_> {
         let utterance = Arc::new(Utterance {
             id: self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            direct,
+            kind,
             runtime: tokio::runtime::Handle::current(),
             claimed: std::sync::atomic::AtomicBool::new(false),
             interrupted: watch::Sender::default(),
             finished: watch::Sender::default(),
         });
         let mut owners = self.owner.subscribe();
-        let _queue = if direct {
-            None
-        } else {
+        let _queue = if kind == Kind::Reply {
             Some(self.replies.lock().await)
+        } else {
+            None
         };
         loop {
             if self.owner.send_if_modified(|owner| {
                 if let Some(previous) = owner {
-                    if !direct {
+                    if kind == Kind::Reply && previous.kind != Kind::Clip {
                         return false;
                     }
                     previous.interrupted.send_replace(true);
@@ -138,11 +145,11 @@ impl SessionPlayback {
 
     pub(super) async fn play<F: Future<Output = Result<(), crate::ChannelError>>>(
         &self,
-        direct: bool,
+        kind: Kind,
         interrupt: impl FnOnce(bool),
         audio: impl FnOnce(u64) -> F,
     ) -> Result<(), crate::ChannelError> {
-        let claim = self.claim(direct).await;
+        let claim = self.claim(kind).await;
         let mut cut = claim.utterance.interrupted.subscribe();
         let _writer = tokio::select! {
             biased;
@@ -151,7 +158,10 @@ impl SessionPlayback {
         };
         tokio::select! {
             biased;
-            _ = cut.wait_for(|v| *v) => { interrupt(claim.utterance.claimed.load(std::sync::atomic::Ordering::Acquire)); Ok(()) }
+            _ = cut.wait_for(|v| *v) => {
+                interrupt(claim.utterance.claimed.load(std::sync::atomic::Ordering::Acquire));
+                Ok(())
+            }
             result = audio(claim.utterance.id) => result,
         }
     }
@@ -160,7 +170,7 @@ impl SessionPlayback {
         self.owner
             .borrow()
             .as_ref()
-            .is_some_and(|u| u.direct && u.id == id)
+            .is_some_and(|u| u.kind != Kind::Reply && u.id == id)
     }
 
     pub(super) fn watch_utterance(
