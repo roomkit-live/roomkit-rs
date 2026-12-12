@@ -240,6 +240,13 @@ impl roomkit::voice::VoiceBackend for Transport {
     ) -> VoiceFuture<'a, Arc<VoiceSession>> {
         Box::pin(async move { Ok(self.originate(room, pid, channel)) })
     }
+    fn on_session_ready(
+        &self,
+        callback: Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        *lock(&self.connection.ready) = Some(callback);
+        None
+    }
     fn start_listening<'a>(&'a self, s: &'a VoiceSession) -> VoiceFuture<'a> {
         self.log("start_listening", s);
         Box::pin(async { Ok(()) })
@@ -343,10 +350,14 @@ impl roomkit::voice::VoiceBackend for Transport {
     fn is_playing(&self, session: &VoiceSession) -> bool {
         self.playing.borrow().as_deref() == Some(&session.id)
     }
-    fn interrupt(&self, session: &VoiceSession) {
-        if self.is_playing(session) {
+    fn cancel_audio<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a, bool> {
+        Box::pin(async move {
             self.log("cancel_audio", session);
-        }
+            self.interrupt(session);
+            Ok(true)
+        })
+    }
+    fn interrupt(&self, session: &VoiceSession) {
         *lock(&self.cancelled).entry(session.id.clone()).or_default() += 1;
         self.playing.send_replace(None);
         if let (Some(run), Some(gate)) = (self.run.upgrade(), &self.cancel_gate) {

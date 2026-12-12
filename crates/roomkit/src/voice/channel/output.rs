@@ -72,11 +72,11 @@ impl Output {
         self: &Arc<Self>,
         backend: &dyn crate::voice::VoiceBackend,
     ) -> Option<Box<dyn FnOnce() + Send>> {
-        let route = self.echo.as_ref()?;
+        self.echo.as_ref()?;
         if !backend.supports_playback_callback() || backend.feeds_aec_reference() {
             return None;
         }
-        route.enable_playback();
+
         let chain = Arc::downgrade(self);
         backend.on_audio_played(Arc::new(move |session, frame| {
             let current = super::lock(&session.output).clone();
@@ -101,9 +101,18 @@ impl Output {
         })
     }
 
-    pub(super) fn for_session(
+    #[cfg(test)]
+    fn for_session(
         self: &Arc<Self>,
         session: &VoiceSession,
+    ) -> Result<Arc<OutputStream>, ChannelError> {
+        self.for_transport(session, None)
+    }
+
+    pub(super) fn for_transport(
+        self: &Arc<Self>,
+        session: &VoiceSession,
+        backend: Option<&dyn crate::voice::VoiceBackend>,
     ) -> Result<Arc<OutputStream>, ChannelError> {
         let mut slot = super::lock(&session.output);
         if let Some(current) = slot.as_ref()
@@ -112,7 +121,12 @@ impl Output {
         {
             return Ok(Arc::clone(current));
         }
-        let output = self.open_for(&session.id, session.state() != VoiceSessionState::Ended)?;
+        let route = self
+            .echo
+            .as_ref()
+            .and_then(|r| r.for_transport(backend))
+            .filter(|_| session.state() != VoiceSessionState::Ended);
+        let output = self.open_for(&session.id, route.as_ref())?;
         if session.state() != VoiceSessionState::Ended {
             *slot = Some(Arc::clone(&output));
         }
@@ -121,13 +135,13 @@ impl Output {
 
     #[cfg(test)]
     fn open(self: &Arc<Self>, key: &str) -> Result<Arc<OutputStream>, ChannelError> {
-        self.open_for(key, true)
+        self.open_for(key, self.echo.as_ref())
     }
 
     fn open_for(
         self: &Arc<Self>,
         key: &str,
-        allow_echo: bool,
+        route: Option<&Arc<EchoRouting>>,
     ) -> Result<Arc<OutputStream>, ChannelError> {
         let mut streams = super::lock(&self.streams);
         let streams = streams.as_mut().ok_or("voice output is closed")?;
@@ -138,16 +152,10 @@ impl Output {
         let active = Arc::new(Active {
             live: RwLock::new(true),
             processors: Mutex::new(()),
-            reference_slot: self
-                .echo
-                .as_ref()
-                .filter(|r| allow_echo && r.uses_generated_reference())
+            reference_slot: route
+                .filter(|r| r.uses_generated_reference())
                 .map(|_| Arc::new(tokio::sync::Semaphore::new(1))),
-            echo: self
-                .echo
-                .as_ref()
-                .filter(|_| allow_echo)
-                .map(|route| route.stream(key)),
+            echo: route.map(|r| r.stream(key)),
         });
         streams.insert(key.into(), Arc::clone(&active));
         Ok(Arc::new(OutputStream {
@@ -379,8 +387,12 @@ pub(super) fn bridged(
     let mut chunk = AudioChunk::new(bytes::Bytes::new());
     super::formats::write_frame(&mut chunk, frame)?;
     let (chunk, processed) = if let Some(out) = &bound.output {
+        let mut slot = super::lock(&bound.bridge_converter);
+        if *bound.stopped.borrow() {
+            return Err("voice session closed".into());
+        }
         let converter = out.chain.conversion.as_ref().map(|(provider, target)| {
-            bound.bridge_converter.get_or_init(|| {
+            &*slot.get_or_insert_with(|| {
                 PcmStream::new(
                     Arc::clone(provider),
                     format!("{}:bridge", out.key),

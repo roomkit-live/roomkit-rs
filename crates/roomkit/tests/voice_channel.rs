@@ -252,6 +252,8 @@ async fn provisional_terminal_words_belong_to_the_completed_turn() -> Result<(),
     Ok(())
 }
 
+#[path = "voice_channel/join.rs"]
+mod join;
 #[path = "voice_channel/playback.rs"]
 mod playback;
 

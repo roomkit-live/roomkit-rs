@@ -35,8 +35,8 @@ pub(super) async fn listen<S: ConversationStore>(
             Ok(())
         }
     };
-    if bound.filters_audio() && bound.diarization.is_none() {
-        let (out, rx) = mpsc::channel(2);
+    if bound.media.bridge.is_some() || bound.filters_audio() && bound.diarization.is_none() {
+        let (out, rx) = mpsc::channel(if bound.media.bridge.is_some() { 500 } else { 2 });
         tokio::try_join!(
             super::super::capture::relay(kit, bound, audio, out),
             listen(rx)
@@ -51,10 +51,23 @@ async fn stage<S: ConversationStore>(
     bound: &Arc<Bound>,
     input: Input,
 ) -> Result<(AudioChunk, Option<AudioFrame>), ChannelError> {
+    // Late media taps can be attached after this stream bypassed the DSP relay.
+    if !input.chunk.data.is_empty()
+        && !bound.filters_audio()
+        && bound.diarization.is_none()
+        && bound.media.bridge.is_none()
+        && bound.media.observes()
+    {
+        super::super::capture::frame(kit, bound, &input).await?;
+    }
     if input.chunk.data.is_empty() || bound.diarization.is_none() {
         return Ok((input.chunk, None));
     }
-    let frame = super::super::capture::frame(kit, bound, &input).await?;
+    let frame = if bound.media.bridge.is_some() {
+        input.normalized.ok_or("missing processed bridge frame")?
+    } else {
+        super::super::capture::frame(kit, bound, &input).await?
+    };
     let mut chunk = input.chunk;
     let frame = super::super::diarization::analyze(kit, bound, frame, None).await?;
     chunk.data = frame.data.clone();

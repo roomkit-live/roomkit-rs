@@ -146,7 +146,7 @@ impl SessionPlayback {
     pub(super) async fn play<F: Future<Output = Result<(), crate::ChannelError>>>(
         &self,
         kind: Kind,
-        interrupt: impl FnOnce(bool),
+        interrupt: impl AsyncFnOnce(bool),
         audio: impl FnOnce(u64) -> F,
     ) -> Result<(), crate::ChannelError> {
         let claim = self.claim(kind).await;
@@ -158,12 +158,17 @@ impl SessionPlayback {
         };
         tokio::select! {
             biased;
-            _ = cut.wait_for(|v| *v) => {
-                interrupt(claim.utterance.claimed.load(std::sync::atomic::Ordering::Acquire));
-                Ok(())
-            }
-            result = audio(claim.utterance.id) => result,
+            _ = cut.wait_for(|v| *v) => {}
+            result = audio(claim.utterance.id) => return result,
         }
+        interrupt(
+            claim
+                .utterance
+                .claimed
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+        .await;
+        Ok(())
     }
 
     pub(super) fn is_direct(&self, id: u64) -> bool {

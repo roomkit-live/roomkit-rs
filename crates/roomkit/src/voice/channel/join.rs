@@ -49,6 +49,13 @@ impl<S: ConversationStore> RoomKit<S> {
         channel_id: &ChannelId,
         options: JoinOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
+        self.get_room(
+            room_id,
+            crate::GetRoomOptions {
+                organization_id: options.organization_id.clone(),
+            },
+        )
+        .await?;
         let channel = self.voice_channel(channel_id)?;
         let binding = self
             .get_binding(
@@ -80,25 +87,36 @@ impl<S: ConversationStore> RoomKit<S> {
             created = Some(backend);
             session
         };
-        if let Err(error) =
-            channel.bind_using(Arc::clone(&session), room_id, binding, options.backend)
-        {
-            if let Some(backend) = created
+        if let Err(error) = channel.bind_using(
+            Arc::clone(&session),
+            room_id,
+            binding,
+            options.backend,
+            false,
+        ) {
+            if let Some(backend) = &created
                 && let Err(error) = backend.disconnect(&session).await
             {
                 tracing::warn!(%error,"closing refused voice connection");
             }
             return Err(error);
         }
-        if let Some(backend) = created
-            && let Err(error) = backend.start_listening(&session).await
-        {
-            channel.unbind_session(&session);
-            if let Err(error) = backend.disconnect(&session).await {
-                tracing::warn!(%error,"closing failed voice connection");
+        let mut pending = PendingJoin {
+            channel: &channel,
+            session: Arc::clone(&session),
+            created,
+            armed: true,
+        };
+        if let Err(error) = pending.listen_and_admit(self).await {
+            pending.release();
+            if let Some(backend) = pending.created.take()
+                && let Err(error) = backend.disconnect(&session).await
+            {
+                tracing::warn!(%error, "closing failed voice connection");
             }
             return Err(error);
         }
+        pending.armed = false;
         Ok(session)
     }
     /// Detach a voice participant and release its transport connection.
@@ -107,7 +125,10 @@ impl<S: ConversationStore> RoomKit<S> {
     /// The channel is missing or the transport cannot disconnect.
     pub async fn leave(&self, session: &VoiceSession) -> Result<(), ChannelError> {
         let channel = self.voice_channel(&session.channel_id)?;
-        let backend = channel.backend_for(session);
+        let Some(input) = channel.bound_input(session) else {
+            return Ok(());
+        };
+        let backend = input.0.backend.clone();
         channel.unbind_session(session);
         if let Some(backend) = backend {
             backend.disconnect(session).await?;
@@ -124,5 +145,60 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .filter(|b| std::ptr::eq(b.session.as_ref(), session))
             .cloned()
             .map(VoiceChannelSession)
+    }
+}
+
+// A cancelled join must not occupy a bridge slot or leak a pulled call.
+// The caller still owns a pushed transport until admission succeeds.
+struct PendingJoin<'a, S: ConversationStore> {
+    channel: &'a VoiceChannel<S>,
+    session: Arc<VoiceSession>,
+    created: Option<Arc<dyn VoiceBackend>>,
+    armed: bool,
+}
+
+impl<S: ConversationStore> PendingJoin<'_, S> {
+    async fn listen_and_admit(&self, kit: &RoomKit<S>) -> Result<(), ChannelError> {
+        if let Some(backend) = &self.created {
+            backend.start_listening(&self.session).await?;
+        }
+        crate::voice::admit(
+            Arc::clone(&kit.inner),
+            &self.session.room_id,
+            &self.session.participant_id,
+            &self.session.channel_id,
+            None,
+        )
+        .await?;
+        let input = self
+            .channel
+            .bound_input(&self.session)
+            .ok_or("voice session closed during join")?;
+        VoiceChannel::<S>::when_ready(&kit.downgrade(), &input.0);
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        self.armed = false;
+        self.channel.unbind_session(&self.session);
+    }
+}
+
+impl<S: ConversationStore> Drop for PendingJoin<'_, S> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.release();
+        if let Some(backend) = self.created.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let session = Arc::clone(&self.session);
+            runtime.spawn(async move {
+                if let Err(error) = backend.disconnect(&session).await {
+                    tracing::warn!(%error, "closing cancelled voice connection");
+                }
+            });
+        }
     }
 }

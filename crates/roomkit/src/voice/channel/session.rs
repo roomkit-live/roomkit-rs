@@ -167,7 +167,7 @@ mod frame_limits {
     #[test]
     fn a_new_second_restores_the_full_microphone_budget() {
         let limit = FrameLimit::new(1);
-        let now = std::time::Instant::now();
+        let now = tokio::time::Instant::now().into_std();
         assert!(!limit.exceeded(now));
         assert!(limit.exceeded(now + std::time::Duration::from_millis(999)));
         assert!(!limit.exceeded(now + std::time::Duration::from_secs(1)));

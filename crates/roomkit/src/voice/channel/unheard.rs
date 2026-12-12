@@ -8,6 +8,7 @@ use std::{
 use tokio::{sync::watch, time::Instant};
 
 pub(super) struct Unheard {
+    working: std::sync::atomic::AtomicUsize,
     clock: Option<Arc<dyn Clock>>,
     minimum: Duration,
     state: watch::Sender<State>,
@@ -63,6 +64,7 @@ impl Unheard {
             |c| c.min_speech_ms,
         );
         Self {
+            working: std::sync::atomic::AtomicUsize::new(0),
             clock,
             minimum: Duration::from_millis(u64::from(ms)),
             state: watch::Sender::default(),
@@ -73,7 +75,12 @@ impl Unheard {
         self.clock.is_some()
     }
 
+    pub(super) fn working(&self) -> bool {
+        self.working.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
     pub(super) fn register(&self) -> Registration<'_> {
+        self.working
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let mut generation = 0;
         if self.enabled() {
             self.state.send_modify(|s| {
@@ -192,6 +199,9 @@ impl Registration<'_> {
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
+        self.owner
+            .working
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         self.owner
             .state
             .send_if_modified(|s| s.replies.remove(&self.generation).is_some());

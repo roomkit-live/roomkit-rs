@@ -14,6 +14,10 @@ use std::{
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent STT capabilities in the shared scenario format"
+)]
 struct Config {
     #[serde(default)]
     supports_diarization: bool,
@@ -92,6 +96,10 @@ impl Words {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent STT capabilities in the shared scenario format"
+)]
 pub(super) struct Scripted {
     run: Weak<Run>,
     scripts: Mutex<VecDeque<Script>>,

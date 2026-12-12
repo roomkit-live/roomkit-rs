@@ -286,7 +286,8 @@ struct Stages {
 }
 
 struct Bound {
-    bridge_converter: OnceLock<super::pipeline::pcm_stream::PcmStream>,
+    readiness: Mutex<signals::Readiness>,
+    bridge_converter: Mutex<Option<super::pipeline::pcm_stream::PcmStream>>,
     media: Arc<media::Media>,
     backend: Option<Arc<dyn VoiceBackend>>,
     activity: ending::Activity,
@@ -372,7 +373,8 @@ impl Bound {
     fn filters_audio(&self) -> bool {
         self.filters_audio
     }
-    fn needs_release_runtime(&self) {
+    fn release_stages(&self) {
+        lock(&self.bridge_converter).take();
         if let Some(stage) = &self.diarization {
             stage.release(&self.session.id);
         }
@@ -465,13 +467,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
             detector.warmup()?;
         }
         let output = pipeline.and_then(|p| {
-            let backend = options.backend.as_deref();
-            let capabilities =
-                backend.map_or(super::VoiceCapability::NONE, VoiceBackend::capabilities);
             let echo = super::pipeline::echo::EchoRouting::configured(
                 p,
-                capabilities,
-                backend.is_some_and(VoiceBackend::feeds_aec_reference),
+                super::VoiceCapability::NONE,
+                false,
             );
             output::Output::with_echo(p, echo)
         });
@@ -510,12 +509,13 @@ impl<S: ConversationStore> VoiceChannel<S> {
         &self,
         session: &VoiceSession,
         capture: &mut capture::CaptureStages,
+        backend: Option<&dyn VoiceBackend>,
     ) -> Result<Option<Arc<output::OutputStream>>, ChannelError> {
         let output = self
             .0
             .output
             .as_ref()
-            .map(|p| p.for_session(session))
+            .map(|p| p.for_transport(session, backend))
             .transpose()?;
         if let Some(out) = output.as_ref().filter(|out| out.observes_capture()) {
             capture.set_echo(Arc::<output::OutputStream>::clone(out));
@@ -561,7 +561,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.bind_using(session, room_id, binding, None)
+        self.bind_using(session, room_id, binding, None, true)
     }
     /// Bind an incoming session to an explicit transport instead of inferring it.
     ///
@@ -574,7 +574,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         binding: ChannelBinding,
         backend: Arc<dyn VoiceBackend>,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.bind_using(session, room_id, binding, Some(backend))
+        self.bind_using(session, room_id, binding, Some(backend), true)
     }
 
     fn bind_using(
@@ -583,6 +583,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
         backend: Option<Arc<dyn VoiceBackend>>,
+        listening: bool,
     ) -> Result<VoiceChannelSession, ChannelError> {
         self.check_binding(&session, room_id, &binding)?;
         let mut options = self.0.options.clone();
@@ -608,7 +609,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         drop(state);
         self.schedule_end(&bound, None);
         self.start_recording(&bound, kit);
-        if let Some(kit) = self.0.kit.get() {
+        if listening && let Some(kit) = self.0.kit.get() {
             Self::when_ready(kit, &bound);
         }
         Ok(VoiceChannelSession(bound))
@@ -655,7 +656,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             v.reset(&session.id);
         }
         let output = self
-            .bind_output(session, &mut capture)
+            .bind_output(session, &mut capture, options.backend.as_deref())
             .inspect_err(|_| self.0.media.remove(session))?;
         Ok(Prepared {
             kit,
@@ -699,7 +700,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self.0.kit.get();
         let room_id = &session.room_id;
         Arc::new(Bound {
-            bridge_converter: OnceLock::new(),
+            readiness: Mutex::default(),
+            bridge_converter: Mutex::default(),
             media: Arc::clone(&self.0.media),
             backend: options.backend,
             activity: ending::Activity::new(
@@ -890,7 +892,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         bound.announce_end();
         bound.language.forget(&bound.session.id);
-        bound.needs_release_runtime();
+        bound.release_stages();
         lock(&self.0.state).sessions.remove(&bound.session.id);
         bound.released.send_replace(true);
     }

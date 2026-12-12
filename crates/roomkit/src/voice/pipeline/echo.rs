@@ -15,7 +15,7 @@ pub(in crate::voice) struct EchoRouting {
     contract: Option<Format>,
     backend_feeds: bool,
     playback_feed: AtomicBool,
-    sources: super::echo_activity::EchoActivity,
+    sources: Arc<super::echo_activity::EchoActivity>,
 }
 
 impl EchoRouting {
@@ -35,7 +35,28 @@ impl EchoRouting {
             }),
             backend_feeds,
             playback_feed: AtomicBool::default(),
-            sources: super::echo_activity::EchoActivity::default(),
+            sources: Arc::default(),
+        }))
+    }
+
+    /// Keep the provider and its activity map shared while choosing who
+    /// supplies the reference independently for each transport.
+    pub(in crate::voice) fn for_transport(
+        self: &Arc<Self>,
+        backend: Option<&dyn crate::voice::VoiceBackend>,
+    ) -> Option<Arc<Self>> {
+        let Some(backend) = backend else {
+            return Some(Arc::clone(self));
+        };
+        if backend.capabilities() & VoiceCapability::NATIVE_AEC != VoiceCapability::NONE {
+            return None;
+        }
+        Some(Arc::new(Self {
+            provider: Arc::clone(&self.provider),
+            contract: self.contract,
+            backend_feeds: backend.feeds_aec_reference(),
+            playback_feed: AtomicBool::new(backend.supports_playback_callback()),
+            sources: Arc::clone(&self.sources),
         }))
     }
 

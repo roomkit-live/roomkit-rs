@@ -42,6 +42,8 @@ use synthesis::Tts;
 use tokio::sync::watch;
 
 pub(crate) type Channels = Mutex<HashMap<String, Arc<Fixture>>>;
+type Incoming = (Arc<Transport>, Arc<VoiceSession>);
+
 pub(crate) struct Fixture {
     channel: VoiceChannel<crate::Store>,
     binding: ChannelBinding,
@@ -55,57 +57,59 @@ pub(crate) struct Fixture {
     turn_wait: Option<std::time::Duration>,
     transport: Arc<Transport>,
     transports: Mutex<HashMap<String, Arc<Transport>>>,
-    pushed: Mutex<HashMap<String, (Arc<Transport>, Arc<VoiceSession>)>>,
+    pushed: Mutex<HashMap<String, Incoming>>,
     tts: Arc<Tts>,
     detector: Option<Arc<interruption::Detector>>,
     stopped: Option<watch::Receiver<HashMap<String, usize>>>,
 }
 
+const OPEN: &[&str] = &[
+    "channel_id",
+    "room_id",
+    "participants",
+    "bridge",
+    "sample_rates",
+    "capabilities",
+    "pipeline_speakers",
+    "partials",
+    "session_ids",
+    "tones",
+    "turns",
+    "turn_decisions",
+    "turn_incomplete_wait_ms",
+    "dtmf_redaction",
+    "recorder",
+    "tts",
+    "tts_context",
+    "contract",
+    "postprocessors",
+    "aec",
+    "agc",
+    "denoiser",
+    "speakers",
+    "playback_callback",
+    "reference_continues",
+    "feeds_aec_reference",
+    "vad",
+    "vad_config",
+    "transcripts",
+    "batch_mode",
+    "max_sentences",
+    "session_ending",
+    "stt",
+    "playback_gates",
+    "playback_gate",
+    "playback_fails",
+    "interruption",
+    "barge_in_threshold_ms",
+    "backchannels",
+    "backchannel_decisions",
+    "cancel_audio_gate",
+];
+
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
-        "voice.open" => &[
-            "channel_id",
-            "room_id",
-            "participants",
-            "bridge",
-            "sample_rates",
-            "capabilities",
-            "pipeline_speakers",
-            "partials",
-            "session_ids",
-            "tones",
-            "turns",
-            "turn_decisions",
-            "turn_incomplete_wait_ms",
-            "dtmf_redaction",
-            "recorder",
-            "tts",
-            "tts_context",
-            "contract",
-            "postprocessors",
-            "aec",
-            "agc",
-            "denoiser",
-            "speakers",
-            "playback_callback",
-            "reference_continues",
-            "feeds_aec_reference",
-            "vad",
-            "vad_config",
-            "transcripts",
-            "batch_mode",
-            "max_sentences",
-            "session_ending",
-            "stt",
-            "playback_gates",
-            "playback_gate",
-            "playback_fails",
-            "interruption",
-            "barge_in_threshold_ms",
-            "backchannels",
-            "backchannel_decisions",
-            "cancel_audio_gate",
-        ],
+        "voice.open" => OPEN,
         "voice.hang_up" => &["channel_id", "participant_id", "within"],
         "voice.set_state" => &["channel_id", "participant_id", "state"],
         "voice.set_stt_language" => &["channel_id", "participant_id", "language"],
@@ -129,7 +133,9 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "vad",
         ],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
-        "voice.send_dtmf" => &["channel_id", "participant_id", "digit", "duration_ms"],
+        "voice.send_dtmf" | "voice.dtmf_received" => {
+            &["channel_id", "participant_id", "digit", "duration_ms"]
+        }
         "voice.play" => &["channel_id", "participant_id", "audio", "text"],
         "voice.say" => &["channel_id", "participant_id", "text"],
         "voice.feed" => &[
@@ -160,7 +166,6 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         ],
         "voice.connect" => &["channel_id", "backend", "participant_id"],
         "voice.client_disconnected" => &["channel_id", "participant_id"],
-        "voice.dtmf_received" => &["channel_id", "participant_id", "digit", "duration_ms"],
         "voice.barge_in" | "voice.leave" | "voice.clear_stt_buffer" => {
             &["channel_id", "participant_id"]
         }
@@ -230,6 +235,43 @@ fn pipeline(
     Ok(pipeline)
 }
 
+fn session_ending(spec: &Value) -> Result<Option<roomkit::voice::SessionEnding>, ChannelError> {
+    spec.get("session_ending")
+        .map(|limits| {
+            let delay = |key: &str| {
+                limits[key]
+                    .as_f64()
+                    .map(std::time::Duration::try_from_secs_f64)
+                    .transpose()
+            };
+            Ok::<_, ChannelError>(roomkit::voice::SessionEnding {
+                silence_seconds: delay("silence_seconds")?,
+                unanswered_seconds: delay("unanswered_seconds")?,
+                max_duration_seconds: delay("max_duration_seconds")?,
+            })
+        })
+        .transpose()
+}
+
+fn bridge(spec: &Value) -> Result<Option<roomkit::voice::AudioBridgeConfig>, ChannelError> {
+    spec.get("bridge")
+        .filter(|v| v.as_bool() != Some(false))
+        .map(|v| {
+            let mut c = roomkit::voice::AudioBridgeConfig::default();
+            if let Some(enabled) = optional(v, "enabled")? {
+                c.enabled = enabled;
+            }
+            if let Some(limit) = optional(v, "max_participants")? {
+                c.max_participants = limit;
+            }
+            if let Some(strategy) = optional(v, "mixing_strategy")? {
+                c.mixing_strategy = strategy;
+            }
+            Ok::<_, ChannelError>(c)
+        })
+        .transpose()
+}
+
 async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let tts = Arc::new(Tts::from_spec(
         run,
@@ -269,43 +311,14 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         pipeline_speakers: optional(spec, "pipeline_speakers")?.unwrap_or(false),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         max_sentences: optional(spec, "max_sentences")?,
-        session_ending: spec
-            .get("session_ending")
-            .map(|limits| {
-                let delay = |key: &str| {
-                    limits[key]
-                        .as_f64()
-                        .map(std::time::Duration::try_from_secs_f64)
-                        .transpose()
-                };
-                Ok::<_, ChannelError>(roomkit::voice::SessionEnding {
-                    silence_seconds: delay("silence_seconds")?,
-                    unanswered_seconds: delay("unanswered_seconds")?,
-                    max_duration_seconds: delay("max_duration_seconds")?,
-                })
-            })
-            .transpose()?,
+        session_ending: session_ending(spec)?,
+
         tts: (!spec.get("tts").is_some_and(Value::is_null))
             .then(|| -> Arc<dyn roomkit::voice::TtsProvider> { Arc::<Tts>::clone(&tts) }),
         tts_context: optional(spec, "tts_context")?.unwrap_or_default(),
         backend: Some(Arc::<Transport>::clone(&transport)),
-        bridge: spec
-            .get("bridge")
-            .filter(|v| v.as_bool() != Some(false))
-            .map(|v| {
-                let mut c = roomkit::voice::AudioBridgeConfig::default();
-                if let Some(enabled) = optional(v, "enabled")? {
-                    c.enabled = enabled;
-                }
-                if let Some(limit) = optional(v, "max_participants")? {
-                    c.max_participants = limit;
-                }
-                if let Some(strategy) = optional(v, "mixing_strategy")? {
-                    c.mixing_strategy = strategy;
-                }
-                Ok::<_, ChannelError>(c)
-            })
-            .transpose()?,
+        bridge: bridge(spec)?,
+
         interruption: interruption::config(spec, detector.clone())?,
         barge_in_threshold_ms: optional(spec, "barge_in_threshold_ms")?.unwrap_or(200),
         ..Default::default()
@@ -340,7 +353,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         vad_resets,
         recognizer,
         batch: optional(spec, "batch_mode")?.unwrap_or(false),
-        transports: Mutex::new(HashMap::from([("primary".into(), transport.clone())])),
+        transports: Mutex::new(HashMap::from([("primary".into(), Arc::clone(&transport))])),
         pushed: Mutex::default(),
         transport,
         stopped: spec.get("recorder").map(|_| stopped),

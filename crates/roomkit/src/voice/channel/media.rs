@@ -34,6 +34,40 @@ impl Media {
             bridge.remove_session(&session.id);
         }
     }
+    pub(super) async fn transcript(&self, bound: &Bound, text: &str) {
+        let session = &bound.session;
+        if let Some(backend) = &bound.backend
+            && let Err(error) = backend
+                .send_transcription(session, text, Some("user"))
+                .await
+        {
+            tracing::warn!(%error,"sending caller transcript");
+        }
+        let Some(bridge) = &self.bridge else { return };
+        let speaker = {
+            let metadata = lock(&session.metadata);
+            ["caller_display_name", "caller_user"]
+                .iter()
+                .find_map(|k| {
+                    metadata
+                        .get(*k)
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| session.participant_id.as_str())
+                .to_owned()
+        };
+        for (peer, backend) in bridge.get_bridged_sessions(&session.room_id) {
+            if peer.id != session.id
+                && let Err(error) = backend
+                    .send_transcription(&peer, text, Some(&speaker))
+                    .await
+            {
+                tracing::warn!(%error,"sending bridged transcript");
+            }
+        }
+    }
+
     pub(super) fn sent(&self, session: &VoiceSession, chunk: &AudioChunk) {
         let taps = lock(&self.outbound).clone();
         for tap in taps {

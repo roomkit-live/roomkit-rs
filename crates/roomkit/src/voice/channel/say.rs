@@ -102,7 +102,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let room_hooks = hooks.as_ref().filter(|_| bound.is_some());
         let mut text = text.to_owned();
         if let Some(hooks) = room_hooks {
-            let result = hooks.run(TtsText::<true>(text)).await;
+            let Ok(result) = hooks.run_if_reachable(TtsText::<true>(text)).await else {
+                return Ok(());
+            };
             if result.blocked.is_some() {
                 return Ok(());
             }
@@ -195,12 +197,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
             };
             let play = session.playback.play(
                 kind,
-                |barge_in| {
+                async |barge_in| {
                     if !barge_in && let Some(bound) = bound {
                         replaced = Some(super::direct_cut::replacement(bound, backend));
                     }
                     if !barge_in || bound.is_none_or(|b| b.playback_history.flush) {
-                        backend.interrupt(session);
+                        super::interruption::cancel(backend, session).await;
                     }
                 },
                 |id| async move {
@@ -237,7 +239,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                             .0
                             .output
                             .as_ref()
-                            .map(|chain| chain.for_session(session))
+                            .map(|chain| chain.for_transport(session, Some(backend)))
                             .transpose()?;
                         let _echo = lease.as_ref().and_then(|o| o.begin_playback());
                         let processed = super::output::processed(lease.as_ref(), None, None, audio);

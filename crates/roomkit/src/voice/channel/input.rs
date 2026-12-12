@@ -84,11 +84,20 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 }));
             }
         }));
+        let playback = self
+            .0
+            .output
+            .as_ref()
+            .filter(|_| self.backend().is_some_and(|b| !Arc::ptr_eq(b, backend)))
+            .and_then(|o| o.subscribe_playback(backend.as_ref()));
+        let ready = self.subscribe_ready(backend);
         let barge_in = self.subscribe_barge_in(backend.as_ref());
         let taps = self.subscribe_aec_taps(backend.as_ref());
         let mut state = lock(&self.0.state);
         let remove = audio
             .into_iter()
+            .chain(playback)
+            .chain(ready)
             .chain(dtmf)
             .chain(disconnected)
             .chain(barge_in)
@@ -465,6 +474,9 @@ async fn partial<S: ConversationStore>(
         .inner
         .wiring()
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+    if !result.text.trim().is_empty() {
+        bound.activity.heard();
+    }
     if hooks.has_turn_hooks::<PartialTranscriptionEvent>() {
         hooks
             .observe_and_wait(&PartialTranscriptionEvent::new(
@@ -613,7 +625,7 @@ async fn route<S: ConversationStore>(
             if bound.playback_history.flush
                 && let Some(b) = backend
             {
-                b.interrupt(&bound.session);
+                super::interruption::cancel(b.as_ref(), &bound.session).await;
             }
             let (result, _) = turns
                 .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
@@ -675,6 +687,9 @@ async fn wait_for_reply<S: ConversationStore>(
         biased;
         change=cut => {
             let snapshot=change?;
+            if bound.playback_history.flush && let Some(backend) = &bound.backend {
+                super::interruption::cancel(backend.as_ref(), &bound.session).await;
+            }
             let result=guard.0.cancel(CancelOptions::default()).await?;
             let start=snapshot.playback.start;
             super::interruption::record(&kit,bound,result,snapshot.playback,snapshot.position,start).await
@@ -710,6 +725,9 @@ pub(super) async fn submit<'a, S: ConversationStore>(
     // Dropping this reservation on rejection leaves earlier deliveries intact.
     let registration = bound.unheard.register();
     let words = turn.words;
+    if !words.text.trim().is_empty() {
+        bound.activity.heard();
+    }
     let original = turn.audio.map(|frame| (words.text.clone(), frame));
     let epoch = turn
         .epoch
@@ -729,6 +747,7 @@ pub(super) async fn submit<'a, S: ConversationStore>(
         };
         event
     };
+    bound.media.transcript(bound, &event.text).await;
     let mut message = InboundMessage::new(
         session.channel_id.clone(),
         speaker.sender(&event, &session.participant_id),

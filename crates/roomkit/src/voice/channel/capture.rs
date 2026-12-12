@@ -53,11 +53,22 @@ pub(super) async fn relay<S: ConversationStore>(
 ) -> Result<(), ChannelError> {
     while let Some(mut input) = input.recv().await {
         if !input.chunk.data.is_empty() {
-            input.chunk.data = frame(kit, bound, &input).await?.data;
-            input.normalized = None;
+            let processed = frame(kit, bound, &input).await?;
+            input.chunk.data = processed.data.clone();
+            input.normalized = Some(processed);
             input.native = None;
         }
-        if output.send(input).await.is_err() {
+        if bound.media.bridge.is_some() {
+            // A recognizer may stall indefinitely. Keep routing the live call and
+            // bound the unconsumed STT input even when inference falls behind.
+            match output.try_send(input) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    tracing::warn!("dropping a voice recognition frame while the bridge is live");
+                }
+            }
+        } else if output.send(input).await.is_err() {
             break;
         }
     }

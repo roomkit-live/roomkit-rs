@@ -163,6 +163,13 @@ impl AudioBridge {
                 .unwrap_or(16000)
         };
         let mut state = lock(&self.0.state);
+        if state.rooms.values().any(|r| {
+            r.members
+                .get(&session.id)
+                .is_some_and(|m| !Arc::ptr_eq(&session, &m.session))
+        }) {
+            return Err("another bridge session already owns this id".into());
+        }
         let room = state.rooms.entry(room_id.clone()).or_default();
         if !room.members.contains_key(&session.id)
             && room.members.len() >= self.config().max_participants

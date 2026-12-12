@@ -6,7 +6,7 @@ use roomkit::voice::{
 use std::sync::Weak;
 pub(super) fn new(run: Weak<Run>, spec: &Value) -> Result<Arc<Transport>, ChannelError> {
     Ok(Arc::new(Transport {
-        connection: Default::default(),
+        connection: Connection::default(),
         ids: Mutex::new(optional(spec, "session_ids")?.unwrap_or_default()),
         rates: optional(spec, "sample_rates")?.unwrap_or_default(),
         fails: optional(spec, "playback_fails")?.unwrap_or_default(),
@@ -29,9 +29,11 @@ pub(super) fn new(run: Weak<Run>, spec: &Value) -> Result<Arc<Transport>, Channe
         playing: watch::channel(None).0,
     }))
 }
+type Ready = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 type Digit = Arc<dyn Fn(Arc<VoiceSession>, DtmfEvent) + Send + Sync>;
 #[derive(Default)]
 pub(super) struct Connection {
+    pub(super) ready: Mutex<Option<Ready>>,
     pub(super) audio: Mutex<Vec<AudioReceivedCallback>>,
     pub(super) digits: Mutex<Option<Digit>>,
     pub(super) end: Mutex<Option<TransportDisconnectCallback>>,
@@ -64,6 +66,10 @@ impl Transport {
             },
         ));
         self.log("connect", &session);
+        let ready = lock(&self.connection.ready).clone();
+        if let Some(ready) = ready {
+            ready(Arc::clone(&session));
+        }
         lock(&self.played.sessions).insert(id, Arc::downgrade(&session));
         session
     }
@@ -77,10 +83,8 @@ impl Fixture {
     }
     pub(super) fn add_transport(&self, spec: &Value) -> Result<Value, ChannelError> {
         let name: String = field(spec, "backend")?;
-        let backend = lock(&self.transports)
-            .entry(name)
-            .or_insert(new(self.transport.run.clone(), spec)?)
-            .clone();
+        let transport = new(Weak::clone(&self.transport.run), spec)?;
+        let backend = Arc::clone(lock(&self.transports).entry(name).or_insert(transport));
         self.channel.add_backend(backend)?;
         Ok(Value::Null)
     }

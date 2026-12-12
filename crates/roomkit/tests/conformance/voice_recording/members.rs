@@ -61,7 +61,7 @@ impl Fixture {
                 lock(&backend.ids).insert(participant.clone(), id);
             }
             if spec.get("backend").is_some() {
-                options.backend = Some(backend.clone());
+                options.backend = Some(Arc::<Transport>::clone(&backend));
             }
             options.participant_id = Some(ParticipantId::new(participant.clone())?);
             backend

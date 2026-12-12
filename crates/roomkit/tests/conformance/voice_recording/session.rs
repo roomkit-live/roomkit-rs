@@ -87,36 +87,28 @@ impl Fixture {
             .cloned()
             .collect();
         let sessions = lock(&self.sessions);
-        let cut = lock(&self.transport.cancelled);
-        let counts: HashMap<_, _> = sessions
-            .iter()
-            .map(|(who, member)| (who, cut.get(&member.id).copied().unwrap_or(0)))
-            .collect();
-        let chunks = lock(&self.transport.chunks);
-        let heard: HashMap<_, _> = sessions
-            .iter()
-            .map(|(who, member)| {
-                (
-                    who,
-                    chunks
-                        .get(&member.id)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        let mut result = json!({"stages": rows,"cancel_audio":counts,"chunks":heard});
+        let mut result = json!({"stages": rows,"cancel_audio":{},"chunks":{},"dtmf_sent":{}});
+        for (who, m) in sessions.iter() {
+            result["cancel_audio"][who] = json!(
+                lock(&m.transport.cancelled)
+                    .get(&m.id)
+                    .copied()
+                    .unwrap_or_default()
+            );
+            result["chunks"][who] = json!(
+                lock(&m.transport.chunks)
+                    .get(&m.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            );
+            result["dtmf_sent"][who] = json!(
+                lock(&m.transport.digits)
+                    .get(&m.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            );
+        }
         result["sessions"]=lock(&self.history).iter().map(|(who,history)|(who.clone(),json!(history.iter().map(|s|json!({"session_id":s.id,"state":s.state(),"room_id":s.room_id,"participant_id":s.participant_id,"channel_id":s.channel_id})).collect::<Vec<_>>()))).collect();
-        let digits = lock(&self.transport.digits);
-        result["dtmf_sent"] = sessions
-            .iter()
-            .map(|(who, m)| {
-                (
-                    who.clone(),
-                    json!(digits.get(&m.id).map(Vec::as_slice).unwrap_or_default()),
-                )
-            })
-            .collect();
         result["tts_contexts"] = json!(*lock(&self.tts.contexts));
         result["released_contexts"] = json!(*lock(&self.tts.released));
         result["synthesized_voices"] = json!(*lock(&self.tts.voices));
@@ -204,15 +196,7 @@ impl Fixture {
         }
         let who: String = field(spec, "participant_id")?;
         match name {
-            "voice.hang_up" => {
-                let mut options = roomkit::voice::HangUpOptions::default();
-                if let Some(secs) = optional(spec, "within")? {
-                    options.within = std::time::Duration::try_from_secs_f64(secs)?;
-                }
-                self.channel
-                    .hang_up(&self.active(&who)?.session, options)
-                    .await;
-            }
+            "voice.hang_up" => self.hang_up(&who, spec).await?,
             "voice.set_state" => self
                 .active(&who)?
                 .session
@@ -222,36 +206,8 @@ impl Fixture {
                 .set_stt_language(&self.active(&who)?.session, spec["language"].as_str())?,
             "voice.join" => self.bind(run, who, spec).await?,
             "voice.connect" => self.connect(who, spec).await?,
-            "voice.client_disconnected" => {
-                let active = self.active(&who)?;
-                let callback = lock(&lock(&self.sessions)[&who].transport.connection.end)
-                    .clone()
-                    .ok_or("no disconnect receiver")?;
-                callback(active.session);
-            }
-            "voice.dtmf_received" => {
-                let active = self.active(&who)?;
-                let callback = lock(&lock(&self.sessions)[&who].transport.connection.digits)
-                    .clone()
-                    .ok_or("no digit receiver")?;
-                callback(
-                    active.session,
-                    roomkit::voice::DtmfEvent::new(
-                        field::<String>(spec, "digit")?,
-                        field(spec, "duration_ms")?,
-                    ),
-                );
-            }
-            "voice.barge_in" => {
-                let callback = lock(&lock(&self.sessions)[&who].transport.barge_in).clone();
-                if let Some(report) = callback {
-                    let session = self.active(&who)?.session;
-                    std::thread::spawn(move || report(session))
-                        .join()
-                        .map_err(|_| "transport callback panicked")?;
-                    // Give the posted event and its observers a turn before the next step.
-                    roomkit::testing::settle_voice_input(&self.active(&who)?.input).await;
-                }
+            "voice.client_disconnected" | "voice.dtmf_received" | "voice.barge_in" => {
+                self.report(name, &who, spec).await?;
             }
             "voice.send_dtmf" => {
                 let session = Arc::clone(
@@ -309,40 +265,89 @@ impl Fixture {
                     .await?;
                 return Ok(json!({"text": words.text}));
             }
-            "voice.feed" => {
-                let pending = lock(&self.pushed).get(&who).cloned();
-                if let Some((transport, session)) = pending {
-                    let callbacks = lock(&transport.connection.audio).clone();
-                    for data in field::<Vec<String>>(spec, "frames")? {
-                        for callback in &callbacks {
-                            callback(session.clone(), STANDARD.decode(&data)?.into()).await?;
-                        }
-                    }
-                    return Ok(Value::Null);
+            "voice.feed" => self.feed_session(&who, spec).await?,
+            _ => return Err(format!("unsupported voice operation {name}").into()),
+        }
+        Ok(Value::Null)
+    }
+
+    async fn hang_up(&self, who: &str, spec: &Value) -> Result<(), ChannelError> {
+        let mut options = roomkit::voice::HangUpOptions::default();
+        if let Some(secs) = optional(spec, "within")? {
+            options.within = std::time::Duration::try_from_secs_f64(secs)?;
+        }
+        self.channel
+            .hang_up(&self.active(who)?.session, options)
+            .await;
+        Ok(())
+    }
+
+    async fn report(&self, name: &str, who: &str, spec: &Value) -> Result<(), ChannelError> {
+        match name {
+            "voice.client_disconnected" => {
+                let active = self.active(who)?;
+                let callback = lock(&lock(&self.sessions)[who].transport.connection.end)
+                    .clone()
+                    .ok_or("no disconnect receiver")?;
+                callback(active.session);
+            }
+            "voice.dtmf_received" => {
+                let active = self.active(who)?;
+                let callback = lock(&lock(&self.sessions)[who].transport.connection.digits)
+                    .clone()
+                    .ok_or("no digit receiver")?;
+                callback(
+                    active.session,
+                    roomkit::voice::DtmfEvent::new(
+                        field::<String>(spec, "digit")?,
+                        field(spec, "duration_ms")?,
+                    ),
+                );
+            }
+            "voice.barge_in" => {
+                let callback = lock(&lock(&self.sessions)[who].transport.barge_in).clone();
+                if let Some(report) = callback {
+                    let session = self.active(who)?.session;
+                    std::thread::spawn(move || report(session))
+                        .join()
+                        .map_err(|_| "transport callback panicked")?;
+                    // Give the posted event and its observers a turn before the next step.
+                    roomkit::testing::settle_voice_input(&self.active(who)?.input).await;
                 }
-                let active = self.active(&who)?;
-                let transport = lock(&self.sessions)[&who].transport.clone();
-                if !Arc::ptr_eq(&transport, &self.transport) {
-                    let callbacks = lock(&transport.connection.audio).clone();
-                    for frame in field::<Vec<String>>(spec, "frames")? {
-                        for callback in &callbacks {
-                            callback(active.session.clone(), STANDARD.decode(&frame)?.into())
-                                .await?;
-                        }
-                        drain_capture(&active.input).await?;
-                    }
-                    return Ok(Value::Null);
-                }
-                feed(
+            }
+            _ => return Err("unknown transport signal".into()),
+        }
+        Ok(())
+    }
+
+    async fn feed_session(&self, who: &str, spec: &Value) -> Result<(), ChannelError> {
+        let pending = lock(&self.pushed).get(who).cloned();
+        let (transport, session, active) = if let Some((transport, session)) = pending {
+            (transport, session, None)
+        } else {
+            let active = self.active(who)?;
+            let transport = Arc::clone(&lock(&self.sessions)[who].transport);
+            if Arc::ptr_eq(&transport, &self.transport) {
+                return feed(
                     &active.input,
                     spec,
                     self.vad_resets.is_some(),
                     self.recognizer.as_deref().filter(|_| !self.batch),
                 )
-                .await?;
+                .await;
             }
-            _ => return Err(format!("unsupported voice operation {name}").into()),
+            (transport, active.session, Some(active.input))
+        };
+        let callbacks = lock(&transport.connection.audio).clone();
+        for data in field::<Vec<String>>(spec, "frames")? {
+            let frame = STANDARD.decode(&data)?;
+            for callback in &callbacks {
+                callback(Arc::clone(&session), frame.clone().into()).await?;
+            }
+            if let Some(input) = &active {
+                drain_capture(input).await?;
+            }
         }
-        Ok(Value::Null)
+        Ok(())
     }
 }

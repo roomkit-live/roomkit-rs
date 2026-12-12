@@ -241,8 +241,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 .wiring()
                 .channel_hooks(&event.room_id, &self.0.id, &ChannelType::VOICE);
         let result = hooks
-            .run(crate::voice::TtsText::<true>(text.to_owned()))
-            .await;
+            .run_if_reachable(crate::voice::TtsText::<true>(text.to_owned()))
+            .await
+            .ok()?;
         result.blocked.is_none().then_some(result.payload.0)
     }
 
@@ -386,12 +387,12 @@ async fn playback<'a, S: ConversationStore, F: Future<Output = Result<(), Channe
     let mut replaced = None;
     let output = bound.session.playback.play(
         super::idle::Kind::Reply,
-        |barge_in| {
+        async |barge_in| {
             if !barge_in {
                 replaced = Some(super::direct_cut::replacement(bound, backend));
             }
             if !barge_in || bound.playback_history.flush {
-                backend.interrupt(&bound.session);
+                super::interruption::cancel(backend, &bound.session).await;
             }
         },
         |id| async move {

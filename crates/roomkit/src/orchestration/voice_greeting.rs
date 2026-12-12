@@ -37,10 +37,12 @@ pub(super) fn install<S: ConversationStore>(
     farewell: Option<&str>,
     priority: i32,
 ) -> Result<(), RoomKitError> {
-    let register = |hook| {
+    let register = |mut hook: HookRegistration| {
         if let Some(id) = room {
+            hook.name = format!("pipeline{}_{id}", hook.name);
             kit.hook_engine().replace_room_hook(id, hook)
         } else {
+            hook.name = format!("{}_{}", hook.name, uuid::Uuid::new_v4().simple());
             kit.hook_engine().register(hook)
         }
     };

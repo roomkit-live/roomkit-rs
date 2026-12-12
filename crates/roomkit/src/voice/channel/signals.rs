@@ -64,43 +64,92 @@ impl Bound {
     }
 }
 
+/// Binding and transport readiness can arrive in either order.
+#[derive(Default)]
+pub(super) enum Readiness {
+    #[default]
+    Binding,
+    Listening,
+    Announced,
+}
+
 impl<S: ConversationStore> VoiceChannel<S> {
-    pub(super) fn when_ready(kit: &WeakRoomKit<S>, bound: &Bound) {
-        let Some(kit) = kit.upgrade() else {
+    pub(super) fn when_ready(kit: &WeakRoomKit<S>, bound: &Arc<Bound>) {
+        let (Some(kit), Some(hooks)) = (kit.upgrade(), bound.hooks.as_ref()) else {
             return;
         };
-        let Some(hooks) = &bound.hooks else {
-            return;
-        };
-        let inner = Arc::clone(&kit.inner);
-        let session = Arc::clone(&bound.session);
-        let mut stopped = bound.stopped.subscribe();
-        let mut ready = session.readiness.subscribe();
-        let initial = *ready.borrow_and_update();
-        hooks.spawn(Box::pin(async move{
-            let wiring=inner.wiring();
-            wiring.voice_event("voice_session_started",&session,super::super::wiring::session_data(&session)).await;
-            if initial==VoiceSessionState::Active{
-                announce(&inner,session).await;
-            } else if initial!=VoiceSessionState::Ended{
-                // Waiting for a remote transport must not hold the kit's idle barrier.
-                let weak=Arc::downgrade(&inner);
-                tokio::spawn(async move{
-                    tokio::select!{
-                        biased;
-                        _=stopped.wait_for(|done|*done)=>{},
-                        result=ready.wait_for(|state|matches!(state,VoiceSessionState::Active|VoiceSessionState::Ended))=>{
-                            let active=result.is_ok_and(|s|*s==VoiceSessionState::Active);
-                            if active && let Some(inner)=weak.upgrade(){
-                                let hooks=inner.wiring().channel_hooks(&session.room_id,&session.channel_id,&ChannelType::VOICE);
-                                hooks.spawn(Box::pin(async move{ announce(&inner,session).await; }));
-                            }
-                        }
-                    }
-                });
+        let bound = Arc::clone(bound);
+        hooks.spawn(Box::pin(async move {
+            let session = &bound.session;
+            kit.inner
+                .wiring()
+                .voice_event(
+                    "voice_session_started",
+                    session,
+                    super::super::wiring::session_data(session),
+                )
+                .await;
+            *lock(&bound.readiness) = Readiness::Listening;
+            if claim_ready(&bound) {
+                announce(&kit.inner, Arc::clone(session)).await;
             }
         }));
     }
+
+    pub(super) fn subscribe_ready(
+        &self,
+        backend: &Arc<dyn crate::voice::VoiceBackend>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        let owner = Arc::downgrade(backend);
+        let weak = Arc::downgrade(&self.0);
+        backend.on_session_ready(Arc::new(move |session| {
+            let Some(inner) = weak.upgrade() else { return };
+            if session.channel_id != inner.id {
+                return;
+            }
+            let channel = Self(inner);
+            let input = channel.bound_input(&session);
+            if let Some(input) = &input
+                && !input
+                    .0
+                    .backend
+                    .as_ref()
+                    .is_some_and(|b| owner.ptr_eq(&Arc::downgrade(b)))
+            {
+                return;
+            }
+            *lock(&session.ready_transport) = Some(std::sync::Weak::clone(&owner));
+            // Check again after recording the signal to cover a concurrent bind.
+            if let Some(input) = channel.bound_input(&session)
+                && let Some(kit) = channel.0.kit.get().and_then(WeakRoomKit::upgrade)
+                && let Some(hooks) = &input.0.hooks
+                && claim_ready(&input.0)
+            {
+                hooks.spawn(Box::pin(async move {
+                    announce(&kit.inner, session).await;
+                }));
+            }
+        }))
+    }
+}
+
+fn claim_ready(bound: &Bound) -> bool {
+    let mut state = lock(&bound.readiness);
+    if !matches!(*state, Readiness::Listening)
+        || *bound.stopped.borrow()
+        || bound.session.state() == VoiceSessionState::Ended
+    {
+        return false;
+    }
+    if let Some(owner) = &bound.backend
+        && !lock(&bound.session.ready_transport)
+            .as_ref()
+            .is_some_and(|b| b.ptr_eq(&Arc::downgrade(owner)))
+    {
+        return false;
+    }
+    *state = Readiness::Announced;
+    true
 }
 
 async fn announce<S: ConversationStore>(

@@ -54,7 +54,9 @@ impl Sentences {
             }
             let mut piece = sentence.trim().to_owned();
             if let Some(hooks) = &self.gate {
-                let decision = hooks.run(TtsText::<true>(piece)).await;
+                let Ok(decision) = hooks.run_if_reachable(TtsText::<true>(piece)).await else {
+                    continue;
+                };
                 if decision.blocked.is_some() || decision.payload.0.trim().is_empty() {
                     continue;
                 }

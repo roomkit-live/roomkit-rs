@@ -34,6 +34,8 @@ struct Marks {
 pub(super) struct Activity {
     clock: Option<TurnWiring>,
     marks: Mutex<Marks>,
+    goodbye: std::sync::OnceLock<()>,
+    ending: std::sync::OnceLock<()>,
 }
 impl Activity {
     pub(super) fn new(clock: Option<TurnWiring>) -> Self {
@@ -42,6 +44,8 @@ impl Activity {
             .map_or_else(Instant::now, TurnWiring::voice_instant);
         Self {
             clock,
+            goodbye: std::sync::OnceLock::new(),
+            ending: std::sync::OnceLock::new(),
             marks: Mutex::new(Marks {
                 opened: now,
                 heard: now,
@@ -68,12 +72,16 @@ impl Activity {
         marks.speaking = speaking;
         marks.heard = now;
     }
+    pub(super) fn heard(&self) {
+        lock(&self.marks).heard = self.now();
+    }
     pub(super) fn answered(&self) {
         let now = self.now();
         lock(&self.marks).answered = now;
     }
     fn busy(&self, bound: &Bound) -> bool {
-        bound.session.playback.active()
+        bound.unheard.working()
+            || bound.session.playback.active()
             || self
                 .clock
                 .as_ref()
@@ -147,7 +155,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .get(&session.id)
             .filter(|b| std::ptr::eq(b.session.as_ref(), session))
             .cloned();
-        if let Some(bound) = bound {
+        if let Some(bound) = bound
+            && bound.activity.goodbye.set(()).is_ok()
+        {
             if options.within.is_zero() {
                 self.end_session(&bound, SessionEndReason::HangUp).await;
             } else {
@@ -184,7 +194,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 
     async fn end_session(&self, bound: &Bound, reason: SessionEndReason) {
-        if bound.session.state() == VoiceSessionState::Ended || *bound.stopped.borrow() {
+        if bound.activity.ending.set(()).is_err()
+            || bound.session.state() == VoiceSessionState::Ended
+            || *bound.stopped.borrow()
+        {
             return;
         }
         bound.session.set_end_reason(reason);

@@ -11,6 +11,17 @@ use crate::{
 };
 use std::{sync::Arc, time::Duration};
 
+/// Drop queued audio only on transports that advertise cancellation.
+/// Legacy synchronous transports still receive their local stop signal.
+pub(super) async fn cancel(backend: &dyn crate::voice::VoiceBackend, session: &VoiceSession) {
+    use crate::voice::VoiceCapability;
+    if backend.capabilities() & VoiceCapability::INTERRUPTION == VoiceCapability::NONE {
+        backend.interrupt(session);
+    } else if let Err(error) = backend.cancel_audio(session).await {
+        tracing::warn!(%error, "could not cancel queued voice audio");
+    }
+}
+
 pub(super) struct SpeakerCut {
     pub(super) playback: Playback,
     pub(super) position: Option<Duration>,
@@ -38,11 +49,6 @@ pub(super) fn cut_speaker_reply(bound: &Bound, backend: Option<&dyn crate::voice
     playback.freeze(position);
     drop(playback);
     bound.cut.send_modify(|n| *n = n.wrapping_add(1));
-    if bound.playback_history.flush
-        && let Some(backend) = backend
-    {
-        backend.interrupt(&bound.session);
-    }
 }
 
 /// A snapshot starts when this session takes the speaker. Text advances only
