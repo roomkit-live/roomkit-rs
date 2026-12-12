@@ -261,6 +261,10 @@ struct Observer<'a, S: ConversationStore> {
     barge_in: bool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
+    fn holding_reply(&self) -> bool {
+        self.bound.unheard.held()
+    }
+
     fn attribute(
         &self,
         words: &TranscriptionResult,
@@ -304,7 +308,7 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         })
     }
     fn allows_cut(&self, id: u64) -> bool {
-        if !self.bound.accepts_microphone() {
+        if !self.bound.accepts_microphone() || self.bound.unheard.held() {
             return false;
         }
         let position = self
@@ -428,6 +432,50 @@ async fn partial<S: ConversationStore>(
     }
 }
 
+// Keep the hook future in the stream so that a completed delivery cannot
+// drop it halfway through a decision.
+async fn prepare<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Bound,
+    event: Recognition,
+) -> Result<Recognition, ChannelError> {
+    let Recognition::LocalFinal(mut words, frame) = event else {
+        return Ok(event);
+    };
+    let Some(resumed) = bound.unheard.next_final() else {
+        return Ok(Recognition::LocalFinal(words, frame));
+    };
+    let turn = if let Some(kit) = kit.upgrade().filter(|_| !words.text.trim().is_empty()) {
+        let epoch = (bound.pipeline_speakers && !words.segments.is_empty()).then_some(0);
+        let speaker = super::speakers::Attribution::new(&words, epoch);
+        let event = crate::voice::TranscriptionEvent::new(
+            Arc::clone(&bound.session),
+            words.text.clone(),
+            speaker.options(words.language.clone()),
+        );
+        transcription(&kit, bound, &speaker, event)
+            .await?
+            .map(|event| {
+                words.text.clone_from(&event.text);
+                Box::new(crate::voice::pipeline::CompletedTurn {
+                    words,
+                    epoch,
+                    attribution: Some(event),
+                })
+            })
+    } else {
+        None
+    };
+    let cancel = bound.unheard.resolve(&resumed, turn.is_some());
+    if cancel
+        && let Some(handle) = bound.unheard.concurrent()
+        && let Some(kit) = kit.upgrade()
+    {
+        super::interruption::supersede(&kit, &bound.session, &handle).await?;
+    }
+    Ok(Recognition::Resumed(turn, frame, cancel))
+}
+
 async fn route<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Arc<Bound>,
@@ -445,7 +493,7 @@ async fn route<S: ConversationStore>(
         let event = super::native_report::next_event(&mut rx, checks.as_mut()).await?;
         Some((event, (rx, checks)))
     });
-    let mut turns = DuplexTurns::from_stream(events.map(Ok).boxed());
+    let mut turns = DuplexTurns::from_stream(events.then(|e| prepare(kit, bound, e)).boxed());
     turns.speaker_epoch = bound.speakers_enabled.then_some(0);
     turns.semantic = semantic;
     turns.backchannel = backchannel;
@@ -464,13 +512,17 @@ async fn route<S: ConversationStore>(
         };
         turns.take_direct_cut();
         let turn_start = backend.and_then(|b| b.rendered_audio(&bound.session));
+        let registration = bound.unheard.register();
         let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
-        let Some((_, handle)) = handle else {
+        let Some((id, handle)) = handle else {
             continue;
         };
+        registration.bind(id, None);
         let _guard = super::interruption::Active(handle.clone());
         let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
-        if cut && turns.take_direct_cut() {
+        if cut && registration.superseded() {
+            super::interruption::supersede(&kit, &bound.session, &handle).await?;
+        } else if cut && turns.take_direct_cut() {
             // A direct utterance owns its cut and note. Supersede only the older model turn.
             turns
                 .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
@@ -506,13 +558,15 @@ async fn uninterrupted<S: ConversationStore>(
                 let Some(words) = result? else { break; };
                 let Some(kit) = kit.upgrade() else { break; };
                 if pending.len() >= 16 { return Err("voice agent could not keep up with incoming turns".into()); }
+                let registration = bound.unheard.register();
                 if let Some((id,handle)) = submit(&kit,bound,words).await? {
+                    registration.bind(id.clone(), Some(handle.clone()));
                     let receiver = id.as_ref().filter(|_|bound.speakers_enabled).map(|id| {
                         let (tx,rx)=tokio::sync::oneshot::channel();
                         lock(&bound.speaker_replies).insert(id.clone(),tx);
                         rx
                     });
-                    pending.push(wait_for_reply(kit,bound,id,handle,receiver));
+                    pending.push(wait_for_reply(kit,bound,id,handle,receiver,registration));
                 }
             }
         }
@@ -529,6 +583,7 @@ async fn wait_for_reply<S: ConversationStore>(
     id: Option<crate::model::EventId>,
     handle: DeliveryHandle,
     cut: Option<tokio::sync::oneshot::Receiver<super::interruption::SpeakerCut>>,
+    _registration: super::unheard::Registration<'_>,
 ) -> Result<(), ChannelError> {
     let guard = super::interruption::Active(handle);
     let Some(cut) = cut else {

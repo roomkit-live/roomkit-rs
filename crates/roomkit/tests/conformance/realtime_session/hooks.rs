@@ -158,6 +158,31 @@ impl Scripted for RealtimeDelegationEvent {
         Ok(self)
     }
 }
+impl Scripted for roomkit::voice::TranscriptionEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["text"] = json!(self.text);
+        v
+    }
+    fn patched(mut self, patch: &Value) -> Result<Self, String> {
+        if let Some(text) = patch.get("text") {
+            self.text = serde_json::from_value(text.clone()).map_err(|e| e.to_string())?;
+        }
+        Ok(self)
+    }
+}
+impl Scripted for roomkit::voice::TtsText<true> {
+    const MEMBER: &'static str = "text";
+    fn record(&self) -> Value {
+        json!(self.0)
+    }
+    fn patched(self, patch: &Value) -> Result<Self, String> {
+        serde_json::from_value(patch.clone())
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+}
 impl Scripted for RealtimeTranscriptionEvent {
     const MEMBER: &'static str = "voice";
     fn record(&self) -> Value {
@@ -237,6 +262,12 @@ macro_rules! register {
                     $hook, $run
                 )))
             }
+            HookTrigger::OnTranscription => Some($apply!(turn_hook_handler::<
+                roomkit::voice::TranscriptionEvent,
+            >($hook, $run))),
+            HookTrigger::BeforeTts => Some($apply!(turn_hook_handler::<
+                roomkit::voice::TtsText<true>,
+            >($hook, $run))),
             _ => None,
         }
     }};

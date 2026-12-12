@@ -132,7 +132,7 @@ async fn speak(
                 .await?;
             let audio = tts.synthesize_stream(text, voice, None);
             if let Some(bound) = bound {
-                delivery::send(bound, backend, audio).await
+                delivery::send(bound, backend, audio, None).await
             } else {
                 let lease = output.map(|chain| chain.for_session(session)).transpose()?;
                 let _echo = lease.as_ref().and_then(|o| o.begin_playback());

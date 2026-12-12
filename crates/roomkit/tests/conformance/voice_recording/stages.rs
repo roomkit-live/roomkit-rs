@@ -177,6 +177,7 @@ pub(super) struct Transport {
     pub(super) cancel_gate: Option<String>,
     pub(super) cancelled: Mutex<HashMap<String, usize>>,
     pub(super) chunks: Mutex<HashMap<String, Vec<Value>>>,
+    pub(super) audio: Mutex<HashMap<String, Vec<String>>>,
     pub(super) playing: watch::Sender<Option<String>>,
 }
 impl roomkit::voice::VoiceBackend for Transport {
@@ -210,11 +211,13 @@ impl roomkit::voice::VoiceBackend for Transport {
     ) -> VoiceFuture<'a> {
         Box::pin(async move {
             let mut blocks = Vec::new();
+            let mut sent = Vec::new();
             if let roomkit::voice::VoiceAudio::Stream(mut chunks) = audio {
                 while let Some(chunk) = chunks.try_next().await? {
                     if self.played.enabled && !chunk.data.is_empty() {
                         blocks.push(echo::Played::block(&chunk)?);
                     }
+                    sent.extend_from_slice(&chunk.data);
                     lock(&self.chunks)
                         .entry(session.id.clone())
                         .or_default()
@@ -224,6 +227,10 @@ impl roomkit::voice::VoiceBackend for Transport {
                         }));
                 }
             }
+            lock(&self.audio)
+                .entry(session.id.clone())
+                .or_default()
+                .push(STANDARD.encode(sent));
             self.played.render(&session.id, &mut blocks);
             let gate = self
                 .gate
@@ -253,58 +260,6 @@ impl roomkit::voice::VoiceBackend for Transport {
     }
 }
 
-pub(super) struct Tts {
-    word_ms: Option<u16>,
-}
-
-impl Tts {
-    pub(super) fn from_spec(spec: Option<&Value>) -> Result<Self, ChannelError> {
-        let mut params: HashMap<String, u16> = spec
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()?
-            .unwrap_or_default();
-        let word_ms = params.remove("word_ms");
-        if !params.is_empty() {
-            return Err("unsupported scripted TTS options".into());
-        }
-        Ok(Self { word_ms })
-    }
-}
-impl roomkit::voice::TtsProvider for Tts {
-    fn synthesize<'a>(
-        &'a self,
-        _: &'a str,
-        _: Option<&'a str>,
-    ) -> VoiceFuture<'a, roomkit::model::AudioContent> {
-        Box::pin(async { Err("fixture expects streaming synthesis".into()) })
-    }
-    fn synthesize_stream<'a>(
-        &'a self,
-        text: &'a str,
-        _: Option<&'a str>,
-        _: Option<&'a roomkit::voice::TtsContext>,
-    ) -> futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>> {
-        use futures_util::StreamExt;
-        let mut words = text.split_whitespace().peekable();
-        let chunks = std::iter::from_fn(move || {
-            let word = words.next()?;
-            let data = if let Some(ms) = self.word_ms {
-                1_i16.to_le_bytes().repeat(16 * usize::from(ms))
-            } else {
-                let mut data = format!("mock-audio-{word}").into_bytes();
-                if !data.len().is_multiple_of(2) {
-                    data.push(0);
-                }
-                data
-            };
-            Some(Ok(AudioChunk {
-                is_final: words.peek().is_none(),
-                ..AudioChunk::new(data.into())
-            }))
-        });
-        futures_util::stream::iter(chunks).boxed()
-    }
-}
 pub(super) struct Stt(pub(super) Mutex<VecDeque<String>>);
 impl roomkit::voice::SttProvider for Stt {
     fn transcribe<'a>(

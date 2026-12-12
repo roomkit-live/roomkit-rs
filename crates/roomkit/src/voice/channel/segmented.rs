@@ -163,13 +163,16 @@ impl<S: ConversationStore> Capture<'_, S> {
                 let Some(vad) = vad.as_ref() else {
                     break;
                 };
-                if self.turn_clock.is_some() || self.local_wait.is_some() {
+                if self.turn_clock.is_some()
+                    || self.local_wait.is_some()
+                    || self.bound.unheard.enabled()
+                {
                     vad.process_with_rejections(&frame, &self.bound.session.id)?
                 } else {
                     vad.process(&frame, &self.bound.session.id)?
                 }
             };
-            let ended_at = self.observe_end(event.as_ref(), &frame);
+            let ended_at = self.observe_boundary(event.as_ref(), &frame);
             let frame =
                 super::diarization::analyze(self.kit, self.bound, frame, event.clone()).await?;
             if let Some(stage) = &self.bound.diarization {
@@ -182,11 +185,26 @@ impl<S: ConversationStore> Capture<'_, S> {
             }
             self.consume(event, chunk, frame, ended_at).await?;
         }
+        self.bound.unheard.end(false);
         Ok(())
     }
 
-    fn observe_end(&self, event: Option<&VadEvent>, frame: &AudioFrame) -> Option<Instant> {
-        let end = event.filter(|e| e.r#type == VadEventType::SpeechEnd)?;
+    fn observe_boundary(&self, event: Option<&VadEvent>, frame: &AudioFrame) -> Option<Instant> {
+        let event = event?;
+        if event.r#type == VadEventType::SpeechStart {
+            let audible = self.bound.session.playback.id().is_some_and(|id| {
+                self.bound.session.playback.is_direct(id) || lock(&self.bound.playing).audible(id)
+            });
+            self.bound.unheard.start(audible);
+            return None;
+        }
+        if event.r#type != VadEventType::SpeechEnd {
+            return None;
+        }
+        let end = event;
+        self.bound
+            .unheard
+            .end(end.audio_bytes.is_some() && self.stt.is_some());
         // Neither diarization nor a busy turn worker should extend silence.
         let captured = self.turn_clock.as_ref().map(|clock| clock.now());
         if let Some(tap) = &self.bound.speech_taps {
@@ -207,9 +225,12 @@ impl<S: ConversationStore> Capture<'_, S> {
                 tracing::debug!(target: "roomkit::voice::vad", "Local speech start");
                 // The duplex path applies the same playback echo guard as a remote onset.
                 self.window.finish();
-                let playback = self.bound.session.playback.id();
+                let held = self.bound.unheard.held();
+                let playback = self.bound.session.playback.id().filter(|_| !held);
                 self.window = self.bound.begin_speech(playback);
-                self.tx.send(Recognition::LocalOnset(playback)).await?;
+                self.tx
+                    .send(Recognition::LocalOnset { playback, held })
+                    .await?;
                 self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
@@ -237,7 +258,8 @@ impl<S: ConversationStore> Capture<'_, S> {
     }
 
     async fn measure(&self, frame: &AudioFrame) -> Result<(), ChannelError> {
-        if let Some(wait) = self.local_wait
+        if !self.bound.unheard.held()
+            && let Some(wait) = self.local_wait
             && let Some(id) = self.bound.session.playback.id()
             && self.window.advance(
                 frame.data.len() as u64 * 1_000_000

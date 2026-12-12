@@ -749,6 +749,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Speech resumed before the first reply audio holds the reply until transcription. An admitted continuation lasting at least `min_speech_ms` supersedes the unheard answer without a barge-in or a replay in model history. A short, empty or blocked segment releases it (RFC §12.3.12).
+
 - With local VAD, the silence wait after resumed speech counts from the captured speech end, including time queued for turn processing. A complete verdict held during renewed speech uses the configured wait (RFC §12.3.12).
 
 - With local VAD, semantic interruption considers a final STT transcript as soon as it arrives. A pending detector verdict on those final words can interrupt playback (RFC §12.3.13).

@@ -70,6 +70,10 @@ impl Playback {
         }
     }
 
+    pub(super) fn audible(&self, id: u64) -> bool {
+        self.utterance_id == Some(id) && self.first_audio.is_some()
+    }
+
     pub(super) fn note_chunk(&mut self, duration: Option<Duration>) {
         self.first_audio
             .get_or_insert_with(tokio::time::Instant::now);
@@ -166,16 +170,31 @@ pub(super) async fn record<S: ConversationStore>(
     Ok(())
 }
 
+pub(super) async fn supersede<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    session: &VoiceSession,
+    handle: &DeliveryHandle,
+) -> Result<(), ChannelError> {
+    let result = handle
+        .cancel(crate::CancelOptions {
+            reason: crate::SUPERSEDED.into(),
+            ..Default::default()
+        })
+        .await?;
+    mark_unheard(kit, session, result.response_events).await
+}
+
 async fn mark_unheard<S: ConversationStore>(
     kit: &RoomKit<S>,
     session: &VoiceSession,
     answers: Vec<RoomEvent>,
 ) -> Result<(), ChannelError> {
     for answer in answers {
-        if !matches!(&answer.content, EventContent::Text(t) if !t.body.trim().is_empty()) {
+        if answer.r#type != crate::model::EventType::Message {
             continue;
         }
         let mut metadata = answer.metadata;
+        metadata.insert("cancelled".into(), true.into());
         metadata.insert("cancellation_reason".into(), crate::SUPERSEDED.into());
         kit.update_event(
             &session.room_id,

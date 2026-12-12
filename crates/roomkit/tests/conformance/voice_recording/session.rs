@@ -92,6 +92,15 @@ impl Fixture {
             })
             .collect();
         let mut result = json!({"stages": rows,"cancel_audio":counts,"chunks":heard});
+        result["synthesized"] = json!(*lock(&self.tts.calls));
+        let audio = lock(&self.transport.audio);
+        result["audio"] = sessions
+            .iter()
+            .map(|(who, member)| {
+                let sent = audio.get(&member.id).map(Vec::as_slice).unwrap_or_default();
+                (who.clone(), json!(sent))
+            })
+            .collect();
         result["backchannel_contexts"] = json!(
             self.detector
                 .as_ref()

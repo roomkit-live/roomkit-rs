@@ -17,6 +17,7 @@ mod say;
 mod segmented;
 mod session;
 mod speakers;
+mod unheard;
 pub use batch::FlushSttOptions;
 pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
@@ -197,6 +198,7 @@ struct BoundRecognizer {
 }
 
 struct Bound {
+    unheard: unheard::Unheard,
     native_report: Option<native_report::Monitor>,
     batch: Option<Mutex<batch::Buffer>>,
     recording: Option<Arc<recording::Recording>>,
@@ -447,6 +449,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         let output = self.bind_output(&session, &mut capture)?;
         let bound = Arc::new(Bound {
+            unheard: self.unheard(kit, &recognizer, vad.is_some()),
             native_report: monitor,
             batch: self.0.options.batch_mode.then(Mutex::default),
             output,
@@ -500,6 +503,24 @@ impl<S: ConversationStore> VoiceChannel<S> {
         drop(state);
         self.start_recording(&bound, kit);
         Ok(VoiceChannelSession(bound))
+    }
+
+    fn unheard(
+        &self,
+        kit: Option<&WeakRoomKit<S>>,
+        recognizer: &BoundRecognizer,
+        local: bool,
+    ) -> unheard::Unheard {
+        let clock = kit
+            .filter(|_| {
+                local
+                    && recognizer.provider.is_some()
+                    && !recognizer.diarizes
+                    && self.0.options.tts.is_some()
+            })
+            .and_then(WeakRoomKit::upgrade)
+            .map(|k| k.inner.sends.clock());
+        unheard::Unheard::new(clock, self.0.options.interruption_config())
     }
 
     fn start_recording(&self, bound: &Bound, kit: Option<&WeakRoomKit<S>>) {

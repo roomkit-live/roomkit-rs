@@ -378,8 +378,34 @@ pub(super) fn processed<'a>(
     taps: Option<&DebugTapSession>,
     chunks: Chunks<'a>,
 ) -> Chunks<'a> {
+    processed_for_reply(None, output, recording, taps, chunks)
+}
+
+pub(super) fn processed_for_reply<'a>(
+    first: Option<super::unheard::FirstAudio<'a>>,
+    output: Option<&Arc<OutputStream>>,
+    recording: Option<&Arc<Recording>>,
+    taps: Option<&DebugTapSession>,
+    chunks: Chunks<'a>,
+) -> Chunks<'a> {
     let recording = recording.filter(|r| r.captures_output());
     if output.is_none() && recording.is_none() {
+        let chunks = if let Some(gate) = first {
+            stream::try_unfold((chunks, Some(gate)), |(mut chunks, mut gate)| async move {
+                let Some(chunk) = chunks.try_next().await? else {
+                    return Ok(None);
+                };
+                if !chunk.data.is_empty()
+                    && let Some(first) = gate.take()
+                {
+                    first.admit().await;
+                }
+                Ok(Some((chunk, (chunks, gate))))
+            })
+            .boxed()
+        } else {
+            chunks
+        };
         return match taps {
             Some(taps) => super::pcm_chunks::observe(chunks, taps.clone()),
             None => chunks,
@@ -399,50 +425,58 @@ pub(super) fn processed<'a>(
     let taps = taps.cloned();
     let playback = PlaybackGuard(Arc::default());
     let chunks = super::pcm_chunks::aligned(chunks);
-    stream::try_unfold((chunks, None), move |(mut chunks, mut format)| {
-        let output = output.clone();
-        let converter = converter.clone();
-        let taps = taps.clone();
-        let handoff = handoff.clone();
-        let cancelled = playback.flag();
-        async move {
-            // Reserve space before polling the next frame. Reading the final
-            // marker also waits for the preceding accepted tap to finish.
-            let permit = handoff.reserve().await;
-            let Some(mut chunk) = chunks.try_next().await? else {
-                return Ok(None);
-            };
-            if chunk.data.is_empty() {
-                if let Some((rate, channels)) = format {
-                    chunk.sample_rate = rate;
-                    chunk.channels = channels;
-                }
-            } else {
-                let (processed, frame) = if let Some(output) = output {
-                    tokio::task::spawn_blocking(move || {
-                        output
-                            .upgrade()
-                            .ok_or("voice output stream ended")?
-                            .process(chunk, &cancelled, converter.as_deref(), taps.as_ref())
-                    })
-                    .await??
-                } else {
-                    let frame = super::capture::to_frame(&chunk)?;
-                    if let Some(taps) = taps {
-                        taps.before_postprocessors(&frame);
-                        taps.after_postprocessors(&frame);
-                    }
-                    (chunk, frame)
+    stream::try_unfold(
+        (chunks, None, first),
+        move |(mut chunks, mut format, mut first)| {
+            let output = output.clone();
+            let converter = converter.clone();
+            let taps = taps.clone();
+            let handoff = handoff.clone();
+            let cancelled = playback.flag();
+            async move {
+                // Reserve space before polling the next frame. Reading the final
+                // marker also waits for the preceding accepted tap to finish.
+                let permit = handoff.reserve().await;
+                let Some(mut chunk) = chunks.try_next().await? else {
+                    return Ok(None);
                 };
-                chunk = processed;
-                // No await between admitting this frame and yielding it to the
-                // transport. Dropping a suspended processor cannot record it.
-                handoff.submit(frame, permit);
-                format = Some((chunk.sample_rate, chunk.channels));
+                if chunk.data.is_empty() {
+                    if let Some((rate, channels)) = format {
+                        chunk.sample_rate = rate;
+                        chunk.channels = channels;
+                    }
+                } else {
+                    let (processed, frame) = if let Some(output) = output {
+                        tokio::task::spawn_blocking(move || {
+                            output
+                                .upgrade()
+                                .ok_or("voice output stream ended")?
+                                .process(chunk, &cancelled, converter.as_deref(), taps.as_ref())
+                        })
+                        .await??
+                    } else {
+                        let frame = super::capture::to_frame(&chunk)?;
+                        if let Some(taps) = taps {
+                            taps.before_postprocessors(&frame);
+                            taps.after_postprocessors(&frame);
+                        }
+                        (chunk, frame)
+                    };
+                    chunk = processed;
+                    if !chunk.data.is_empty()
+                        && let Some(gate) = first.take()
+                    {
+                        gate.admit().await;
+                    }
+                    // No await between admitting this frame and yielding it to the
+                    // transport. Dropping a suspended processor cannot record it.
+                    handoff.submit(frame, permit);
+                    format = Some((chunk.sample_rate, chunk.channels));
+                }
+                Ok(Some((chunk, (chunks, format, first))))
             }
-            Ok(Some((chunk, (chunks, format))))
-        }
-    })
+        },
+    )
     .boxed()
 }
 

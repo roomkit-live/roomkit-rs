@@ -105,7 +105,10 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                 .voice_map
                 .get(event.source.channel_id.as_str())
                 .map(String::as_str);
-            let body = spoken(self.0.options.tts_filter.as_deref(), &text.body);
+            let Some(text) = self.before_tts(&event, &text.body).await else {
+                return Ok(ChannelOutput::empty());
+            };
+            let body = spoken(self.0.options.tts_filter.as_deref(), &text);
             if self.0.options.tts_filter.is_some() && body.is_empty() {
                 return Ok(ChannelOutput::empty());
             }
@@ -173,6 +176,20 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
 }
 
 impl<S: ConversationStore> VoiceChannel<S> {
+    async fn before_tts(&self, event: &RoomEvent, text: &str) -> Option<String> {
+        let Some(kit) = self.0.kit.get().and_then(crate::WeakRoomKit::upgrade) else {
+            return Some(text.to_owned());
+        };
+        let hooks =
+            kit.inner
+                .wiring()
+                .channel_hooks(&event.room_id, &self.0.id, &ChannelType::VOICE);
+        let result = hooks
+            .decide(crate::voice::TtsText::<true>(text.to_owned()))
+            .await;
+        result.blocked.is_none().then_some(result.payload.0)
+    }
+
     fn listeners(&self, event: &RoomEvent, binding: &ChannelBinding) -> Vec<Arc<Bound>> {
         if binding.output_muted
             || event.r#type == EventType::System
@@ -235,13 +252,25 @@ async fn playback(
 ) -> Result<(), ChannelError> {
     let mut cut = bound.cut.subscribe();
     let mut stopped = bound.stopped.subscribe();
+    let first = bound
+        .unheard
+        .first_audio(event.and_then(|e| e.responds_to.as_ref()));
+    let cancelled = async {
+        if let Some(gate) = &first {
+            gate.cancelled().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    let gate = first.clone();
     tokio::select! {
         biased;
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
+        () = cancelled => Ok(()),
         result = bound.session.playback.play(false, || backend.interrupt(&bound.session), |id| async move {
             *lock(&bound.playing) = Playback::new(id, event, words, backend.rendered_audio(&bound.session));
-            send(bound, backend, chunks).await
+            send(bound, backend, chunks, gate).await
         }) => result,
     }
 }
@@ -250,9 +279,11 @@ pub(super) async fn send(
     bound: &Bound,
     backend: &dyn VoiceBackend,
     chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
+    first: Option<super::unheard::FirstAudio<'_>>,
 ) -> Result<(), ChannelError> {
     let _echo = bound.output.as_ref().and_then(|o| o.begin_playback());
-    let chunks = super::output::processed(
+    let chunks = super::output::processed_for_reply(
+        first,
         bound.output.as_ref(),
         bound.recording.as_ref(),
         bound.speech_taps.as_ref().filter(|t| t.captures_output()),

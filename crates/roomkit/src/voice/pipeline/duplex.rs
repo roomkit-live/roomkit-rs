@@ -48,17 +48,25 @@ pub(crate) enum Recognition {
         ended_at: Option<Instant>,
     },
     // Local capture can detect the next utterance while the previous STT final is in flight.
-    LocalOnset(Option<u64>),
+    LocalOnset {
+        playback: Option<u64>,
+        held: bool,
+    },
     TransportReport(std::sync::Arc<super::backchannel::WordReports>),
     SpeechDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
     SegmentStarted(std::sync::Arc<super::backchannel::SpeechWindow>, bool),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
+    // The transcription hook has already judged this continuation.
+    Resumed(Option<Box<CompletedTurn>>, Option<AudioFrame>, bool),
     // Stable words can confirm an interruption before the local utterance ends.
     StableEvidence(TranscriptionResult),
     StreamEnded,
 }
 
 pub(crate) trait TurnObserver: Send + Sync {
+    fn holding_reply(&self) -> bool {
+        false
+    }
     fn attribute(
         &self,
         _words: &TranscriptionResult,
@@ -286,9 +294,15 @@ impl<'a> DuplexTurns<'a> {
             Recognition::SpeechDuration(window, id) => {
                 return Ok(self.duration_cut(&window, id));
             }
-            Recognition::LocalOnset(overlap) => {
+            Recognition::LocalOnset {
+                playback: overlap,
+                held,
+            } => {
                 if let Some(gate) = self.semantic.as_mut() {
                     gate.start();
+                }
+                if held || self.observer.as_ref().is_some_and(|o| o.holding_reply()) {
+                    return Ok(false);
                 }
                 if self.backchannel.is_some() {
                     return Ok(overlap.is_none() && current.is_none());
@@ -316,6 +330,10 @@ impl<'a> DuplexTurns<'a> {
                 }
                 return Ok(false);
             }
+            Recognition::Resumed(turn, frame, superseded) => {
+                self.resume_turn(turn, frame)?;
+                return Ok(superseded);
+            }
             Recognition::LocalFinal(words, frame) => {
                 if let Some(gate) = self.semantic.as_mut() {
                     gate.recognized();
@@ -328,12 +346,7 @@ impl<'a> DuplexTurns<'a> {
                 return Ok(false);
             }
         };
-        let onset_reply =
-            if self.speaker_epoch.is_some() && (result.is_final || result.is_speech_end) {
-                self.onset_replies.pop_front().flatten()
-            } else {
-                self.onset_replies.front().cloned().flatten()
-            };
+        let onset_reply = self.onset_reply(&result);
         let guarded_reply = onset_reply
             .as_deref()
             .or_else(|| playing.filter(|_| current == target && guard()));
@@ -353,9 +366,17 @@ impl<'a> DuplexTurns<'a> {
             .await
     }
 
+    fn onset_reply(&mut self, result: &TranscriptionResult) -> Option<String> {
+        if self.speaker_epoch.is_some() && (result.is_final || result.is_speech_end) {
+            self.onset_replies.pop_front().flatten()
+        } else {
+            self.onset_replies.front().cloned().flatten()
+        }
+    }
+
     fn captured_owner(&self, event: &Recognition, current: Option<u64>) -> Option<u64> {
-        if let Recognition::LocalOnset(id) = event {
-            return *id;
+        if let Recognition::LocalOnset { playback, .. } = event {
+            return *playback;
         }
         self.speech_window
             .as_ref()
@@ -627,7 +648,7 @@ impl<'a> DuplexTurns<'a> {
         if !evidence_only && !result.is_speech_end && !result.text.trim().is_empty() {
             observer.partial(result).await;
         }
-        matches_capture
+        matches_capture && !observer.holding_reply()
     }
 
     #[cfg(test)]

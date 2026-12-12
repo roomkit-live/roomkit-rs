@@ -72,13 +72,49 @@ impl DuplexTurns<'_> {
         else {
             return Ok(());
         };
-        let gate = self
-            .semantic
-            .as_mut()
-            .ok_or("missing voice turn detector")?;
         if let Some(e) = &attribution {
             words.text.clone_from(&e.text);
         }
+        self.admit(
+            CompletedTurn {
+                epoch: self.speaker_epoch,
+                words,
+                attribution,
+            },
+            frame,
+        )
+    }
+
+    pub(super) fn resume_turn(
+        &mut self,
+        turn: Option<Box<CompletedTurn>>,
+        frame: Option<AudioFrame>,
+    ) -> Result<(), ChannelError> {
+        self.speech_window = None;
+        if let Some(gate) = self.semantic.as_mut() {
+            gate.recognized();
+        }
+        if let Some(turn) = turn {
+            self.admit(*turn, frame)?;
+        }
+        Ok(())
+    }
+
+    fn admit(
+        &mut self,
+        turn: CompletedTurn,
+        frame: Option<AudioFrame>,
+    ) -> Result<(), ChannelError> {
+        let Some(gate) = self.semantic.as_mut() else {
+            if self.ready.len() >= 16 {
+                return Err("voice agent could not keep up with incoming turns".into());
+            }
+            self.ready.push_back(turn);
+            return Ok(());
+        };
+        let CompletedTurn {
+            words, attribution, ..
+        } = turn;
         if (gate.speaker_changed(&words)
             || !same_sender(self.pending_attribution.as_ref(), attribution.as_ref()))
             && let Some(previous) = gate.take()

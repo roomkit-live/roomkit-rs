@@ -13,6 +13,7 @@ mod recognizer;
 mod reset;
 mod session;
 mod stages;
+mod synthesis;
 mod turns;
 use crate::{
     calls::{Called, Unreadable, field, optional},
@@ -30,11 +31,12 @@ use roomkit::{
     },
 };
 use serde_json::{Value, json};
-use stages::{Post, Recorder, Stt, Transport, Tts, Vad};
+use stages::{Post, Recorder, Stt, Transport, Vad};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
+use synthesis::Tts;
 use tokio::sync::watch;
 
 pub(crate) type Channels = Mutex<HashMap<String, Arc<Fixture>>>;
@@ -47,6 +49,7 @@ pub(crate) struct Fixture {
     vad_resets: Option<watch::Receiver<HashMap<String, usize>>>,
     recognizer: Option<Arc<recognizer::Scripted>>,
     transport: Arc<Transport>,
+    tts: Arc<Tts>,
     detector: Option<Arc<interruption::Detector>>,
     stopped: Option<watch::Receiver<HashMap<String, usize>>>,
 }
@@ -187,7 +190,7 @@ fn pipeline(
 }
 
 async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
-    let tts = Tts::from_spec(spec.get("tts"))?;
+    let tts = Arc::new(Tts::from_spec(run, spec.get("tts"))?);
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let recorder = Arc::new(Recorder::default());
@@ -206,6 +209,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         barge_in: Mutex::default(),
         cancelled: Mutex::default(),
         chunks: Mutex::default(),
+        audio: Mutex::default(),
         playing: watch::channel(None).0,
     });
     let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
@@ -231,7 +235,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
                 .map(|s| -> Arc<dyn roomkit::voice::SttProvider> { s })
         }),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
-        tts: Some(Arc::new(tts)),
+        tts: Some(Arc::<Tts>::clone(&tts)),
         backend: Some(Arc::<Transport>::clone(&transport)),
         interruption: interruption::config(spec, detector.clone())?,
         barge_in_threshold_ms: optional(spec, "barge_in_threshold_ms")?.unwrap_or(200),
@@ -251,6 +255,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         async {}
     })?;
     let fixture = Fixture {
+        tts,
         detector,
         echo_activity: echo.as_ref().map(|e| e.active.subscribe()),
         channel,
