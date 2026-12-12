@@ -10,7 +10,7 @@
   ],
   "notes": "min_speech_ms 0: any routed speech supersedes. The reply's synthesis holds at a gate, so none of it was heard.",
   "requires_features": [
-    "voice"
+    "voice_channel_turn_detection"
   ],
   "setup": {
     "channels": [
@@ -45,10 +45,26 @@
         "name": "cut",
         "trigger": "on_barge_in",
         "execution": "async"
+      },
+      {
+        "name": "routed",
+        "trigger": "after_broadcast",
+        "execution": "async",
+        "reactions": [
+          {
+            "when": {
+              "text": "A table for two, noted."
+            },
+            "gate": "published"
+          }
+        ]
       }
     ]
   },
   "steps": [
+    {
+      "open": "published"
+    },
     {
       "call": "voice.open",
       "channel_id": "phone",
@@ -111,11 +127,46 @@
       "idle": true
     },
     {
+      "wait_for": "published"
+    },
+    {
       "call": "voice.settle",
       "channel_id": "phone"
     },
     {
       "idle": true
+    },
+    {
+      "call": "voice.read",
+      "channel_id": "phone",
+      "expect": {
+        "result": {
+          "audio": {
+            "alice": [
+              "bW9jay1hdWRpby1BbW9jay1hdWRpby10YWJsZW1vY2stYXVkaW8tZm9ybW9jay1hdWRpby10d28sAG1vY2stYXVkaW8tbm90ZWQuAA=="
+            ]
+          },
+          "chunks": {
+            "alice": [
+              {
+                "data": "bW9jay1hdWRpby1B"
+              },
+              {
+                "data": "bW9jay1hdWRpby10YWJsZQ=="
+              },
+              {
+                "data": "bW9jay1hdWRpby1mb3I="
+              },
+              {
+                "data": "bW9jay1hdWRpby10d28sAA=="
+              },
+              {
+                "data": "bW9jay1hdWRpby1ub3RlZC4A"
+              }
+            ]
+          }
+        }
+      }
     }
   ],
   "expect": {

@@ -10,7 +10,7 @@
     "RK-12.3.12-019"
   ],
   "requires_features": [
-    "voice"
+    "voice_channel_turn_detection"
   ],
   "setup": {
     "channels": [
@@ -52,7 +52,8 @@
           {
             "gate": "judging",
             "result": {
-              "action": "block"
+              "action": "block",
+              "reason": "Filler speech"
             }
           }
         ]
@@ -70,6 +71,9 @@
     ]
   },
   "steps": [
+    {
+      "open": "published"
+    },
     {
       "call": "voice.open",
       "channel_id": "phone",
@@ -94,7 +98,8 @@
       "transcripts": [
         "Book a table",
         "um"
-      ]
+      ],
+      "playback_gate": "published"
     },
     {
       "call": "voice.feed",
@@ -136,6 +141,9 @@
       "idle": true
     },
     {
+      "wait_for": "published"
+    },
+    {
       "call": "voice.settle",
       "channel_id": "phone"
     },
@@ -149,7 +157,7 @@
           ],
           "audio": {
             "alice": [
-              "$any"
+              "bW9jay1hdWRpby1Zb3VyAG1vY2stYXVkaW8tdGFibGVtb2NrLWF1ZGlvLWJ5AG1vY2stYXVkaW8tdGhlbW9jay1hdWRpby13aW5kb3cAbW9jay1hdWRpby1pcwBtb2NrLWF1ZGlvLXJlYWR5bW9jay1hdWRpby1ub3cuAA=="
             ]
           }
         }
