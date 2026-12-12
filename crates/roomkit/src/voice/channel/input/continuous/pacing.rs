@@ -10,8 +10,8 @@ use tokio::{
 
 const PACE: Duration = Duration::from_millis(250);
 const CARRY: Duration = Duration::from_secs(5);
-pub(super) enum Block {
-    Captured(Input),
+pub(super) enum Block<T = Input> {
+    Captured(T),
     Silence(AudioChunk),
 }
 

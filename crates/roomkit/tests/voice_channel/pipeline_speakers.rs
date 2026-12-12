@@ -344,7 +344,7 @@ async fn pipeline_speakers_preserve_the_continuous_recognizers_endpoint() -> Res
         ))),
         ..Default::default()
     };
-    let (turns, _, calls) = replay_input(stt, Some(pipeline), vec![vec![0, 0]; 3]).await?;
+    let (turns, _, calls) = replay_input(stt, Some(pipeline), vec![vec![1, 0]; 3]).await?;
     assert_eq!(turns, ["good morning"]);
     assert_eq!(calls, 1);
     Ok(())
@@ -425,7 +425,7 @@ async fn the_same_speaker_label_cannot_merge_two_routed_participants() -> Result
         binding,
     )?;
     for _ in 0..2 {
-        input.feed_audio(AudioChunk::new(vec![0, 0].into())).await?;
+        input.feed_audio(AudioChunk::new(vec![1, 0].into())).await?;
     }
     input.finish_input();
     input.wait().await?;

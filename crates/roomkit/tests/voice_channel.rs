@@ -45,7 +45,10 @@ impl SttProvider for Script {
         audio: BoxStream<'a, Result<AudioChunk, ChannelError>>,
         _: Option<&'a str>,
     ) -> BoxStream<'a, Result<TranscriptionResult, ChannelError>> {
+        // Only scripted microphone pulses advance the transcript. A kept
+        // recognizer also receives silence while the microphone is stalled.
         audio
+            .try_filter(|chunk| std::future::ready(chunk.data.iter().any(|b| *b != 0)))
             .map_ok(|_| self.results.lock().unwrap().pop_front().unwrap())
             .boxed()
     }

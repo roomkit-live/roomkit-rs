@@ -75,7 +75,7 @@ async fn the_recorder_retains_postprocessor_metadata_on_interrupt() -> Result<()
         () = call.speaker.started.notified() => {}
     }
     call.input
-        .feed_audio(AudioChunk::new(vec![0, 0].into()))
+        .feed_audio(AudioChunk::new(vec![1, 0].into()))
         .await?;
     tokio::time::timeout(Duration::from_secs(2), say).await??;
     {

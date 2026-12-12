@@ -74,6 +74,20 @@ async fn stage<S: ConversationStore>(
     Ok((chunk, Some(frame)))
 }
 mod pacing;
+
+async fn stage_block<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Arc<Bound>,
+    block: pacing::Block,
+) -> Result<pacing::Block<(AudioChunk, Option<AudioFrame>)>, ChannelError> {
+    match block {
+        pacing::Block::Captured(input) => {
+            stage(kit, bound, input).await.map(pacing::Block::Captured)
+        }
+        pacing::Block::Silence(chunk) => Ok(pacing::Block::Silence(chunk)),
+    }
+}
+
 async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: &dyn SttProvider,
@@ -91,6 +105,8 @@ async fn recognize<S: ConversationStore>(
     while let Some(first) = source.first().await {
         let current = Mutex::new(None::<Arc<SpeechWindow>>);
         let energy = Mutex::new(Energy::default());
+        // A provider can return a transcript before it polls the input.
+        // Apply the first frame's speaker observations before opening it.
         let first = stage(kit, bound, first).await?;
         let mut end = tokio::sync::watch::channel(false);
         let queue = pacing::Cycle::new(
@@ -99,18 +115,18 @@ async fn recognize<S: ConversationStore>(
             keep.then_some(clock.as_ref()),
             &mut end.1,
         );
-        let input = stream::once(async { Ok::<_, ChannelError>(first) }).chain(stream::unfold(
-            queue,
-            |mut queue| async move {
-                let item = match queue.next().await? {
-                    pacing::Block::Captured(input) => stage(kit, bound, input).await,
-                    pacing::Block::Silence(chunk) => Ok((chunk, None)),
-                };
+        let input = stream::once(async { Ok::<_, ChannelError>(pacing::Block::Captured(first)) })
+            .chain(stream::unfold(queue, |mut queue| async move {
+                let item = stage_block(kit, bound, queue.next().await?).await;
                 Some((item, queue))
-            },
-        ));
-        let input = input.then(|chunk| async {
-            let (chunk, frame) = chunk?;
+            }));
+        let input = input.then(|block| async {
+            // Keep the recognizer's clock moving during a capture stall without
+            // counting generated silence toward a caller interruption.
+            let (chunk, frame) = match block? {
+                pacing::Block::Silence(chunk) => return Ok(chunk),
+                pacing::Block::Captured(frame) => frame,
+            };
             measure(&current, &energy, wait, bound, &chunk, &tx).await?;
             if let (Some(stage), Some(frame)) = (&bound.diarization, frame) {
                 stage.delivered(&frame, false)?;
