@@ -132,6 +132,7 @@ pub(super) enum Readiness {
 
 impl<S: ConversationStore> VoiceChannel<S> {
     pub(super) fn when_ready(
+        &self,
         kit: &WeakRoomKit<S>,
         bound: &Arc<Bound>,
     ) -> Result<(), crate::ChannelError> {
@@ -145,6 +146,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
             }
             *state = Readiness::Starting;
         }
+        let by_state = bound.backend.as_ref().is_some_and(|owner| {
+            lock(&self.0.state)
+                .ready_on_activation
+                .iter()
+                .any(|b| b.ptr_eq(&Arc::downgrade(owner)))
+        });
         let bound = Arc::clone(bound);
         hooks.spawn(Box::pin(async move {
             let session = &bound.session;
@@ -157,7 +164,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 )
                 .await;
             bound.notified(Readiness::Listening);
-            if claim_ready(&bound) {
+            if by_state && session.state() != VoiceSessionState::Active {
+                wait_for_active(kit.downgrade(), &bound);
+            } else if claim_ready(&bound, by_state) {
                 announce(&kit.inner, &bound).await;
             }
         }));
@@ -191,7 +200,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             if let Some(input) = channel.bound_input(&session)
                 && let Some(kit) = channel.0.kit.get().and_then(WeakRoomKit::upgrade)
                 && let Some(hooks) = &input.0.hooks
-                && claim_ready(&input.0)
+                && claim_ready(&input.0, false)
             {
                 let hooks = hooks.clone();
                 hooks.spawn(Box::pin(async move {
@@ -202,7 +211,34 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 }
 
-fn claim_ready(bound: &Bound) -> bool {
+// Transports predating on_session_ready report readiness through set_state.
+// An idle session must not keep the kit alive or delay its observer drain.
+fn wait_for_active<S: ConversationStore>(kit: WeakRoomKit<S>, bound: &Arc<Bound>) {
+    use VoiceSessionState::{Active, Ended};
+    let mut ready = bound.session.readiness.subscribe();
+    let mut stopped = bound.stopped.subscribe();
+    let bound = Arc::downgrade(bound);
+    tokio::spawn(async move {
+        let active = tokio::select! {
+            biased;
+            _ = stopped.wait_for(|done| *done) => false,
+            state = ready.wait_for(|s| matches!(s, Active | Ended)) =>
+                state.is_ok_and(|s| *s == Active),
+        };
+        if active
+            && let Some(bound) = bound.upgrade()
+            && let Some(kit) = kit.upgrade()
+            && let Some(hooks) = bound.hooks.clone()
+            && claim_ready(&bound, true)
+        {
+            hooks.spawn(Box::pin(async move {
+                announce(&kit.inner, &bound).await;
+            }));
+        }
+    });
+}
+
+fn claim_ready(bound: &Bound, by_state: bool) -> bool {
     let mut state = lock(&bound.readiness);
     if !matches!(*state, Readiness::Listening)
         || *bound.stopped.borrow()
@@ -210,7 +246,8 @@ fn claim_ready(bound: &Bound) -> bool {
     {
         return false;
     }
-    if let Some(owner) = &bound.backend
+    if !by_state
+        && let Some(owner) = &bound.backend
         && !lock(&bound.session.ready_transport)
             .as_ref()
             .is_some_and(|b| b.ptr_eq(&Arc::downgrade(owner)))

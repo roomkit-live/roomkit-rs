@@ -87,6 +87,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .filter(|_| self.backend().is_some_and(|b| !Arc::ptr_eq(b, backend)))
             .and_then(|o| o.subscribe_playback(backend.as_ref()));
         let ready = self.subscribe_ready(backend);
+        if ready.is_none() {
+            lock(&self.0.state)
+                .ready_on_activation
+                .push(Arc::downgrade(backend));
+        }
         let barge_in = self.subscribe_barge_in(backend.as_ref());
         let taps = self.subscribe_aec_taps(backend.as_ref());
         let mut state = lock(&self.0.state);

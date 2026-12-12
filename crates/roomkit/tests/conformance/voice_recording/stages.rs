@@ -246,7 +246,7 @@ impl roomkit::voice::VoiceBackend for Transport {
         callback: Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>,
     ) -> Option<Box<dyn FnOnce() + Send>> {
         *lock(&self.connection.ready) = Some(callback);
-        None
+        Some(Box::new(|| {}))
     }
     fn start_listening<'a>(&'a self, s: &'a VoiceSession) -> VoiceFuture<'a> {
         self.log("start_listening", s);

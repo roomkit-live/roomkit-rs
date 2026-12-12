@@ -58,6 +58,7 @@ pub struct VoiceSession {
     pub(super) playback: SessionPlayback,
     pub(super) output: Mutex<Option<Arc<OutputStream>>>,
     state: Mutex<VoiceSessionState>,
+    pub(super) readiness: tokio::sync::watch::Sender<VoiceSessionState>,
     pub(super) ready_transport: Mutex<Option<std::sync::Weak<dyn super::VoiceBackend>>>,
     last_usage: Mutex<Metadata>,
     end_reason: Mutex<Option<SessionEndReason>>,
@@ -107,6 +108,7 @@ impl VoiceSession {
             playback: SessionPlayback::default(),
             output: Mutex::default(),
             state: Mutex::new(options.state),
+            readiness: tokio::sync::watch::channel(options.state).0,
             ready_transport: Mutex::default(),
             last_usage: Mutex::default(),
             end_reason: Mutex::default(),
@@ -170,6 +172,7 @@ impl VoiceSession {
             tracing::warn!(session = %self.id, from = ?*state, to = ?next, "undocumented voice session transition");
         }
         *state = next;
+        self.readiness.send_replace(next);
         drop(state);
         if next == Ended
             && let Some(output) = self
@@ -187,5 +190,6 @@ impl VoiceSession {
     pub fn renegotiate(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         *state = VoiceSessionState::Connecting;
+        self.readiness.send_replace(*state);
     }
 }

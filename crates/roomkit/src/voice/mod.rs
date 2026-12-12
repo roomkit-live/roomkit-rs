@@ -179,6 +179,8 @@ pub trait VoiceBackend: Send + Sync + 'static {
         None
     }
     /// Register a notification for newly usable audio paths.
+    /// Return an unsubscribe handle when registered. Returning `None` selects
+    /// the session's transition to [`VoiceSessionState::Active`] as the signal.
     fn on_session_ready(
         &self,
         _callback: Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>,

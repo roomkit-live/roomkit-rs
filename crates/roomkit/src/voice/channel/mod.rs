@@ -231,6 +231,7 @@ struct Inner<S: ConversationStore> {
 #[derive(Default)]
 struct State {
     backends: Vec<Arc<dyn VoiceBackend>>,
+    ready_on_activation: Vec<std::sync::Weak<dyn VoiceBackend>>,
     closed: bool,
     sessions: HashMap<String, Arc<Bound>>,
     unsubscribe: Vec<Box<dyn FnOnce() + Send>>,
@@ -816,7 +817,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     fn activate(&self, bound: &Arc<Bound>) -> Result<(), ChannelError> {
         let kit = self.0.kit.get();
         if let Some(kit) = kit {
-            Self::when_ready(kit, bound)?;
+            self.when_ready(kit, bound)?;
         }
         self.schedule_end(bound, None);
         self.start_recording(bound, kit);
