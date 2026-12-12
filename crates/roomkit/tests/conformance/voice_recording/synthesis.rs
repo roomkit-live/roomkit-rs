@@ -6,6 +6,8 @@ use super::*;
 struct Script {
     word_ms: Option<u16>,
     #[serde(default)]
+    context_level: roomkit::voice::TtsContextLevel,
+    #[serde(default)]
     gates: Vec<Option<String>>,
 }
 
@@ -13,6 +15,8 @@ pub(super) struct Tts {
     run: std::sync::Weak<Run>,
     pub(super) calls: Mutex<Vec<String>>,
     script: Script,
+    pub(super) contexts: Mutex<Vec<Value>>,
+    pub(super) released: Mutex<Vec<String>>,
 }
 
 impl Tts {
@@ -20,6 +24,8 @@ impl Tts {
         Ok(Self {
             run: Arc::downgrade(run),
             calls: Mutex::default(),
+            contexts: Mutex::default(),
+            released: Mutex::default(),
             script: spec
                 .cloned()
                 .map(serde_json::from_value)
@@ -29,6 +35,12 @@ impl Tts {
     }
 }
 impl roomkit::voice::TtsProvider for Tts {
+    fn context_level(&self) -> roomkit::voice::TtsContextLevel {
+        self.script.context_level
+    }
+    fn release_context(&self, id: &str) {
+        lock(&self.released).push(id.to_owned());
+    }
     fn synthesize<'a>(
         &'a self,
         _: &'a str,
@@ -40,7 +52,7 @@ impl roomkit::voice::TtsProvider for Tts {
         &'a self,
         text: &'a str,
         _: Option<&'a str>,
-        _: Option<&'a roomkit::voice::TtsContext>,
+        context: Option<&'a roomkit::voice::TtsContext>,
     ) -> futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>> {
         use futures_util::StreamExt;
         let mut words = text.split_whitespace().peekable();
@@ -61,6 +73,14 @@ impl roomkit::voice::TtsProvider for Tts {
             }))
         });
         futures_util::stream::once(async move {
+            lock(&self.contexts).push(context.map_or(Value::Null,|c|json!({
+                "context_id":c.context_id,"next_turn_id":c.next_turn_id,
+                "turns":c.turns.iter().map(|t| json!({
+                    "turn_id":t.turn_id,"role":t.role,"participant_id":t.participant_id,"text":t.text,
+                    "played_ms":t.played_ms,"interrupted":t.interrupted,
+                    "audio":t.audio.as_ref().map(|a| STANDARD.encode(&a.data))
+                })).collect::<Vec<_>>()
+            })));
             let index = {
                 let mut calls = lock(&self.calls);
                 calls.push(text.to_owned());

@@ -25,6 +25,9 @@ impl Echo {
     }
 }
 impl AecProvider for Echo {
+    fn close(&self) {
+        self.recorder.log_stage("aec", "close", "", None);
+    }
     fn name(&self) -> &'static str {
         "aec"
     }

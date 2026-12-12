@@ -61,6 +61,9 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "channel_id",
             "room_id",
             "participants",
+            "capabilities",
+            "pipeline_speakers",
+            "partials",
             "session_ids",
             "tones",
             "turns",
@@ -69,6 +72,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "dtmf_redaction",
             "recorder",
             "tts",
+            "tts_context",
             "contract",
             "postprocessors",
             "aec",
@@ -108,6 +112,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "vad",
         ],
         "voice.process_outbound" => &["frame", "transport_outbound_format"],
+        "voice.send_dtmf" => &["channel_id", "participant_id", "digit", "duration_ms"],
+        "voice.play" => &["channel_id", "participant_id", "audio", "text"],
         "voice.say" => &["channel_id", "participant_id", "text"],
         "voice.feed" => &[
             "repeat",
@@ -197,6 +203,8 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
     let recorder = Arc::new(Recorder::default());
     let echo = echo::Echo::from_spec(spec, &recorder)?;
     let transport = Arc::new(Transport {
+        capabilities: dtmf::capabilities(spec)?,
+        digits: Mutex::default(),
         played: echo::Played {
             enabled: optional(spec, "playback_callback")?.unwrap_or(false),
             continuous: optional(spec, "reference_continues")?.unwrap_or(false),
@@ -213,8 +221,12 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         audio: Mutex::default(),
         playing: watch::channel(None).0,
     });
-    let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?
-        .map(|words| -> Arc<dyn roomkit::voice::SttProvider> { Arc::new(Stt(Mutex::new(words))) });
+    let partials = optional(spec, "partials")?;
+    let stt = optional::<std::collections::VecDeque<String>>(spec, "transcripts")?.map(
+        |words| -> Arc<dyn roomkit::voice::SttProvider> {
+            Arc::new(Stt(Mutex::new(words), partials))
+        },
+    );
     let vad = Arc::new(Vad::from_steps(spec.get("vad"), Arc::clone(&recorder))?);
     let vad_resets =
         (spec.get("vad").is_some() || spec.get("stt").is_none()).then(|| vad.resets.subscribe());
@@ -235,8 +247,10 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
                 .clone()
                 .map(|s| -> Arc<dyn roomkit::voice::SttProvider> { s })
         }),
+        pipeline_speakers: optional(spec, "pipeline_speakers")?.unwrap_or(false),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         tts: Some(Arc::<Tts>::clone(&tts)),
+        tts_context: optional(spec, "tts_context")?.unwrap_or_default(),
         backend: Some(Arc::<Transport>::clone(&transport)),
         interruption: interruption::config(spec, detector.clone())?,
         barge_in_threshold_ms: optional(spec, "barge_in_threshold_ms")?.unwrap_or(200),
@@ -300,6 +314,16 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         }
     };
     match result {
+        Err(error) if error.is::<roomkit::voice::VoiceSessionEndedError>() => {
+            Ok(Err(crate::errors::named("session_ended")))
+        }
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::Unsupported) =>
+        {
+            Ok(Err(crate::errors::named("not_supported")))
+        }
         Err(error)
             if error
                 .downcast_ref::<std::io::Error>()

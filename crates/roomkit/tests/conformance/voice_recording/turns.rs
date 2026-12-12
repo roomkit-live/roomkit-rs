@@ -55,6 +55,9 @@ impl Detector {
 }
 
 impl TurnDetector for Detector {
+    fn close(&self) {
+        self.recorder.log_stage("turn_detector", "close", "", None);
+    }
     fn name(&self) -> &'static str {
         "scripted turn detector"
     }

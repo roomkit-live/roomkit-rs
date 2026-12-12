@@ -172,6 +172,29 @@ impl Scripted for roomkit::voice::TranscriptionEvent {
         Ok(self)
     }
 }
+impl Scripted for roomkit::voice::TtsText<false> {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        json!({"text": self.0})
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+impl Scripted for roomkit::voice::SpeakerChangeEvent {
+    const MEMBER: &'static str = "voice";
+    fn record(&self) -> Value {
+        let mut v = voice(&self.session);
+        v["speaker_id"] = json!(self.speaker_id);
+        v["source"] = json!(self.source);
+        v["confidence"] = json!(self.confidence);
+        v["is_new_speaker"] = json!(self.is_new_speaker);
+        v
+    }
+    fn patched(self, _: &Value) -> Result<Self, String> {
+        Ok(self)
+    }
+}
 impl Scripted for roomkit::voice::TtsText<true> {
     const MEMBER: &'static str = "text";
     fn record(&self) -> Value {
@@ -264,6 +287,12 @@ macro_rules! register {
             }
             HookTrigger::OnTranscription => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TranscriptionEvent,
+            >($hook, $run))),
+            HookTrigger::OnSpeakerChange => Some($apply!(turn_hook_handler::<
+                roomkit::voice::SpeakerChangeEvent,
+            >($hook, $run))),
+            HookTrigger::AfterTts => Some($apply!(turn_hook_handler::<
+                roomkit::voice::TtsText<false>,
             >($hook, $run))),
             HookTrigger::BeforeTts => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TtsText<true>,

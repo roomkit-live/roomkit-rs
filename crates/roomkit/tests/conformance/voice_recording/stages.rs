@@ -35,6 +35,9 @@ impl Recorder {
 }
 
 impl AudioRecorder for Recorder {
+    fn close(&self) {
+        self.log_stage("recorder", "close", "", None);
+    }
     fn name(&self) -> &'static str {
         "recorder"
     }
@@ -79,6 +82,9 @@ pub(super) struct Post {
     pub(super) width: Option<u16>,
 }
 impl AudioPostProcessor for Post {
+    fn close(&self) {
+        self.recorder.log_stage(&self.name, "close", "", None);
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -113,6 +119,9 @@ pub(super) struct Vad {
     recorder: Arc<Recorder>,
 }
 impl VadProvider for Vad {
+    fn close(&self) {
+        self.recorder.log_stage("vad", "close", "", None);
+    }
     fn name(&self) -> &'static str {
         "vad"
     }
@@ -169,6 +178,8 @@ impl Vad {
 type BargeIn = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
 pub(super) struct Transport {
+    pub(super) capabilities: roomkit::voice::VoiceCapability,
+    pub(super) digits: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) barge_in: Mutex<Option<BargeIn>>,
     pub(super) played: echo::Played,
     pub(super) run: std::sync::Weak<Run>,
@@ -185,7 +196,19 @@ impl roomkit::voice::VoiceBackend for Transport {
         "playback"
     }
     fn capabilities(&self) -> roomkit::voice::VoiceCapability {
-        roomkit::voice::VoiceCapability::BARGE_IN | roomkit::voice::VoiceCapability::INTERRUPTION
+        self.capabilities
+    }
+    fn send_dtmf(
+        &self,
+        session: &VoiceSession,
+        digit: char,
+        options: roomkit::SendDtmfOptions,
+    ) -> Result<(), ChannelError> {
+        lock(&self.digits)
+            .entry(session.id.clone())
+            .or_default()
+            .push(json!({"digit":digit, "duration_ms":options.duration_ms}));
+        Ok(())
     }
     fn on_barge_in(&self, callback: BargeIn) -> Option<Box<dyn FnOnce() + Send>> {
         *lock(&self.barge_in) = Some(callback);
@@ -260,8 +283,43 @@ impl roomkit::voice::VoiceBackend for Transport {
     }
 }
 
-pub(super) struct Stt(pub(super) Mutex<VecDeque<String>>);
+pub(super) struct Stt(
+    pub(super) Mutex<VecDeque<String>>,
+    pub(super) Option<Vec<String>>,
+);
 impl roomkit::voice::SttProvider for Stt {
+    fn supports_streaming(&self) -> bool {
+        self.1.is_some()
+    }
+    fn transcribe_stream<'a>(
+        &'a self,
+        mut audio: futures_util::stream::BoxStream<'a, Result<AudioChunk, ChannelError>>,
+        _: Option<&'a str>,
+    ) -> futures_util::stream::BoxStream<
+        'a,
+        Result<roomkit::voice::TranscriptionResult, ChannelError>,
+    > {
+        use futures_util::{StreamExt, stream};
+        use roomkit::voice::TranscriptionResult;
+        stream::once(async move {
+            let heard = audio.try_next().await?.is_some();
+            let partials = stream::iter(self.1.iter().flatten().filter(move |_| heard).map(|w| {
+                Ok(TranscriptionResult {
+                    is_final: false,
+                    ..TranscriptionResult::new(w.clone())
+                })
+            }));
+            let done = stream::once(async move {
+                while audio.try_next().await?.is_some() {}
+                Ok(TranscriptionResult::new(
+                    lock(&self.0).pop_front().unwrap_or_default(),
+                ))
+            });
+            Ok::<_, ChannelError>(partials.chain(done))
+        })
+        .try_flatten()
+        .boxed()
+    }
     fn transcribe<'a>(
         &'a self,
         _: roomkit::voice::SttAudio,

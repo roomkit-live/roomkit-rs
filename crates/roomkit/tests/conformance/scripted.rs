@@ -1058,7 +1058,7 @@ pub(crate) fn session_hook_handler(
     let name = recorded_name(spec);
     let trigger = spec["trigger"].as_str().unwrap_or_default().to_owned();
     let run = Arc::downgrade(run);
-    move |_payload: SessionStartedEvent, context: RoomContext| {
+    move |payload: SessionStartedEvent, context: RoomContext| {
         let reactions = Arc::clone(&reactions);
         let (name, trigger, run) = (name.clone(), trigger.clone(), Weak::clone(&run));
         Box::pin(async move {
@@ -1067,7 +1067,20 @@ pub(crate) fn session_hook_handler(
                 return Ok(allow);
             };
             let room_id = context.room.id.to_string();
-            run.record_hook(&name, &trigger, &room_id, None, &context);
+            if let Some(session) = payload.session {
+                run.record_payload_hook(
+                    &name,
+                    &trigger,
+                    &room_id,
+                    "voice",
+                    json!({
+                        "session_id": session.id, "channel_id": session.channel_id,
+                        "participant_id": session.participant_id, "room_id": session.room_id
+                    }),
+                );
+            } else {
+                run.record_hook(&name, &trigger, &room_id, None, &context);
+            }
             if let Some(reaction) = reactions.pick(&json!({ "room_id": room_id })) {
                 perform(&run, &reaction, &Scope::in_room(&room_id)).await?;
             }

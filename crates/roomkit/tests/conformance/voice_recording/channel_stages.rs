@@ -52,6 +52,9 @@ impl Filter {
 }
 
 impl AgcProvider for Filter {
+    fn close(&self) {
+        self.recorder.log_stage(self.stage, "close", "", None);
+    }
     fn name(&self) -> &'static str {
         self.stage
     }
@@ -64,6 +67,9 @@ impl AgcProvider for Filter {
 }
 
 impl DenoiserProvider for Filter {
+    fn close(&self) {
+        self.recorder.log_stage(self.stage, "close", "", None);
+    }
     fn name(&self) -> &'static str {
         self.stage
     }
@@ -97,6 +103,9 @@ impl Speakers {
 }
 
 impl DiarizationProvider for Speakers {
+    fn close(&self) {
+        self.recorder.log_stage("diarization", "close", "", None);
+    }
     fn name(&self) -> &'static str {
         "diarization"
     }

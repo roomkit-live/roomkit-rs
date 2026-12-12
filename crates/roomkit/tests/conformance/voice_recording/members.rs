@@ -12,7 +12,8 @@ pub(super) struct Active {
 
 pub(super) struct Member {
     pub(super) id: String,
-    active: Option<Active>,
+    pub(super) active: Option<Active>,
+    pub(super) session: Arc<VoiceSession>,
 }
 
 fn count(rx: &watch::Receiver<HashMap<String, usize>>, stream: &str) -> usize {
@@ -68,6 +69,7 @@ impl Fixture {
             participant,
             Member {
                 id,
+                session: Arc::clone(&active.session),
                 active: Some(active),
             },
         );
@@ -97,12 +99,12 @@ impl Fixture {
         }
         active.input.wait().await?;
         // The blocking release may still own the SDK binding after the last reset.
-        // Once this fixture drops its references, its session dies only after the
-        // channel has removed the old key, so the next bind can safely reuse it.
+        // Keep the ended handle for calls after leave. Wait for the worker's
+        // reference to go away before allowing reuse of the same session id.
         let retired = Arc::downgrade(&active.session);
         drop(active);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while retired.strong_count() != 0 {
+            while retired.strong_count() > 1 {
                 tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             }
         })

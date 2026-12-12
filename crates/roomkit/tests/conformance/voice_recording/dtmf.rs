@@ -8,6 +8,9 @@ struct Tones {
     recorder: Arc<super::Recorder>,
 }
 impl DtmfDetector for Tones {
+    fn close(&self) {
+        self.recorder.log_stage("dtmf", "close", "", None);
+    }
     fn name(&self) -> &'static str {
         "scripted"
     }
@@ -52,4 +55,24 @@ pub(super) fn redaction(spec: &Value) -> Result<Option<DtmfRedaction>, ChannelEr
         Some(value) if value == &serde_json::json!({}) => Ok(Some(DtmfRedaction::default())),
         Some(_) => Err("voice fixture supports the default redaction policy".into()),
     }
+}
+
+pub(super) fn capabilities(spec: &Value) -> Result<roomkit::voice::VoiceCapability, ChannelError> {
+    use roomkit::voice::VoiceCapability as C;
+    let Some(names) = optional::<Vec<String>>(spec, "capabilities")? else {
+        return Ok(C::BARGE_IN | C::INTERRUPTION);
+    };
+    let mut flags = C::NONE;
+    for name in names {
+        flags = flags
+            | match name.as_str() {
+                "interruption" => C::INTERRUPTION,
+                "barge_in" => C::BARGE_IN,
+                "native_aec" => C::NATIVE_AEC,
+                "native_agc" => C::NATIVE_AGC,
+                "dtmf_signaling" => C::DTMF_SIGNALING,
+                _ => return Err(format!("unsupported transport capability {name}").into()),
+            };
+    }
+    Ok(flags)
 }

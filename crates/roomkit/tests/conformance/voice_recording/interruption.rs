@@ -106,7 +106,13 @@ pub(super) fn config(
         strategy,
         min_speech_ms: optional(given, "min_speech_ms")?.unwrap_or(defaults.min_speech_ms),
         backchannel_detector: detector.map(|d| -> Arc<dyn BackchannelDetector> { d }),
-        ..defaults
+        transcript_wait_ms: optional(given, "transcript_wait_ms")?
+            .unwrap_or(defaults.transcript_wait_ms),
+        echo_guard_ms: optional(given, "echo_guard_ms")?.unwrap_or(defaults.echo_guard_ms),
+        flush_partial_tts: optional(given, "flush_partial_tts")?
+            .unwrap_or(defaults.flush_partial_tts),
+        keep_partial_transcript: optional(given, "keep_partial_transcript")?
+            .unwrap_or(defaults.keep_partial_transcript),
     }))
 }
 
