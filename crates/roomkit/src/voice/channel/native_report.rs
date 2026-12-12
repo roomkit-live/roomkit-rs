@@ -139,6 +139,13 @@ impl Monitor {
         self.clear_words();
     }
 
+    // A report with enough captured PCM is runnable without advancing a clock.
+    pub(super) fn ready(&self) -> bool {
+        lock(&self.capture).report.as_ref().is_some_and(|tx| {
+            tx.receiver_count() != 0 && tx.borrow().is_some_and(|d| d >= self.threshold)
+        })
+    }
+
     fn owns_report(&self, audio: &watch::Receiver<Option<Duration>>) -> bool {
         lock(&self.capture)
             .report

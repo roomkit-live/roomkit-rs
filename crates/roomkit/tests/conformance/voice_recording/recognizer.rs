@@ -108,6 +108,7 @@ pub(super) struct Scripted {
     speech_end: bool,
     language: bool,
     continuous: bool,
+    pub(super) can_hold: bool,
     pub(super) frames: tokio::sync::watch::Sender<u64>,
     batches: Arc<Mutex<Vec<Value>>>,
     pub(super) streams: Arc<Mutex<Vec<Value>>>,
@@ -118,6 +119,10 @@ impl Scripted {
         let config: Config = serde_json::from_value(spec.clone())?;
         Ok(Arc::new(Self {
             run: Arc::downgrade(run),
+            can_hold: config
+                .streams
+                .iter()
+                .any(|s| s.gate.is_some() || s.results.iter().any(|r| r.gate.is_some())),
             scripts: Mutex::new(config.streams),
             diarization: config.supports_diarization,
             segmented: config.supports_segmented_diarization,
@@ -164,6 +169,7 @@ impl SttProvider for Scripted {
             diarization: true,
             segmented: true,
             continuous: self.continuous,
+            can_hold: self.can_hold,
             speech_end: self.speech_end,
             language: self.language,
             frames: self.frames.clone(),

@@ -19,6 +19,17 @@ impl std::fmt::Debug for VoiceChannelSession {
     }
 }
 impl VoiceChannelSession {
+    pub(crate) fn pending_work(&self, include_turns: bool) -> bool {
+        let bound = &self.0;
+        !*bound.stopped.borrow()
+            && (*bound.session.playback.pending_cuts.borrow() != 0
+                || bound
+                    .native_report
+                    .as_ref()
+                    .is_some_and(super::native_report::Monitor::ready)
+                || include_turns && bound.unheard.working())
+    }
+
     pub(crate) async fn settle(&self) {
         let Some(probes) = self.0.probes.get() else {
             return;

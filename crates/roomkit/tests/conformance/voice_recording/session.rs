@@ -56,7 +56,9 @@ async fn feed(
         .into();
         chunk.timestamp_ms = optional(spec, "timestamp_ms")?;
         let mut read = recognizer
-            .filter(|_| !local && !chunk.data.is_empty() && repeat == 1)
+            // Repeated frames also cross asynchronous capture stages. Only
+            // scripted holds require queueing them without a consumer.
+            .filter(|stt| !local && !chunk.data.is_empty() && (repeat == 1 || !stt.can_hold))
             .map(|r| r.frames.subscribe());
         input.feed_audio(chunk).await?;
         if let Some(read) = &mut read {
@@ -67,6 +69,33 @@ async fn feed(
         }
     }
     roomkit::testing::settle_voice_input(input).await;
+    Ok(())
+}
+
+// A capture worker may be waiting on a kit task on another executor thread.
+// Repoll after that task completes, including turns from the same STT final.
+async fn settle_room(run: &Run, inputs: &[VoiceChannelSession]) -> Result<(), ChannelError> {
+    let held = run.gates.held_count();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if !run.gates.has_waiters() {
+                roomkit::testing::idle(run.kit()).await;
+            }
+            for input in inputs {
+                roomkit::testing::settle_voice_input(input).await;
+            }
+            let blocked = run.gates.held_count();
+            if blocked > held
+                || !inputs
+                    .iter()
+                    .any(|input| roomkit::testing::voice_input_pending(input, blocked == 0))
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -141,24 +170,31 @@ impl Fixture {
         Ok(result)
     }
 
-    async fn settle(&self, run: &Run) -> Result<(), ChannelError> {
-        let inputs = lock(&self.sessions)
+    pub(super) fn inputs(&self) -> Vec<VoiceChannelSession> {
+        lock(&self.sessions)
             .values()
             .filter_map(|m| m.active.as_ref().map(|a| a.input.clone()))
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    async fn settle(&self, run: &Run) -> Result<(), ChannelError> {
+        let inputs = self.inputs();
         for input in &inputs {
             roomkit::testing::settle_voice_input(input).await;
         }
-        // A real-clock detector may still have a final pending for its configured wait.
+        settle_room(run, &inputs).await?;
+        // An incomplete turn starts its silence timer after inference. If a
+        // different speaker triggers another judgment, wait from that one.
         if let Some(wait) = self.turn_wait {
-            tokio::time::sleep(wait).await;
-            for input in &inputs {
-                roomkit::testing::settle_voice_input(input).await;
+            let mut verdicts = self.recorder.judgments.subscribe();
+            loop {
+                verdicts.borrow_and_update();
+                tokio::time::sleep(wait).await;
+                settle_room(run, &inputs).await?;
+                if !verdicts.has_changed()? {
+                    break;
+                }
             }
-        }
-        // A script may deliberately hold a non-voice task until after this step.
-        if !run.gates.has_waiters() {
-            roomkit::testing::idle(run.kit()).await;
         }
         if self.transport.played.continuous
             && let Some(mut active) = self.echo_activity.clone()
@@ -207,7 +243,7 @@ impl Fixture {
             "voice.join" => self.bind(run, who, spec).await?,
             "voice.connect" => self.connect(who, spec).await?,
             "voice.client_disconnected" | "voice.dtmf_received" | "voice.barge_in" => {
-                self.report(name, &who, spec).await?;
+                self.report(run, name, &who, spec).await?;
             }
             "voice.send_dtmf" => {
                 let session = Arc::clone(
@@ -282,7 +318,13 @@ impl Fixture {
         Ok(())
     }
 
-    async fn report(&self, name: &str, who: &str, spec: &Value) -> Result<(), ChannelError> {
+    async fn report(
+        &self,
+        run: &Run,
+        name: &str,
+        who: &str,
+        spec: &Value,
+    ) -> Result<(), ChannelError> {
         match name {
             "voice.client_disconnected" => {
                 let active = self.active(who)?;
@@ -307,12 +349,26 @@ impl Fixture {
             "voice.barge_in" => {
                 let callback = lock(&lock(&self.sessions)[who].transport.barge_in).clone();
                 if let Some(report) = callback {
+                    let held = run.gates.held_count();
                     let session = self.active(who)?.session;
                     std::thread::spawn(move || report(session))
                         .join()
                         .map_err(|_| "transport callback panicked")?;
-                    // Give the posted event and its observers a turn before the next step.
-                    roomkit::testing::settle_voice_input(&self.active(who)?.input).await;
+                    // The next step may open the playback gate. First let the cut
+                    // finish or reach its own scripted hook gate.
+                    let input = self.active(who)?.input;
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        loop {
+                            roomkit::testing::settle_voice_input(&input).await;
+                            if run.gates.held_count() > held
+                                || !roomkit::testing::voice_input_pending(&input, false)
+                            {
+                                return;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await?;
                 }
             }
             _ => return Err("unknown transport signal".into()),

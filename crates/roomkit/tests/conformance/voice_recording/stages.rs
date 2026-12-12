@@ -12,6 +12,7 @@ use tokio::sync::watch;
 pub(super) struct Recorder {
     pub(super) rows: Mutex<Vec<Value>>,
     pub(super) with_artifact: bool,
+    pub(super) judgments: watch::Sender<usize>,
 }
 
 impl Recorder {

@@ -80,11 +80,16 @@ impl VirtualClock {
 
     /// Moves the clock `by` forward, ending every wait due by then, in the
     /// order they fall due.
-    async fn advance(&self, by: Duration) {
+    async fn advance(&self, by: Duration, run: Option<&Run>) {
         let target = lock(&self.state).moved + by;
         while let Some(timer) = self.next_due(target) {
             if timer.wake.send(()).is_ok() {
                 resumed().await;
+                // A voice worker on another thread may still be preparing the
+                // next silence window. Poll it before skipping to the target.
+                if let Some(run) = run {
+                    crate::voice_recording::poll_inputs(run).await;
+                }
             }
         }
         resumed().await;
@@ -161,10 +166,10 @@ async fn a_captured_deadline_can_be_registered_before_or_after_it_passes() {
 
     let clock = VirtualClock::new();
     let deadline = clock.now() + Duration::from_millis(500);
-    clock.advance(Duration::from_millis(400)).await;
+    clock.advance(Duration::from_millis(400), None).await;
     let mut wait = clock.sleep_until(deadline);
     assert!(wait.as_mut().now_or_never().is_none());
-    clock.advance(Duration::from_millis(100)).await;
+    clock.advance(Duration::from_millis(100), None).await;
     assert!(wait.now_or_never().is_some());
     tokio::time::timeout(Duration::from_secs(1), clock.sleep_until(deadline))
         .await
@@ -195,7 +200,7 @@ pub(crate) async fn advance(run: &Run, spec: &Value) -> Called {
         return Ok(Value::Null);
     }
     let ms = spec["ms"].as_u64().unwrap_or_default();
-    clock.advance(Duration::from_millis(ms)).await;
+    clock.advance(Duration::from_millis(ms), Some(run)).await;
     Ok(Value::Null)
 }
 

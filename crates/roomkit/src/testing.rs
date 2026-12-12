@@ -110,6 +110,14 @@ pub async fn settle_voice_input(input: &crate::voice::VoiceChannelSession) {
     input.settle().await;
 }
 
+/// Check for admitted voice work running outside the input worker. A scripted
+/// transport can hold a reply while still allowing a cut to finish.
+#[doc(hidden)]
+#[must_use]
+pub fn voice_input_pending(input: &crate::voice::VoiceChannelSession, include_turns: bool) -> bool {
+    input.pending_work(include_turns)
+}
+
 /// Wait for publications already queued by a worker to be handled by the room owner.
 #[doc(hidden)]
 pub async fn settle_distributed_publications(

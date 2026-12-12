@@ -78,6 +78,7 @@ impl TurnDetector for Detector {
                 tokio::time::timeout(Duration::from_secs(10), run.gates.hold(gate)).await
             })?;
         }
+        self.recorder.judgments.send_modify(|n| *n += 1);
         Ok(TurnDecision {
             confidence: entry.confidence.unwrap_or(1.0),
             suggested_wait_ms: entry.suggested_wait_ms,

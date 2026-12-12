@@ -135,6 +135,15 @@ impl Gates {
             .is_some_and(|(a, b)| a < b)
     }
 
+    pub(crate) fn held_count(&self) -> usize {
+        self.gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|gate| gate.opened.receiver_count() > 0 && !*gate.opened.borrow())
+            .count()
+    }
+
     pub(crate) fn has_waiters(&self) -> bool {
         self.gates
             .lock()

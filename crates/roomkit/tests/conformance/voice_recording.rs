@@ -42,6 +42,15 @@ use synthesis::Tts;
 use tokio::sync::watch;
 
 pub(crate) type Channels = Mutex<HashMap<String, Arc<Fixture>>>;
+pub(crate) async fn poll_inputs(run: &Run) {
+    let channels: Vec<_> = lock(&run.recording_channels).values().cloned().collect();
+    for channel in channels {
+        for input in channel.inputs() {
+            roomkit::testing::settle_voice_input(&input).await;
+        }
+    }
+}
+
 type Incoming = (Arc<Transport>, Arc<VoiceSession>);
 
 pub(crate) struct Fixture {
