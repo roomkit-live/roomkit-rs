@@ -139,6 +139,60 @@ fn a_busy_stream_keeps_the_reset_reason_until_its_owner_releases_it() {
     assert!(!spans[0].attributes.contains_key(Attr::PIPELINE_FRAMES));
 }
 
+#[derive(Debug)]
+struct EndingVad {
+    pipeline: std::sync::Weak<AudioPipeline>,
+    close: bool,
+}
+
+impl VadProvider for EndingVad {
+    fn name(&self) -> &'static str {
+        "ending-vad"
+    }
+
+    fn process(&self, frame: &AudioFrame, _: &str) -> Result<Option<VadEvent>, ChannelError> {
+        if frame.data[0] == 1 {
+            return Ok(Some(VadEvent::new(VadEventType::SpeechStart)));
+        }
+        let pipeline = self.pipeline.upgrade().unwrap();
+        if self.close {
+            pipeline.close();
+        } else {
+            pipeline.reset();
+        }
+        Ok(Some(VadEvent::new(VadEventType::SpeechEnd)))
+    }
+}
+
+// Python: tests/test_telemetry.py::test_reset_during_vad_ignores_the_previous_segment
+#[test]
+fn teardown_requested_by_the_detector_wins_over_its_speech_end() {
+    for close in [false, true] {
+        let provider = Arc::new(MockTelemetryProvider::default());
+        let pipeline = Arc::new_cyclic(|weak| {
+            AudioPipeline::new(
+                AudioPipelineConfig {
+                    telemetry: Some(Arc::<MockTelemetryProvider>::clone(&provider)),
+                    vad: Some(Arc::new(EndingVad {
+                        pipeline: weak.clone(),
+                        close,
+                    })),
+                    ..Default::default()
+                },
+                AudioPipelineOptions::default(),
+            )
+            .unwrap()
+        });
+        pipeline.process_inbound_stream("lane", &frame(1)).unwrap();
+        pipeline.process_inbound_stream("lane", &frame(2)).unwrap();
+        assert_eq!(provider.get_active_spans().len(), 0);
+        let spans = provider.completed_spans();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].status, "cancelled");
+        assert!(!spans[0].attributes.contains_key(Attr::PIPELINE_FRAMES));
+    }
+}
+
 // Python: tests/test_telemetry.py::test_no_segment_span_without_vad
 #[test]
 fn counters_are_cumulative_per_stream_and_restart_after_release() {

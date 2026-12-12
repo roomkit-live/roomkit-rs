@@ -202,6 +202,7 @@ impl AudioPipeline {
         // Its owner will cancel the segment when it releases the slot.
         if vad_event.is_some()
             && capture.metrics.enabled()
+            && !super::operation::changing_here(self)
             && !self.streams.teardown_pending(stream)
         {
             capture
