@@ -200,6 +200,7 @@ fn speak_turn(
         }
     }
     SpeakTurn {
+        cut: latest_cut(&recent, context, channel),
         recent: recent.into_iter().map(SharedRoomEvent::new).collect(),
         people,
         channel_id: channel.to_string(),
@@ -207,6 +208,58 @@ fn speak_turn(
         thought,
         ..SpeakTurn::new(event.clone())
     }
+}
+
+/// Use the same trusted cut records as the prompt, even after recall has
+/// stripped internal events from the policy's visible conversation.
+fn latest_cut(
+    recent: &[RoomEvent],
+    context: &RoomContext,
+    channel: &roomkit::model::ChannelId,
+) -> Option<crate::speaking::CutReply> {
+    let answer = recent
+        .iter()
+        .rev()
+        .find(|e| e.source.channel_id == *channel)?;
+    if roomkit_core::rules::edits::is_deleted(answer) {
+        return None;
+    }
+    let host = current_turn_host();
+    let record = host
+        .iter()
+        .flat_map(roomkit::TurnHost::voice_cut_records)
+        .chain(context.recent_events.iter().filter(|event| {
+            roomkit_core::rules::transcript::voice_cut_record(event, channel, context)
+        }))
+        .filter(|record| {
+            record
+                .metadata
+                .get("answer_responds_to")
+                .and_then(serde_json::Value::as_str)
+                == answer
+                    .responds_to
+                    .as_ref()
+                    .map(roomkit::model::EventId::as_str)
+        })
+        .max_by_key(|record| record.created_at)?;
+    if record.created_at < answer.created_at {
+        return None;
+    }
+    Some(crate::speaking::CutReply {
+        text: if let roomkit::model::EventContent::Text(text) = &record.content {
+            text.body.clone()
+        } else {
+            String::new()
+        },
+        played_ms: record
+            .metadata
+            .get("played_ms")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or_default()
+            .max(0.0)
+            .trunc(),
+        at: record.created_at,
+    })
 }
 
 pub(super) fn notes(decision: Option<&SpeakDecision>) -> Vec<String> {
