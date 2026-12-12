@@ -355,8 +355,9 @@ pub(crate) fn framework_mismatches(
         let here = format!("{path}[{position}]");
         if let Some(Value::Array(group)) = item.get("$unordered") {
             let group: Vec<Value> = group.iter().map(as_event).collect();
-            let end = (cursor + group.len()).min(actual.len());
-            found.extend(unordered_items(&group, &actual[cursor..end], &here, names));
+            let remaining = actual.get(cursor..).unwrap_or_default();
+            let end = group.len().min(remaining.len());
+            found.extend(unordered_items(&group, &remaining[..end], &here, names));
             cursor += group.len();
             continue;
         }
@@ -373,6 +374,16 @@ pub(crate) fn framework_mismatches(
         ));
     }
     found
+}
+
+#[test]
+fn a_missing_event_before_an_unordered_group_reports_both_mismatches() {
+    let expected = [
+        serde_json::json!("first"),
+        serde_json::json!({"$unordered":["next"]}),
+    ];
+    let errors = framework_mismatches(&expected, &[], "events", &mut Names::default());
+    assert_eq!(errors.len(), 2);
 }
 
 fn as_event(item: &Value) -> Value {
