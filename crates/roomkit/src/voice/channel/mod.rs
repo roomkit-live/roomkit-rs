@@ -467,7 +467,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
         let speech_taps = capture.speech_taps().cloned();
         let release_stages = self.0.output.is_some()
-            || vad.is_some()
+            || (vad.is_some() && self.0.dsp.offloads_vad())
             || dsp
             || speech_taps.is_some()
             || diarizer.is_some()

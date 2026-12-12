@@ -25,6 +25,10 @@ impl Inbound {
         ))
     }
 
+    pub(super) fn offloads_vad(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(super) async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
@@ -48,7 +52,7 @@ impl Bound {
         frame: &AudioFrame,
         with_rejections: bool,
     ) -> Result<Option<VadEvent>, ChannelError> {
-        if self.dsp.0.is_none() {
+        if !self.dsp.offloads_vad() {
             return self.detect_frame(frame, with_rejections);
         }
         let frame = frame.clone();
