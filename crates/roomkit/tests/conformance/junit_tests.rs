@@ -57,7 +57,7 @@ fn each_scenario_is_written_with_its_outcome(pass: &Pass) {
     }
     let root = suite_of(&[
         reads_room("reads-its-room", "r1"),
-        json!({"id": "unavailable-feature", "requires_features": ["voice", "protocol_trace"],
+        json!({"id": "unavailable-feature", "requires_features": ["fixture_a", "fixture_b"],
                "steps": [{"call": "unsupported_media_step"}]}),
         reads_room("reads-another-room", "r2"),
         reads_room("listed-as-failing", "r2"),
@@ -105,7 +105,7 @@ fn each_scenario_is_written_with_its_outcome(pass: &Pass) {
     assert_eq!(
         cases[4],
         format!(
-            r#"{}><skipped message="missing scenario features: voice, protocol_trace"/></testcase>"#,
+            r#"{}><skipped message="missing scenario features: fixture_a, fixture_b"/></testcase>"#,
             case("unavailable-feature")
         )
     );

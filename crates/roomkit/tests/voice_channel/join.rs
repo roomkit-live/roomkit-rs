@@ -165,3 +165,44 @@ fn bridge_session_ids_are_exclusive_until_their_history_is_released() -> Result<
     assert_eq!(bridge.get_participant_count(&second), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn refusing_an_ended_direct_session_leaves_the_slot_free() -> Result<(), ChannelError> {
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::new(Calls::default())),
+            bridge: Some(roomkit::voice::AudioBridgeConfig {
+                max_participants: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    let binding = kit
+        .attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let session = || {
+        Arc::new(VoiceSession::new(
+            "call".into(),
+            room.clone(),
+            ParticipantId::new("alice").unwrap(),
+            id.clone(),
+            VoiceSessionOptions::default(),
+        ))
+    };
+    let closed = session();
+    closed.set_state(roomkit::voice::VoiceSessionState::Ended)?;
+    assert!(voice.bind_session(closed, &room, binding.clone()).is_err());
+    let current = session();
+    voice.bind_session(Arc::clone(&current), &room, binding)?;
+    voice.unbind_session(&current);
+    Ok(())
+}

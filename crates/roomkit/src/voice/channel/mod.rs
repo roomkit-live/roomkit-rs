@@ -538,6 +538,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: &ChannelBinding,
     ) -> Result<(), ChannelError> {
+        if session.state() == super::VoiceSessionState::Ended {
+            return Err("cannot bind an ended voice session".into());
+        }
         if session.room_id != *room_id
             || binding.room_id != *room_id
             || binding.channel_id != self.0.id
@@ -606,7 +609,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .insert(bound.session.id.clone(), Arc::clone(&bound));
         drop(state);
         if listening {
-            self.activate(&bound)?;
+            self.activate(&bound).inspect_err(|_| self.stop(&bound))?;
         }
         Ok(VoiceChannelSession(bound))
     }
