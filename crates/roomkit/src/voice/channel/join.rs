@@ -142,7 +142,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         lock(&self.0.state)
             .sessions
             .get(&session.id)
-            .filter(|b| std::ptr::eq(b.session.as_ref(), session))
+            .filter(|b| std::ptr::eq(b.session.as_ref(), session) && !*b.stopped.borrow())
             .cloned()
             .map(VoiceChannelSession)
     }
@@ -162,6 +162,10 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
         if let Some(backend) = &self.created {
             backend.start_listening(&self.session).await?;
         }
+        let input = self
+            .channel
+            .bound_input(&self.session)
+            .ok_or("voice session closed before admission")?;
         crate::voice::admit(
             Arc::clone(&kit.inner),
             &self.session.room_id,
@@ -170,12 +174,7 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             None,
         )
         .await?;
-        let input = self
-            .channel
-            .bound_input(&self.session)
-            .ok_or("voice session closed during join")?;
-        VoiceChannel::<S>::when_ready(&kit.downgrade(), &input.0);
-        Ok(())
+        self.channel.activate(&input.0)
     }
 
     fn release(&mut self) {

@@ -138,7 +138,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 
     fn subscribe_aec_taps(&self, backend: &dyn VoiceBackend) -> Option<Box<dyn FnOnce() + Send>> {
-        if !self.0.options.native_aec_taps() {
+        if !self.0.options.native_aec_taps(Some(backend)) {
             return None;
         }
         let weak = Arc::downgrade(&self.0);
@@ -287,18 +287,7 @@ pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
         return;
     };
     let session = &bound.session;
-    // A conversation on the bridge answers every leg, including a silent listener.
-    if bound
-        .media
-        .bridge
-        .as_ref()
-        .is_some_and(|bridge| bridge.get_participant_count(&session.room_id) > 1)
-        && let Ok(channel) = kit.voice_channel(&session.channel_id)
-    {
-        for peer in channel.sessions(&session.room_id) {
-            peer.activity.answered();
-        }
-    }
+    answer_bridge(&kit, bound);
     let hooks = kit.inner.wiring().channel_hooks(
         &session.room_id,
         &session.channel_id,
@@ -476,6 +465,7 @@ async fn partial<S: ConversationStore>(
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
     if !result.text.trim().is_empty() {
         bound.activity.heard();
+        answer_bridge(&kit, bound);
     }
     if hooks.has_turn_hooks::<PartialTranscriptionEvent>() {
         hooks
@@ -727,6 +717,7 @@ pub(super) async fn submit<'a, S: ConversationStore>(
     let words = turn.words;
     if !words.text.trim().is_empty() {
         bound.activity.heard();
+        answer_bridge(kit, bound);
     }
     let original = turn.audio.map(|frame| (words.text.clone(), frame));
     let epoch = turn
@@ -831,4 +822,20 @@ async fn transcription<S: ConversationStore>(
         .check_participant(kit, session, &mut decision.payload)
         .await?;
     Ok(Some(decision.payload))
+}
+
+fn answer_bridge<S: ConversationStore>(kit: &RoomKit<S>, bound: &Bound) {
+    let session = &bound.session;
+    // A conversation on the bridge answers every leg, including a silent listener.
+    if bound
+        .media
+        .bridge
+        .as_ref()
+        .is_some_and(|bridge| bridge.get_participant_count(&session.room_id) > 1)
+        && let Ok(channel) = kit.voice_channel(&session.channel_id)
+    {
+        for peer in channel.sessions(&session.room_id) {
+            peer.activity.answered();
+        }
+    }
 }

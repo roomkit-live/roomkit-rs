@@ -12,7 +12,7 @@ use crate::{
 use std::{sync::Arc, time::Duration};
 
 /// Drop queued audio only on transports that advertise cancellation.
-/// Legacy synchronous transports still receive their local stop signal.
+/// Synchronous transports still receive their local stop signal.
 pub(super) async fn cancel(backend: &dyn crate::voice::VoiceBackend, session: &VoiceSession) {
     use crate::voice::VoiceCapability;
     if backend.capabilities() & VoiceCapability::INTERRUPTION == VoiceCapability::NONE {

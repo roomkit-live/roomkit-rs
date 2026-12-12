@@ -3,7 +3,7 @@ use super::{Bound, VoiceChannel, lock};
 use crate::{
     ConversationStore, WeakRoomKit,
     model::ChannelType,
-    voice::{AudioLevelEvent, VoiceSession, VoiceSessionState},
+    voice::{AudioLevelEvent, VoiceSessionState},
 };
 use roomkit_core::ops::{Environment, SystemEnvironment};
 use std::{
@@ -52,6 +52,33 @@ impl Bound {
     }
 
     pub(super) fn announce_end(&self) {
+        // Admission may fail or be cancelled before a session is announced.
+        // A running notification owns the handoff to the end event.
+        {
+            let mut state = lock(&self.readiness);
+            match *state {
+                Readiness::Binding | Readiness::Ending => return,
+                Readiness::Starting | Readiness::Announcing => {
+                    *state = Readiness::Ending;
+                    return;
+                }
+                Readiness::Listening | Readiness::Announced => *state = Readiness::Ending,
+            }
+        }
+        self.emit_end();
+    }
+
+    fn notified(&self, next: Readiness) {
+        let mut state = lock(&self.readiness);
+        if matches!(*state, Readiness::Ending) {
+            drop(state);
+            self.emit_end();
+        } else {
+            *state = next;
+        }
+    }
+
+    fn emit_end(&self) {
         if let Some(hooks) = &self.hooks
             && let Some((wiring, _, _)) = hooks.wired()
         {
@@ -69,15 +96,28 @@ impl Bound {
 pub(super) enum Readiness {
     #[default]
     Binding,
+    Starting,
     Listening,
+    Announcing,
     Announced,
+    Ending,
 }
 
 impl<S: ConversationStore> VoiceChannel<S> {
-    pub(super) fn when_ready(kit: &WeakRoomKit<S>, bound: &Arc<Bound>) {
+    pub(super) fn when_ready(
+        kit: &WeakRoomKit<S>,
+        bound: &Arc<Bound>,
+    ) -> Result<(), crate::ChannelError> {
         let (Some(kit), Some(hooks)) = (kit.upgrade(), bound.hooks.as_ref()) else {
-            return;
+            return Err("voice channel closed during admission".into());
         };
+        {
+            let mut state = lock(&bound.readiness);
+            if *bound.stopped.borrow() || bound.session.state() == VoiceSessionState::Ended {
+                return Err("voice session closed during admission".into());
+            }
+            *state = Readiness::Starting;
+        }
         let bound = Arc::clone(bound);
         hooks.spawn(Box::pin(async move {
             let session = &bound.session;
@@ -89,11 +129,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     super::super::wiring::session_data(session),
                 )
                 .await;
-            *lock(&bound.readiness) = Readiness::Listening;
+            bound.notified(Readiness::Listening);
             if claim_ready(&bound) {
-                announce(&kit.inner, Arc::clone(session)).await;
+                announce(&kit.inner, &bound).await;
             }
         }));
+        Ok(())
     }
 
     pub(super) fn subscribe_ready(
@@ -125,8 +166,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 && let Some(hooks) = &input.0.hooks
                 && claim_ready(&input.0)
             {
+                let hooks = hooks.clone();
                 hooks.spawn(Box::pin(async move {
-                    announce(&kit.inner, session).await;
+                    announce(&kit.inner, &input.0).await;
                 }));
             }
         }))
@@ -148,14 +190,12 @@ fn claim_ready(bound: &Bound) -> bool {
     {
         return false;
     }
-    *state = Readiness::Announced;
+    *state = Readiness::Announcing;
     true
 }
 
-async fn announce<S: ConversationStore>(
-    inner: &Arc<crate::kit::Inner<S>>,
-    session: Arc<VoiceSession>,
-) {
+async fn announce<S: ConversationStore>(inner: &Arc<crate::kit::Inner<S>>, bound: &Bound) {
+    let session = Arc::clone(&bound.session);
     let wiring = inner.wiring();
     let data = super::super::wiring::session_data(&session);
     wiring
@@ -165,4 +205,5 @@ async fn announce<S: ConversationStore>(
         .observe_voice_start(Arc::clone(&session), ChannelType::VOICE)
         .await;
     wiring.voice_event("session_started", &session, data).await;
+    bound.notified(Readiness::Announced);
 }

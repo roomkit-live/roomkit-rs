@@ -8,6 +8,8 @@ type Ready = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 #[derive(Default)]
 struct Calls {
     ready: Mutex<Option<Ready>>,
+    closed: Mutex<Option<roomkit::voice::TransportDisconnectCallback>>,
+    connecting: Mutex<Option<Arc<VoiceSession>>>,
     started: Notify,
     resume: Notify,
     disconnected: Notify,
@@ -34,6 +36,7 @@ impl VoiceBackend for Calls {
                 VoiceSessionOptions::default(),
             ));
             self.ready.lock().unwrap().as_ref().unwrap()(Arc::clone(&session));
+            *self.connecting.lock().unwrap() = Some(Arc::clone(&session));
             Ok(session)
         })
     }
@@ -43,7 +46,20 @@ impl VoiceBackend for Calls {
         Some(Box::new(|| {}))
     }
 
-    fn start_listening<'a>(&'a self, _: &'a VoiceSession) -> VoiceFuture<'a> {
+    fn on_client_disconnected(
+        &self,
+        callback: roomkit::voice::TransportDisconnectCallback,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        *self.closed.lock().unwrap() = Some(callback);
+        Some(Box::new(|| {}))
+    }
+
+    fn start_listening<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        if session.participant_id.as_str() == "disconnected" {
+            let session = self.connecting.lock().unwrap().take().unwrap();
+            self.closed.lock().unwrap().as_ref().unwrap()(session);
+            return Box::pin(async { Ok(()) });
+        }
         Box::pin(async move {
             self.started.notify_one();
             self.resume.notified().await;
@@ -83,10 +99,13 @@ async fn cancelling_a_join_releases_the_call_and_never_announces_it() -> Result<
     kit.attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
         .await?;
     let (tx, mut ready) = tokio::sync::mpsc::unbounded_channel();
-    kit.on("voice_session_ready", move |e| {
-        tx.send(e.data.clone()).unwrap();
-        async {}
-    })?;
+    for event in ["voice_session_ready", "voice_session_ended"] {
+        let sender = tx.clone();
+        kit.on(event, move |e| {
+            sender.send((event, e.data.clone())).unwrap();
+            async {}
+        })?;
+    }
     let join = |name| {
         kit.join(
             &room,
@@ -104,13 +123,19 @@ async fn cancelling_a_join_releases_the_call_and_never_announces_it() -> Result<
     tokio::time::timeout(Duration::from_secs(2), calls.disconnected.notified()).await?;
     assert!(ready.try_recv().is_err());
 
+    assert!(join("disconnected").await.is_err());
     calls.resume.notify_one();
     let session = join("accepted").await?;
-    let event = tokio::time::timeout(Duration::from_secs(2), ready.recv())
-        .await?
-        .unwrap();
-    assert_eq!(event["participant_id"], "accepted");
-    kit.leave(&session).await?;
+    for expected in ["voice_session_ready", "voice_session_ended"] {
+        let (event, data) = tokio::time::timeout(Duration::from_secs(2), ready.recv())
+            .await?
+            .unwrap();
+        assert_eq!(event, expected);
+        assert_eq!(data["participant_id"], "accepted");
+        if event == "voice_session_ready" {
+            kit.leave(&session).await?;
+        }
+    }
     Ok(())
 }
 

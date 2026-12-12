@@ -122,10 +122,8 @@ impl VoiceChannelOptions {
         std::time::Duration::from_millis(u64::from(ms))
     }
 
-    fn native_aec_taps(&self) -> bool {
-        self.backend
-            .as_ref()
-            .is_some_and(|b| b.feeds_aec_reference())
+    fn native_aec_taps(&self, transport: Option<&dyn VoiceBackend>) -> bool {
+        transport.is_some_and(VoiceBackend::feeds_aec_reference)
             && self
                 .pipeline
                 .as_ref()
@@ -607,10 +605,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .sessions
             .insert(bound.session.id.clone(), Arc::clone(&bound));
         drop(state);
-        self.schedule_end(&bound, None);
-        self.start_recording(&bound, kit);
-        if listening && let Some(kit) = self.0.kit.get() {
-            Self::when_ready(kit, &bound);
+        if listening {
+            self.activate(&bound)?;
         }
         Ok(VoiceChannelSession(bound))
     }
@@ -696,7 +692,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let diarizer = pipeline.and_then(|p| p.diarization.clone());
         let naming = self.0.options.pipeline_speakers && !recognizer.diarizes;
         let speech_taps = capture.speech_taps().cloned();
-        let native_taps = options.native_aec_taps();
+        let native_taps = options.native_aec_taps(options.backend.as_deref());
         let kit = self.0.kit.get();
         let room_id = &session.room_id;
         Arc::new(Bound {
@@ -810,6 +806,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .and_then(WeakRoomKit::upgrade)
             .map(|k| k.inner.sends.clock());
         unheard::Unheard::new(clock, self.0.options.interruption_config())
+    }
+
+    fn activate(&self, bound: &Arc<Bound>) -> Result<(), ChannelError> {
+        let kit = self.0.kit.get();
+        if let Some(kit) = kit {
+            Self::when_ready(kit, bound)?;
+        }
+        self.schedule_end(bound, None);
+        self.start_recording(bound, kit);
+        Ok(())
     }
 
     fn start_recording(&self, bound: &Bound, kit: Option<&WeakRoomKit<S>>) {
