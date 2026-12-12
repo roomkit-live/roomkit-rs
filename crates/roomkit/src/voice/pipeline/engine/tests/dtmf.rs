@@ -102,6 +102,21 @@ fn dtmf_redaction_masks_short_inputs_and_preserves_requested_edges() {
     assert_eq!(policy.mask("12345"), "12345");
 }
 
+#[test]
+fn signalled_digit_keeps_ivr_input_and_masks_only_the_display_field() {
+    use crate::voice::pipeline::dtmf::ObservedTone;
+    let mut digit = DtmfEvent::new("7", 120.0);
+    digit.confidence = 0.75;
+    let caller = Arc::new(session("caller"));
+    let masked = ObservedTone::new(digit.clone(), Some(&DtmfRedaction::default()))
+        .for_session(Arc::clone(&caller));
+    assert_eq!(masked.digit, "7");
+    assert_eq!(masked.redacted_digit, "*");
+    assert_eq!(masked.confidence.to_bits(), digit.confidence.to_bits());
+    let plain = ObservedTone::new(digit, None).for_session(caller);
+    assert_eq!(plain.redacted_digit, "7");
+}
+
 #[derive(Debug)]
 struct FailingVad(Arc<Mutex<Vec<&'static str>>>);
 impl crate::voice::pipeline::VadProvider for FailingVad {

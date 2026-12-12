@@ -68,20 +68,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let weak = Arc::downgrade(&self.0);
         let dtmf = backend.on_dtmf_received(Arc::new(move |session, tone| {
             let Some(inner) = weak.upgrade() else { return };
-            let Some(input) = Self(inner).bound_input(&session) else {
+            let channel = Self(inner);
+            let Some(input) = channel.bound_input(&session) else {
                 return;
             };
             if let Some(hooks) = &input.0.hooks {
-                let observer = hooks.clone();
-                hooks.spawn(Box::pin(async move {
-                    observer
-                        .observe_after_context(&crate::voice::DtmfDetectedEvent::new(
-                            session,
-                            tone.digit,
-                            tone.duration_ms,
-                        ))
-                        .await;
-                }));
+                let pipeline = channel.0.options.pipeline.as_ref();
+                let redaction = pipeline.and_then(|p| p.dtmf_redaction.as_ref());
+                let event = crate::voice::pipeline::dtmf::ObservedTone::new(tone, redaction)
+                    .for_session(session);
+                hooks.spawn(Box::pin(input.0.digits.report(hooks, event)));
             }
         }));
         let playback = self

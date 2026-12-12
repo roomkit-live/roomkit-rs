@@ -12,6 +12,33 @@ use std::{
 };
 use tokio::time::Instant;
 
+/// Reserve each digit at receipt, before a transport callback hands work to
+/// Tokio. Only context lookup and observer submission need ordering. Hook
+/// bodies still run independently, and a dropped report releases the next.
+#[derive(Default)]
+pub(super) struct Digits {
+    last: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Digits {
+    pub(super) fn report(
+        &self,
+        hooks: &crate::turns::ChannelTurnHooks,
+        event: crate::voice::DtmfDetectedEvent,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let hooks = hooks.clone();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        let previous = lock(&self.last).replace(wait);
+        async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            hooks.observe_after_context(&event).await;
+            let _ = done.send(());
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Levels {
     input: Mutex<Option<Instant>>,

@@ -143,20 +143,25 @@ pub(in crate::voice) struct ObservedTone {
     pub(in crate::voice) masked: String,
 }
 impl ObservedTone {
+    pub(in crate::voice) fn new(event: DtmfEvent, redaction: Option<&DtmfRedaction>) -> Self {
+        let masked =
+            redaction.map_or_else(|| event.digit.clone(), |policy| policy.mask(&event.digit));
+        Self { event, masked }
+    }
     pub(in crate::voice) fn annotate(
         frame: &mut AudioFrame,
         event: DtmfEvent,
         redaction: Option<&DtmfRedaction>,
     ) -> Self {
-        let masked =
-            redaction.map_or_else(|| event.digit.clone(), |policy| policy.mask(&event.digit));
+        let tone = Self::new(event, redaction);
         frame.metadata.insert(
             "dtmf".into(),
             serde_json::json!({
-                "digit": masked, "duration_ms": event.duration_ms, "redacted": masked != event.digit
+                "digit": tone.masked, "duration_ms": tone.event.duration_ms,
+                "redacted": tone.masked != tone.event.digit
             }),
         );
-        Self { event, masked }
+        tone
     }
     pub(in crate::voice) fn for_session(self, session: Arc<VoiceSession>) -> DtmfDetectedEvent {
         DtmfDetectedEvent {

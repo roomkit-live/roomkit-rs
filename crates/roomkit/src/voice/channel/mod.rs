@@ -290,6 +290,7 @@ struct Bound {
     backend: Option<Arc<dyn VoiceBackend>>,
     activity: ending::Activity,
     hooks: Option<crate::turns::ChannelTurnHooks>,
+    digits: signals::Digits,
     levels: signals::Levels,
     language: language::Language,
     frame_limit: Option<session::FrameLimit>,
@@ -717,6 +718,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     &crate::model::ChannelType::VOICE,
                 )
             }),
+            digits: signals::Digits::default(),
             levels: signals::Levels::default(),
             language: language::Language::new(
                 self.0.options.stt_language_lock.clone(),

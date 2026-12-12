@@ -126,8 +126,9 @@ async fn processed<S: ConversationStore>(
             &bound.session.channel_id,
             &ChannelType::VOICE,
         );
-        hooks
-            .observe_after_context(&tone.for_session(Arc::clone(&bound.session)))
+        bound
+            .digits
+            .report(&hooks, tone.for_session(Arc::clone(&bound.session)))
             .await;
     }
     let native = input.native.clone();
