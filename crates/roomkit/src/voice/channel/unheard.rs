@@ -1,6 +1,10 @@
 //! Coordinate VAD capture, admission and the first transport write (RFC §12.3.12).
 use crate::{clock::Clock, model::EventId, voice::InterruptionConfig};
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::watch, time::Instant};
 
 pub(super) struct Unheard {
@@ -13,7 +17,9 @@ pub(super) struct Unheard {
 struct State {
     onset: Option<Instant>,
     generation: u64,
-    reply: Option<Reply>,
+    // Disabled interruptions and speaker attribution allow multiple deliveries.
+    // Keep each until its own first write, even when a short turn routes next.
+    replies: BTreeMap<u64, Reply>,
     // Local recognition issues exactly one final per submitted segment, in
     // order, including failures. The next onset may precede that final.
     finals: VecDeque<Option<Resumption>>,
@@ -25,7 +31,6 @@ struct Reply {
     // When audible replies may run concurrently, the duplex loop is not
     // waiting on one particular handle. Keep the pending one here.
     concurrent: Option<crate::DeliveryHandle>,
-    heard: bool,
     pending: usize,
     superseded: bool,
 }
@@ -42,9 +47,12 @@ pub(super) struct Registration<'a> {
 
 impl State {
     fn held(&self) -> bool {
-        self.reply
-            .as_ref()
-            .is_some_and(|r| !r.heard && (self.onset.is_some() || r.pending != 0 || r.superseded))
+        !self.replies.is_empty()
+            && (self.onset.is_some()
+                || self
+                    .replies
+                    .values()
+                    .any(|r| r.pending != 0 || r.superseded))
     }
 }
 
@@ -71,7 +79,7 @@ impl Unheard {
             self.state.send_modify(|s| {
                 s.generation = s.generation.wrapping_add(1);
                 generation = s.generation;
-                s.reply = Some(Reply::default());
+                s.replies.insert(generation, Reply::default());
             });
         }
         Registration {
@@ -93,13 +101,14 @@ impl Unheard {
         self.state.send_modify(|s| {
             let onset = s.onset.take();
             if transcribing {
+                // Speech holds every pending write, but continues the latest turn.
                 let held = onset
-                    .zip(s.reply.as_mut())
-                    .filter(|(_, r)| !r.heard && !r.superseded);
-                s.finals.push_back(held.map(|(start, r)| {
+                    .zip(s.replies.iter_mut().next_back())
+                    .filter(|(_, (_, r))| !r.superseded);
+                s.finals.push_back(held.map(|(start, (&generation, r))| {
                     r.pending += 1;
                     Resumption {
-                        generation: s.generation,
+                        generation,
                         long_enough: clock.now().saturating_duration_since(start) >= self.minimum,
                     }
                 }));
@@ -119,9 +128,7 @@ impl Unheard {
     pub(super) fn resolve(&self, pending: &Resumption, admitted: bool) -> bool {
         let mut cancel = false;
         self.state.send_modify(|s| {
-            if pending.generation == s.generation
-                && let Some(reply) = &mut s.reply
-            {
+            if let Some(reply) = s.replies.get_mut(&pending.generation) {
                 reply.pending -= 1;
                 cancel = admitted && pending.long_enough && !reply.superseded;
                 reply.superseded |= cancel;
@@ -130,8 +137,13 @@ impl Unheard {
         cancel
     }
 
-    pub(super) fn concurrent(&self) -> Option<crate::DeliveryHandle> {
-        self.state.borrow().reply.as_ref()?.concurrent.clone()
+    pub(super) fn concurrent(&self, pending: &Resumption) -> Option<crate::DeliveryHandle> {
+        self.state
+            .borrow()
+            .replies
+            .get(&pending.generation)?
+            .concurrent
+            .clone()
     }
 
     pub(super) fn held(&self) -> bool {
@@ -141,10 +153,18 @@ impl Unheard {
     pub(super) fn first_audio(&self, input: Option<&EventId>) -> Option<FirstAudio<'_>> {
         let input = input?;
         let s = self.state.borrow();
-        let reply = s.reply.as_ref()?;
-        (!reply.heard && reply.input.as_ref().is_none_or(|id| id == input)).then(|| FirstAudio {
+        let (&generation, _) = s
+            .replies
+            .iter()
+            .find(|(_, reply)| reply.input.as_ref() == Some(input))
+            .or_else(|| {
+                s.replies
+                    .last_key_value()
+                    .filter(|(_, reply)| reply.input.is_none())
+            })?;
+        Some(FirstAudio {
             owner: self,
-            generation: s.generation,
+            generation,
             input: input.clone(),
         })
     }
@@ -153,22 +173,20 @@ impl Unheard {
 impl Registration<'_> {
     pub(super) fn bind(&self, input: Option<EventId>, concurrent: Option<crate::DeliveryHandle>) {
         self.owner.state.send_modify(|s| {
-            if self.generation == s.generation
-                && let Some(reply) = &mut s.reply
-            {
-                if input.is_none() {
-                    s.reply = None;
-                } else {
-                    reply.input = input;
-                    reply.concurrent = concurrent;
-                }
+            if input.is_none() {
+                s.replies.remove(&self.generation);
+            } else if let Some(reply) = s.replies.get_mut(&self.generation) {
+                reply.input = input;
+                reply.concurrent = concurrent;
             }
         });
     }
 
     pub(super) fn superseded(&self) -> bool {
         let s = self.owner.state.borrow();
-        s.generation == self.generation && s.reply.as_ref().is_some_and(|r| r.superseded)
+        s.replies
+            .get(&self.generation)
+            .is_some_and(|r| r.superseded)
     }
 }
 
@@ -176,7 +194,7 @@ impl Drop for Registration<'_> {
     fn drop(&mut self) {
         self.owner
             .state
-            .send_if_modified(|s| s.generation == self.generation && s.reply.take().is_some());
+            .send_if_modified(|s| s.replies.remove(&self.generation).is_some());
     }
 }
 
@@ -192,10 +210,9 @@ impl FirstAudio<'_> {
         let mut rx = self.owner.state.subscribe();
         drop(
             rx.wait_for(|s| {
-                s.generation == self.generation
-                    && s.reply
-                        .as_ref()
-                        .is_some_and(|r| r.superseded && r.input.as_ref() == Some(&self.input))
+                s.replies
+                    .get(&self.generation)
+                    .is_some_and(|r| r.superseded && r.input.as_ref() == Some(&self.input))
             })
             .await,
         );
@@ -208,17 +225,16 @@ impl FirstAudio<'_> {
         loop {
             let mut ready = true;
             self.owner.state.send_if_modified(|s| {
-                let held = s.held();
-                if self.generation == s.generation
-                    && let Some(reply) = &mut s.reply
-                {
+                if let Some(reply) = s.replies.get(&self.generation) {
                     // A fast responder can reach the transport before
                     // process_inbound returns the caller's event id.
                     match reply.input.as_ref() {
                         None => ready = false,
                         Some(id) if id == &self.input => {
-                            ready = !held;
-                            reply.heard |= ready;
+                            ready = !s.held();
+                            if ready {
+                                s.replies.remove(&self.generation);
+                            }
                         }
                         Some(_) => {}
                     }

@@ -461,7 +461,7 @@ async fn prepare<S: ConversationStore>(
         turns.push(turn);
     }
     let cancel = bound.unheard.resolve(&resumed, !turns.is_empty());
-    if cancel && let Some(handle) = bound.unheard.concurrent() {
+    if cancel && let Some(handle) = bound.unheard.concurrent(&resumed) {
         super::interruption::supersede(&kit, &bound.session, &handle).await?;
     }
     Ok(Recognition::Resumed(turns, frame, cancel))
@@ -642,6 +642,9 @@ pub(super) async fn submit<'a, S: ConversationStore>(
         .wait_for(|pending| *pending == 0)
         .await?;
     let session = &bound.session;
+    // Capture can resume while the transcription hook awaits a decision.
+    // Dropping this reservation on rejection leaves earlier deliveries intact.
+    let registration = bound.unheard.register();
     let words = turn.words;
     let epoch = turn
         .epoch
@@ -676,7 +679,6 @@ pub(super) async fn submit<'a, S: ConversationStore>(
             .observe_after_context(&event)
             .await;
     }
-    let registration = bound.unheard.register();
     let result = crate::voice::within_voice_session(
         Some(Arc::clone(session)),
         kit.process_inbound(

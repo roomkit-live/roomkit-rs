@@ -95,3 +95,48 @@ async fn disabling_audible_interruptions_still_supersedes_an_unheard_turn() {
     open["interruption"]["strategy"] = json!("disabled");
     check(&scenario).await;
 }
+
+#[tokio::test]
+async fn blocked_speech_during_the_first_transcription_hook_never_cuts_the_reply() {
+    for strategy in ["confirmed", "immediate"] {
+        let mut scenario: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../conformance/scenarios/voice/",
+            "blocked-speech-before-the-reply-is-heard-releases-it.json"
+        )))
+        .unwrap();
+        let hooks = scenario["setup"]["hooks"].as_array_mut().unwrap();
+        hooks[0]["reactions"][0]["gate"] = json!("first");
+        hooks.push(
+            json!({"name":"onset","trigger":"on_speech_start","execution":"async",
+            "reactions":[{},{"gate":"second"}]}),
+        );
+        hooks.push(json!({"name":"cuts","trigger":"on_barge_in","execution":"async"}));
+        scenario["expect"]["hooks"]["cuts"] = json!([]);
+        let steps = scenario["steps"].as_array_mut().unwrap();
+        let open = steps
+            .iter_mut()
+            .find(|s| s["call"] == "voice.open")
+            .unwrap();
+        open["interruption"] = json!({"strategy":strategy});
+        let index = steps
+            .iter()
+            .position(|s| s["wait_for"] == "thinking")
+            .unwrap();
+        let mut frame = steps[index + 1].clone();
+        frame["frames"] = json!(["AQI="]);
+        steps.splice(
+            index..index + 2,
+            [
+                json!({"wait_for":"first"}),
+                frame.clone(),
+                json!({"wait_for":"second"}),
+                json!({"open":"second"}),
+                json!({"open":"first"}),
+                json!({"wait_for":"thinking"}),
+                frame,
+            ],
+        );
+        check(&scenario).await;
+    }
+}

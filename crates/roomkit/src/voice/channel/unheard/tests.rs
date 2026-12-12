@@ -122,3 +122,28 @@ async fn a_late_final_and_discard_cannot_cancel_the_next_turn() {
     turns.end(false);
     assert!(!turns.held());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_short_second_turn_does_not_let_the_first_play_during_a_third() {
+    let turns = session();
+    let a = turns.register();
+    let input = EventId::new("first").unwrap();
+    a.bind(Some(input.clone()), None);
+    let audio = turns.first_audio(Some(&input)).unwrap();
+
+    turns.start(false);
+    advance(Duration::from_millis(50)).await;
+    turns.end(true);
+    assert!(!turns.resolve(&turns.next_final().unwrap(), true));
+    let b = turns.register();
+    b.bind(Some(EventId::new("second").unwrap()), None);
+
+    turns.start(false);
+    assert!(audio.admit().now_or_never().is_none());
+    let delayed = turns.first_audio(Some(&input)).unwrap();
+    assert!(delayed.admit().now_or_never().is_none());
+    turns.end(true);
+    assert!(audio.admit().now_or_never().is_none());
+    assert!(!turns.resolve(&turns.next_final().unwrap(), false));
+    assert!(audio.admit().now_or_never().is_some());
+}
