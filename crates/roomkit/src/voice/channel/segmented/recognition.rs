@@ -14,16 +14,19 @@ pub(super) async fn transcribe(
     segment: super::Segment,
     tx: &mpsc::Sender<Recognition>,
     semantic_enabled: bool,
-    pipeline_speakers: bool,
+    bound: &super::Bound,
 ) -> Result<(), ChannelError> {
     tx.send(Recognition::SegmentStarted(
         Arc::clone(&segment.window),
         true,
     ))
     .await?;
+    let language = bound.language.current();
     let (FinalAudio { frame, speaker }, streamed) = match segment.audio {
         Utterance::Stream(stream) => {
-            let Some(result) = streaming_result(stt, stream, tx, &segment.window).await else {
+            let Some(result) =
+                streaming_result(stt, stream, tx, &segment.window, language.as_deref()).await
+            else {
                 return Ok(());
             };
             result
@@ -33,7 +36,7 @@ pub(super) async fn transcribe(
     let mut words = if let Some(words) = streamed {
         words
     } else {
-        let batch = stt.transcribe(SttAudio::Frame(frame.clone()), None);
+        let batch = stt.transcribe(SttAudio::Frame(frame.clone()), language.as_deref());
         if semantic_enabled {
             // A stalled fallback must release a pending turn after the streaming grace period.
             tokio::time::timeout(Duration::from_secs(5), batch)
@@ -43,12 +46,13 @@ pub(super) async fn transcribe(
             batch.await?
         }
     };
-    if pipeline_speakers {
+    if bound.pipeline_speakers {
         crate::voice::pipeline::PipelineSpeaker::mark(speaker, &mut words);
     }
     words.is_speech_end = true;
     words.is_final = true;
     words.is_speech_start = false;
+    bound.language.observe(&bound.session.id, &words);
     tx.send(Recognition::LocalFinal(words, Some(frame)))
         .await
         .map_err(|_| "voice route stopped")?;
@@ -60,12 +64,13 @@ async fn streaming_result(
     segment: StreamingUtterance,
     tx: &mpsc::Sender<Recognition>,
     window: &SpeechWindow,
+    language: Option<&str>,
 ) -> Option<(FinalAudio, Option<TranscriptionResult>)> {
     let StreamingUtterance {
         audio,
         mut completed,
     } = segment;
-    let stream = collect(stt, audio, tx, window);
+    let stream = collect(stt, audio, tx, window, language);
     tokio::pin!(stream);
     tokio::select! {
         end = &mut completed => {
@@ -87,11 +92,12 @@ async fn collect(
     mut audio: mpsc::Receiver<AudioChunk>,
     tx: &mpsc::Sender<Recognition>,
     window: &SpeechWindow,
+    language: Option<&str>,
 ) -> Option<TranscriptionResult> {
     let chunks = stream::unfold(&mut audio, |rx| async move {
         rx.recv().await.map(|c| (Ok(c), rx))
     });
-    let mut results = stt.transcribe_stream(chunks.boxed(), None);
+    let mut results = stt.transcribe_stream(chunks.boxed(), language);
     let mut stable = Vec::new();
     let mut partial = None;
     while let Some(mut words) = results.try_next().await.ok()? {

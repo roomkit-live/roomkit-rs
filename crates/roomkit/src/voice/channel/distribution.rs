@@ -8,13 +8,14 @@ pub(super) async fn distribute(
     mut senders: Vec<mpsc::Sender<String>>,
     prototype: Option<&dyn TtsStreamFilter>,
     gate: Option<crate::turns::ChannelTurnHooks>,
+    limit: Option<usize>,
 ) -> Result<(), ChannelError> {
     let mut filter = prototype.map(|p| {
         let mut f = p.clone_filter();
         f.reset();
         f
     });
-    let mut sentences = super::sentences::Sentences::new(gate);
+    let mut sentences = super::sentences::Sentences::new(gate, limit);
     let mut in_text = false;
     while !senders.is_empty() {
         let next = tokio::select! {
@@ -24,6 +25,9 @@ pub(super) async fn distribute(
         let boundary = matches!(next, Some(Ok(StreamItem::Row(_))));
         let piece = match next {
             Some(Ok(StreamItem::Text(piece))) => {
+                if sentences.spent() && !piece.trim().is_empty() {
+                    return Ok(());
+                }
                 in_text |= !piece.is_empty();
                 match filter.as_mut() {
                     Some(f) => f.feed(&piece),
@@ -119,6 +123,7 @@ mod tests {
             vec![a, b],
             None,
             Some(hooks),
+            None,
         )
         .await?;
         for rx in [&mut first, &mut second] {
@@ -155,6 +160,7 @@ mod tests {
             DeliveryStream::scripted(items, cut),
             vec![tx],
             Some(&prototype),
+            None,
             None,
         )
         .await;

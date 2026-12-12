@@ -464,6 +464,7 @@ impl HookPayload for RoomEvent {
                 trigger,
                 HookTrigger::OnSessionStarted
                     | HookTrigger::BeforeTts
+                    | HookTrigger::BeforeBridgeAudio
                     | HookTrigger::AfterTts
                     | HookTrigger::OnSpeechStart
                     | HookTrigger::OnSpeechEnd

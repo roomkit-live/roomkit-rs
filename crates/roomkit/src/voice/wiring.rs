@@ -239,7 +239,7 @@ impl TurnWiring {
             .await;
     }
 
-    async fn voice_event(&self, kind: &str, session: &VoiceSession, data: Metadata) {
+    pub(super) async fn voice_event(&self, kind: &str, session: &VoiceSession, data: Metadata) {
         let options = EmitOptions {
             room_id: Some(session.room_id.clone()),
             channel_id: (kind != "session_started").then(|| session.channel_id.clone()),
@@ -336,7 +336,7 @@ fn source(session: &VoiceSession, provider: &str) -> EventSource {
     source
 }
 
-fn session_data(session: &VoiceSession) -> Metadata {
+pub(super) fn session_data(session: &VoiceSession) -> Metadata {
     Metadata::from_iter([
         ("session_id".into(), json!(session.id)),
         ("participant_id".into(), json!(session.participant_id)),

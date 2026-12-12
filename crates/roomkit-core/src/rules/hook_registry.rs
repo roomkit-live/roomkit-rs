@@ -221,6 +221,8 @@ pub enum HookTrigger {
     OnDispatchDecision,
     /// The audio pipeline detected a keypad tone.
     OnDtmf,
+    /// Inspect, replace or withhold one microphone frame before fan-out.
+    BeforeBridgeAudio,
 }
 
 /// The triggers fired on the turn executor, independent of the room owner's
@@ -247,6 +249,7 @@ impl HookTrigger {
             Self::BeforeBroadcast
             | Self::OnTranscription
             | Self::BeforeTts
+            | Self::BeforeBridgeAudio
             | Self::BeforeToolUse
             | Self::OnToolCall
             | Self::BeforeDeliver
@@ -320,6 +323,7 @@ impl HookTrigger {
         match self {
             Self::OnTranscription | Self::BeforeTts | Self::BeforeToolUse => true,
             Self::OnToolCall
+            | Self::BeforeBridgeAudio
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
@@ -452,6 +456,7 @@ impl HookTrigger {
             | Self::OnTaskCreated
             | Self::OnTranscription
             | Self::BeforeTts
+            | Self::BeforeBridgeAudio
             | Self::OnDeliveryStatus
             | Self::OnStatusPosted
             | Self::OnFeedback

@@ -214,6 +214,19 @@ pub trait Channel: Send + Sync + 'static {
         None
     }
 
+    /// Internal dispatch for an agent's spoken greeting and voice selection.
+    #[doc(hidden)]
+    fn classic_greeting<'a>(
+        &'a self,
+        _session: &'a crate::voice::VoiceSession,
+        _text: &'a str,
+        _voice: Option<&'a str>,
+    ) -> Option<crate::voice::VoiceFuture<'a>> {
+        None
+    }
+    #[doc(hidden)]
+    fn classic_voices(&self, _entries: std::collections::HashMap<String, String>) {}
+
     /// Internal dispatch for a classic voice channel, irrespective of its store type.
     #[doc(hidden)]
     fn classic_playback_wait<'a>(
@@ -841,8 +854,15 @@ pub(crate) type BoxFuture<'call, T> = Pin<Box<dyn Future<Output = T> + Send + 'c
 
 /// A [`Channel`] behind a trait object, so the kit holds channels of any
 /// type: its calls, and the synchronous members a router reads.
-pub(crate) trait DynChannel: Send + Sync {
+pub(crate) trait DynChannel: Send + Sync + std::any::Any {
     fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>>;
+    fn classic_greeting<'a>(
+        &'a self,
+        session: &'a crate::voice::VoiceSession,
+        text: &'a str,
+        voice: Option<&'a str>,
+    ) -> Option<crate::voice::VoiceFuture<'a>>;
+    fn classic_voices(&self, entries: std::collections::HashMap<String, String>);
     fn classic_playback_wait<'a>(
         &'a self,
         room_id: &'a RoomId,
@@ -969,6 +989,17 @@ impl<C: Channel> DynChannel for C {
     }
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         Channel::realtime_model_host(self)
+    }
+    fn classic_greeting<'a>(
+        &'a self,
+        session: &'a crate::voice::VoiceSession,
+        text: &'a str,
+        voice: Option<&'a str>,
+    ) -> Option<crate::voice::VoiceFuture<'a>> {
+        Channel::classic_greeting(self, session, text, voice)
+    }
+    fn classic_voices(&self, entries: std::collections::HashMap<String, String>) {
+        Channel::classic_voices(self, entries);
     }
     fn classic_playback_wait<'a>(
         &'a self,

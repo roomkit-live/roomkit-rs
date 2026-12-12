@@ -3,16 +3,23 @@ mod batch;
 mod capture;
 mod delivery;
 mod dialogue;
+mod join;
+mod media;
 pub use dialogue::TtsContextConfig;
+pub use join::JoinOptions;
 mod diarization;
 mod direct_cut;
+pub use direct_cut::{InterruptAllOptions, InterruptOptions};
 mod distribution;
 mod dsp;
+mod ending;
 mod formats;
 mod history;
 mod idle;
+pub use ending::HangUpOptions;
 mod input;
 mod interruption;
+mod language;
 mod native_report;
 pub(in crate::voice) mod output;
 mod pcm_chunks;
@@ -21,6 +28,7 @@ mod say;
 mod segmented;
 mod sentences;
 mod session;
+mod signals;
 mod speakers;
 mod unheard;
 mod wav;
@@ -53,8 +61,18 @@ use tokio::sync::{mpsc, watch};
     reason = "independent options mirror VoiceChannel's Python constructor"
 )]
 pub struct VoiceChannelOptions {
+    /// Deliver replies over the live transport (default true). Offline storage is unsupported.
+    pub streaming: bool,
+    /// Drop excess input frames in each per-session one-second window.
+    pub max_audio_frames_per_second: Option<usize>,
+    /// Limit the spoken copy of a room reply, after sentence hooks.
+    pub max_sentences: Option<usize>,
+    /// Optional automatic silence, unanswered and absolute deadlines.
+    pub session_ending: Option<super::SessionEnding>,
     /// Recognize incoming audio.
     pub stt: Option<Arc<dyn SttProvider>>,
+    /// Automatically select and release recognition languages per session.
+    pub stt_language_lock: Option<Arc<super::SttLanguageLock>>,
     /// Accumulate processed microphone audio until the application calls `flush_stt`.
     pub batch_mode: bool,
     /// Speak text delivered by the room.
@@ -65,6 +83,8 @@ pub struct VoiceChannelOptions {
     pub tts_filter: Option<Arc<dyn super::TtsStreamFilter>>,
     /// Transport for microphone input and speaker output.
     pub backend: Option<Arc<dyn VoiceBackend>>,
+    /// Optional forwarding or mixing for the channel's rooms.
+    pub bridge: Option<super::AudioBridgeConfig>,
     /// Optional audio processing (RFC §12.3). A VAD supplies local speech boundaries.
     pub pipeline: Option<AudioPipelineConfig>,
     /// Name plain STT transcripts from the dominant pipeline speaker (RFC §12.2.3).
@@ -156,12 +176,18 @@ impl VoiceChannelOptions {
 impl Default for VoiceChannelOptions {
     fn default() -> Self {
         Self {
+            streaming: true,
+            max_audio_frames_per_second: None,
+            max_sentences: None,
             stt: None,
+            session_ending: None,
+            stt_language_lock: None,
             batch_mode: false,
             tts: None,
             tts_filter: None,
             tts_context: TtsContextConfig::default(),
             backend: None,
+            bridge: None,
             pipeline: None,
             pipeline_speakers: false,
             enable_barge_in: true,
@@ -192,6 +218,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct VoiceChannel<S: ConversationStore = InMemoryStore>(Arc<Inner<S>>);
 
 struct Inner<S: ConversationStore> {
+    media: Arc<media::Media>,
+    voices: Mutex<HashMap<String, String>>,
     output: Option<Arc<output::Output>>,
     judgments: Arc<tokio::sync::RwLock<()>>,
     id: ChannelId,
@@ -204,6 +232,7 @@ struct Inner<S: ConversationStore> {
 
 #[derive(Default)]
 struct State {
+    backends: Vec<Arc<dyn VoiceBackend>>,
     closed: bool,
     sessions: HashMap<String, Arc<Bound>>,
     unsubscribe: Vec<Box<dyn FnOnce() + Send>>,
@@ -216,7 +245,55 @@ struct BoundRecognizer {
     streams_words: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum RecognitionMode {
+    Sequential,
+    Kept,
+    Diarized,
+}
+
+impl BoundRecognizer {
+    fn mode(&self, local: bool) -> RecognitionMode {
+        if self.diarizes {
+            RecognitionMode::Diarized
+        } else if !local
+            && self
+                .provider
+                .as_ref()
+                .is_some_and(|p| p.keeps_stream_across_turns())
+        {
+            RecognitionMode::Kept
+        } else {
+            RecognitionMode::Sequential
+        }
+    }
+}
+
+struct Prepared<'a, S> {
+    kit: Option<&'a WeakRoomKit<S>>,
+    recognizer: BoundRecognizer,
+    stages: Stages,
+}
+
+struct Stages {
+    capture: capture::CaptureStages,
+    recording: Option<Arc<recording::Recording>>,
+    stopped: watch::Sender<bool>,
+    output: Option<Arc<output::OutputStream>>,
+    monitor: Option<native_report::Monitor>,
+    dsp: bool,
+    needs_release_runtime: bool,
+}
+
 struct Bound {
+    bridge_converter: OnceLock<super::pipeline::pcm_stream::PcmStream>,
+    media: Arc<media::Media>,
+    backend: Option<Arc<dyn VoiceBackend>>,
+    activity: ending::Activity,
+    hooks: Option<crate::turns::ChannelTurnHooks>,
+    levels: signals::Levels,
+    language: language::Language,
+    frame_limit: Option<session::FrameLimit>,
     dsp: dsp::Inbound,
     metrics: super::pipeline::metrics::Metrics,
     session_span: Mutex<Option<crate::telemetry::OpenSpan>>,
@@ -233,7 +310,7 @@ struct Bound {
     feed_order: tokio::sync::Mutex<()>,
     diarization: Option<Arc<diarization::Stage>>,
     pipeline_speakers: bool,
-    speakers_enabled: bool,
+    recognition: RecognitionMode,
     speakers: Mutex<speakers::SpeakerTracker>,
     played_threshold: std::time::Duration,
     release_runtime: Option<tokio::runtime::Handle>,
@@ -268,6 +345,13 @@ impl State {
 }
 
 impl Bound {
+    fn concurrent(&self) -> bool {
+        self.recognition != RecognitionMode::Sequential
+    }
+    fn diarized(&self) -> bool {
+        self.recognition == RecognitionMode::Diarized
+    }
+
     fn protects_reply(&self, id: u64) -> bool {
         self.unheard.enabled()
             && !self.session.playback.is_direct(id)
@@ -288,7 +372,7 @@ impl Bound {
     fn filters_audio(&self) -> bool {
         self.filters_audio
     }
-    fn release_stages(&self) {
+    fn needs_release_runtime(&self) {
         if let Some(stage) = &self.diarization {
             stage.release(&self.session.id);
         }
@@ -334,6 +418,24 @@ impl<S: ConversationStore> VoiceChannel<S> {
             pipeline.prepare_gain()?;
         }
         batch::validate(&options)?;
+        if let Some(limits) = options.session_ending {
+            limits.validate()?;
+        }
+        if options.stt_language_lock.is_some()
+            && options
+                .stt
+                .as_ref()
+                .is_none_or(|s| !s.supports_language_override())
+        {
+            return Err("stt_language_lock requires STT with language override support".into());
+        }
+        if options.max_sentences == Some(0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "max_sentences must be at least 1",
+            )
+            .into());
+        }
         options.tts_context.validate()?;
         let pipeline = options.pipeline.as_ref();
         if options.pipeline_speakers && pipeline.is_none_or(|p| p.diarization.is_none()) {
@@ -382,6 +484,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             output,
             judgments: Arc::default(),
             id: channel_id,
+            media: Arc::new(media::Media::new(options.bridge.clone())),
+            voices: Mutex::new(std::mem::take(&mut options.voice_map)),
             options,
             kit: OnceLock::new(),
             recording_reports: recording::Reports::default(),
@@ -390,6 +494,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 ..Default::default()
             }),
         })))
+    }
+
+    /// Merge per-agent voice IDs for subsequent replies, replacing existing entries by channel ID.
+    pub fn update_voice_map(&self, entries: HashMap<String, String>) {
+        lock(&self.0.voices).extend(entries);
     }
 
     /// Transport shared by this channel's sessions.
@@ -452,31 +561,84 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<VoiceChannelSession, ChannelError> {
+        self.bind_using(session, room_id, binding, None)
+    }
+    /// Bind an incoming session to an explicit transport instead of inferring it.
+    ///
+    /// # Errors
+    /// The same validation and room limits apply as for [`Self::bind_session`].
+    pub fn bind_session_with_backend(
+        &self,
+        session: Arc<VoiceSession>,
+        room_id: &RoomId,
+        binding: ChannelBinding,
+        backend: Arc<dyn VoiceBackend>,
+    ) -> Result<VoiceChannelSession, ChannelError> {
+        self.bind_using(session, room_id, binding, Some(backend))
+    }
+
+    fn bind_using(
+        &self,
+        session: Arc<VoiceSession>,
+        room_id: &RoomId,
+        binding: ChannelBinding,
+        backend: Option<Arc<dyn VoiceBackend>>,
+    ) -> Result<VoiceChannelSession, ChannelError> {
         self.check_binding(&session, room_id, &binding)?;
+        let mut options = self.0.options.clone();
+        options.backend = backend.or_else(|| self.backend_for(&session));
         let mut state = lock(&self.0.state);
         state.check_can_bind(&session.id)?;
-        let (audio, rx) = mpsc::channel(128);
+        let (audio, rx) = mpsc::channel(500);
+        let prepared = self.prepare_session(&session, room_id, &options)?;
+        let kit = prepared.kit;
+        let recognizer = prepared.recognizer;
+        let bound = self.build_session(
+            session,
+            binding,
+            options,
+            prepared.stages,
+            &recognizer,
+            audio,
+        );
+        self.start_worker(kit, &bound, recognizer, rx);
+        state
+            .sessions
+            .insert(bound.session.id.clone(), Arc::clone(&bound));
+        drop(state);
+        self.schedule_end(&bound, None);
+        self.start_recording(&bound, kit);
+        if let Some(kit) = self.0.kit.get() {
+            Self::when_ready(kit, &bound);
+        }
+        Ok(VoiceChannelSession(bound))
+    }
+
+    fn prepare_session<'a>(
+        &'a self,
+        session: &Arc<VoiceSession>,
+        room_id: &RoomId,
+        options: &VoiceChannelOptions,
+    ) -> Result<Prepared<'a, S>, ChannelError> {
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
-        let mut capture = self.0.options.capture_stages(&session.id);
+        let mut capture = options.capture_stages(&session.id);
         let pipeline = self.0.options.pipeline.as_ref();
         let diarizer = pipeline.and_then(|p| p.diarization.clone());
         let recognizer = self.0.options.recognizer_for_binding(vad.is_some())?;
-        let naming = self.0.options.pipeline_speakers && !recognizer.diarizes;
-        let dsp = capture.filters_audio() || self.0.output.as_ref().is_some_and(|o| o.runs_aec());
+        let dsp = self.0.media.observes()
+            || capture.filters_audio()
+            || self.0.output.as_ref().is_some_and(|o| o.runs_aec());
         let (stopped, stop_signal) = watch::channel(false);
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
         let speech_taps = capture.speech_taps().cloned();
-        let release_stages = self.0.output.is_some()
+        let needs_release_runtime = self.0.output.is_some()
             || (vad.is_some() && self.0.dsp.offloads_vad())
             || dsp
             || speech_taps.is_some()
             || diarizer.is_some()
             || recording.is_some();
-        let monitor = native_report::Monitor::configured(
-            &self.0.options,
-            &session.id,
-            recognizer.streams_words,
-        );
+        let monitor =
+            native_report::Monitor::configured(options, &session.id, recognizer.streams_words);
         let active = monitor.is_some()
             || pipeline.is_some_and(|p| p.contract.is_some())
             || recognizer.provider.is_some()
@@ -485,32 +647,105 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || dsp
             || recording.is_some();
         let kit = self.framework_for_input(active)?;
+        if let (Some(bridge), Some(backend)) = (&self.0.media.bridge, &options.backend) {
+            bridge.add_session(Arc::clone(session), room_id, Arc::clone(backend))?;
+        }
         capture.reset(&session.id);
         if let Some(v) = &vad {
             v.reset(&session.id);
         }
-        let output = self.bind_output(&session, &mut capture)?;
-        let bound = Arc::new(Bound {
+        let output = self
+            .bind_output(session, &mut capture)
+            .inspect_err(|_| self.0.media.remove(session))?;
+        Ok(Prepared {
+            kit,
+            recognizer,
+            stages: Stages {
+                capture,
+                recording,
+                stopped,
+                output,
+                monitor,
+                dsp,
+                needs_release_runtime,
+            },
+        })
+    }
+
+    fn build_session(
+        &self,
+        session: Arc<VoiceSession>,
+        binding: ChannelBinding,
+        options: VoiceChannelOptions,
+        stages: Stages,
+        recognizer: &BoundRecognizer,
+        audio: mpsc::Sender<capture::Input>,
+    ) -> Arc<Bound> {
+        let Stages {
+            capture,
+            recording,
+            stopped,
+            output,
+            monitor,
+            dsp,
+            needs_release_runtime,
+        } = stages;
+        let pipeline = self.0.options.pipeline.as_ref();
+        let vad = pipeline.and_then(|p| p.vad.clone());
+        let diarizer = pipeline.and_then(|p| p.diarization.clone());
+        let naming = self.0.options.pipeline_speakers && !recognizer.diarizes;
+        let speech_taps = capture.speech_taps().cloned();
+        let native_taps = options.native_aec_taps();
+        let kit = self.0.kit.get();
+        let room_id = &session.room_id;
+        Arc::new(Bound {
+            bridge_converter: OnceLock::new(),
+            media: Arc::clone(&self.0.media),
+            backend: options.backend,
+            activity: ending::Activity::new(
+                self.0
+                    .kit
+                    .get()
+                    .and_then(WeakRoomKit::upgrade)
+                    .map(|k| k.inner.wiring()),
+            ),
+            hooks: self.0.kit.get().and_then(WeakRoomKit::upgrade).map(|kit| {
+                kit.inner.wiring().channel_hooks(
+                    room_id,
+                    &self.0.id,
+                    &crate::model::ChannelType::VOICE,
+                )
+            }),
+            levels: signals::Levels::default(),
+            language: language::Language::new(
+                self.0.options.stt_language_lock.clone(),
+                &session.id,
+            ),
+            frame_limit: self
+                .0
+                .options
+                .max_audio_frames_per_second
+                .map(session::FrameLimit::new),
             dsp: self.0.dsp.clone(),
             metrics: capture.metrics.clone(),
             session_span: Mutex::new(self.0.options.capture_span(&session, kit)),
-            unheard: self.unheard(kit, &recognizer, vad.is_some()),
+            unheard: self.unheard(kit, recognizer, vad.is_some()),
             native_report: monitor,
             batch: self.0.options.batch_mode.then(Mutex::default),
             output,
             recording,
             played_threshold: self.0.options.played_threshold(),
-            release_runtime: release_stages
+            release_runtime: needs_release_runtime
                 .then(tokio::runtime::Handle::try_current)
                 .and_then(Result::ok),
             diarization: diarizer
                 .map(|p| Arc::new(diarization::Stage::new(p, &session.id, naming))),
             pipeline_speakers: naming,
-            speakers_enabled: recognizer.diarizes,
+            recognition: recognizer.mode(vad.is_some()),
             speakers: Mutex::default(),
             vad: vad.map(Mutex::new),
             capture: Mutex::new(capture),
-            native_inputs: self.0.options.native_aec_taps().then(Mutex::default),
+            native_inputs: native_taps.then(Mutex::default),
             filters_audio: dsp,
             speech_taps,
             input_format: pipeline
@@ -537,17 +772,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             ),
             worker: Mutex::default(),
             probes: OnceLock::new(),
-        });
-        self.start_worker(kit, &bound, recognizer, rx);
-        state
-            .sessions
-            .insert(bound.session.id.clone(), Arc::clone(&bound));
-        drop(state);
-        self.start_recording(&bound, kit);
-        if let Some(kit) = self.0.kit.get() {
-            Self::when_ready(kit, &bound);
-        }
-        Ok(VoiceChannelSession(bound))
+        })
     }
 
     fn start_worker(
@@ -570,49 +795,6 @@ impl<S: ConversationStore> VoiceChannel<S> {
         } else {
             bound.finished.send_replace(Some(Ok(())));
         }
-    }
-
-    // The transport can become ready either before or after binding. A waiter
-    // must never hold the kit open or delay the drain of unrelated room hooks.
-    fn when_ready(kit: &WeakRoomKit<S>, bound: &Bound) {
-        use super::VoiceSessionState::{Active, Ended};
-        let mut ready = bound.session.readiness.subscribe();
-        let state = *ready.borrow_and_update();
-        if state == Active {
-            if let Some(kit) = kit.upgrade() {
-                Self::announce_start(&kit, &bound.session);
-            }
-        } else if state != Ended {
-            let kit = kit.clone();
-            let session = Arc::clone(&bound.session);
-            let mut stopped = bound.stopped.subscribe();
-            tokio::spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = stopped.wait_for(|done| *done) => {},
-                    result = ready.wait_for(|state| matches!(state, Active | Ended)) => {
-                        let active = result.is_ok_and(|state| *state == Active);
-                        if active && let Some(kit) = kit.upgrade() {
-                            Self::announce_start(&kit, &session);
-                        }
-                    }
-                }
-            });
-        }
-    }
-
-    fn announce_start(kit: &crate::RoomKit<S>, session: &Arc<VoiceSession>) {
-        use crate::model::ChannelType;
-        let hooks = kit.inner.wiring().channel_hooks(
-            &session.room_id,
-            &session.channel_id,
-            &ChannelType::VOICE,
-        );
-        let inner = Arc::clone(&kit.inner);
-        let session = Arc::clone(session);
-        hooks.spawn(Box::pin(async move {
-            inner.observe_voice_start(session, ChannelType::VOICE).await;
-        }));
     }
 
     fn unheard(
@@ -665,7 +847,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             *lock(buffer) = batch::Buffer::default();
         }
         bound.cut.send_modify(|v| *v = v.wrapping_add(1));
-        if let Some(backend) = &self.0.options.backend {
+        self.0.media.remove(&bound.session);
+        if let Some(backend) = &bound.backend {
             backend.interrupt(&bound.session);
         }
         if let Some(tts) = &self.0.options.tts {
@@ -705,7 +888,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 self.0.recording_reports.track(task);
             }
         }
-        bound.release_stages();
+        bound.announce_end();
+        bound.language.forget(&bound.session.id);
+        bound.needs_release_runtime();
         lock(&self.0.state).sessions.remove(&bound.session.id);
         bound.released.send_replace(true);
     }
@@ -814,7 +999,20 @@ impl<S: ConversationStore> VoiceChannel<S> {
             let _drained = self.0.judgments.write().await;
             detector.close();
         }
-        if let Some(backend) = &o.backend
+        self.close_transports().await;
+    }
+
+    async fn close_transports(&self) {
+        if let Some(bridge) = &self.0.media.bridge {
+            bridge.close();
+        }
+        let extra = std::mem::take(&mut lock(&self.0.state).backends);
+        for backend in extra {
+            if let Err(error) = backend.close().await {
+                tracing::warn!(%error,"closing additional voice backend");
+            }
+        }
+        if let Some(backend) = &self.0.options.backend
             && let Err(error) = backend.close().await
         {
             tracing::warn!(%error, "closing voice backend");
@@ -828,7 +1026,14 @@ impl<S: ConversationStore> FrameworkAwareChannel<S> for VoiceChannel<S> {
             .kit
             .set(framework)
             .map_err(|_| RoomKitError::Value("voice channel already registered".into()))?;
-        self.subscribe();
+        self.wire_bridge();
+        if let Some(backend) = self.backend() {
+            self.subscribe(backend);
+        }
+        let extra = lock(&self.0.state).backends.clone();
+        for backend in extra {
+            self.subscribe(&backend);
+        }
         Ok(())
     }
 }

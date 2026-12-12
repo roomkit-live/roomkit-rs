@@ -194,3 +194,97 @@ async fn finish<S: ConversationStore>(
     );
     hooks.observe_after_context(&cancelled).await;
 }
+
+/// Reason reported to observers when explicitly stopping an utterance.
+#[derive(Clone, Debug)]
+pub struct InterruptOptions {
+    /// The reason recorded with the cancelled playback.
+    pub reason: String,
+}
+impl Default for InterruptOptions {
+    fn default() -> Self {
+        Self {
+            reason: "explicit".into(),
+        }
+    }
+}
+
+/// Reason reported when interrupting all conversations in one room.
+#[derive(Clone, Debug)]
+pub struct InterruptAllOptions {
+    /// The reason recorded for each cancelled playback.
+    pub reason: String,
+}
+impl Default for InterruptAllOptions {
+    fn default() -> Self {
+        Self {
+            reason: "task_delivery".into(),
+        }
+    }
+}
+impl<S: ConversationStore> super::VoiceChannel<S> {
+    /// Stop the utterance playing on this session, if any.
+    pub async fn interrupt(
+        &self,
+        session: &crate::voice::VoiceSession,
+        options: InterruptOptions,
+    ) -> bool {
+        let bound = lock(&self.0.state)
+            .sessions
+            .get(&session.id)
+            .filter(|b| std::ptr::eq(b.session.as_ref(), session))
+            .cloned();
+        let Some(bound) = bound else {
+            return false;
+        };
+        let Some(id) = session.playback.id() else {
+            return false;
+        };
+        let Some(cut) = session.playback.claim_cut(id) else {
+            return false;
+        };
+        let position = bound
+            .backend
+            .as_ref()
+            .and_then(|b| b.rendered_audio(session));
+        let Some(snapshot) = stop(&bound, id, &cut, position) else {
+            return false;
+        };
+        cut.drained().await;
+        let event = TtsCancelledEvent::new(
+            Arc::clone(&bound.session),
+            options.reason,
+            snapshot.words,
+            u64::try_from(snapshot.heard.as_millis()).unwrap_or(u64::MAX),
+        );
+        let report = Replacement {
+            event,
+            note: snapshot.note,
+        };
+        if let Err(error) = report_replacement(self.0.kit.get(), Some(report)).await {
+            tracing::warn!(%error,"failed to record explicit interruption");
+        }
+        true
+    }
+    /// Stop all current utterances in this room and count playback interruptions.
+    pub async fn interrupt_all(
+        &self,
+        room_id: &crate::model::RoomId,
+        options: InterruptAllOptions,
+    ) -> usize {
+        let sessions = self.sessions(room_id);
+        let cuts = sessions.iter().map(|b| {
+            self.interrupt(
+                &b.session,
+                InterruptOptions {
+                    reason: options.reason.clone(),
+                },
+            )
+        });
+        futures_util::future::join_all(cuts)
+            .await
+            .into_iter()
+            .filter(|cut| *cut)
+            .count()
+    }
+}

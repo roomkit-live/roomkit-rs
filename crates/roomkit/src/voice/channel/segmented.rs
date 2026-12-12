@@ -74,6 +74,7 @@ pub(super) async fn listen<S: ConversationStore>(
         },
         turn_clock,
         confirmation: None,
+        owner: None,
         dtmf_seen: false,
         local_wait,
     };
@@ -85,7 +86,7 @@ pub(super) async fn listen<S: ConversationStore>(
             bound,
             segments,
             &tx,
-            !bound.speakers_enabled
+            !bound.diarized()
                 && (semantic_enabled
                     || (local_wait.is_some() && stt.is_some_and(SttProvider::supports_streaming)))
         )
@@ -104,8 +105,7 @@ async fn recognize<S: ConversationStore>(
     while let Some(segment) = segments.recv().await {
         if let Some(stt) = stt
             && let Err(error) =
-                recognition::transcribe(stt, segment, tx, semantic_enabled, bound.pipeline_speakers)
-                    .await
+                recognition::transcribe(stt, segment, tx, semantic_enabled, bound).await
         {
             tx.send(Recognition::LocalFinal(
                 crate::voice::TranscriptionResult {
@@ -116,6 +116,20 @@ async fn recognize<S: ConversationStore>(
             ))
             .await?;
             tracing::warn!(provider = stt.name(), %error, "utterance transcription failed");
+            if let Some(hooks) = &bound.hooks {
+                hooks
+                    .emit(
+                        "stt_error",
+                        [
+                            ("provider".into(), stt.name().into()),
+                            ("error".into(), error.to_string().into()),
+                            ("session_id".into(), bound.session.id.clone().into()),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )
+                    .await;
+            }
             if let Some(kit) = kit.upgrade() {
                 kit.inner.wiring().voice_session_error(
                     &bound.session,
@@ -140,6 +154,7 @@ struct Capture<'a, S: ConversationStore> {
     window: Arc<SpeechWindow>,
     turn_clock: Option<Arc<dyn Clock>>,
     confirmation: Option<crate::clock::Sleep>,
+    owner: Option<u64>,
     dtmf_seen: bool,
     local_wait: Option<std::time::Duration>,
 }
@@ -261,6 +276,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 let held = self.bound.unheard.held();
                 let playback = self.bound.session.playback.id().filter(|_| !held);
                 self.window = self.bound.begin_speech(playback);
+                self.owner = playback;
                 self.confirmation = playback
                     .and(self.local_wait)
                     .and_then(|wait| Some(self.kit.upgrade()?.inner.sends.clock().sleep(wait)));
@@ -270,9 +286,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
-                if !self.bound.speakers_enabled
-                    && self.stt.is_some_and(SttProvider::supports_streaming)
-                {
+                if !self.bound.diarized() && self.stt.is_some_and(SttProvider::supports_streaming) {
                     self.speaking =
                         Some(start(&self.utterances, chunk, e, Arc::clone(&self.window)).await?);
                 }
@@ -297,21 +311,30 @@ impl<S: ConversationStore> Capture<'_, S> {
         if !self.bound.unheard.held()
             && let Some(wait) = self.local_wait
             && let Some(id) = self.bound.session.playback.id()
-            && self.window.advance(
-                frame.data.len() as u64 * 1_000_000
-                    / (u64::from(frame.sample_rate)
-                        * u64::from(frame.channels)
-                        * u64::from(frame.sample_width)),
-                id,
-                wait,
-            )
-            && self.confirmation.is_none()
+            && self.advance(id, wait, frame)
         {
             self.tx
                 .send(Recognition::SpeechDuration(Arc::clone(&self.window), id))
                 .await?;
         }
         Ok(())
+    }
+    fn advance(&mut self, id: u64, wait: std::time::Duration, frame: &AudioFrame) -> bool {
+        if self.owner != Some(id) && !self.window.finished() {
+            self.owner = Some(id);
+            self.confirmation = self
+                .kit
+                .upgrade()
+                .map(|k| k.inner.sends.clock().sleep(wait));
+        }
+        self.window.advance(
+            frame.data.len() as u64 * 1_000_000
+                / (u64::from(frame.sample_rate)
+                    * u64::from(frame.channels)
+                    * u64::from(frame.sample_width)),
+            id,
+            wait,
+        ) && self.confirmation.is_none()
     }
 
     async fn end(

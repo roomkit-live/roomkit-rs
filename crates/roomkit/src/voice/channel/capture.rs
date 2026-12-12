@@ -69,6 +69,17 @@ pub(super) async fn frame<S: ConversationStore>(
     bound: &Arc<Bound>,
     input: &Input,
 ) -> Result<AudioFrame, ChannelError> {
+    let frame = processed(kit, bound, input).await?;
+    if !frame.data.is_empty() && !*bound.stopped.borrow() {
+        bound.media.received(bound, &frame);
+    }
+    Ok(frame)
+}
+async fn processed<S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Arc<Bound>,
+    input: &Input,
+) -> Result<AudioFrame, ChannelError> {
     let frame = match &input.normalized {
         Some(frame) => frame.clone(),
         None => to_frame(&input.chunk)?,

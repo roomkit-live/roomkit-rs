@@ -385,3 +385,51 @@ impl Default for RecordingStoppedEvent {
 impl TurnPayload for RecordingStoppedEvent {
     const TRIGGER: HookTrigger = HookTrigger::OnRecordingStopped;
 }
+
+/// Context for a bridge decision.
+#[derive(Clone, Debug)]
+pub struct BridgeAudioEventOptions {
+    /// The room in which the microphone is heard.
+    pub room_id: String,
+    /// Time the frame was admitted.
+    pub timestamp: Timestamp,
+}
+impl Default for BridgeAudioEventOptions {
+    fn default() -> Self {
+        Self {
+            room_id: String::new(),
+            timestamp: SystemEnvironment.now(),
+        }
+    }
+}
+/// The processed frame before forwarding to any listener.
+#[derive(Clone, Debug)]
+pub struct BridgeAudioEvent {
+    /// Speaking session.
+    pub session: Arc<VoiceSession>,
+    /// The only field a replacement can change on the bridge.
+    pub frame: super::AudioFrame,
+    /// Source room.
+    pub room_id: String,
+    /// Time the frame was admitted.
+    pub timestamp: Timestamp,
+}
+impl BridgeAudioEvent {
+    /// Wrap one microphone frame for a bridge decision.
+    #[must_use]
+    pub fn new(
+        session: Arc<VoiceSession>,
+        frame: super::AudioFrame,
+        options: BridgeAudioEventOptions,
+    ) -> Self {
+        Self {
+            session,
+            frame,
+            room_id: options.room_id,
+            timestamp: options.timestamp,
+        }
+    }
+}
+impl TurnPayload for BridgeAudioEvent {
+    const TRIGGER: HookTrigger = HookTrigger::BeforeBridgeAudio;
+}

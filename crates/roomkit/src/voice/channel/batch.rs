@@ -163,7 +163,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .stt
             .as_ref()
             .ok_or("batch_mode requires an STT provider")?;
-        let words = stt.transcribe(SttAudio::Frame(frame), None).await?;
+        let language = bound.language.current();
+        let words = stt
+            .transcribe(SttAudio::Frame(frame), language.as_deref())
+            .await?;
+        bound.language.observe(&bound.session.id, &words);
         if options.route
             && !words.text.trim().is_empty()
             && let Some(kit) = self.0.kit.get()

@@ -16,17 +16,22 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 impl<S: ConversationStore> VoiceChannel<S> {
-    pub(super) fn subscribe(&self) {
-        let Some(backend) = &self.0.options.backend else {
-            return;
-        };
+    pub(super) fn subscribe(&self, backend: &Arc<dyn VoiceBackend>) {
+        let owner = Arc::downgrade(backend);
         let weak = Arc::downgrade(&self.0);
         let audio = backend.on_audio_received(Arc::new(move |session, bytes| {
             let bound = weak
                 .upgrade()
                 .and_then(|inner| lock(&inner.state).sessions.get(&session.id).cloned());
+            let owner = owner.upgrade();
             Box::pin(async move {
-                let Some(bound) = bound.filter(|b| Arc::ptr_eq(&b.session, &session)) else {
+                let Some(bound) = bound.filter(|b| {
+                    Arc::ptr_eq(&b.session, &session)
+                        && b.backend
+                            .as_ref()
+                            .zip(owner.as_ref())
+                            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+                }) else {
                     return Ok(());
                 };
                 if !bound.input_open() {
@@ -60,11 +65,31 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 Self(inner).unbind_session(&session);
             }
         }));
+        let weak = Arc::downgrade(&self.0);
+        let dtmf = backend.on_dtmf_received(Arc::new(move |session, tone| {
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(input) = Self(inner).bound_input(&session) else {
+                return;
+            };
+            if let Some(hooks) = &input.0.hooks {
+                let observer = hooks.clone();
+                hooks.spawn(Box::pin(async move {
+                    observer
+                        .observe_after_context(&crate::voice::DtmfDetectedEvent::new(
+                            session,
+                            tone.digit,
+                            tone.duration_ms,
+                        ))
+                        .await;
+                }));
+            }
+        }));
         let barge_in = self.subscribe_barge_in(backend.as_ref());
         let taps = self.subscribe_aec_taps(backend.as_ref());
         let mut state = lock(&self.0.state);
         let remove = audio
             .into_iter()
+            .chain(dtmf)
             .chain(disconnected)
             .chain(barge_in)
             .chain(taps);
@@ -95,9 +120,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 && let Some(kit) = inner.kit.get()
             {
                 if let Some(monitor) = &bound.native_report {
-                    monitor.report(kit, &bound, inner.options.backend.as_ref(), id);
+                    monitor.report(kit, &bound, bound.backend.as_ref(), id);
                 } else {
-                    super::direct_cut::request(kit, &bound, inner.options.backend.as_ref(), id);
+                    super::direct_cut::request(kit, &bound, bound.backend.as_ref(), id);
                 }
             }
         }))
@@ -167,7 +192,7 @@ pub(super) fn start<S: ConversationStore>(
         .as_ref()
         .map(|gate| gate.local_wait(recognizer.streams_words));
     let stt = recognizer.provider;
-    let backend = options.backend.clone();
+    let backend = bound.backend.clone();
     let (probe, mut probes) = mpsc::channel(1);
     drop(bound.probes.set(probe));
     tokio::spawn(async move {
@@ -248,10 +273,23 @@ pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
     kit: &WeakRoomKit<S>,
     bound: &Bound,
 ) {
+    bound.activity.caller(START);
     let Some(kit) = kit.upgrade() else {
         return;
     };
     let session = &bound.session;
+    // A conversation on the bridge answers every leg, including a silent listener.
+    if bound
+        .media
+        .bridge
+        .as_ref()
+        .is_some_and(|bridge| bridge.get_participant_count(&session.room_id) > 1)
+        && let Ok(channel) = kit.voice_channel(&session.channel_id)
+    {
+        for peer in channel.sessions(&session.room_id) {
+            peer.activity.answered();
+        }
+    }
     let hooks = kit.inner.wiring().channel_hooks(
         &session.room_id,
         &session.channel_id,
@@ -269,6 +307,7 @@ struct Observer<'a, S: ConversationStore> {
     bound: &'a Arc<Bound>,
     backend: Option<&'a Arc<dyn VoiceBackend>>,
     barge_in: bool,
+    awaiting_reply: &'a std::sync::atomic::AtomicBool,
 }
 impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_, S> {
     fn holding_reply(&self) -> bool {
@@ -341,8 +380,15 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         if super::direct_cut::claim(self.kit, self.bound, self.backend, id) {
             return true;
         }
-        if self.bound.speakers_enabled && self.bound.session.playback.id() == Some(id) {
+        if self.bound.concurrent() && self.bound.session.playback.id() == Some(id) {
             super::interruption::cut_speaker_reply(self.bound, self.backend.map(AsRef::as_ref));
+        } else if !self
+            .awaiting_reply
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            // A reply to another channel has no delivery handle in this input loop.
+            super::direct_cut::request(self.kit, self.bound, self.backend, id);
+            return true;
         }
         false
     }
@@ -401,7 +447,7 @@ async fn turn_hook<S: ConversationStore, P: crate::TurnPayload>(
         .inner
         .wiring()
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
-    if hooks.has_turn_hooks::<P>() {
+    if !kit.inner.tasks.is_closing() && hooks.has_turn_hooks::<P>() {
         hooks.observe_after_context(&event()).await;
     }
 }
@@ -421,7 +467,7 @@ async fn partial<S: ConversationStore>(
         .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
     if hooks.has_turn_hooks::<PartialTranscriptionEvent>() {
         hooks
-            .observe_after_context(&PartialTranscriptionEvent::new(
+            .observe_and_wait(&PartialTranscriptionEvent::new(
                 Arc::clone(s),
                 result.text.clone(),
                 result.confidence.unwrap_or_default(),
@@ -452,7 +498,7 @@ async fn prepare<S: ConversationStore>(
         bound.unheard.resolve(&resumed, false);
         return Ok(Recognition::LocalFinal(words, frame));
     };
-    let split = bound.speakers_enabled && !words.segments.is_empty();
+    let split = bound.diarized() && !words.segments.is_empty();
     let frame = frame.filter(|_| !split || words.segments.len() == 1);
     let mut turns = Vec::new();
     if split {
@@ -480,8 +526,8 @@ async fn admit_resumed<S: ConversationStore>(
         return Ok(None);
     }
     // A local recognizer keeps one speaker epoch for the whole session.
-    let epoch = (bound.speakers_enabled || (bound.pipeline_speakers && !words.segments.is_empty()))
-        .then_some(0);
+    let epoch =
+        (bound.diarized() || (bound.pipeline_speakers && !words.segments.is_empty())).then_some(0);
     let speaker = super::speakers::Attribution::new(&words, epoch);
     let event = crate::voice::TranscriptionEvent::new(
         Arc::clone(&bound.session),
@@ -518,17 +564,19 @@ async fn route<S: ConversationStore>(
         let event = super::native_report::next_event(&mut rx, checks.as_mut()).await?;
         Some((event, (rx, checks)))
     });
+    let awaiting_reply = std::sync::atomic::AtomicBool::new(false);
     let mut turns = DuplexTurns::from_stream(events.then(|e| prepare(kit, bound, e)).boxed());
-    turns.speaker_epoch = bound.speakers_enabled.then_some(0);
+    turns.speaker_epoch = bound.diarized().then_some(0);
     turns.semantic = semantic;
     turns.backchannel = backchannel;
     turns.observe(Observer {
+        awaiting_reply: &awaiting_reply,
         kit,
         bound,
         backend,
         barge_in,
     });
-    if !barge_in || bound.speakers_enabled {
+    if !barge_in || bound.concurrent() {
         return uninterrupted(kit, bound, turns, !barge_in).await;
     }
     while let Some(words) = turns.next_transcript().await? {
@@ -537,13 +585,16 @@ async fn route<S: ConversationStore>(
         };
         turns.take_direct_cut();
         let turn_start = backend.and_then(|b| b.rendered_audio(&bound.session));
+        awaiting_reply.store(true, std::sync::atomic::Ordering::Release);
         let (handle, superseded) = turns.during_reply(submit(&kit, bound, words)).await?;
         let Some((id, handle, registration)) = handle else {
+            awaiting_reply.store(false, std::sync::atomic::Ordering::Release);
             continue;
         };
         registration.bind(id, None);
         let _guard = super::interruption::Active(handle.clone());
         let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
+        awaiting_reply.store(false, std::sync::atomic::Ordering::Release);
         if cut && registration.superseded() {
             super::interruption::supersede(&kit, &bound.session, &handle).await?;
         } else if cut && turns.take_direct_cut() {
@@ -585,14 +636,14 @@ async fn uninterrupted<S: ConversationStore>(
     loop {
         tokio::select! {
             result = pending.next(), if !pending.is_empty() => { if let Some(result) = result { result?; } },
-            result = turns.next_transcript(), if !bound.speakers_enabled || pending.len() < 16 => {
+            result = turns.next_transcript(), if !bound.concurrent() || pending.len() < 16 => {
                 let Some(words) = result? else { break; };
                 let Some(kit) = kit.upgrade() else { break; };
                 if pending.len() >= 16 { return Err("voice agent could not keep up with incoming turns".into()); }
                 if defer_announcements { bound.session.playback.announcements_done().await; }
                 if let Some((id,handle,registration)) = submit(&kit,bound,words).await? {
                     registration.bind(id.clone(), Some(handle.clone()));
-                    let receiver = id.as_ref().filter(|_|bound.speakers_enabled).map(|id| {
+                    let receiver = id.as_ref().filter(|_|bound.concurrent()).map(|id| {
                         let (tx,rx)=tokio::sync::oneshot::channel();
                         lock(&bound.speaker_replies).insert(id.clone(),tx);
                         rx
@@ -751,7 +802,10 @@ async fn transcription<S: ConversationStore>(
         &ChannelType::VOICE,
     );
     let mut decision = hooks.run(event).await;
-    if decision.blocked.is_some() || decision.payload.text.trim().is_empty() {
+    if kit.inner.tasks.is_closing()
+        || decision.blocked.is_some()
+        || decision.payload.text.trim().is_empty()
+    {
         return Ok(None);
     }
     speaker

@@ -16,23 +16,27 @@ pub use focus::{
 };
 mod events;
 pub use events::{
-    AudioLevelEvent, BackchannelEvent, BargeInEvent, PartialTranscriptionEvent,
-    PartialTranscriptionEventOptions, RecordingStartedEvent, RecordingStoppedEvent, SpeechBoundary,
-    TranscriptionEvent, TranscriptionEventOptions, TtsCancelledEvent, TtsText, TurnCompleteEvent,
-    TurnIncompleteEvent, VadAudioLevelEvent, VadSilenceEvent,
+    AudioLevelEvent, BackchannelEvent, BargeInEvent, BridgeAudioEvent, BridgeAudioEventOptions,
+    PartialTranscriptionEvent, PartialTranscriptionEventOptions, RecordingStartedEvent,
+    RecordingStoppedEvent, SpeechBoundary, TranscriptionEvent, TranscriptionEventOptions,
+    TtsCancelledEvent, TtsText, TurnCompleteEvent, TurnIncompleteEvent, VadAudioLevelEvent,
+    VadSilenceEvent,
 };
 mod channel;
-pub use channel::SpeakerChangeEvent;
 pub use channel::{
-    FlushSttOptions, PlayOptions, SendDtmfOptions, TtsContextConfig, VoiceChannel,
-    VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions, WavSource,
+    FlushSttOptions, HangUpOptions, InterruptAllOptions, InterruptOptions, PlayOptions,
+    SendDtmfOptions, TtsContextConfig, VoiceChannel, VoiceChannelOptions, VoiceChannelSession,
+    WaitPlaybackDoneOptions, WavSource,
 };
+pub use channel::{JoinOptions, SpeakerChangeEvent};
 mod context;
 mod ending;
 pub use ending::{SessionEndReason, SessionEnding};
 #[doc(hidden)]
 pub mod tools;
 pub use context::{get_current_voice_session, within_voice_session};
+mod bridge;
+pub use bridge::{AudioBridge, AudioBridgeConfig, MixerProvider};
 mod capabilities;
 mod host;
 #[doc(hidden)]
@@ -61,7 +65,10 @@ mod stt;
 mod tts;
 #[doc(hidden)]
 pub use session_span::RecoveredToolSpan;
-pub use stt::{SpeakerSegment, SttAudio, SttProvider, TranscriptionResult};
+pub use stt::{
+    SpeakerSegment, SttAudio, SttLanguageLock, SttLanguageLockOptions, SttProvider,
+    TranscriptionResult,
+};
 pub use tts::{
     ConversationTurn, DialogueTurn, TtsContext, TtsContextLevel, TtsProvider, TtsStreamFilter,
     filter_voices,
@@ -120,10 +127,107 @@ type AecTapCallback = Arc<dyn Fn(Arc<VoiceSession>, &str, &AudioFrame) + Send + 
 /// A notification from a transport whose client disconnected.
 pub type TransportDisconnectCallback = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
+type SpeakerCallback = Arc<dyn Fn(Arc<VoiceSession>, pipeline::DiarizationResult) + Send + Sync>;
+type ProtocolTraceCallback = Arc<dyn Fn(crate::model::Metadata) + Send + Sync>;
+
 /// The application transport for a voice session (RFC §12.2, §12.4).
 pub trait VoiceBackend: Send + Sync + 'static {
     /// The transport's name.
     fn name(&self) -> &str;
+    /// Whether attaching the channel opens a local session.
+    fn auto_connect(&self) -> bool {
+        false
+    }
+    /// Establish an outbound transport connection.
+    fn connect<'a>(
+        &'a self,
+        _room_id: &'a crate::model::RoomId,
+        _participant_id: &'a crate::model::ParticipantId,
+        _channel_id: &'a crate::model::ChannelId,
+        metadata: Option<crate::model::Metadata>,
+    ) -> VoiceFuture<'a, Arc<VoiceSession>> {
+        drop(metadata);
+        Box::pin(async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "voice backend cannot originate sessions",
+            )
+            .into())
+        })
+    }
+    /// Start receiving after the kit has bound an outgoing call.
+    fn start_listening<'a>(&'a self, _session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Register for keypad events carried by the signaling protocol.
+    fn on_dtmf_received(
+        &self,
+        _callback: Arc<dyn Fn(Arc<VoiceSession>, DtmfEvent) + Send + Sync>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+    /// Find a session tracked by the transport.
+    fn get_session(&self, _session_id: &str) -> Option<Arc<VoiceSession>> {
+        None
+    }
+    /// Active transport sessions in one room.
+    fn list_sessions(&self, _room_id: &crate::model::RoomId) -> Vec<Arc<VoiceSession>> {
+        Vec::new()
+    }
+    /// Current input receiver, when the transport exposes it.
+    fn audio_received_callback(&self) -> Option<AudioReceivedCallback> {
+        None
+    }
+    /// Register a notification for newly usable audio paths.
+    fn on_session_ready(
+        &self,
+        _callback: Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+    /// Register a transport speaker-label observer.
+    fn on_speaker_change(&self, _callback: SpeakerCallback) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+    /// Attach or detach the protocol trace observer.
+    fn set_trace_emitter(&self, _emitter: Option<ProtocolTraceCallback>) {}
+    /// Gate provider input independently of microphone mute.
+    fn set_input_gated(&self, _session: &VoiceSession, _gated: bool) {}
+    /// Discard the queued utterance.
+    fn cancel_audio<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a, bool> {
+        Box::pin(async move {
+            self.interrupt(session);
+            Ok(true)
+        })
+    }
+    /// Wait for queued audio to play. A transport can report a discarded utterance with false.
+    fn wait_playback<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a, bool> {
+        Box::pin(async move {
+            while self.is_playing(session) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Ok(true)
+        })
+    }
+    /// Forward a bridge chunk. Override for direct writes on an audio callback thread.
+    ///
+    /// # Errors
+    /// The asynchronous fallback needs a running Tokio runtime.
+    fn send_audio_sync(
+        self: Arc<Self>,
+        session: Arc<VoiceSession>,
+        chunk: AudioChunk,
+    ) -> Result<(), ChannelError> {
+        tokio::runtime::Handle::try_current()?.spawn(async move {
+            if let Err(error) = self
+                .send_audio(&session, VoiceAudio::Bytes(chunk.data))
+                .await
+            {
+                tracing::warn!(%error,"bridge audio delivery failed");
+            }
+        });
+        Ok(())
+    }
     /// Optional capabilities provided by this backend.
     fn capabilities(&self) -> VoiceCapability {
         VoiceCapability::NONE

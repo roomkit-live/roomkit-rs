@@ -5,6 +5,8 @@ use crate::{ChannelError, model::AudioContent};
 use bytes::BytesMut;
 use futures_util::{StreamExt, stream::BoxStream};
 
+mod language;
+pub use language::{SttLanguageLock, SttLanguageLockOptions};
 mod result;
 #[cfg(test)]
 mod tests;

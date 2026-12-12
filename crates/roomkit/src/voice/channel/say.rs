@@ -55,7 +55,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             return Err(VoiceSessionEndedError(session.id.clone()).into());
         }
         self.speech_binding(session)?;
-        let backend = self.backend().ok_or("No voice backend configured")?;
+        let backend = self
+            .backend_for(session)
+            .ok_or("No voice backend configured")?;
         if backend.capabilities() & VoiceCapability::DTMF_SIGNALING == VoiceCapability::NONE {
             return Err(Error::from(ErrorKind::Unsupported).into());
         }
@@ -82,7 +84,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .tts
             .as_deref()
             .ok_or_else(|| refusal("VoiceNotConfiguredError", "No TTS provider configured"))?;
-        let backend = self.backend().map(AsRef::as_ref).ok_or_else(|| {
+        let backend = self.backend_for(session);
+        let backend = backend.as_deref().ok_or_else(|| {
             refusal(
                 "VoiceBackendNotConfiguredError",
                 "No voice backend configured",
@@ -99,7 +102,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let room_hooks = hooks.as_ref().filter(|_| bound.is_some());
         let mut text = text.to_owned();
         if let Some(hooks) = room_hooks {
-            let result = hooks.decide(TtsText::<true>(text)).await;
+            let result = hooks.run(TtsText::<true>(text)).await;
             if result.blocked.is_some() {
                 return Ok(());
             }
@@ -156,7 +159,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         audio: impl Into<super::WavSource>,
         options: PlayOptions,
     ) -> Result<(), ChannelError> {
-        let backend = self.backend().map(AsRef::as_ref).ok_or_else(|| {
+        let backend = self.backend_for(session);
+        let backend = backend.as_deref().ok_or_else(|| {
             refusal(
                 "VoiceBackendNotConfiguredError",
                 "No voice backend configured",

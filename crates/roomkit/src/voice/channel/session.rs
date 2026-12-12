@@ -46,9 +46,16 @@ impl VoiceChannelSession {
         chunk: AudioChunk,
         native: Option<Arc<(AudioFrame, AudioFrame)>>,
     ) -> Result<(), ChannelError> {
-        if !self.0.accepts_microphone() {
+        if !self.0.accepts_microphone()
+            || self
+                .0
+                .frame_limit
+                .as_ref()
+                .is_some_and(|limit| limit.exceeded(self.0.activity.now().into_std()))
+        {
             return Ok(());
         }
+        self.0.level::<true>(&chunk.data).await;
         let sender = lock(&self.0.audio).clone().ok_or("voice input closed")?;
         let bound = &self.0;
         let normalize = bound.input_format.is_some();
@@ -125,5 +132,45 @@ impl VoiceChannelSession {
         let mut finished = self.0.finished.subscribe();
         let result = finished.wait_for(Option::is_some).await?;
         result.clone().unwrap_or(Ok(())).map_err(Into::into)
+    }
+}
+
+pub(super) struct FrameLimit {
+    max: usize,
+    window: std::sync::Mutex<Option<(std::time::Instant, usize)>>,
+}
+
+impl FrameLimit {
+    pub(super) fn new(max: usize) -> Self {
+        Self {
+            max,
+            window: std::sync::Mutex::default(),
+        }
+    }
+    fn exceeded(&self, now: std::time::Instant) -> bool {
+        let mut window = lock(&self.window);
+        let state = window.get_or_insert((now, 0));
+        if now.saturating_duration_since(state.0) >= std::time::Duration::from_secs(1) {
+            *state = (now, 0);
+        }
+        if state.1 >= self.max {
+            return true;
+        }
+        state.1 += 1;
+        false
+    }
+}
+
+#[cfg(test)]
+mod frame_limits {
+    use super::FrameLimit;
+    #[test]
+    fn a_new_second_restores_the_full_microphone_budget() {
+        let limit = FrameLimit::new(1);
+        let now = std::time::Instant::now();
+        assert!(!limit.exceeded(now));
+        assert!(limit.exceeded(now + std::time::Duration::from_millis(999)));
+        assert!(!limit.exceeded(now + std::time::Duration::from_secs(1)));
+        assert!(FrameLimit::new(0).exceeded(now));
     }
 }

@@ -372,6 +372,38 @@ impl Drop for PlaybackGuard {
     }
 }
 
+pub(super) fn bridged(
+    bound: &super::Bound,
+    frame: &AudioFrame,
+) -> Result<AudioChunk, ChannelError> {
+    let mut chunk = AudioChunk::new(bytes::Bytes::new());
+    super::formats::write_frame(&mut chunk, frame)?;
+    let (chunk, processed) = if let Some(out) = &bound.output {
+        let converter = out.chain.conversion.as_ref().map(|(provider, target)| {
+            bound.bridge_converter.get_or_init(|| {
+                PcmStream::new(
+                    Arc::clone(provider),
+                    format!("{}:bridge", out.key),
+                    target.clone(),
+                )
+            })
+        });
+        out.process(chunk, &out.ended, converter, bound.speech_taps.as_ref())?
+    } else {
+        (chunk, frame.clone())
+    };
+    if let Some(recording) = &bound.recording {
+        recording.tap_bridge(&processed);
+    }
+    if let Some(out) = &bound.output
+        && out.active.reference_slot.is_some()
+    {
+        out.feed_reference(&processed, false);
+    }
+    bound.media.sent(&bound.session, &chunk);
+    Ok(chunk)
+}
+
 pub(super) fn processed<'a>(
     output: Option<&Arc<OutputStream>>,
     recording: Option<&Arc<Recording>>,
@@ -388,6 +420,14 @@ pub(super) fn processed_for_reply<'a>(
     taps: Option<&DebugTapSession>,
     chunks: Chunks<'a>,
 ) -> Chunks<'a> {
+    let chunks = chunks
+        .and_then(|chunk| async move {
+            if !matches!(chunk.format.as_str(), "pcm" | "pcm_s16le") {
+                return Err(format!("expected PCM16 synthesis, got '{}'", chunk.format).into());
+            }
+            Ok(chunk)
+        })
+        .boxed();
     let recording = recording.filter(|r| r.captures_output());
     if output.is_none() && recording.is_none() {
         let chunks = if let Some(gate) = first {

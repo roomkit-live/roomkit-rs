@@ -161,6 +161,7 @@ type Pulled = Option<Result<StreamItem, ChannelError>>;
 /// A row whose delivery reaches the channel is handed here only: the
 /// channel is never delivered it again.
 pub struct DeliveryStream {
+    buffered: Option<std::vec::IntoIter<String>>,
     pulls: mpsc::UnboundedSender<oneshot::Sender<Pulled>>,
     waiting: Option<oneshot::Receiver<Pulled>>,
     ended: bool,
@@ -169,10 +170,20 @@ pub struct DeliveryStream {
     cut: bool,
 }
 
+/// A finite response assembled by an application for direct channel delivery.
+impl From<Vec<String>> for DeliveryStream {
+    fn from(chunks: Vec<String>) -> Self {
+        let mut stream = Self::new(mpsc::unbounded_channel().0);
+        stream.buffered = Some(chunks.into_iter());
+        stream
+    }
+}
+
 impl DeliveryStream {
     /// The stream whose pulls go to `pulls`.
     fn new(pulls: mpsc::UnboundedSender<oneshot::Sender<Pulled>>) -> Self {
         Self {
+            buffered: None,
             pulls,
             waiting: None,
             ended: false,
@@ -235,6 +246,11 @@ impl Stream for DeliveryStream {
         let this = self.get_mut();
         if this.ended {
             return Poll::Ready(None);
+        }
+        if let Some(chunks) = &mut this.buffered {
+            let item = chunks.next().map(|s| Ok(StreamItem::Text(s)));
+            this.ended = item.is_none();
+            return Poll::Ready(item);
         }
         let waiting = if let Some(waiting) = this.waiting.as_mut() {
             waiting

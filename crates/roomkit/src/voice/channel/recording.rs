@@ -160,6 +160,16 @@ impl Recording {
         }
     }
 
+    pub(super) fn tap_bridge(&self, frame: &AudioFrame) {
+        let guard = lock(&self.handle);
+        if self.captures_output()
+            && self.live()
+            && let Some(handle) = guard.as_ref()
+            && let Err(error) = self.provider.tap_outbound(handle, frame)
+        {
+            tracing::warn!(%error,"failed to record bridged voice frame");
+        }
+    }
     pub(super) fn tap_input(&self, frame: &AudioFrame) {
         let guard = lock(&self.handle);
         if !self.accepts_input() {
