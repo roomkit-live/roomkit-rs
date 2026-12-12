@@ -15,6 +15,7 @@ mod session;
 mod stages;
 mod synthesis;
 mod turns;
+mod unheard;
 use crate::{
     calls::{Called, Unreadable, field, optional},
     run::{Run, lock},

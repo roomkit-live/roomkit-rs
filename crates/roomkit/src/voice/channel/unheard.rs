@@ -156,8 +156,12 @@ impl Registration<'_> {
             if self.generation == s.generation
                 && let Some(reply) = &mut s.reply
             {
-                reply.input = input;
-                reply.concurrent = concurrent;
+                if input.is_none() {
+                    s.reply = None;
+                } else {
+                    reply.input = input;
+                    reply.concurrent = concurrent;
+                }
             }
         });
     }
@@ -189,9 +193,9 @@ impl FirstAudio<'_> {
         drop(
             rx.wait_for(|s| {
                 s.generation == self.generation
-                    && s.reply.as_ref().is_some_and(|r| {
-                        r.superseded && r.input.as_ref().is_none_or(|id| id == &self.input)
-                    })
+                    && s.reply
+                        .as_ref()
+                        .is_some_and(|r| r.superseded && r.input.as_ref() == Some(&self.input))
             })
             .await,
         );
@@ -207,10 +211,17 @@ impl FirstAudio<'_> {
                 let held = s.held();
                 if self.generation == s.generation
                     && let Some(reply) = &mut s.reply
-                    && reply.input.as_ref().is_none_or(|id| id == &self.input)
                 {
-                    ready = !held;
-                    reply.heard |= ready;
+                    // A fast responder can reach the transport before
+                    // process_inbound returns the caller's event id.
+                    match reply.input.as_ref() {
+                        None => ready = false,
+                        Some(id) if id == &self.input => {
+                            ready = !held;
+                            reply.heard |= ready;
+                        }
+                        Some(_) => {}
+                    }
                 }
                 false
             });

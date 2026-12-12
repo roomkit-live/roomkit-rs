@@ -67,6 +67,23 @@ async fn rejected_or_empty_speech_releases_only_its_own_hold() {
 }
 
 #[tokio::test]
+async fn only_the_matching_write_can_claim_audio_while_binding() {
+    let turns = session();
+    let registration = turns.register();
+    let input = EventId::new("first").unwrap();
+    let other = EventId::new("other").unwrap();
+    let early = turns.first_audio(Some(&other)).unwrap();
+    assert!(early.admit().now_or_never().is_none());
+    registration.bind(Some(input.clone()), None);
+    turns.start(false);
+    assert!(early.admit().now_or_never().is_some());
+    let own = turns.first_audio(Some(&input)).unwrap();
+    assert!(own.admit().now_or_never().is_none());
+    turns.end(false);
+    assert!(own.admit().now_or_never().is_some());
+}
+
+#[tokio::test]
 async fn audible_speech_and_unrelated_writes_are_never_held() {
     let turns = session();
     let turn = turns.register();

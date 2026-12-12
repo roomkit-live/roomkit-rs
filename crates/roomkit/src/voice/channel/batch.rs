@@ -194,7 +194,7 @@ async fn route_words<S: ConversationStore>(
             epoch: None,
             attribution: None,
         };
-        if let Some((_, delivery)) = super::input::submit(&kit, bound, turn).await? {
+        if let Some((_, delivery, _)) = super::input::submit(&kit, bound, turn).await? {
             super::input::wait(&delivery).await?;
         }
     }

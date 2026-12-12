@@ -244,6 +244,12 @@ impl State {
 }
 
 impl Bound {
+    fn protects_reply(&self, id: u64) -> bool {
+        self.unheard.enabled()
+            && !self.session.playback.is_direct(id)
+            && lock(&self.playing).waiting_for_audio(id, &self.unheard)
+    }
+
     fn accepts_microphone(&self) -> bool {
         let binding = lock(&self.binding);
         !binding.muted && binding.access.writes()
@@ -512,12 +518,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         local: bool,
     ) -> unheard::Unheard {
         let clock = kit
-            .filter(|_| {
-                local
-                    && recognizer.provider.is_some()
-                    && !recognizer.diarizes
-                    && self.0.options.tts.is_some()
-            })
+            .filter(|_| local && recognizer.provider.is_some() && self.0.options.tts.is_some())
             .and_then(WeakRoomKit::upgrade)
             .map(|k| k.inner.sends.clock());
         unheard::Unheard::new(clock, self.0.options.interruption_config())

@@ -70,6 +70,15 @@ impl Playback {
         }
     }
 
+    pub(super) fn waiting_for_audio(&self, id: u64, turns: &super::unheard::Unheard) -> bool {
+        self.utterance_id == Some(id)
+            && self.first_audio.is_none()
+            && self
+                .answer
+                .as_ref()
+                .is_some_and(|(_, input, _)| turns.first_audio(input.as_ref()).is_some())
+    }
+
     pub(super) fn audible(&self, id: u64) -> bool {
         self.utterance_id == Some(id) && self.first_audio.is_some()
     }

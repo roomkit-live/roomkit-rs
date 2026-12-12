@@ -35,6 +35,9 @@ pub(super) fn request<S: ConversationStore>(
     backend: Option<&Arc<dyn VoiceBackend>>,
     id: u64,
 ) {
+    if bound.protects_reply(id) {
+        return;
+    }
     let position = backend.and_then(|b| b.rendered_audio(&bound.session));
     let event = {
         let playback = lock(&bound.playing);

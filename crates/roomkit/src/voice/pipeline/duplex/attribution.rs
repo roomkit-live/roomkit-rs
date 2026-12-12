@@ -87,15 +87,15 @@ impl DuplexTurns<'_> {
 
     pub(super) fn resume_turn(
         &mut self,
-        turn: Option<Box<CompletedTurn>>,
-        frame: Option<AudioFrame>,
+        turns: Vec<CompletedTurn>,
+        mut frame: Option<AudioFrame>,
     ) -> Result<(), ChannelError> {
         self.speech_window = None;
         if let Some(gate) = self.semantic.as_mut() {
             gate.recognized();
         }
-        if let Some(turn) = turn {
-            self.admit(*turn, frame)?;
+        for turn in turns {
+            self.admit(turn, frame.take())?;
         }
         Ok(())
     }

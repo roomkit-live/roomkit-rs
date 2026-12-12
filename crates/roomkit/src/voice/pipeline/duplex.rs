@@ -57,7 +57,7 @@ pub(crate) enum Recognition {
     SegmentStarted(std::sync::Arc<super::backchannel::SpeechWindow>, bool),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
     // The transcription hook has already judged this continuation.
-    Resumed(Option<Box<CompletedTurn>>, Option<AudioFrame>, bool),
+    Resumed(Vec<CompletedTurn>, Option<AudioFrame>, bool),
     // Stable words can confirm an interruption before the local utterance ends.
     StableEvidence(TranscriptionResult),
     StreamEnded,
@@ -160,7 +160,11 @@ impl<'a> DuplexTurns<'a> {
 
     pub(crate) async fn next_transcript(&mut self) -> Result<Option<CompletedTurn>, ChannelError> {
         loop {
-            if let Some(turn) = self.ready.pop_front() {
+            // When audible interruptions are disabled, routing a queued
+            // short turn must not release an earlier reply held by new speech.
+            if (self.ended || !self.observer.as_ref().is_some_and(|o| o.holding_reply()))
+                && let Some(turn) = self.ready.pop_front()
+            {
                 return Ok(Some(turn));
             }
             if self.ended {
@@ -524,15 +528,7 @@ impl<'a> DuplexTurns<'a> {
         // The mono mix is usable as one utterance only before splitting speakers.
         let mut audio = frame.filter(|_| result.segments.len() == 1);
         let mut spoke = false;
-        for segment in result.segments {
-            if segment.text.trim().is_empty() {
-                continue;
-            }
-            let mut words = TranscriptionResult::new(segment.text.clone());
-            words.language.clone_from(&result.language);
-            words.confidence = result.confidence;
-            words.segments.push(segment);
-            words.is_speech_end = true;
+        for words in result.speaker_turns() {
             spoke |= self
                 .recognized(words, false, audio.take(), playback, guarded_reply)
                 .await?;
@@ -722,6 +718,22 @@ impl<'a> DuplexTurns<'a> {
             self.echo_segments.clear();
         }
         speech
+    }
+}
+
+impl TranscriptionResult {
+    pub(crate) fn speaker_turns(self) -> impl Iterator<Item = Self> {
+        self.segments.into_iter().filter_map(move |segment| {
+            if segment.text.trim().is_empty() {
+                return None;
+            }
+            let mut words = Self::new(segment.text.clone());
+            words.language.clone_from(&self.language);
+            words.confidence = self.confidence;
+            words.segments.push(segment);
+            words.is_speech_end = true;
+            Some(words)
+        })
     }
 }
 
