@@ -2156,7 +2156,7 @@ reason = "Realtime session lifecycle is implemented. Audio routing, pipeline and
 
 [[missing]]
 python = "roomkit.voice.VoiceBackend"
-members = ["auto_connect", "connect", "get_session", "list_sessions", "send_dtmf", "set_trace_emitter"]
+members = ["auto_connect", "connect", "get_session", "list_sessions", "set_trace_emitter"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Transport-managed sessions, telephony and traces remain outside this slice of the media port."
 
@@ -2423,7 +2423,7 @@ reason = "language: None leaves the corresponding voice catalog filter unset."
 
 [[missing]]
 python = "roomkit.VoiceChannel.__init__"
-params = ["streaming", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "tts_context", "session_ending"]
+params = ["streaming", "max_audio_frames_per_second", "max_sentences", "bridge", "recording", "stt_language_lock", "session_ending"]
 scope = "media"
 reason = "The continuous voice channel currently configures provider-driven recognition, streaming synthesis, one backend and automatic barge-in."
 
@@ -2435,7 +2435,7 @@ reason = "Each Rust channel currently uses one backend across its bound sessions
 
 [[missing]]
 python = "roomkit.VoiceChannel"
-members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "get_stt_language", "hang_up", "interrupt", "interrupt_all", "play", "send_dtmf", "set_bridge_filter", "set_stt_language", "update_voice_map"]
+members = ["add_backend", "add_media_tap", "add_outbound_media_tap", "get_stt_language", "hang_up", "interrupt", "interrupt_all", "set_bridge_filter", "set_stt_language", "update_voice_map"]
 scope = "media"
 reason = "The continuous input and room delivery paths cover automatic barge-in. Explicit playback control, runtime reconfiguration and media taps are separate media features."
 
@@ -2478,12 +2478,6 @@ python = "roomkit.voice.AudioPipelineConfig.__init__"
 params = ["telemetry", "inbound_dsp_threads"]
 scope = "media"
 reason = "The local voice pipeline supports gain control, denoising, VAD, diarization and turn detection. Other processing stages and pipeline policies are separate media features."
-
-[[missing]]
-python = "roomkit.voice.InterruptionConfig.__init__"
-params = ["flush_partial_tts", "keep_partial_transcript", "echo_guard_ms"]
-scope = "media"
-reason = "Semantic interruption supports both duration thresholds and the backchannel detector. Echo timing and cut-output retention are separate voice policies."
 
 [[exception]]
 rust = "roomkit::voice::ResamplerProvider::reset"

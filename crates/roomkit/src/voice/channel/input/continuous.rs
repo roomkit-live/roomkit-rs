@@ -60,6 +60,18 @@ async fn stage<S: ConversationStore>(
     chunk.data = frame.data.clone();
     Ok((chunk, Some(frame)))
 }
+async fn next_frame<'a, S: ConversationStore>(
+    kit: &WeakRoomKit<S>,
+    bound: &Arc<Bound>,
+    rx: &'a mut mpsc::Receiver<Input>,
+) -> Option<(
+    Result<(AudioChunk, Option<AudioFrame>), ChannelError>,
+    &'a mut mpsc::Receiver<Input>,
+)> {
+    let next = rx.recv().await?;
+    Some((stage(kit, bound, next).await, rx))
+}
+
 async fn recognize<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     stt: &dyn SttProvider,
@@ -73,17 +85,13 @@ async fn recognize<S: ConversationStore>(
     let mut last_failure = None;
     while let Some(first) = audio.recv().await {
         let current = Mutex::new(None::<Arc<SpeechWindow>>);
+        let energy = Mutex::new(Energy::default());
         let first = stage(kit, bound, first).await?;
-        let input = stream::once(async { Ok::<_, ChannelError>(first) }).chain(stream::unfold(
-            &mut audio,
-            |rx| async move {
-                let next = rx.recv().await?;
-                Some((stage(kit, bound, next).await, rx))
-            },
-        ));
+        let input = stream::once(async { Ok::<_, ChannelError>(first) })
+            .chain(stream::unfold(&mut audio, |rx| next_frame(kit, bound, rx)));
         let input = input.then(|chunk| async {
             let (chunk, frame) = chunk?;
-            measure(&current, wait, bound, &chunk, &tx).await?;
+            measure(&current, &energy, wait, bound, &chunk, &tx).await?;
             if let (Some(stage), Some(frame)) = (&bound.diarization, frame) {
                 stage.delivered(&frame, false)?;
             }
@@ -157,6 +165,9 @@ async fn recognize<S: ConversationStore>(
             if tx.send(words).await.is_err() {
                 return Ok(());
             }
+            if boundary {
+                *lock(&energy) = Energy::default();
+            }
             if boundary && let Some(window) = lock(&current).take() {
                 window.finish();
             }
@@ -183,12 +194,20 @@ fn permanent_refusal(error: &ChannelError) -> bool {
 
 async fn measure(
     current: &Mutex<Option<Arc<SpeechWindow>>>,
+    energy: &Mutex<Energy>,
     wait: Option<Duration>,
     bound: &Bound,
     chunk: &AudioChunk,
     tx: &mpsc::Sender<Recognition>,
 ) -> Result<(), ChannelError> {
     let window = wait.and_then(|limit| lock(current).clone().map(|w| (w, limit)));
+    // An explicit onset or transcript already has a speech window and its own verdict.
+    if window.is_none() && bound.playback_history.measures_energy() {
+        let loud = lock(energy).observe(bound, chunk);
+        if let Some((id, duration)) = loud {
+            tx.send(Recognition::LoudAudio(id, duration)).await?;
+        }
+    }
     if let Some((window, limit)) = window
         && let Some(id) = bound.session.playback.id()
         && let Some(width) = super::super::formats::sample_width(&chunk.format)
@@ -202,4 +221,54 @@ async fn measure(
         }
     }
     Ok(())
+}
+
+// Without a local VAD the channel can still yield the floor to
+// sustained loud PCM. A stalled recognizer is never evidence of speech.
+#[derive(Default)]
+struct Energy {
+    playback: Option<u64>,
+    frames: usize,
+    micros: u64,
+}
+
+impl Energy {
+    fn observe(&mut self, bound: &Bound, chunk: &AudioChunk) -> Option<(u64, Duration)> {
+        let id = bound.session.playback.id();
+        let active = id.is_some() && loud(chunk);
+        if id != self.playback || !active {
+            *self = Self {
+                playback: id,
+                ..Self::default()
+            };
+            if !active {
+                return None;
+            }
+        }
+        self.frames = self.frames.saturating_add(1);
+        self.micros = self.micros.saturating_add(
+            chunk.data.len() as u64 * 500_000
+                / (u64::from(chunk.sample_rate) * u64::from(chunk.channels)),
+        );
+        id.filter(|_| self.frames >= 5)
+            .map(|id| (id, Duration::from_micros(self.micros)))
+    }
+}
+
+fn loud(chunk: &AudioChunk) -> bool {
+    if chunk.format != "pcm_s16le"
+        || chunk.data.is_empty()
+        || chunk.sample_rate == 0
+        || chunk.channels == 0
+    {
+        return false;
+    }
+    let energy = chunk
+        .data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|v| f64::from(i16::from_le_bytes(*v)).powi(2))
+        .sum::<f64>();
+    energy > 200.0 * 200.0 * f64::from(u32::try_from(chunk.data.len() / 2).unwrap_or(u32::MAX))
 }

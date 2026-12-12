@@ -24,8 +24,8 @@ pub use events::{
 mod channel;
 pub use channel::SpeakerChangeEvent;
 pub use channel::{
-    FlushSttOptions, VoiceChannel, VoiceChannelOptions, VoiceChannelSession,
-    WaitPlaybackDoneOptions,
+    FlushSttOptions, PlayOptions, SendDtmfOptions, TtsContextConfig, VoiceChannel,
+    VoiceChannelOptions, VoiceChannelSession, WaitPlaybackDoneOptions,
 };
 mod context;
 mod ending;
@@ -165,6 +165,19 @@ pub trait VoiceBackend: Send + Sync + 'static {
         connection: VoiceConnection,
     ) -> VoiceFuture<'_> {
         Box::pin(async move { self.accept(&session, connection).await })
+    }
+    /// Send one validated telephone event through transport signalling (RFC 4733).
+    /// The default transport does not support out-of-band digits.
+    ///
+    /// # Errors
+    /// Returns an unsupported operation or a transport error.
+    fn send_dtmf(
+        &self,
+        _session: &VoiceSession,
+        _digit: char,
+        _options: SendDtmfOptions,
+    ) -> Result<(), ChannelError> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
     }
     /// Send a PCM block or play a stream of chunks.
     fn send_audio<'a>(

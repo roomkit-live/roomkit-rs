@@ -442,7 +442,24 @@ async fn native_onset_checks_session_and_the_rendered_position_of_this_reply()
 #[tokio::test]
 async fn a_native_cut_of_a_streamed_answer_identifies_the_answer_in_history()
 -> Result<(), ChannelError> {
-    let call = open(vec![word("Tell me a story")], true).await?;
+    check_native_cut(true).await
+}
+
+// Python: tests/test_interruption_partials.py::test_false_records_nothing
+#[tokio::test]
+async fn discarding_the_partial_transcript_still_cuts_the_speaker() -> Result<(), ChannelError> {
+    check_native_cut(false).await
+}
+
+async fn check_native_cut(keep: bool) -> Result<(), ChannelError> {
+    let config = (!keep).then(|| roomkit::voice::pipeline::AudioPipelineConfig {
+        interruption: Some(roomkit::voice::InterruptionConfig {
+            keep_partial_transcript: false,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let call = open_with_pipeline(vec![word("Tell me a story")], true, config).await?;
     call.input
         .feed_audio(AudioChunk::new(vec![1].into()))
         .await?;
@@ -470,9 +487,17 @@ async fn a_native_cut_of_a_streamed_answer_identifies_the_answer_in_history()
         .iter()
         .filter(|e| e.metadata.get("interrupted") == Some(&json!(true)))
         .collect();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].metadata["answer_channel_id"], "assistant");
-    assert_eq!(notes[0].metadata["answer_responds_to"], json!(caller.id));
+    assert_eq!(notes.len(), usize::from(keep));
+    if let Some(note) = notes.first() {
+        assert_eq!(
+            note.metadata.get("answer_channel_id"),
+            Some(&json!("assistant"))
+        );
+        assert_eq!(
+            note.metadata.get("answer_responds_to"),
+            Some(&json!(caller.id))
+        );
+    }
     assert_eq!(call.speaker.cuts.load(Ordering::SeqCst), 1);
     call.kit.close().await?;
     Ok(())

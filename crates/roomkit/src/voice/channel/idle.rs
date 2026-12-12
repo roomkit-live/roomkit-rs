@@ -26,6 +26,7 @@ pub(in crate::voice) struct SessionPlayback {
     owner: watch::Sender<Option<Arc<Utterance>>>,
     pub(super) pending_cuts: watch::Sender<usize>,
     next: std::sync::atomic::AtomicU64,
+    announcements: watch::Sender<usize>,
     replies: Mutex<()>,
     writer: Mutex<()>,
 }
@@ -82,7 +83,24 @@ impl Drop for CallerCut {
     }
 }
 
+pub(super) struct Announcement<'a>(&'a watch::Sender<usize>);
+
+impl Drop for Announcement<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
 impl SessionPlayback {
+    pub(super) fn announce(&self) -> Announcement<'_> {
+        self.announcements.send_modify(|n| *n += 1);
+        Announcement(&self.announcements)
+    }
+
+    pub(super) async fn announcements_done(&self) {
+        drop(self.announcements.subscribe().wait_for(|n| *n == 0).await);
+    }
+
     async fn claim(&self, direct: bool) -> Claim<'_> {
         let utterance = Arc::new(Utterance {
             id: self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -121,7 +139,7 @@ impl SessionPlayback {
     pub(super) async fn play<F: Future<Output = Result<(), crate::ChannelError>>>(
         &self,
         direct: bool,
-        interrupt: impl FnOnce(),
+        interrupt: impl FnOnce(bool),
         audio: impl FnOnce(u64) -> F,
     ) -> Result<(), crate::ChannelError> {
         let claim = self.claim(direct).await;
@@ -133,7 +151,7 @@ impl SessionPlayback {
         };
         tokio::select! {
             biased;
-            _ = cut.wait_for(|v| *v) => { interrupt(); Ok(()) }
+            _ = cut.wait_for(|v| *v) => { interrupt(claim.utterance.claimed.load(std::sync::atomic::Ordering::Acquire)); Ok(()) }
             result = audio(claim.utterance.id) => result,
         }
     }

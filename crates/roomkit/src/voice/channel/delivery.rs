@@ -44,13 +44,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
         }
     }
     fn supports_streaming_delivery(&self) -> bool {
-        self.0.options.backend.is_some()
-            && self
-                .0
-                .options
-                .tts
-                .as_ref()
-                .is_some_and(|t| t.supports_streaming_input())
+        self.0.options.backend.is_some() && self.0.options.tts.is_some()
     }
     fn update_binding(&self, room: &RoomId, binding: &ChannelBinding) -> Result<(), ChannelError> {
         for bound in self.sessions(room) {
@@ -115,12 +109,16 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
             let body = body.as_ref();
             let event = &event;
             let calls = targets.into_iter().map(|bound| async move {
+                let bound = &bound;
                 playback(
-                    &bound,
+                    bound,
                     backend.as_ref(),
                     Some(event),
                     body,
-                    tts.synthesize_stream(body, voice, None),
+                    |context, first| async move {
+                        let audio = tts.synthesize_stream(body, voice, context.as_ref());
+                        send(bound, backend.as_ref(), audio, first).await
+                    },
                 )
                 .await
             });
@@ -151,6 +149,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                 let (tx, rx) = mpsc::channel(8);
                 senders.push(tx);
                 plays.push(stream_reply(
+                    self,
                     target,
                     tts.as_ref(),
                     backend.as_ref(),
@@ -176,7 +175,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
 }
 
 impl<S: ConversationStore> VoiceChannel<S> {
-    async fn before_tts(&self, event: &RoomEvent, text: &str) -> Option<String> {
+    pub(super) async fn before_tts(&self, event: &RoomEvent, text: &str) -> Option<String> {
         let Some(kit) = self.0.kit.get().and_then(crate::WeakRoomKit::upgrade) else {
             return Some(text.to_owned());
         };
@@ -201,7 +200,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 }
 
-async fn stream_reply(
+async fn stream_reply<S: ConversationStore>(
+    channel: &VoiceChannel<S>,
     bound: Arc<Bound>,
     tts: &dyn TtsProvider,
     backend: &dyn VoiceBackend,
@@ -217,21 +217,33 @@ async fn stream_reply(
         let Some(first) = rx.recv().await else {
             return Ok(());
         };
-        let text = stream::once(async move { Ok(first) })
-            .chain(stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|text| (Ok(text), rx))
-            }))
-            .inspect_ok(|piece: &String| lock(&bound.playing).words.push_str(piece))
-            .boxed();
+        let listener = &*bound;
         playback(
-            &bound,
+            listener,
             backend,
             Some(event),
             "",
-            // A provider may consume the ready first word when the stream is constructed.
-            stream::once(async move { tts.synthesize_stream_input(text, voice, None) })
-                .flatten()
-                .boxed(),
+            |context, gate| async move {
+                if !tts.supports_streaming_input() {
+                    let synthesis = super::sentences::SentenceSynthesis {
+                        channel,
+                        bound: listener,
+                        tts,
+                        backend,
+                        voice,
+                        event,
+                    };
+                    return synthesis.speak(first, rx, context, gate).await;
+                }
+                let text = stream::once(async move { Ok(first) })
+                    .chain(stream::unfold(rx, |mut rx| async move {
+                        rx.recv().await.map(|text| (Ok(text), rx))
+                    }))
+                    .inspect_ok(|piece: &String| lock(&listener.playing).words.push_str(piece))
+                    .boxed();
+                let chunks = tts.synthesize_stream_input(text, voice, context.as_ref());
+                send(listener, backend, chunks, gate).await
+            },
         )
         .await
     };
@@ -243,12 +255,15 @@ async fn stream_reply(
     }
 }
 
-async fn playback(
-    bound: &Bound,
+async fn playback<'a, F: Future<Output = Result<(), ChannelError>>>(
+    bound: &'a Bound,
     backend: &dyn VoiceBackend,
     event: Option<&RoomEvent>,
     words: &str,
-    chunks: BoxStream<'_, Result<AudioChunk, ChannelError>>,
+    synthesize: impl FnOnce(
+        Option<crate::voice::TtsContext>,
+        Option<super::unheard::FirstAudio<'a>>,
+    ) -> F,
 ) -> Result<(), ChannelError> {
     let mut cut = bound.cut.subscribe();
     let mut stopped = bound.stopped.subscribe();
@@ -268,9 +283,10 @@ async fn playback(
         _ = stopped.wait_for(|v| *v) => Ok(()),
         _ = cut.changed() => Ok(()),
         () = cancelled => Ok(()),
-        result = bound.session.playback.play(false, || backend.interrupt(&bound.session), |id| async move {
+        result = bound.session.playback.play(false, |barge_in| if !barge_in || bound.playback_history.flush {backend.interrupt(&bound.session);}, |id| async move {
             *lock(&bound.playing) = Playback::new(id, event, words, backend.rendered_audio(&bound.session));
-            send(bound, backend, chunks, gate).await
+            let context=bound.dialogue.begin(&bound.session.id,event.map_or(bound.session.channel_id.as_str(),|e|e.source.channel_id.as_str()));
+            synthesize(context,gate).await
         }) => result,
     }
 }
@@ -299,21 +315,18 @@ pub(super) async fn send(
             if let Ok(chunk) = &chunk
                 && !chunk.data.is_empty()
             {
+                bound.dialogue.capture(chunk);
                 length.add(chunk);
                 lock(&bound.playing).note_chunk(length.duration());
             }
             Some((chunk, (chunks, length)))
         },
     );
+    let mut progress = super::history::Progress::new(bound, backend);
     backend
         .send_audio(&bound.session, VoiceAudio::Stream(measured.boxed()))
         .await?;
-    if backend.feeds_aec_reference() {
-        *lock(&bound.echo_tail) = Some((
-            lock(&bound.playing).words.clone(),
-            tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        ));
-    }
+    progress.drained = true;
     Ok(())
 }
 

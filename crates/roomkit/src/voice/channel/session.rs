@@ -19,6 +19,20 @@ impl std::fmt::Debug for VoiceChannelSession {
     }
 }
 impl VoiceChannelSession {
+    pub(crate) async fn settle(&self) {
+        let Some(probes) = self.0.probes.get() else {
+            return;
+        };
+        // A recognition poll can wake the other branch of try_join after that
+        // branch yielded. Cross the capture, recognition and routing boundaries.
+        for _ in 0..3 {
+            let (ack, done) = tokio::sync::oneshot::channel();
+            if probes.send(ack).await.is_err() || done.await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Submit PCM from a recording or an application-owned source.
     ///
     /// # Errors

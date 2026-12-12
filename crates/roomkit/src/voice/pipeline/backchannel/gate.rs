@@ -50,6 +50,12 @@ impl SpeechWindow {
         !state.duration_decided && u128::from(state.micros) >= limit
     }
 
+    pub(crate) fn undecided_duration(&self, id: u64) -> Option<Duration> {
+        let state = self.state();
+        (state.playback == Some(id) && !state.finished && !state.duration_decided)
+            .then(|| Duration::from_micros(state.micros))
+    }
+
     fn duration(&self) -> Duration {
         Duration::from_micros(self.state().micros)
     }
@@ -274,7 +280,7 @@ impl BackchannelGate {
         if !decision.is_backchannel {
             return decision.pending && !final_words;
         }
-        if self.combined_final && final_words && !result.is_speech_end {
+        if self.combined_final && !result.is_speech_end {
             self.acknowledged_final = playback.map(|id| (id, transcript.to_owned()));
         }
         if !self.reported {

@@ -53,6 +53,7 @@ pub(crate) enum Recognition {
         held: bool,
     },
     TransportReport(std::sync::Arc<super::backchannel::WordReports>),
+    LoudAudio(u64, Duration),
     SpeechDuration(std::sync::Arc<super::backchannel::SpeechWindow>, u64),
     SegmentStarted(std::sync::Arc<super::backchannel::SpeechWindow>, bool),
     LocalFinal(TranscriptionResult, Option<AudioFrame>),
@@ -86,6 +87,9 @@ pub(crate) trait TurnObserver: Send + Sync {
     }
     fn backchannel(&self, _text: String, _confidence: f64) -> VoiceFuture<'_> {
         Box::pin(async { Ok(()) })
+    }
+    fn awaits_words(&self, _duration: Duration) -> bool {
+        false
     }
     fn allows_cut(&self, _playback: u64) -> bool {
         true
@@ -239,7 +243,7 @@ impl<'a> DuplexTurns<'a> {
                     if let Some((complete, confidence)) = gate.decide(wake?) {
                         let text = gate.words();
                         if complete && let Some(words) = gate.take() {
-                            self.ready.push_back(CompletedTurn {epoch: self.speaker_epoch, words, attribution: self.pending_attribution.take()});
+                            self.ready.push_back(CompletedTurn {audio:None,epoch: self.speaker_epoch, words, attribution: self.pending_attribution.take()});
                         }
                         if let Some(observer) = &self.observer {
                             observer.decision(complete, text, confidence).await;
@@ -295,6 +299,7 @@ impl<'a> DuplexTurns<'a> {
             Recognition::TransportReport(report) => {
                 return self.transport_report(&report).await;
             }
+            Recognition::LoudAudio(id, duration) => return Ok(self.energy_cut(id, duration)),
             Recognition::SpeechDuration(window, id) => {
                 return Ok(self.duration_cut(&window, id));
             }
@@ -384,7 +389,10 @@ impl<'a> DuplexTurns<'a> {
     }
 
     fn onset_reply(&mut self, result: &TranscriptionResult) -> Option<String> {
-        if self.speaker_epoch.is_some() && (result.is_final || result.is_speech_end) {
+        if self.speaker_epoch.is_some()
+            && (result.is_final || result.is_speech_end)
+            && !result.text.trim().is_empty()
+        {
             self.onset_replies.pop_front().flatten()
         } else {
             self.onset_replies.front().cloned().flatten()
@@ -446,6 +454,35 @@ impl<'a> DuplexTurns<'a> {
         Ok(true)
     }
 
+    fn energy_cut(&mut self, id: u64, duration: Duration) -> bool {
+        let Some(observer) = &self.observer else {
+            return false;
+        };
+        if observer.playback_id() != Some(id) || !observer.allows_cut(id) {
+            return false;
+        }
+        if observer.awaits_words(duration) {
+            return false;
+        }
+        if self.pending_echo {
+            if observer.echo_reference(true).is_some() {
+                return false;
+            }
+            self.pending_echo = false;
+            self.echo_segments.clear();
+        }
+        if let Some(gate) = &mut self.backchannel {
+            if duration < gate.local_wait(true) || !gate.cut_without_words(duration) {
+                return false;
+            }
+            gate.take_floor();
+        }
+        if observer.caller_spoke(id) {
+            self.interrupted_direct = Some(id);
+        }
+        true
+    }
+
     fn duration_cut(&mut self, window: &super::backchannel::SpeechWindow, id: u64) -> bool {
         let Some(observer) = &self.observer else {
             return false;
@@ -495,6 +532,7 @@ impl<'a> DuplexTurns<'a> {
                     epoch: self.speaker_epoch,
                     words,
                     attribution: self.pending_attribution.take(),
+                    audio: None,
                 });
             }
             self.heard_alone.clear();
@@ -696,8 +734,8 @@ impl<'a> DuplexTurns<'a> {
         let echoed = known_echo.unwrap_or_else(|| {
             reference.is_some_and(|reply| echoes(text, reply, !result.is_final))
         });
-        let speech =
-            (!text.is_empty() && !echoed) || (result.is_speech_start && reference.is_none());
+        let speech = (!text.is_empty() && !echoed)
+            || (result.is_speech_start && reference.is_none() && self.speaker_epoch.is_none());
         if echoed {
             self.pending_echo = true;
             if !evidence_only && (result.is_final || result.is_speech_end) {

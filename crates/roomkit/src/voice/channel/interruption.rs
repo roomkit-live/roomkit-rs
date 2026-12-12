@@ -18,19 +18,29 @@ pub(super) struct SpeakerCut {
 
 /// Only cut the reply that owns the speaker. Other diarized turns may still be thinking.
 pub(super) fn cut_speaker_reply(bound: &Bound, backend: Option<&dyn crate::voice::VoiceBackend>) {
-    let playback = super::lock(&bound.playing).clone();
+    let position = backend.and_then(|b| b.rendered_audio(&bound.session));
+    let mut playback = super::lock(&bound.playing);
     let Some((_, Some(id), _)) = &playback.answer else {
         return;
     };
     let Some(sender) = super::lock(&bound.speaker_replies).remove(id) else {
         return;
     };
-    let position = backend.and_then(|b| b.rendered_audio(&bound.session));
-    if sender.send(SpeakerCut { playback, position }).is_err() {
+    if sender
+        .send(SpeakerCut {
+            playback: playback.clone(),
+            position,
+        })
+        .is_err()
+    {
         return;
     }
+    playback.freeze(position);
+    drop(playback);
     bound.cut.send_modify(|n| *n = n.wrapping_add(1));
-    if let Some(backend) = backend {
+    if bound.playback_history.flush
+        && let Some(backend) = backend
+    {
         backend.interrupt(&bound.session);
     }
 }
@@ -45,6 +55,7 @@ pub(super) struct Playback {
     utterance_id: Option<u64>,
     first_audio: Option<tokio::time::Instant>,
     produced: Option<Duration>,
+    stopped_at: Option<Duration>,
     answer: Option<(ChannelId, Option<EventId>, Option<String>)>,
 }
 
@@ -97,7 +108,17 @@ impl Playback {
         (self.utterance_id == Some(id)).then(|| (self.played(position), self.duration))
     }
 
+    // Some transports clear their position as soon as they receive interrupt().
+    pub(super) fn freeze(&mut self, position: Option<Duration>) -> Duration {
+        let heard = self.played(position);
+        self.stopped_at = Some(heard);
+        heard
+    }
+
     pub(super) fn played(&self, position: Option<Duration>) -> Duration {
+        if let Some(heard) = self.stopped_at {
+            return heard;
+        }
         if let Some((start, end)) = self.start.zip(position) {
             return end.saturating_sub(start);
         }
@@ -170,7 +191,8 @@ pub(super) async fn record<S: ConversationStore>(
         }
         return mark_unheard(kit, session, answers).await;
     }
-    if answer.is_some()
+    if bound.playback_history.keep_partial
+        && answer.is_some()
         && let Some(note) = playback.cut_note(session, heard)
     {
         kit.commit_event(&session.room_id, note, CommitEventOptions::default())
@@ -297,6 +319,11 @@ mod tests {
         playback.start = Some(Duration::from_millis(500));
         assert_eq!(
             playback.played(Some(Duration::from_millis(520))),
+            Duration::from_millis(20)
+        );
+        playback.freeze(Some(Duration::from_millis(520)));
+        assert_eq!(
+            playback.played(Some(Duration::ZERO)),
             Duration::from_millis(20)
         );
     }

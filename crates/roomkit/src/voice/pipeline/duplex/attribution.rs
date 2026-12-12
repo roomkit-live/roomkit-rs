@@ -16,6 +16,7 @@ pub(super) struct Utterance {
 }
 
 pub(crate) struct CompletedTurn {
+    pub(crate) audio: Option<AudioFrame>,
     pub(crate) epoch: Option<u64>,
     pub(crate) words: TranscriptionResult,
     pub(crate) attribution: Option<TranscriptionEvent>,
@@ -38,6 +39,7 @@ impl DuplexTurns<'_> {
                 epoch: self.speaker_epoch,
                 words,
                 attribution: None,
+                audio: frame,
             });
             return Ok(());
         }
@@ -80,6 +82,7 @@ impl DuplexTurns<'_> {
                 epoch: self.speaker_epoch,
                 words,
                 attribution,
+                audio: None,
             },
             frame,
         )
@@ -123,6 +126,7 @@ impl DuplexTurns<'_> {
                 epoch: self.speaker_epoch,
                 words: previous,
                 attribution: self.pending_attribution.take(),
+                audio: None,
             });
         }
         self.pending_attribution = attribution;

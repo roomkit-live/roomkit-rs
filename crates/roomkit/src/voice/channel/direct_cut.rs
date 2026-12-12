@@ -65,44 +65,68 @@ pub(super) fn request<S: ConversationStore>(
     let pending = Pending(bound.session.playback.pending_cuts.clone());
     let bound = Arc::clone(bound);
     let work = hooks.clone();
+    // Without an observing hook there is no suspension before the cut. Claim the
+    // transport write now so that a concurrent drain cannot hide the interruption.
+    let observe = work.has_turn_hooks::<BargeInEvent>();
+    let immediate = (!observe).then(|| stop(&bound, id, &cut, position));
     let backend = backend.cloned();
     let runtime = cut.runtime();
     let _entered = runtime.enter();
     hooks.spawn(Box::pin(async move {
-        if work.has_turn_hooks::<BargeInEvent>() {
+        let result = if let Some(result) = immediate {
+            result
+        } else {
             work.observe_and_wait(&event).await;
+            let position = backend
+                .as_ref()
+                .and_then(|b| b.rendered_audio(&bound.session));
+            stop(&bound, id, &cut, position)
+        };
+        if let Some(snapshot) = result {
+            finish(&kit, &bound, cut, event, pending, snapshot).await;
         }
-        let position = backend
-            .as_ref()
-            .and_then(|b| b.rendered_audio(&bound.session));
-        finish(&kit, &bound, id, cut, event, pending, position).await;
     }));
+}
+
+struct Snapshot {
+    heard: std::time::Duration,
+    words: String,
+    note: Option<crate::model::RoomEvent>,
+}
+
+fn stop(
+    bound: &Bound,
+    id: u64,
+    cut: &CallerCut,
+    position: Option<std::time::Duration>,
+) -> Option<Snapshot> {
+    let mut playing = lock(&bound.playing);
+    playing.timing(id, position)?;
+    if !cut.stop() {
+        return None;
+    }
+    let heard = playing.freeze(position);
+    Some(Snapshot {
+        heard,
+        words: playing.words.clone(),
+        note: if bound.playback_history.keep_partial {
+            playing.interruption_note(&bound.session, heard)
+        } else {
+            None
+        },
+    })
 }
 
 async fn finish<S: ConversationStore>(
     kit: &RoomKit<S>,
     bound: &Bound,
-    id: u64,
     cut: CallerCut,
     event: BargeInEvent,
     pending: Pending,
-    position: Option<std::time::Duration>,
+    snapshot: Snapshot,
 ) {
     let session = &bound.session;
-    let (heard, words, note) = {
-        let playing = lock(&bound.playing);
-        let Some((heard, _)) = playing.timing(id, position) else {
-            return;
-        };
-        if !cut.stop() {
-            return;
-        }
-        (
-            heard,
-            playing.words.clone(),
-            playing.interruption_note(session, heard),
-        )
-    };
+    let Snapshot { heard, words, note } = snapshot;
     cut.drained().await;
     if let Some(note) = note
         && let Err(error) = kit

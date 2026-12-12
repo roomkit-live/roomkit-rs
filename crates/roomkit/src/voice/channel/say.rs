@@ -5,8 +5,63 @@ use crate::{
     model::ChannelType,
     voice::{TtsProvider, TtsText, VoiceAudio, VoiceBackend, VoiceSession, tts::refusal},
 };
+use futures_util::{StreamExt, stream};
+
+/// Settings for a single out-of-band digit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendDtmfOptions {
+    /// Length of the tone in milliseconds (1 through 10,000).
+    pub duration_ms: u32,
+}
+impl Default for SendDtmfOptions {
+    fn default() -> Self {
+        Self { duration_ms: 160 }
+    }
+}
+
+/// Settings for a prerecorded utterance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayOptions {
+    /// Transcript to display alongside the audio.
+    pub text: Option<String>,
+}
 
 impl<S: ConversationStore> VoiceChannel<S> {
+    /// Send one out-of-band DTMF digit, lasting 160 ms when the duration is omitted.
+    ///
+    /// # Errors
+    /// Rejects invalid digits, durations outside 1..=10,000 ms, ended sessions,
+    /// unknown connections and transports without telephone-event signalling.
+    pub fn send_dtmf(
+        &self,
+        session: &VoiceSession,
+        digit: &str,
+        options: SendDtmfOptions,
+    ) -> Result<(), ChannelError> {
+        use crate::voice::{VoiceCapability, VoiceSessionEndedError, VoiceSessionState};
+        use std::io::{Error, ErrorKind};
+        let duration = options.duration_ms;
+        let [key @ (b'0'..=b'9' | b'*' | b'#' | b'A'..=b'D')] = digit.as_bytes() else {
+            return Err(Error::new(ErrorKind::InvalidInput, "expected one DTMF digit").into());
+        };
+        if !(1..=10_000).contains(&duration) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "DTMF duration must be 1..=10000 ms",
+            )
+            .into());
+        }
+        if session.state() == VoiceSessionState::Ended {
+            return Err(VoiceSessionEndedError(session.id.clone()).into());
+        }
+        self.speech_binding(session)?;
+        let backend = self.backend().ok_or("No voice backend configured")?;
+        if backend.capabilities() & VoiceCapability::DTMF_SIGNALING == VoiceCapability::NONE {
+            return Err(Error::from(ErrorKind::Unsupported).into());
+        }
+        backend.send_dtmf(session, char::from(*key), options)
+    }
+
     /// Speak directly to this session, interrupting its current playback.
     /// The optional voice applies only to this utterance. An accepted session
     /// can be used without a room binding. Bound sessions also run the TTS hooks.
@@ -56,15 +111,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 return Ok(());
             }
         }
-        if let Err(error) = speak(
+        // The disabled strategy defers incoming turns through the AFTER_TTS notification.
+        let _announcement = session.playback.announce();
+        if let Err(error) = Box::pin(self.direct(
             session,
             bound.as_deref(),
-            self.0.output.as_ref(),
-            tts,
             backend,
-            &text,
-            voice,
-        )
+            Some(&text),
+            Source::Speech(tts, voice),
+        ))
         .await
         {
             tracing::warn!(session = %session.id, provider = tts.name(), %error, "voice synthesis failed");
@@ -87,6 +142,124 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         Ok(())
     }
+    /// Play the bytes of a mono PCM16 WAV. A transcript, when supplied, goes to the transport.
+    ///
+    /// # Errors
+    /// The clip is malformed, the backend is unavailable, or playback fails.
+    pub async fn play(
+        &self,
+        session: &VoiceSession,
+        audio: bytes::Bytes,
+        options: PlayOptions,
+    ) -> Result<(), ChannelError> {
+        let backend = self.backend().map(AsRef::as_ref).ok_or_else(|| {
+            refusal(
+                "VoiceBackendNotConfiguredError",
+                "No voice backend configured",
+            )
+        })?;
+        let bound = self.speech_binding(session)?;
+        let _announcement = session.playback.announce();
+        self.direct(
+            session,
+            bound.as_deref(),
+            backend,
+            options.text.as_deref(),
+            Source::Clip(super::wav::decode(&audio)?),
+        )
+        .await
+    }
+
+    async fn direct(
+        &self,
+        session: &VoiceSession,
+        bound: Option<&Bound>,
+        backend: &dyn VoiceBackend,
+        text: Option<&str>,
+        source: Source<'_>,
+    ) -> Result<(), ChannelError> {
+        let mut replaced = None;
+        {
+            let play = session.playback.play(
+                true,
+                |barge_in| {
+                    if !barge_in && let Some(bound) = bound {
+                        let position = backend.rendered_audio(session);
+                        let mut playing = lock(&bound.playing);
+                        let heard = playing.freeze(position);
+                        if bound.playback_history.keep_partial {
+                            replaced = playing.interruption_note(session, heard);
+                        }
+                    }
+                    if !barge_in || bound.is_none_or(|b| b.playback_history.flush) {
+                        backend.interrupt(session);
+                    }
+                },
+                |id| async move {
+                    if let Some(bound) = bound {
+                        *lock(&bound.playing) = super::interruption::Playback::new(
+                            id,
+                            None,
+                            text.unwrap_or("(audio)"),
+                            backend.rendered_audio(session),
+                        );
+                    }
+                    if let Some(text) = text {
+                        backend
+                            .send_transcription(session, text, Some("assistant"))
+                            .await?;
+                    }
+                    let context = if matches!(source, Source::Speech(..)) {
+                        bound.and_then(|b| {
+                            b.dialogue.begin(&session.id, session.channel_id.as_str())
+                        })
+                    } else {
+                        None
+                    };
+                    let audio = match source {
+                        Source::Speech(tts, voice) => {
+                            tts.synthesize_stream(text.unwrap_or_default(), voice, context.as_ref())
+                        }
+                        Source::Clip(clip) => stream::iter([Ok(clip)]).boxed(),
+                    };
+                    if let Some(bound) = bound {
+                        delivery::send(bound, backend, audio, None).await
+                    } else {
+                        let lease = self
+                            .0
+                            .output
+                            .as_ref()
+                            .map(|chain| chain.for_session(session))
+                            .transpose()?;
+                        let _echo = lease.as_ref().and_then(|o| o.begin_playback());
+                        let processed = super::output::processed(lease.as_ref(), None, None, audio);
+                        backend
+                            .send_audio(session, VoiceAudio::Stream(processed))
+                            .await
+                    }
+                },
+            );
+            if let Some(bound) = bound {
+                let mut stopped = bound.stopped.subscribe();
+                let mut cut = bound.cut.subscribe();
+                tokio::select! {
+                    biased;
+                    _=stopped.wait_for(|v|*v)=>return Ok(()),
+                    _=cut.changed()=>return Ok(()),
+                    result=play=>result?,
+                }
+            } else {
+                play.await?;
+            }
+        }
+        if let Some(note) = replaced
+            && let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade)
+        {
+            kit.commit_event(&session.room_id, note, crate::CommitEventOptions::default())
+                .await?;
+        }
+        Ok(())
+    }
     fn speech_binding(
         &self,
         session: &VoiceSession,
@@ -106,53 +279,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 }
 
-async fn speak(
-    session: &VoiceSession,
-    bound: Option<&Bound>,
-    output: Option<&std::sync::Arc<super::output::Output>>,
-    tts: &dyn TtsProvider,
-    backend: &dyn VoiceBackend,
-    text: &str,
-    voice: Option<&str>,
-) -> Result<(), ChannelError> {
-    let play = session.playback.play(
-        true,
-        || backend.interrupt(session),
-        |id| async move {
-            if let Some(bound) = bound {
-                *lock(&bound.playing) = super::interruption::Playback::new(
-                    id,
-                    None,
-                    text,
-                    backend.rendered_audio(session),
-                );
-            }
-            backend
-                .send_transcription(session, text, Some("assistant"))
-                .await?;
-            let audio = tts.synthesize_stream(text, voice, None);
-            if let Some(bound) = bound {
-                delivery::send(bound, backend, audio, None).await
-            } else {
-                let lease = output.map(|chain| chain.for_session(session)).transpose()?;
-                let _echo = lease.as_ref().and_then(|o| o.begin_playback());
-                let processed = super::output::processed(lease.as_ref(), None, None, audio);
-                backend
-                    .send_audio(session, VoiceAudio::Stream(processed))
-                    .await
-            }
-        },
-    );
-    if let Some(bound) = bound {
-        let mut stopped = bound.stopped.subscribe();
-        let mut cut = bound.cut.subscribe();
-        tokio::select! {
-            biased;
-            _ = stopped.wait_for(|v| *v) => Ok(()),
-            _ = cut.changed() => Ok(()),
-            result = play => result,
-        }
-    } else {
-        play.await
-    }
+enum Source<'a> {
+    Speech(&'a dyn TtsProvider, Option<&'a str>),
+    Clip(crate::voice::AudioChunk),
 }

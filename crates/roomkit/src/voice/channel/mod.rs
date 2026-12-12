@@ -2,10 +2,13 @@
 mod batch;
 mod capture;
 mod delivery;
+mod dialogue;
+pub use dialogue::TtsContextConfig;
 mod diarization;
 mod direct_cut;
 mod distribution;
 mod formats;
+mod history;
 mod idle;
 mod input;
 mod interruption;
@@ -15,12 +18,15 @@ mod pcm_chunks;
 mod recording;
 mod say;
 mod segmented;
+mod sentences;
 mod session;
 mod speakers;
 mod unheard;
+mod wav;
 pub use batch::FlushSttOptions;
 pub(super) use idle::SessionPlayback;
 pub use idle::WaitPlaybackDoneOptions;
+pub use say::{PlayOptions, SendDtmfOptions};
 pub use session::VoiceChannelSession;
 pub use speakers::SpeakerChangeEvent;
 
@@ -51,6 +57,8 @@ pub struct VoiceChannelOptions {
     pub batch_mode: bool,
     /// Speak text delivered by the room.
     pub tts: Option<Arc<dyn TtsProvider>>,
+    /// Session history offered to synthesizers that request context. Audio is opt-in.
+    pub tts_context: TtsContextConfig,
     /// Optional filter applied to the spoken copy of each reply (RFC §12.2).
     pub tts_filter: Option<Arc<dyn super::TtsStreamFilter>>,
     /// Transport for microphone input and speaker output.
@@ -143,6 +151,7 @@ impl Default for VoiceChannelOptions {
             batch_mode: false,
             tts: None,
             tts_filter: None,
+            tts_context: TtsContextConfig::default(),
             backend: None,
             pipeline: None,
             pipeline_speakers: false,
@@ -227,8 +236,10 @@ struct Bound {
         HashMap<crate::model::EventId, tokio::sync::oneshot::Sender<interruption::SpeakerCut>>,
     >,
     playing: Mutex<interruption::Playback>,
-    echo_tail: Mutex<Option<(String, tokio::time::Instant)>>,
+    dialogue: dialogue::Dialogue,
+    playback_history: history::History,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    probes: OnceLock<mpsc::Sender<tokio::sync::oneshot::Sender<()>>>,
 }
 
 impl State {
@@ -306,6 +317,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             pipeline.prepare_gain()?;
         }
         batch::validate(&options)?;
+        options.tts_context.validate()?;
         let pipeline = options.pipeline.as_ref();
         if options.pipeline_speakers && pipeline.is_none_or(|p| p.diarization.is_none()) {
             return Err("pipeline_speakers requires a diarization stage".into());
@@ -487,15 +499,43 @@ impl<S: ConversationStore> VoiceChannel<S> {
             cut: watch::channel(0).0,
             speaker_replies: Mutex::default(),
             playing: Mutex::default(),
-            echo_tail: Mutex::default(),
+            dialogue: dialogue::Dialogue::new(&self.0.options),
+            playback_history: history::History::new(
+                &self.0.options,
+                self.0
+                    .kit
+                    .get()
+                    .and_then(WeakRoomKit::upgrade)
+                    .map(|kit| kit.inner.sends.clock()),
+            ),
             worker: Mutex::default(),
+            probes: OnceLock::new(),
         });
+        self.start_worker(kit, &bound, recognizer, rx);
+        state
+            .sessions
+            .insert(bound.session.id.clone(), Arc::clone(&bound));
+        drop(state);
+        self.start_recording(&bound, kit);
+        if let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade) {
+            Self::announce_start(&kit, &bound.session);
+        }
+        Ok(VoiceChannelSession(bound))
+    }
+
+    fn start_worker(
+        &self,
+        kit: Option<&WeakRoomKit<S>>,
+        bound: &Arc<Bound>,
+        recognizer: BoundRecognizer,
+        rx: mpsc::Receiver<capture::Input>,
+    ) {
         if let Some(kit) = kit {
             let worker = input::start(
                 kit.clone(),
                 &self.0.options,
                 recognizer,
-                Arc::clone(&bound),
+                Arc::clone(bound),
                 rx,
                 Arc::clone(&self.0.judgments),
             );
@@ -503,12 +543,20 @@ impl<S: ConversationStore> VoiceChannel<S> {
         } else {
             bound.finished.send_replace(Some(Ok(())));
         }
-        state
-            .sessions
-            .insert(bound.session.id.clone(), Arc::clone(&bound));
-        drop(state);
-        self.start_recording(&bound, kit);
-        Ok(VoiceChannelSession(bound))
+    }
+
+    fn announce_start(kit: &crate::RoomKit<S>, session: &Arc<VoiceSession>) {
+        use crate::model::ChannelType;
+        let hooks = kit.inner.wiring().channel_hooks(
+            &session.room_id,
+            &session.channel_id,
+            &ChannelType::VOICE,
+        );
+        let inner = Arc::clone(&kit.inner);
+        let session = Arc::clone(session);
+        hooks.spawn(Box::pin(async move {
+            inner.observe_voice_start(session, ChannelType::VOICE).await;
+        }));
     }
 
     fn unheard(
@@ -565,6 +613,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             backend.interrupt(&bound.session);
         }
         if let Some(tts) = &self.0.options.tts {
+            bound.dialogue.release();
             tts.release_context(&bound.session.id);
         }
         // Native inference can outlive cancellation. Allow other microphones to

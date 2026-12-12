@@ -2101,6 +2101,8 @@ fn continuous_voice_channel_defaults() {
     assert!(options.pipeline.is_none());
     // roomkit.VoiceChannel.__init__(backend) = None
     assert!(options.backend.is_none());
+    // roomkit.VoiceChannel.__init__(tts_context) = None
+    assert!(options.tts_context.enabled && !options.tts_context.include_audio);
     // roomkit.VoiceChannel.__init__(tts_filter) = None
     assert!(options.tts_filter.is_none());
     // roomkit.VoiceChannel.__init__(stt) = None
@@ -2225,6 +2227,12 @@ fn voice_backchannel_defaults() {
     assert_eq!(policy.allow_during_first_ms, 0);
     // roomkit.voice.InterruptionConfig.__init__(transcript_wait_ms) = 1000
     assert_eq!(policy.transcript_wait_ms, 1000);
+    // roomkit.voice.InterruptionConfig.__init__(echo_guard_ms) = 6000
+    assert_eq!(policy.echo_guard_ms, 6000);
+    // roomkit.voice.InterruptionConfig.__init__(flush_partial_tts) = True
+    assert!(policy.flush_partial_tts);
+    // roomkit.voice.InterruptionConfig.__init__(keep_partial_transcript) = True
+    assert!(policy.keep_partial_transcript);
     // roomkit.voice.InterruptionConfig.__init__(backchannel_detector) = None
     assert!(policy.backchannel_detector.is_none());
     let opts = PhraseBackchannelDetectorOptions::default();
@@ -2361,4 +2369,27 @@ fn audio_focus_defaults_as_python() {
     assert!(!mock.fail_lower);
     // roomkit.voice.MockDuckingProvider.__init__(fail_restore) = False
     assert!(!mock.fail_restore);
+}
+
+#[test]
+fn synthesis_history_is_bounded_and_text_only_by_default() {
+    let config = roomkit::TtsContextConfig::default();
+    // roomkit.TTSContextConfig.__init__(enabled) = True
+    assert!(config.enabled);
+    // roomkit.TTSContextConfig.__init__(include_audio) = False
+    assert!(!config.include_audio);
+    // roomkit.TTSContextConfig.__init__(max_turns) = 20
+    assert_eq!(config.max_turns, 20);
+    // roomkit.TTSContextConfig.__init__(max_audio_seconds) = 120.0
+    assert_eq!(config.max_audio_seconds.to_bits(), 120.0_f64.to_bits());
+}
+
+#[test]
+fn playback_and_outgoing_tones() {
+    // roomkit.VoiceChannel.play(text) = None
+    assert!(roomkit::PlayOptions::default().text.is_none());
+    // roomkit.VoiceChannel.send_dtmf(duration_ms) = 160
+    assert_eq!(roomkit::SendDtmfOptions::default().duration_ms, 160);
+    // roomkit.voice.VoiceBackend.send_dtmf(duration_ms) = 160
+    assert_eq!(roomkit::voice::SendDtmfOptions::default().duration_ms, 160);
 }

@@ -27,6 +27,12 @@ pub struct InterruptionConfig {
     pub min_speech_ms: u32,
     /// How long semantic interruption waits for the first words of ongoing speech.
     pub transcript_wait_ms: u32,
+    /// Suppress words echoed during the first milliseconds of session playback. Zero disables it.
+    pub echo_guard_ms: u32,
+    /// Flush audio already queued on the transport when speech interrupts a reply.
+    pub flush_partial_tts: bool,
+    /// Record a timeline entry for the audible part of an interrupted utterance.
+    pub keep_partial_transcript: bool,
     /// Detector used when the pipeline does not supply its own.
     pub backchannel_detector: Option<Arc<dyn BackchannelDetector>>,
 }
@@ -38,6 +44,9 @@ impl Default for InterruptionConfig {
             min_speech_ms: 300,
             allow_during_first_ms: 0,
             transcript_wait_ms: 1000,
+            echo_guard_ms: 6000,
+            flush_partial_tts: true,
+            keep_partial_transcript: true,
             backchannel_detector: None,
         }
     }

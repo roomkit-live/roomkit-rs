@@ -124,6 +124,43 @@ async fn an_idle_ack_is_a_turn_and_stop_interrupts_direct_speech() -> Result<(),
     Ok(())
 }
 
+// Python: tests/test_interruption_semantic_wait.py::test_energy_without_words_waits_for_the_cap
+#[tokio::test(start_paused = true)]
+async fn loud_pcm_without_a_recognizer_onset_waits_for_the_words() -> Result<(), ChannelError> {
+    let mut config = configured();
+    config.interruption = Some(InterruptionConfig {
+        strategy: InterruptionStrategy::Semantic,
+        echo_guard_ms: 0,
+        min_speech_ms: 80,
+        transcript_wait_ms: 200,
+        ..Default::default()
+    });
+    let call = open_with_pipeline(vec![partial(""); 10], true, Some(config)).await?;
+    let greeting = call.voice.say(&call.session, "Welcome", None);
+    let caller = async {
+        call.speaker.started.notified().await;
+        let loud = AudioChunk::new(vec![2; 640].into());
+        for _ in 0..9 {
+            call.input.feed_audio(loud.clone()).await?;
+        }
+        roomkit::testing::settle_voice_input(&call.input).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(call.speaker.is_playing(&call.session));
+        call.input.feed_audio(loud).await?;
+        roomkit::testing::settle_voice_input(&call.input).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(!call.speaker.is_playing(&call.session));
+        call.input.finish_input();
+        call.input.wait().await
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(greeting, caller)
+    })
+    .await??;
+    call.kit.close().await?;
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stalled_continuous_microphone_leaves_playback_running() -> Result<(), ChannelError> {
     let onset = TranscriptionResult {

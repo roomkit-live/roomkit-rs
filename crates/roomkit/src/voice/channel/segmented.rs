@@ -73,6 +73,7 @@ pub(super) async fn listen<S: ConversationStore>(
             window
         },
         turn_clock,
+        confirmation: None,
         local_wait,
     };
     tokio::try_join!(
@@ -137,6 +138,7 @@ struct Capture<'a, S: ConversationStore> {
     speaking: Option<Speaking>,
     window: Arc<SpeechWindow>,
     turn_clock: Option<Arc<dyn Clock>>,
+    confirmation: Option<crate::clock::Sleep>,
     local_wait: Option<std::time::Duration>,
 }
 impl<S: ConversationStore> Capture<'_, S> {
@@ -145,7 +147,7 @@ impl<S: ConversationStore> Capture<'_, S> {
         mut audio: mpsc::Receiver<super::capture::Input>,
     ) -> Result<(), ChannelError> {
         let mut format = None;
-        while let Some(input) = audio.recv().await {
+        while let Some(input) = self.next_audio(&mut audio).await? {
             if input.chunk.data.is_empty() {
                 continue;
             }
@@ -189,6 +191,32 @@ impl<S: ConversationStore> Capture<'_, S> {
         Ok(())
     }
 
+    // The timer schedules a check. Only captured samples count as sustained speech.
+    async fn next_audio(
+        &mut self,
+        audio: &mut mpsc::Receiver<super::capture::Input>,
+    ) -> Result<Option<super::capture::Input>, ChannelError> {
+        while let Some(delay) = self.confirmation.as_mut() {
+            tokio::select! {
+                biased;
+                ()=delay=> {
+                    self.confirmation=None;
+                    let Some(wait)=self.local_wait else {continue};
+                    let Some(id)=self.bound.session.playback.id() else {continue};
+                    if let Some(duration)=self.window.undecided_duration(id) {
+                        if duration>=wait {
+                            self.tx.send(Recognition::SpeechDuration(Arc::clone(&self.window),id)).await?;
+                        }else if let Some(kit)=self.kit.upgrade(){
+                            self.confirmation=Some(kit.inner.sends.clock().sleep(wait.saturating_sub(duration)));
+                        }
+                    }
+                }
+                input=audio.recv()=>return Ok(input),
+            }
+        }
+        Ok(audio.recv().await)
+    }
+
     fn observe_boundary(&self, event: Option<&VadEvent>, frame: &AudioFrame) -> Option<Instant> {
         let event = event?;
         if event.r#type == VadEventType::SpeechStart {
@@ -228,6 +256,9 @@ impl<S: ConversationStore> Capture<'_, S> {
                 let held = self.bound.unheard.held();
                 let playback = self.bound.session.playback.id().filter(|_| !held);
                 self.window = self.bound.begin_speech(playback);
+                self.confirmation = playback
+                    .and(self.local_wait)
+                    .and_then(|wait| Some(self.kit.upgrade()?.inner.sends.clock().sleep(wait)));
                 self.tx
                     .send(Recognition::LocalOnset { playback, held })
                     .await?;
@@ -257,7 +288,7 @@ impl<S: ConversationStore> Capture<'_, S> {
         Ok(())
     }
 
-    async fn measure(&self, frame: &AudioFrame) -> Result<(), ChannelError> {
+    async fn measure(&mut self, frame: &AudioFrame) -> Result<(), ChannelError> {
         if !self.bound.unheard.held()
             && let Some(wait) = self.local_wait
             && let Some(id) = self.bound.session.playback.id()
@@ -269,6 +300,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 id,
                 wait,
             )
+            && self.confirmation.is_none()
         {
             self.tx
                 .send(Recognition::SpeechDuration(Arc::clone(&self.window), id))
@@ -285,6 +317,7 @@ impl<S: ConversationStore> Capture<'_, S> {
         ended_at: Option<Instant>,
     ) -> Result<(), ChannelError> {
         self.window.finish();
+        self.confirmation = None;
         self.tx
             .send(Recognition::LocalEnd {
                 transcribing: e.audio_bytes.is_some() && self.stt.is_some(),

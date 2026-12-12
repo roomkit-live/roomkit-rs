@@ -103,6 +103,13 @@ pub async fn idle<S>(kit: &RoomKit<S>) {
     }
 }
 
+/// Poll a bound voice session through its input and recognition stages without
+/// waiting for future microphone data or a provider that is still blocked.
+#[doc(hidden)]
+pub async fn settle_voice_input(input: &crate::voice::VoiceChannelSession) {
+    input.settle().await;
+}
+
 /// Wait for publications already queued by a worker to be handled by the room owner.
 #[doc(hidden)]
 pub async fn settle_distributed_publications(

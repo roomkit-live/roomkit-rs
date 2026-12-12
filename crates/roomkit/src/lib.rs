@@ -112,8 +112,9 @@ pub mod voice;
 pub use delivery::voice_record::VoiceDeliveryRecord;
 #[doc(inline)]
 pub use voice::{
-    FlushSttOptions, RealtimeModelHost, SimpleAgcProvider, SimpleAgcProviderOptions, VoiceChannel,
-    VoiceChannelOptions, WaitPlaybackDoneOptions, get_current_voice_session, hosts_realtime_model,
+    FlushSttOptions, PlayOptions, RealtimeModelHost, SendDtmfOptions, SimpleAgcProvider,
+    SimpleAgcProviderOptions, TtsContextConfig, VoiceChannel, VoiceChannelOptions,
+    WaitPlaybackDoneOptions, get_current_voice_session, hosts_realtime_model,
 };
 
 /// The data model of RFC §5, field for field: the core's, but for the

@@ -128,6 +128,22 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 }
 
+fn backchannel(
+    options: &super::VoiceChannelOptions,
+    session: &str,
+) -> Option<crate::voice::pipeline::backchannel::BackchannelGate> {
+    options.interruption_config().and_then(|c| {
+        crate::voice::pipeline::backchannel::BackchannelGate::configured(
+            c,
+            options
+                .pipeline
+                .as_ref()
+                .and_then(|p| p.backchannel_detector.clone()),
+            session.to_owned(),
+        )
+    })
+}
+
 pub(super) fn start<S: ConversationStore>(
     kit: WeakRoomKit<S>,
     options: &super::VoiceChannelOptions,
@@ -149,23 +165,18 @@ pub(super) fn start<S: ConversationStore>(
     let turn_clock = semantic
         .as_ref()
         .map(crate::voice::pipeline::SemanticTurns::clock);
-    let pipeline = options.pipeline.as_ref();
     let interruption = options.interruption_config();
     let barge_in = interruption.map_or(options.enable_barge_in, |c| {
         c.strategy != crate::voice::InterruptionStrategy::Disabled
     });
-    let turns_gate = interruption.and_then(|c| {
-        crate::voice::pipeline::backchannel::BackchannelGate::configured(
-            c,
-            pipeline.and_then(|p| p.backchannel_detector.clone()),
-            bound.session.id.clone(),
-        )
-    });
+    let turns_gate = backchannel(options, &bound.session.id);
     let local_wait = turns_gate
         .as_ref()
         .map(|gate| gate.local_wait(recognizer.streams_words));
     let stt = recognizer.provider;
     let backend = options.backend.clone();
+    let (probe, mut probes) = mpsc::channel(1);
+    drop(bound.probes.set(probe));
     tokio::spawn(async move {
         let mut stopped = bound.stopped.subscribe();
         let (tx, rx) = mpsc::channel(32);
@@ -212,10 +223,15 @@ pub(super) fn start<S: ConversationStore>(
             )?;
             Ok::<_, ChannelError>(())
         };
-        let outcome = tokio::select! {
-            biased;
-            _ = stopped.wait_for(|v| *v) => Ok(()),
-            result = work => result,
+        tokio::pin!(work);
+        // Answer a test probe only after input and routing have both polled to Pending.
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = stopped.wait_for(|v| *v) => break Ok(()),
+                result = &mut work => break result,
+                Some(probe)=probes.recv()=>{let _=probe.send(());}
+            }
         };
         if let Err(error) = &outcome {
             tracing::warn!(session = %bound.session.id, %error, "voice recognition or room delivery failed");
@@ -306,6 +322,14 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
             Ok(())
         })
     }
+    fn awaits_words(&self, duration: std::time::Duration) -> bool {
+        let position = self
+            .backend
+            .and_then(|b| b.rendered_audio(&self.bound.session));
+        let current = lock(&self.bound.playing).played(position);
+        self.bound.playback_history.awaits_words(duration, current)
+    }
+
     fn allows_cut(&self, id: u64) -> bool {
         if !self.bound.accepts_microphone() || self.bound.protects_reply(id) {
             return false;
@@ -359,22 +383,9 @@ impl<S: ConversationStore> crate::voice::pipeline::TurnObserver for Observer<'_,
         Some(lock(&self.bound.playing).words.clone())
     }
     fn echo_reference(&self, pending: bool) -> Option<String> {
-        let backend = self.backend.filter(|b| b.feeds_aec_reference())?;
-        let position = backend.rendered_audio(&self.bound.session);
-        let playing = lock(&self.bound.playing);
-        let started = playing.start;
-        if backend.is_playing(&self.bound.session)
-            && started.zip(position).is_none_or(|(a, b)| b > a)
-        {
-            return Some(playing.words.clone());
-        }
-        if !pending {
-            return None;
-        }
-        lock(&self.bound.echo_tail)
-            .as_ref()
-            .filter(|(_, until)| *until > tokio::time::Instant::now())
-            .map(|(s, _)| s.clone())
+        self.bound
+            .playback_history
+            .reference(self.bound, self.backend?.as_ref(), pending)
     }
     fn partial<'a>(
         &'a self,
@@ -492,6 +503,7 @@ async fn admit_resumed<S: ConversationStore>(
                 words,
                 epoch,
                 attribution: Some(event),
+                audio: None,
             }
         }))
 }
@@ -524,7 +536,7 @@ async fn route<S: ConversationStore>(
         barge_in,
     });
     if !barge_in || bound.speakers_enabled {
-        return uninterrupted(kit, bound, turns).await;
+        return uninterrupted(kit, bound, turns, !barge_in).await;
     }
     while let Some(words) = turns.next_transcript().await? {
         let Some(kit) = kit.upgrade() else {
@@ -547,10 +559,16 @@ async fn route<S: ConversationStore>(
                 .during_reply(async { Ok(handle.cancel(CancelOptions::default()).await?) })
                 .await?;
         } else if cut {
-            let playback = lock(&bound.playing).clone();
             let position = backend.and_then(|b| b.rendered_audio(&bound.session));
+            let playback = {
+                let mut current = lock(&bound.playing);
+                current.freeze(position);
+                current.clone()
+            };
             bound.cut.send_modify(|n| *n = n.wrapping_add(1));
-            if let Some(b) = backend {
+            if bound.playback_history.flush
+                && let Some(b) = backend
+            {
                 b.interrupt(&bound.session);
             }
             let (result, _) = turns
@@ -568,6 +586,7 @@ async fn uninterrupted<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
     bound: &Bound,
     mut turns: DuplexTurns<'_>,
+    defer_announcements: bool,
 ) -> Result<(), ChannelError> {
     let mut pending = stream::FuturesUnordered::new();
     loop {
@@ -577,6 +596,7 @@ async fn uninterrupted<S: ConversationStore>(
                 let Some(words) = result? else { break; };
                 let Some(kit) = kit.upgrade() else { break; };
                 if pending.len() >= 16 { return Err("voice agent could not keep up with incoming turns".into()); }
+                if defer_announcements { bound.session.playback.announcements_done().await; }
                 if let Some((id,handle,registration)) = submit(&kit,bound,words).await? {
                     registration.bind(id.clone(), Some(handle.clone()));
                     let receiver = id.as_ref().filter(|_|bound.speakers_enabled).map(|id| {
@@ -646,6 +666,7 @@ pub(super) async fn submit<'a, S: ConversationStore>(
     // Dropping this reservation on rejection leaves earlier deliveries intact.
     let registration = bound.unheard.register();
     let words = turn.words;
+    let original = turn.audio.map(|frame| (words.text.clone(), frame));
     let epoch = turn
         .epoch
         .or_else(|| (bound.pipeline_speakers && !words.segments.is_empty()).then_some(0));
@@ -693,6 +714,16 @@ pub(super) async fn submit<'a, S: ConversationStore>(
     .await?;
     if let Some(error) = result.error {
         return Err(error.message.into());
+    }
+    if let Some(stored) = &result.event
+        && let crate::model::EventContent::Text(text) = &stored.content
+    {
+        let audio = original
+            .filter(|(words, _)| *words == text.body && *words == event.text)
+            .map(|(_, frame)| frame);
+        bound
+            .dialogue
+            .user(session.participant_id.as_str(), &text.body, audio);
     }
     Ok(result
         .delivery

@@ -587,6 +587,7 @@ impl<S: ConversationStore> Inner<S> {
     pub(crate) async fn observe_voice_start(
         self: &Arc<Self>,
         session: Arc<crate::voice::VoiceSession>,
+        channel_type: ChannelType,
     ) {
         let observers = self.observers(HookTrigger::OnSessionStarted, &session.room_id);
         if observers.is_empty() {
@@ -598,7 +599,7 @@ impl<S: ConversationStore> Inner<S> {
         let mut event = crate::SessionStartedEvent::new(
             session.room_id.clone(),
             session.channel_id.clone(),
-            ChannelType::REALTIME_VOICE,
+            channel_type,
             session.participant_id.to_string(),
         );
         event.session = Some(session);
