@@ -48,20 +48,66 @@ fn only_frames_inside_the_segment_contribute_to_the_session_trace() {
 
 // Python: tests/test_telemetry.py::test_segment_span_ended_on_session_end
 #[test]
-fn release_ends_a_segment_once_while_reset_discards_it() {
-    for reset in [false, true] {
+fn release_and_session_end_finish_speech_segments_normally() {
+    for lane in [false, true] {
         let provider = Arc::new(MockTelemetryProvider::default());
         let pipeline = observed(&provider);
         let caller = session("s");
         pipeline.process_inbound(&caller, &frame(1)).unwrap();
         assert_eq!(provider.get_active_spans().len(), 1);
+        if lane {
+            pipeline.release_stream("s");
+        } else {
+            pipeline.on_session_ended(&caller);
+        }
+        assert_eq!(provider.get_active_spans().len(), 0);
+        pipeline.close();
+        let spans = provider.completed_spans();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].status, "ok");
+        assert_eq!(spans[0].attributes[Attr::PIPELINE_FRAMES], 0);
+    }
+}
+
+// Python: tests/test_telemetry.py::test_abandoned_segments_are_cancelled_once
+#[test]
+fn abandoned_segments_are_cancelled_once() {
+    for reset in [false, true] {
+        let provider = Arc::new(MockTelemetryProvider::default());
+        let pipeline = observed(&provider);
+        pipeline.process_inbound(&session("s"), &frame(1)).unwrap();
+        assert_eq!(provider.get_active_spans().len(), 1);
         if reset {
             pipeline.reset();
+        } else {
+            pipeline.close();
         }
-        pipeline.on_session_ended(&caller);
+        assert_eq!(provider.get_active_spans().len(), 0);
         pipeline.close();
-        assert_eq!(provider.completed_spans().len(), usize::from(!reset));
+        let spans = provider.completed_spans();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].status, "cancelled");
+        assert!(!spans[0].attributes.contains_key(Attr::PIPELINE_FRAMES));
     }
+}
+
+// Python: tests/test_telemetry.py::test_reset_during_span_creation_cancels_the_late_span
+#[test]
+fn a_busy_stream_keeps_the_reset_reason_until_its_owner_releases_it() {
+    let provider = Arc::new(MockTelemetryProvider::default());
+    let pipeline = observed(&provider);
+    pipeline.process_inbound(&session("s"), &frame(1)).unwrap();
+    pipeline
+        .with_stream("s", |_, _| {
+            std::thread::scope(|scope| scope.spawn(|| pipeline.reset()).join().unwrap());
+            assert_eq!(provider.get_active_spans().len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(provider.get_active_spans().len(), 0);
+    let spans = provider.completed_spans();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].status, "cancelled");
 }
 
 // Python: tests/test_telemetry.py::test_no_segment_span_without_vad

@@ -20,6 +20,7 @@ use crate::{
 use operation::Change;
 pub use session::PipelineSession;
 use std::sync::{Arc, PoisonError, atomic::Ordering};
+use streams::EndAction;
 
 /// Transport capabilities supplied when constructing a standalone pipeline.
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +151,7 @@ impl AudioPipeline {
                 .unwrap_or_else(PoisonError::into_inner)
                 .forget(&session.id);
             if let Some(previous) = slot.take() {
-                self.finish(&session.id, previous, false);
+                self.finish(&session.id, previous, EndAction::ReleaseLane);
             }
             let state = slot.insert(self.new_stream(&session.id));
             state.dispatch.activate();
@@ -206,7 +207,7 @@ impl AudioPipeline {
             if status == Some(true) {
                 let mut ephemeral = Stream::default();
                 let result = self.output(&mut ephemeral, session, frame, None);
-                self.finish(&session.id, ephemeral, false);
+                self.finish(&session.id, ephemeral, EndAction::ReleaseLane);
                 return result;
             }
             let state = slot.get_or_insert_with(|| self.new_lane(&session.id));
@@ -350,25 +351,19 @@ impl AudioPipeline {
 
     // Streams can finish while holding their DSP slot. Deliver application
     // callbacks after returning from that operation so they can reenter it.
-    fn with_reports<T>(&self, work: impl FnOnce(&dyn Fn(&str, Stream, bool)) -> T) -> T {
+    fn with_reports<T>(&self, work: impl FnOnce(&dyn Fn(&str, Stream, EndAction)) -> T) -> T {
         self.run_operation(None, work)
     }
 
     fn run_operation<T>(
         &self,
         change: Option<Change>,
-        work: impl FnOnce(&dyn Fn(&str, Stream, bool)) -> T,
+        work: impl FnOnce(&dyn Fn(&str, Stream, EndAction)) -> T,
     ) -> T {
         let reports = std::cell::RefCell::new(Vec::new());
         let (result, pending) = operation::run(self, change, || {
-            work(&|key, mut state, report_stop| {
-                // An explicit reset abandons incomplete measurements in both SDKs.
-                if change == Some(Change::Reset)
-                    && let Some(capture) = &mut state.capture
-                {
-                    capture.metrics = super::metrics::Metrics::default();
-                }
-                if let Some(report) = self.finish(key, state, report_stop) {
+            work(&|key, state, action| {
+                if let Some(report) = self.finish(key, state, action) {
                     reports.borrow_mut().push(report);
                 }
             })
@@ -384,7 +379,7 @@ impl AudioPipeline {
         result
     }
 
-    fn finish(&self, key: &str, mut state: Stream, report_stop: bool) -> Option<recording::Report> {
+    fn finish(&self, key: &str, mut state: Stream, action: EndAction) -> Option<recording::Report> {
         let _guard = self.streams.prepare(key);
         self.streams.invalidate(key);
         state.ended.store(true, Ordering::Release);
@@ -393,6 +388,9 @@ impl AudioPipeline {
         }
         let converted_input = state.capture.is_some() && self.config.contract.is_some();
         if let Some(capture) = &mut state.capture {
+            if action == EndAction::Teardown {
+                capture.metrics.cancel();
+            }
             capture.finish(key);
         } else {
             super::capture_stages::CaptureStages::reset_config(&self.config, key);
@@ -401,6 +399,7 @@ impl AudioPipeline {
             provider.reset(Some(key));
         }
         self.reset_observers_and_output(key);
+        let report_stop = matches!(action, EndAction::Finalize | EndAction::Teardown);
         self.recordings.finish(key, &state.recorder?, report_stop)
     }
 

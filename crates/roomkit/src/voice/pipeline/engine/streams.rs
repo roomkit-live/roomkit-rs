@@ -45,10 +45,13 @@ pub(super) struct Ended {
 
 // A later release must preserve any earlier request to finalize and report.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum EndAction {
+pub(super) enum EndAction {
     Ending,
     ReleaseLane,
     Finalize,
+    // The owner of a busy slot may perform the reset after the requester returns.
+    // Carry the cancellation with the stream so it cannot become a normal end.
+    Teardown,
 }
 
 impl Ended {
@@ -110,7 +113,7 @@ impl Ended {
         self.get(key) == Some(true)
             || matches!(
                 self.pending.get(key),
-                Some(EndAction::ReleaseLane | EndAction::Finalize)
+                Some(EndAction::ReleaseLane | EndAction::Finalize | EndAction::Teardown)
             )
     }
 
@@ -141,7 +144,7 @@ impl Streams {
         &self,
         id: &str,
         action: impl FnOnce(&mut Option<Stream>, &Mutex<Ended>) -> Result<T, ChannelError>,
-        finish: impl Fn(&str, Stream, bool),
+        finish: impl Fn(&str, Stream, EndAction),
     ) -> Result<T, ChannelError> {
         let closed = self.closed.read().unwrap_or_else(PoisonError::into_inner);
         if *closed {
@@ -184,7 +187,7 @@ impl Streams {
 
     /// A stage can end its own session while the capture path owns its slot.
     /// Mark admission immediately. Whoever next owns the slot finalizes it.
-    pub(super) fn end(&self, id: &str, release: bool, finish: impl Fn(&str, Stream, bool)) {
+    pub(super) fn end(&self, id: &str, release: bool, finish: impl Fn(&str, Stream, EndAction)) {
         let (slot, taps) = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
@@ -213,7 +216,7 @@ impl Streams {
     }
 
     /// A lane can be immediately reused. Request cleanup without remembering a session end.
-    pub(super) fn release_lane(&self, id: &str, finish: impl Fn(&str, Stream, bool)) {
+    pub(super) fn release_lane(&self, id: &str, finish: impl Fn(&str, Stream, EndAction)) {
         let (slot, taps) = {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(slot) = slots.get(id).cloned() else {
@@ -235,7 +238,7 @@ impl Streams {
     pub(super) fn reset(
         &self,
         reset_converters: impl FnOnce(),
-        finish: impl Fn(&str, Stream, bool),
+        finish: impl Fn(&str, Stream, EndAction),
     ) {
         let open = self.closed.read().unwrap_or_else(PoisonError::into_inner);
         if *open {
@@ -246,7 +249,7 @@ impl Streams {
             let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
             for id in slots.keys() {
-                ended.release(id, EndAction::Finalize);
+                ended.release(id, EndAction::Teardown);
             }
             let slots = slots
                 .iter()
@@ -268,7 +271,7 @@ impl Streams {
         &self,
         id: &str,
         state: &mut Option<Stream>,
-        finish: &impl Fn(&str, Stream, bool),
+        finish: &impl Fn(&str, Stream, EndAction),
     ) {
         let request = self
             .ended
@@ -285,7 +288,7 @@ impl Streams {
         id: &str,
         state: &mut Option<Stream>,
         release: EndAction,
-        finish: &impl Fn(&str, Stream, bool),
+        finish: &impl Fn(&str, Stream, EndAction),
     ) {
         if let Some(stream) = state {
             stream.ended.store(true, Ordering::Release);
@@ -293,11 +296,11 @@ impl Streams {
         if release != EndAction::Ending
             && let Some(stream) = state.take()
         {
-            finish(id, stream, release == EndAction::Finalize);
+            finish(id, stream, release);
         }
     }
 
-    fn drain(&self, id: &str, slot: &Slot, finish: &impl Fn(&str, Stream, bool)) {
+    fn drain(&self, id: &str, slot: &Slot, finish: &impl Fn(&str, Stream, EndAction)) {
         let mut state = match slot.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
@@ -334,7 +337,7 @@ impl Streams {
         drop(slots);
     }
 
-    pub(super) fn close(&self, finish: impl Fn(&str, Stream, bool)) -> bool {
+    pub(super) fn close(&self, finish: impl Fn(&str, Stream, EndAction)) -> bool {
         let slots = {
             let mut closed = self.closed.write().unwrap_or_else(PoisonError::into_inner);
             if *closed {
@@ -345,7 +348,7 @@ impl Streams {
         };
         for (id, slot) in slots {
             if let Some(stream) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                finish(&id, stream, true);
+                finish(&id, stream, EndAction::Teardown);
             }
         }
         true

@@ -130,6 +130,20 @@ impl Metrics {
         }
     }
 
+    pub(super) fn cancel(&self) {
+        let Some(stream) = &self.0 else { return };
+        let segment = stream.counts().segment.take();
+        if let Some(segment) = segment {
+            stream.provider.end_span(
+                &segment.id,
+                EndSpanOptions {
+                    status: "cancelled".into(),
+                    ..EndSpanOptions::default()
+                },
+            );
+        }
+    }
+
     pub(super) fn release(&self) {
         if let Some(stream) = &self.0 {
             stream.end();
