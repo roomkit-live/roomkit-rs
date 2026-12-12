@@ -170,9 +170,7 @@ impl VoiceSession {
             tracing::warn!(session = %self.id, from = ?*state, to = ?next, "undocumented voice session transition");
         }
         *state = next;
-        if matches!(next, Active | Ended) {
-            self.readiness.send_replace(next);
-        }
+        self.readiness.send_replace(next);
         drop(state);
         if next == Ended
             && let Some(output) = self
@@ -188,6 +186,8 @@ impl VoiceSession {
 
     /// Mark an upstream connection that the framework is rebuilding (RFC §12.2).
     pub fn renegotiate(&self) {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = VoiceSessionState::Connecting;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        *state = VoiceSessionState::Connecting;
+        self.readiness.send_replace(*state);
     }
 }

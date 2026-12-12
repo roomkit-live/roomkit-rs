@@ -529,12 +529,29 @@ async fn the_transport_and_binding_must_both_be_ready_before_the_start_hook()
     first.set_state(Paused)?;
     first.set_state(Active)?;
     second.set_state(Active)?;
-    channel.bind_session(second, &room, binding.clone())?;
+    second.set_state(Paused)?;
+    channel.bind_session(Arc::clone(&second), &room, binding.clone())?;
+    roomkit::testing::idle(&kit).await;
+    assert!(events.try_recv().is_err());
+    second.set_state(Active)?;
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), events.recv())
             .await?
             .as_deref(),
         Some("second")
+    );
+    let rebuilding = caller(&id, room.clone(), "rebuilding")?;
+    rebuilding.set_state(Active)?;
+    rebuilding.renegotiate();
+    channel.bind_session(Arc::clone(&rebuilding), &room, binding.clone())?;
+    roomkit::testing::idle(&kit).await;
+    assert!(events.try_recv().is_err());
+    rebuilding.set_state(Active)?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await?
+            .as_deref(),
+        Some("rebuilding")
     );
     let gone = caller(&id, room.clone(), "gone")?;
     channel.bind_session(Arc::clone(&gone), &room, binding)?;

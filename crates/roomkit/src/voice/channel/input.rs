@@ -78,13 +78,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
     }
     fn subscribe_barge_in(&self, backend: &dyn VoiceBackend) -> Option<Box<dyn FnOnce() + Send>> {
-        use crate::voice::{InterruptionStrategy, VoiceCapability};
+        use crate::voice::VoiceCapability;
         let options = &self.0.options;
-        let enabled = options
-            .interruption_config()
-            .map_or(options.enable_barge_in, |c| {
-                c.strategy != InterruptionStrategy::Disabled
-            });
+        let enabled = options.barge_in_enabled();
         if !enabled || backend.capabilities() & VoiceCapability::BARGE_IN == VoiceCapability::NONE {
             return None;
         }
@@ -152,7 +148,7 @@ pub(super) fn start<S: ConversationStore>(
     audio: mpsc::Receiver<super::capture::Input>,
     judgments: Arc<tokio::sync::RwLock<()>>,
 ) -> tokio::task::JoinHandle<()> {
-    let local = lock(&bound.vad).is_some();
+    let local = bound.vad.is_some();
     let semantic = options.pipeline.as_ref().and_then(|p| {
         Some(crate::voice::pipeline::SemanticTurns::new(
             p.turn_detector.clone()?,
@@ -165,10 +161,7 @@ pub(super) fn start<S: ConversationStore>(
     let turn_clock = semantic
         .as_ref()
         .map(crate::voice::pipeline::SemanticTurns::clock);
-    let interruption = options.interruption_config();
-    let barge_in = interruption.map_or(options.enable_barge_in, |c| {
-        c.strategy != crate::voice::InterruptionStrategy::Disabled
-    });
+    let barge_in = options.barge_in_enabled();
     let turns_gate = backchannel(options, &bound.session.id);
     let local_wait = turns_gate
         .as_ref()

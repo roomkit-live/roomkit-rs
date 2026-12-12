@@ -305,7 +305,8 @@ async fn playback<'a, S: ConversationStore, F: Future<Output = Result<(), Channe
         |id| async move {
             // Only locally segmented speech is queued by DISABLED. A continuous
             // recognizer can still admit the next turn while a response drains.
-            let _announcement = lock(&bound.vad)
+            let _announcement = bound
+                .vad
                 .is_some()
                 .then(|| bound.session.playback.announce());
             *lock(&bound.playing) =

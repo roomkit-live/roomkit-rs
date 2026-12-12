@@ -142,3 +142,36 @@ fn detected_tone_notifies_before_a_failing_downstream_stage() {
     pipeline.close();
     assert_eq!(*detector.resets.lock().unwrap(), ["caller", "caller"]);
 }
+
+#[derive(Debug)]
+struct FreshFrame;
+impl crate::voice::pipeline::DenoiserProvider for FreshFrame {
+    fn name(&self) -> &'static str {
+        "fresh"
+    }
+
+    fn process(&self, input: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+        let mut output = input.clone();
+        output.metadata.clear();
+        Ok(output)
+    }
+}
+
+// Python: tests/test_voice_tts_context.py::test_dtmf_drops_the_audio_of_the_segment_it_was_heard_in
+#[test]
+fn a_denoiser_cannot_erase_the_marker_that_excludes_tone_audio_from_tts() {
+    let pipeline = AudioPipeline::new(
+        AudioPipelineConfig {
+            dtmf: Some(Arc::new(Tone::default())),
+            dtmf_redaction: Some(DtmfRedaction::default()),
+            denoiser: Some(Arc::new(FreshFrame)),
+            ..Default::default()
+        },
+        AudioPipelineOptions::default(),
+    )
+    .unwrap();
+    let marked = pipeline.process_inbound_stream("s", &frame(7)).unwrap();
+    assert_eq!(marked.frame.metadata["dtmf"]["digit"], "*");
+    let next = pipeline.process_inbound_stream("s", &frame(0)).unwrap();
+    assert!(!next.frame.metadata.contains_key("dtmf"));
+}

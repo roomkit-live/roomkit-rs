@@ -173,7 +173,15 @@ impl CaptureStages {
                 native,
             );
         }
-        denoised.or(gained).or(echo).unwrap_or(input)
+        let Some(mut output) = denoised.or(gained).or(echo) else {
+            return input;
+        };
+        // Filters may return fresh frames. Preserve the detector's masked
+        // annotation so the TTS history never retains the audio of a tone.
+        if let Some(tone) = input.metadata.get("dtmf") {
+            output.metadata.insert("dtmf".into(), tone.clone());
+        }
+        output
     }
 }
 

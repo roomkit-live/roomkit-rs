@@ -139,15 +139,38 @@ impl roomkit::voice::pipeline::DiarizationProvider for SlowFrame {
         Ok(None)
     }
 }
+impl VadProvider for SlowFrame {
+    fn name(&self) -> &'static str {
+        "slow detector"
+    }
+    fn process(&self, frame: &AudioFrame, stream: &str) -> Result<Option<VadEvent>, ChannelError> {
+        DenoiserProvider::process(self, frame, stream)?;
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BlockingStage {
+    Denoiser,
+    Diarizer,
+    Vad,
+}
+
+#[tokio::test]
+async fn an_offloaded_detector_never_blocks_disconnect_on_the_executor() -> Result<(), ChannelError>
+{
+    check_disconnect(BlockingStage::Vad).await
+}
+
 #[tokio::test]
 async fn disconnect_reserves_only_the_session_being_drained() -> Result<(), ChannelError> {
-    check_disconnect(false).await
+    check_disconnect(BlockingStage::Denoiser).await
 }
 #[tokio::test]
 async fn pipeline_speakers_do_not_block_other_sessions_on_disconnect() -> Result<(), ChannelError> {
-    check_disconnect(true).await
+    check_disconnect(BlockingStage::Diarizer).await
 }
-async fn check_disconnect(diarization: bool) -> Result<(), ChannelError> {
+async fn check_disconnect(stage: BlockingStage) -> Result<(), ChannelError> {
     let (entered, draining) = tokio::sync::oneshot::channel();
     let (release, resume) = std::sync::mpsc::channel();
     let filter = Arc::new(SlowFrame {
@@ -164,13 +187,16 @@ async fn check_disconnect(diarization: bool) -> Result<(), ChannelError> {
         id.clone(),
         VoiceChannelOptions {
             pipeline: Some(AudioPipelineConfig {
-                denoiser: (!diarization)
+                denoiser: matches!(stage, BlockingStage::Denoiser)
                     .then(|| -> Arc<dyn DenoiserProvider> { Arc::<SlowFrame>::clone(&filter) }),
-                diarization: diarization.then(
+                diarization: matches!(stage, BlockingStage::Diarizer).then(
                     || -> Arc<dyn roomkit::voice::pipeline::DiarizationProvider> {
                         Arc::<SlowFrame>::clone(&filter)
                     },
                 ),
+                vad: matches!(stage, BlockingStage::Vad)
+                    .then(|| -> Arc<dyn VadProvider> { Arc::<SlowFrame>::clone(&filter) }),
+                inbound_dsp_threads: matches!(stage, BlockingStage::Vad).then_some(1),
                 ..Default::default()
             }),
             ..Default::default()

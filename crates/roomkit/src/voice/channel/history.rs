@@ -28,18 +28,15 @@ pub(super) struct History {
 
 impl History {
     pub(super) fn new(options: &VoiceChannelOptions, clock: Option<Arc<dyn Clock>>) -> Self {
-        let policy = options.interruption_config();
+        let defaults = crate::voice::InterruptionConfig::default();
+        let policy = options.interruption_config().unwrap_or(&defaults);
         Self {
-            flush: policy.is_none_or(|c| c.flush_partial_tts),
-            keep_partial: policy.is_none_or(|c| c.keep_partial_transcript),
-            wait: policy
-                .map_or(options.enable_barge_in, |c| {
-                    c.strategy != crate::voice::InterruptionStrategy::Disabled
-                })
-                .then(|| {
-                    Duration::from_millis(u64::from(policy.map_or(1000, |c| c.transcript_wait_ms)))
-                }),
-            guard: Duration::from_millis(u64::from(policy.map_or(6000, |c| c.echo_guard_ms))),
+            flush: policy.flush_partial_tts,
+            keep_partial: policy.keep_partial_transcript,
+            wait: options
+                .barge_in_enabled()
+                .then(|| Duration::from_millis(u64::from(policy.transcript_wait_ms))),
+            guard: Duration::from_millis(u64::from(policy.echo_guard_ms)),
             clock: clock.unwrap_or_else(|| Arc::new(TokioClock)),
             rendered: Mutex::default(),
         }

@@ -63,10 +63,13 @@ impl Bound {
         frame: &AudioFrame,
         with_rejections: bool,
     ) -> Result<Option<VadEvent>, ChannelError> {
-        let vad = lock(&self.vad);
-        let Some(vad) = vad.as_ref() else {
+        let Some(detector) = &self.vad else {
             return Ok(None);
         };
+        let vad = lock(detector);
+        if *self.stopped.borrow() {
+            return Ok(None);
+        }
         let event = self.metrics.timed("vad", || {
             if with_rejections {
                 vad.process_with_rejections(frame, &self.session.id)

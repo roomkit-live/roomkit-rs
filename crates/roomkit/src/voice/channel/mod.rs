@@ -88,6 +88,13 @@ impl VoiceChannelOptions {
             .or_else(|| self.pipeline.as_ref()?.interruption.as_ref())
     }
 
+    fn barge_in_enabled(&self) -> bool {
+        self.interruption_config()
+            .map_or(self.enable_barge_in, |config| {
+                config.strategy != super::InterruptionStrategy::Disabled
+            })
+    }
+
     fn played_threshold(&self) -> std::time::Duration {
         let ms = self
             .interruption_config()
@@ -230,7 +237,7 @@ struct Bound {
     speakers: Mutex<speakers::SpeakerTracker>,
     played_threshold: std::time::Duration,
     release_runtime: Option<tokio::runtime::Handle>,
-    vad: Mutex<Option<Arc<dyn VadProvider>>>,
+    vad: Option<Mutex<Arc<dyn VadProvider>>>,
     session: Arc<VoiceSession>,
     binding: Mutex<ChannelBinding>,
     audio: Mutex<Option<mpsc::Sender<capture::Input>>>,
@@ -288,8 +295,8 @@ impl Bound {
         if let Some(output) = &self.output {
             output.finish();
         }
-        if let Some(vad) = lock(&self.vad).take() {
-            vad.reset(&self.session.id);
+        if let Some(vad) = &self.vad {
+            lock(vad).reset(&self.session.id);
         }
         lock(&self.capture).finish(&self.session.id);
         let span = lock(&self.session_span).take();
@@ -460,6 +467,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let recording = pipeline.and_then(|p| recording::Recording::configured(p, stop_signal));
         let speech_taps = capture.speech_taps().cloned();
         let release_stages = self.0.output.is_some()
+            || vad.is_some()
             || dsp
             || speech_taps.is_some()
             || diarizer.is_some()
@@ -500,7 +508,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             pipeline_speakers: naming,
             speakers_enabled: recognizer.diarizes,
             speakers: Mutex::default(),
-            vad: Mutex::new(vad),
+            vad: vad.map(Mutex::new),
             capture: Mutex::new(capture),
             native_inputs: self.0.options.native_aec_taps().then(Mutex::default),
             filters_audio: dsp,
@@ -581,10 +589,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
             tokio::spawn(async move {
                 tokio::select! {
                     biased;
-                    _=stopped.wait_for(|done|*done)=>{},
-                    _=ready.changed()=>{
-                        if *ready.borrow()==Active && let Some(kit)=kit.upgrade(){
-                            Self::announce_start(&kit,&session);
+                    _ = stopped.wait_for(|done| *done) => {},
+                    result = ready.wait_for(|state| matches!(state, Active | Ended)) => {
+                        let active = result.is_ok_and(|state| *state == Active);
+                        if active && let Some(kit) = kit.upgrade() {
+                            Self::announce_start(&kit, &session);
                         }
                     }
                 }
