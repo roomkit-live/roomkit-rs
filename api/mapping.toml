@@ -2083,6 +2083,11 @@ approved = "2026-12-01"
 reason = "language: the approved bytes or async iterator union accepted by VoiceBackend.send_audio."
 
 [[exception]]
+rust = "roomkit::voice::WavSource"
+approved = "2026-12-12"
+reason = "language: VoiceChannel.play accepts a local WAV path or bytes in Python. Rust uses one enum with From conversions for both inputs (HITL 27f35872)."
+
+[[exception]]
 rust = "roomkit::voice::VoiceConnection"
 approved = "2026-12-01"
 reason = "language: the opaque application object a transport accepts is a shared, downcastable handle."

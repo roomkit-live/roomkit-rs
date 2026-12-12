@@ -142,7 +142,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         Ok(())
     }
-    /// Play a mono PCM16 WAV from memory or a local file. A transcript, when supplied, goes to the transport.
+    /// Play a mono PCM16 WAV from memory or a local file.
+    ///
+    /// Pass a path, a complete WAV file as `Bytes` or `Vec<u8>`, or a
+    /// [`WavSource`](super::WavSource) directly. The transport also receives
+    /// the transcript when one is supplied.
     ///
     /// # Errors
     /// The clip is malformed, the backend is unavailable, or playback fails.
