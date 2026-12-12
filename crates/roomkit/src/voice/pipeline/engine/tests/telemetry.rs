@@ -174,7 +174,7 @@ fn teardown_requested_by_the_detector_wins_over_its_speech_end() {
                 AudioPipelineConfig {
                     telemetry: Some(Arc::<MockTelemetryProvider>::clone(&provider)),
                     vad: Some(Arc::new(EndingVad {
-                        pipeline: weak.clone(),
+                        pipeline: std::sync::Weak::clone(weak),
                         close,
                     })),
                     ..Default::default()
