@@ -1,0 +1,150 @@
+use super::*;
+use crate::telemetry::{Attr, MockTelemetryProvider, SpanKind};
+
+fn observed(provider: &Arc<MockTelemetryProvider>) -> AudioPipeline {
+    AudioPipeline::new(
+        AudioPipelineConfig {
+            telemetry: Some(Arc::<MockTelemetryProvider>::clone(provider)),
+            vad: Some(Arc::new(Detector::default())),
+            diarization: Some(Arc::new(Diarizer)),
+            ..Default::default()
+        },
+        AudioPipelineOptions::default(),
+    )
+    .unwrap()
+}
+
+// Python: tests/test_telemetry.py::test_speech_segment_has_voice_session_parent
+// Python: tests/test_telemetry.py::test_speech_segment_has_stage_timings
+// Python: tests/test_telemetry.py::test_speech_segment_has_frame_count
+// Python: tests/test_telemetry.py::test_speech_segment_has_active_stages
+#[test]
+fn only_frames_inside_the_segment_contribute_to_the_session_trace() {
+    let provider = Arc::new(MockTelemetryProvider::default());
+    let pipeline = observed(&provider);
+    let caller = session("caller");
+    pipeline.on_session_active(&caller).unwrap();
+    pipeline.set_parent_span("caller", "parent").unwrap();
+    for _ in 0..3 {
+        pipeline.process_inbound(&caller, &frame(1)).unwrap();
+    }
+    let spans = provider.completed_spans();
+    assert_eq!(spans.len(), 1);
+    let span = &spans[0];
+    assert_eq!(span.kind, SpanKind::PipelineSpeechSegment);
+    assert_eq!(span.session_id.as_deref(), Some("caller"));
+    assert_eq!(span.parent_id.as_deref(), Some("parent"));
+    assert_eq!(span.attributes[Attr::PIPELINE_FRAMES], 2);
+    assert_eq!(span.attributes[Attr::PIPELINE_STAGES], "vad,diarization");
+    for stage in ["vad", "diarization"] {
+        assert!(
+            span.attributes[&format!("pipeline.{stage}_ms")]
+                .as_f64()
+                .unwrap()
+                >= 0.0
+        );
+    }
+}
+
+// Python: tests/test_telemetry.py::test_segment_span_ended_on_session_end
+#[test]
+fn release_ends_a_segment_once_while_reset_discards_it() {
+    for reset in [false, true] {
+        let provider = Arc::new(MockTelemetryProvider::default());
+        let pipeline = observed(&provider);
+        let caller = session("s");
+        pipeline.process_inbound(&caller, &frame(1)).unwrap();
+        assert_eq!(provider.get_active_spans().len(), 1);
+        if reset {
+            pipeline.reset();
+        }
+        pipeline.on_session_ended(&caller);
+        pipeline.close();
+        assert_eq!(provider.completed_spans().len(), usize::from(!reset));
+    }
+}
+
+// Python: tests/test_telemetry.py::test_no_segment_span_without_vad
+#[test]
+fn counters_are_cumulative_per_stream_and_restart_after_release() {
+    let provider = Arc::new(MockTelemetryProvider::default());
+    let pipeline = AudioPipeline::new(
+        AudioPipelineConfig {
+            telemetry: Some(Arc::<MockTelemetryProvider>::clone(&provider)),
+            ..Default::default()
+        },
+        AudioPipelineOptions::default(),
+    )
+    .unwrap();
+    let input = frame(2);
+    for _ in 0..499 {
+        for key in ["left", "right"] {
+            pipeline.process_inbound_stream(key, &input).unwrap();
+        }
+    }
+    assert_eq!(provider.metrics().len(), 0);
+    pipeline.release_stream("left");
+    pipeline.process_inbound_stream("left", &input).unwrap();
+    for _ in 0..501 {
+        pipeline.process_inbound_stream("right", &input).unwrap();
+    }
+    let metrics = provider.metrics();
+    assert_eq!(metrics.len(), 4);
+    assert_eq!(metrics[0].0, "roomkit.pipeline.frame_count");
+    assert_eq!(metrics[0].1.to_bits(), 500_f64.to_bits());
+    assert_eq!(metrics[3].0, "roomkit.pipeline.bytes_processed");
+    assert_eq!(metrics[3].1.to_bits(), 640_000_f64.to_bits());
+    assert_eq!(metrics[3].2, "bytes");
+    assert_eq!(metrics[3].3["session_id"], "right");
+    assert_eq!(provider.spans().len(), 0);
+}
+
+#[derive(Debug)]
+struct Unavailable;
+
+impl crate::voice::pipeline::DenoiserProvider for Unavailable {
+    fn name(&self) -> &'static str {
+        "unavailable"
+    }
+
+    fn process(&self, _: &AudioFrame, _: &str) -> Result<AudioFrame, ChannelError> {
+        Err("device offline".into())
+    }
+}
+
+// Python: tests/test_pipeline_engine.py::test_auto_selected_agc_is_reported_in_pipeline_telemetry
+// Python: tests/test_pipeline_engine.py::test_failing_stage_still_reports_its_timing
+#[test]
+fn traces_include_failed_stages_and_exclude_gain_provided_by_the_device() {
+    for (capabilities, names) in [
+        (VoiceCapability::NONE, "agc,denoiser,vad"),
+        (VoiceCapability::NATIVE_AGC, "denoiser,vad"),
+    ] {
+        let provider = Arc::new(MockTelemetryProvider::default());
+        let pipeline = AudioPipeline::new(
+            AudioPipelineConfig {
+                telemetry: Some(Arc::<MockTelemetryProvider>::clone(&provider)),
+                vad: Some(Arc::new(Detector::default())),
+                agc_config: Some(crate::voice::pipeline::AgcConfig::default()),
+                denoiser: Some(Arc::new(Unavailable)),
+                ..Default::default()
+            },
+            AudioPipelineOptions {
+                backend_capabilities: capabilities,
+                ..AudioPipelineOptions::default()
+            },
+        )
+        .unwrap();
+        for _ in 0..3 {
+            pipeline.process_inbound_stream("s", &frame(42)).unwrap();
+        }
+        let spans = provider.completed_spans();
+        let attributes = &spans.first().unwrap().attributes;
+        assert_eq!(attributes[Attr::PIPELINE_STAGES], names);
+        assert!(attributes.contains_key("pipeline.denoiser_ms"));
+        assert_eq!(
+            attributes.contains_key("pipeline.agc_ms"),
+            names.starts_with("agc")
+        );
+    }
+}

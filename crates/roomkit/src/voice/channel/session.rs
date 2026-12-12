@@ -75,22 +75,25 @@ impl VoiceChannelSession {
         };
         if !input.chunk.data.is_empty() && (normalize || record.is_some()) {
             let bound = Arc::clone(bound);
-            input = tokio::task::spawn_blocking(move || -> Result<_, ChannelError> {
-                let frame = super::capture::to_frame(&input.chunk)?;
-                let frame = if normalize {
-                    let frame = lock(&bound.capture).normalize(frame)?;
-                    super::formats::write_frame(&mut input.chunk, &frame)?;
-                    input.normalized = Some(frame.clone());
-                    frame
-                } else {
-                    frame
-                };
-                if let Some(recording) = record {
-                    recording.tap_input(&frame);
-                }
-                Ok(input)
-            })
-            .await??;
+            input = self
+                .0
+                .dsp
+                .run(move || -> Result<_, ChannelError> {
+                    let frame = super::capture::to_frame(&input.chunk)?;
+                    let frame = if normalize {
+                        let frame = lock(&bound.capture).normalize(frame)?;
+                        super::formats::write_frame(&mut input.chunk, &frame)?;
+                        input.normalized = Some(frame.clone());
+                        frame
+                    } else {
+                        frame
+                    };
+                    if let Some(recording) = record {
+                        recording.tap_input(&frame);
+                    }
+                    Ok(input)
+                })
+                .await??;
         }
         let slot = sender
             .reserve()

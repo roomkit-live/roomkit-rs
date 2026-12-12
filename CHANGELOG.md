@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Audio pipelines report speech segments, stage timings and per-stream counters to the configured telemetry provider. Voice channels can limit concurrent inbound processing with `inbound_dsp_threads`.
 - A voice channel can send DTMF digits and play mono PCM16 WAV files or bytes. Session start and speaker changes are observable through the room hooks.
 - Cascaded voice sessions measure sustained speech from captured samples and suppress playback echo for the configured amount of rendered audio. The interruption policy controls whether a cut flushes queued audio and whether the timeline records the partial transcript. A streaming reply passes through the configured sentence hooks once before distribution. Synthesizers without streaming input receive the complete reply.
 - Context-aware synthesizers can receive recent turns and playback timing. Audio retention requires explicit opt-in and is bounded per session.

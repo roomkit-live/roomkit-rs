@@ -7,6 +7,7 @@ pub use dialogue::TtsContextConfig;
 mod diarization;
 mod direct_cut;
 mod distribution;
+mod dsp;
 mod formats;
 mod history;
 mod idle;
@@ -187,6 +188,7 @@ struct Inner<S: ConversationStore> {
     output: Option<Arc<output::Output>>,
     judgments: Arc<tokio::sync::RwLock<()>>,
     id: ChannelId,
+    dsp: dsp::Inbound,
     options: VoiceChannelOptions,
     kit: OnceLock<WeakRoomKit<S>>,
     state: Mutex<State>,
@@ -208,6 +210,9 @@ struct BoundRecognizer {
 }
 
 struct Bound {
+    dsp: dsp::Inbound,
+    metrics: super::pipeline::metrics::Metrics,
+    session_span: Mutex<Option<crate::telemetry::OpenSpan>>,
     unheard: unheard::Unheard,
     native_report: Option<native_report::Monitor>,
     batch: Option<Mutex<batch::Buffer>>,
@@ -283,9 +288,13 @@ impl Bound {
         if let Some(output) = &self.output {
             output.finish();
         }
-        lock(&self.capture).finish(&self.session.id);
         if let Some(vad) = lock(&self.vad).take() {
             vad.reset(&self.session.id);
+        }
+        lock(&self.capture).finish(&self.session.id);
+        let span = lock(&self.session_span).take();
+        if let Some(span) = span {
+            span.end(crate::model::Metadata::new());
         }
     }
 }
@@ -362,6 +371,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .zip(options.backend.as_deref())
             .and_then(|(out, backend)| out.subscribe_playback(backend));
         Ok(Self(Arc::new(Inner {
+            dsp: dsp::Inbound::new(pipeline.and_then(|p| p.inbound_dsp_threads))?,
             output,
             judgments: Arc::default(),
             id: channel_id,
@@ -395,6 +405,17 @@ impl<S: ConversationStore> VoiceChannel<S> {
             capture.set_echo(Arc::<output::OutputStream>::clone(out));
         }
         Ok(output)
+    }
+
+    fn framework_for_input(&self, active: bool) -> Result<Option<&WeakRoomKit<S>>, ChannelError> {
+        if !active {
+            return Ok(None);
+        }
+        let kit =
+            self.0.kit.get().ok_or(
+                "register the voice channel with framework_aware before binding voice input",
+            )?;
+        Ok(Some(kit))
     }
 
     fn check_binding(
@@ -455,19 +476,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || diarizer.is_some()
             || dsp
             || recording.is_some();
-        let kit = if active {
-            Some(self.0.kit.get().ok_or(
-                "register the voice channel with framework_aware before binding voice input",
-            )?)
-        } else {
-            None
-        };
+        let kit = self.framework_for_input(active)?;
         capture.reset(&session.id);
         if let Some(v) = &vad {
             v.reset(&session.id);
         }
         let output = self.bind_output(&session, &mut capture)?;
         let bound = Arc::new(Bound {
+            dsp: self.0.dsp.clone(),
+            metrics: capture.metrics.clone(),
+            session_span: Mutex::new(self.0.options.capture_span(&session, kit)),
             unheard: self.unheard(kit, &recognizer, vad.is_some()),
             native_report: monitor,
             batch: self.0.options.batch_mode.then(Mutex::default),

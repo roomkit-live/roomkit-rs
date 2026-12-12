@@ -78,19 +78,21 @@ pub(super) async fn frame<S: ConversationStore>(
     }
     let native = input.native.clone();
     let worker = Arc::clone(bound);
-    let (frame, tone) = tokio::task::spawn_blocking(move || {
-        let mut stages = lock(&worker.capture);
-        let mut frame = frame;
-        if *worker.stopped.borrow() {
-            return Ok((frame, None));
-        }
-        let tone = stages.detect(&worker.session.id, &mut frame)?;
-        if tone.is_none() {
-            frame = stages.process(&worker.session.id, frame, native.as_deref());
-        }
-        Ok::<_, ChannelError>((frame, tone))
-    })
-    .await??;
+    let (frame, tone) = bound
+        .dsp
+        .run(move || {
+            let mut stages = lock(&worker.capture);
+            let mut frame = frame;
+            if *worker.stopped.borrow() {
+                return Ok((frame, None));
+            }
+            let tone = stages.detect(&worker.session.id, &mut frame)?;
+            if tone.is_none() {
+                frame = stages.process(&worker.session.id, frame, native.as_deref());
+            }
+            Ok::<_, ChannelError>((frame, tone))
+        })
+        .await??;
     let Some(tone) = tone else {
         return Ok(frame);
     };
@@ -108,15 +110,17 @@ pub(super) async fn frame<S: ConversationStore>(
     }
     let native = input.native.clone();
     let worker = Arc::clone(bound);
-    Ok(tokio::task::spawn_blocking(move || {
-        let mut stages = lock(&worker.capture);
-        if *worker.stopped.borrow() {
-            frame
-        } else {
-            stages.process(&worker.session.id, frame, native.as_deref())
-        }
-    })
-    .await?)
+    bound
+        .dsp
+        .run(move || {
+            let mut stages = lock(&worker.capture);
+            if *worker.stopped.borrow() {
+                frame
+            } else {
+                stages.process(&worker.session.id, frame, native.as_deref())
+            }
+        })
+        .await
 }
 
 pub(super) fn to_frame(chunk: &AudioChunk) -> Result<AudioFrame, ChannelError> {

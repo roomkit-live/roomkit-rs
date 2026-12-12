@@ -162,20 +162,13 @@ impl<S: ConversationStore> Capture<'_, S> {
                     "local voice detection requires a stable input format per session".into(),
                 );
             }
-            let event = {
-                let vad = lock(&self.bound.vad);
-                let Some(vad) = vad.as_ref() else {
-                    break;
-                };
-                if self.turn_clock.is_some()
-                    || self.local_wait.is_some()
-                    || self.bound.unheard.enabled()
-                {
-                    vad.process_with_rejections(&frame, &self.bound.session.id)?
-                } else {
-                    vad.process(&frame, &self.bound.session.id)?
-                }
-            };
+            let rejections = self.turn_clock.is_some()
+                || self.local_wait.is_some()
+                || self.bound.unheard.enabled();
+            let event = self.bound.detect(&frame, rejections).await?;
+            if *self.bound.stopped.borrow() {
+                break;
+            }
             self.dtmf_seen |= frame.metadata.contains_key("dtmf");
             let ended_at = self.observe_boundary(event.as_ref(), &frame);
             let frame =

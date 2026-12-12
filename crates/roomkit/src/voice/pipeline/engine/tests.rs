@@ -6,6 +6,7 @@ mod processed;
 mod recording;
 mod speakers;
 mod speech;
+mod telemetry;
 mod workers;
 use super::*;
 use crate::{

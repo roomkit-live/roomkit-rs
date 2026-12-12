@@ -32,6 +32,7 @@ pub struct AudioPipelineOptions {
 
 #[derive(Default)]
 struct Stream {
+    parent_span: Option<String>,
     dispatch: dispatch::Dispatch,
     echo: Option<Arc<super::echo::EchoStream>>,
     speaking: bool,
@@ -284,6 +285,28 @@ impl AudioPipeline {
         self.with_reports(|finish| self.streams.with(id, action, finish))
     }
 
+    /// Attach future speech segments to a voice session span. Set this after
+    /// session activation, which clears all state from the previous session.
+    ///
+    /// # Errors
+    /// The pipeline has already closed.
+    pub fn set_parent_span(&self, session_id: &str, span_id: &str) -> Result<(), ChannelError> {
+        if self.config.telemetry.is_none() || self.preparing_here(session_id) {
+            return Ok(());
+        }
+        self.with_stream(session_id, |slot, ended| {
+            if !ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .rejects_input(session_id)
+            {
+                let stream = slot.get_or_insert_with(|| self.new_lane(session_id));
+                stream.parent_span = Some(span_id.to_owned());
+            }
+            Ok(())
+        })
+    }
+
     /// Release all stage state for a lane.
     pub fn release_stream(&self, stream: &str) {
         self.with_reports(|finish| self.streams.release_lane(stream, finish));
@@ -338,7 +361,13 @@ impl AudioPipeline {
     ) -> T {
         let reports = std::cell::RefCell::new(Vec::new());
         let (result, pending) = operation::run(self, change, || {
-            work(&|key, state, report_stop| {
+            work(&|key, mut state, report_stop| {
+                // An explicit reset abandons incomplete measurements in both SDKs.
+                if change == Some(Change::Reset)
+                    && let Some(capture) = &mut state.capture
+                {
+                    capture.metrics = super::metrics::Metrics::default();
+                }
                 if let Some(report) = self.finish(key, state, report_stop) {
                     reports.borrow_mut().push(report);
                 }

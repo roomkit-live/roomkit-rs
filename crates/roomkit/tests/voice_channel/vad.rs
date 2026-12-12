@@ -432,3 +432,40 @@ async fn an_incomplete_local_turn_is_released_in_silence() -> Result<(), Channel
 
 #[path = "agc.rs"]
 mod agc;
+
+// Python: tests/test_telemetry.py::test_a_bound_sessions_segments_hang_under_its_voice_session
+// Python: tests/voice/test_inbound_offload.py::test_the_frame_to_stt_path_runs_through_the_pool
+#[tokio::test]
+async fn offloaded_segments_keep_their_session_parent_and_capture_order() -> Result<(), ChannelError>
+{
+    use roomkit::telemetry::{MockTelemetryProvider, SpanKind};
+    let telemetry = Arc::new(MockTelemetryProvider::default());
+    let pipeline = AudioPipelineConfig {
+        telemetry: Some(Arc::<MockTelemetryProvider>::clone(&telemetry)),
+        inbound_dsp_threads: Some(1),
+        vad: Some(Arc::new(EnergyVadProvider::default())),
+        vad_config: Some(VadConfig {
+            silence_threshold_ms: Some(100),
+            speech_pad_ms: Some(200),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let stt = Arc::new(Recorder::default());
+    let frames = [0_i16, 450, 0, 0, 900, 0].map(|x| x.to_le_bytes().repeat(1600));
+    let expected = vec![frames[..3].concat(), frames[3..].concat()];
+    let (turns, _, _) =
+        replay_input(Arc::<Recorder>::clone(&stt), Some(pipeline), frames.into()).await?;
+    assert_eq!(turns, ["batch", "batch"]);
+    assert_eq!(*stt.batches.lock().unwrap(), expected);
+    let roots = telemetry.get_spans(SpanKind::VoiceSession);
+    let segments = telemetry.get_spans(SpanKind::PipelineSpeechSegment);
+    assert_eq!(roots.len(), 1);
+    assert_eq!(segments.len(), 2);
+    for segment in segments {
+        assert_eq!(segment.parent_id.as_ref(), Some(&roots[0].id));
+        assert_eq!(segment.session_id, roots[0].session_id);
+    }
+    assert_eq!(telemetry.get_active_spans().len(), 0);
+    Ok(())
+}

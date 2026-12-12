@@ -10,6 +10,7 @@ use std::sync::Arc;
 /// Providers and writers for one capture stream. The same lock serializes processing
 /// with reset on disconnect, even when a blocking call outlives its async worker.
 pub(in crate::voice) struct CaptureStages {
+    pub(in crate::voice) metrics: super::metrics::Metrics,
     dtmf: Option<Arc<dyn super::DtmfDetector>>,
     redaction: Option<super::DtmfRedaction>,
     echo: Option<Arc<dyn super::echo::EchoCapture>>,
@@ -31,6 +32,7 @@ impl CaptureStages {
         let agc = pipeline.and_then(|p| p.agc.clone());
         let native_gain = capabilities & VoiceCapability::NATIVE_AGC == VoiceCapability::NATIVE_AGC;
         Self {
+            metrics: super::metrics::Metrics::new(pipeline, capabilities, stream),
             dtmf: pipeline.and_then(|p| p.dtmf.clone()),
             redaction: pipeline.and_then(|p| p.dtmf_redaction.clone()),
             echo,
@@ -59,7 +61,8 @@ impl CaptureStages {
         frame
             .metadata
             .insert("original_channels".into(), frame.channels.into());
-        converter.convert(&frame)
+        self.metrics
+            .timed("resampler", || converter.convert(&frame))
     }
 
     pub(in crate::voice) fn set_echo(&mut self, echo: Arc<dyn super::echo::EchoCapture>) {
@@ -67,7 +70,8 @@ impl CaptureStages {
     }
 
     pub(in crate::voice) fn filters_audio(&self) -> bool {
-        self.dtmf.is_some()
+        self.metrics.enabled()
+            || self.dtmf.is_some()
             || self.echo.is_some()
             || (self.agc.is_some() && !self.native_gain)
             || self.denoiser.is_some()
@@ -94,6 +98,7 @@ impl CaptureStages {
 
     pub(in crate::voice) fn finish(&mut self, stream: &str) {
         self.reset(stream);
+        self.metrics.release();
         self.converter = None;
         self.dtmf = None;
         self.agc = None;
@@ -117,7 +122,9 @@ impl CaptureStages {
         let Some(detector) = &self.dtmf else {
             return Ok(None);
         };
-        let event = detector.process(input, stream)?;
+        let event = self
+            .metrics
+            .timed("dtmf", || detector.process(input, stream))?;
         Ok(event.map(|event| {
             super::dtmf::ObservedTone::annotate(input, event, self.redaction.as_ref())
         }))
@@ -129,18 +136,34 @@ impl CaptureStages {
         input: AudioFrame,
         native: Option<&(AudioFrame, AudioFrame)>,
     ) -> AudioFrame {
-        let echo = self.echo.as_ref().and_then(|stage| stage.capture(&input));
+        self.metrics.frame(input.data.len());
+        let echo = self
+            .echo
+            .as_ref()
+            .and_then(|stage| self.metrics.timed("aec", || stage.capture(&input)));
         let clean = echo.as_ref().unwrap_or(&input);
         let gained = self
             .agc
             .as_ref()
             .filter(|_| !self.native_gain)
-            .and_then(|agc| filtered("agc", agc.name(), clean, agc.process(clean, stream)));
+            .and_then(|agc| {
+                filtered(
+                    "agc",
+                    agc.name(),
+                    clean,
+                    self.metrics.timed("agc", || agc.process(clean, stream)),
+                )
+            });
         let current = gained.as_ref().unwrap_or(clean);
-        let denoised = self
-            .denoiser
-            .as_ref()
-            .and_then(|d| filtered("denoiser", d.name(), current, d.process(current, stream)));
+        let denoised = self.denoiser.as_ref().and_then(|d| {
+            filtered(
+                "denoiser",
+                d.name(),
+                current,
+                self.metrics
+                    .timed("denoiser", || d.process(current, stream)),
+            )
+        });
         if let Some(taps) = &mut self.taps {
             taps.record(
                 &input,

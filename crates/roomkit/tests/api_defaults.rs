@@ -2145,6 +2145,10 @@ fn automatic_gain_defaults() {
     // roomkit.voice.AGCConfig.__init__(metadata) = <factory>
     assert!(config.metadata.is_empty());
     let pipeline = roomkit::voice::pipeline::AudioPipelineConfig::default();
+    // roomkit.voice.AudioPipelineConfig.__init__(telemetry) = None
+    assert!(pipeline.telemetry.is_none());
+    // roomkit.voice.AudioPipelineConfig.__init__(inbound_dsp_threads) = None
+    assert!(pipeline.inbound_dsp_threads.is_none());
     // roomkit.voice.AudioPipelineConfig.__init__(aec) = None
     assert!(pipeline.aec.is_none());
     // roomkit.voice.AudioPipelineConfig.__init__(agc) = None

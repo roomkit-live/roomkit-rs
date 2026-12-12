@@ -2,6 +2,7 @@
 pub(in crate::voice) mod echo;
 mod echo_activity;
 mod engine;
+pub(in crate::voice) mod metrics;
 pub(in crate::voice) mod pcm_stream;
 mod resampler;
 pub use engine::{AudioPipeline, AudioPipelineOptions, InboundResult, PipelineSession};
@@ -59,6 +60,11 @@ pub use vad::{VadConfig, VadEvent, VadEventType, VadProvider};
 /// Processing stages on a voice channel’s incoming and outgoing audio.
 #[derive(Clone, Debug)]
 pub struct AudioPipelineConfig {
+    /// Report per-stream counters and VAD speech segments to this provider.
+    pub telemetry: Option<Arc<dyn crate::telemetry::TelemetryProvider>>,
+    /// Bound concurrent inbound DSP jobs per voice channel. None or zero
+    /// keeps the default scheduling. Standalone frame calls stay synchronous.
+    pub inbound_dsp_threads: Option<usize>,
     /// Interruption strategy used when the channel provides no explicit override.
     pub interruption: Option<super::InterruptionConfig>,
     /// Prefer this detector over the one in the interruption config.
@@ -102,6 +108,8 @@ pub struct AudioPipelineConfig {
 impl Default for AudioPipelineConfig {
     fn default() -> Self {
         Self {
+            telemetry: None,
+            inbound_dsp_threads: None,
             interruption: None,
             backchannel_detector: None,
             debug_taps: None,

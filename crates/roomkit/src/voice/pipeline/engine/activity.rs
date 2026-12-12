@@ -195,9 +195,12 @@ impl AudioPipeline {
             .config
             .vad
             .as_ref()
-            .map(|vad| vad.process(&frame, stream))
+            .map(|vad| capture.metrics.timed("vad", || vad.process(&frame, stream)))
             .transpose()?
             .flatten();
+        capture
+            .metrics
+            .boundary(vad_event.as_ref(), state.parent_span.as_deref());
         vad::observe_event(&mut frame, &mut state.speaking, vad_event.as_ref());
         Ok(InboundResult { frame, vad_event })
     }
@@ -221,7 +224,10 @@ impl AudioPipeline {
     ) -> Result<ProcessedInput, ChannelError> {
         let mut change = None;
         if let Some(provider) = &self.config.diarization
-            && let Some(result) = provider.process(&input.frame, stream)?
+            && let Some(capture) = &state.capture
+            && let Some(result) = capture
+                .metrics
+                .timed("diarization", || provider.process(&input.frame, stream))?
         {
             input.frame.metadata.insert(
                 "diarization".into(),

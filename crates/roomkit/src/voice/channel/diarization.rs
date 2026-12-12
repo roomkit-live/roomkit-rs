@@ -175,11 +175,15 @@ pub(super) async fn analyze<S: ConversationStore>(
         return Ok(frame);
     };
     let worker = Arc::clone(bound);
-    let (frame, changed) = tokio::task::spawn_blocking(move || {
-        let changed = stage.process(&worker, &mut frame, boundary.as_ref())?;
-        Ok::<_, ChannelError>((frame, changed))
-    })
-    .await??;
+    let (frame, changed) = bound
+        .dsp
+        .run(move || {
+            let changed = worker.metrics.timed("diarization", || {
+                stage.process(&worker, &mut frame, boundary.as_ref())
+            })?;
+            Ok::<_, ChannelError>((frame, changed))
+        })
+        .await??;
     if let Some(event) = changed
         && let Some(kit) = kit.upgrade()
     {
