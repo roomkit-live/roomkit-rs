@@ -91,23 +91,52 @@ fn abandoned_segments_are_cancelled_once() {
     }
 }
 
+#[derive(Debug)]
+struct PausedEnd(std::sync::Barrier);
+
+impl VadProvider for PausedEnd {
+    fn name(&self) -> &'static str {
+        "paused-end"
+    }
+
+    fn process(&self, frame: &AudioFrame, _: &str) -> Result<Option<VadEvent>, ChannelError> {
+        if frame.data[0] == 1 {
+            return Ok(Some(VadEvent::new(VadEventType::SpeechStart)));
+        }
+        self.0.wait();
+        self.0.wait();
+        Ok(Some(VadEvent::new(VadEventType::SpeechEnd)))
+    }
+}
+
 // Python: tests/test_telemetry.py::test_reset_during_span_creation_cancels_the_late_span
+// Python: tests/test_telemetry.py::test_reset_during_vad_ignores_the_previous_segment
 #[test]
 fn a_busy_stream_keeps_the_reset_reason_until_its_owner_releases_it() {
     let provider = Arc::new(MockTelemetryProvider::default());
-    let pipeline = observed(&provider);
+    let vad = Arc::new(PausedEnd(std::sync::Barrier::new(2)));
+    let pipeline = AudioPipeline::new(
+        AudioPipelineConfig {
+            telemetry: Some(Arc::<MockTelemetryProvider>::clone(&provider)),
+            vad: Some(Arc::<PausedEnd>::clone(&vad)),
+            ..Default::default()
+        },
+        AudioPipelineOptions::default(),
+    )
+    .unwrap();
     pipeline.process_inbound(&session("s"), &frame(1)).unwrap();
-    pipeline
-        .with_stream("s", |_, _| {
-            std::thread::scope(|scope| scope.spawn(|| pipeline.reset()).join().unwrap());
-            assert_eq!(provider.get_active_spans().len(), 1);
-            Ok(())
-        })
-        .unwrap();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| pipeline.process_inbound(&session("s"), &frame(2)));
+        vad.0.wait();
+        pipeline.reset();
+        vad.0.wait();
+        worker.join().unwrap().unwrap();
+    });
     assert_eq!(provider.get_active_spans().len(), 0);
     let spans = provider.completed_spans();
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].status, "cancelled");
+    assert!(!spans[0].attributes.contains_key(Attr::PIPELINE_FRAMES));
 }
 
 // Python: tests/test_telemetry.py::test_no_segment_span_without_vad

@@ -175,6 +175,15 @@ impl Streams {
             .cloned()
     }
 
+    pub(super) fn teardown_pending(&self, id: &str) -> bool {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .get(id)
+            == Some(&EndAction::Teardown)
+    }
+
     pub(super) fn invalidate(&self, id: &str) {
         let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
         ended.invalidate(id);

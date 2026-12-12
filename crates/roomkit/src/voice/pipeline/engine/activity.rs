@@ -198,9 +198,16 @@ impl AudioPipeline {
             .map(|vad| capture.metrics.timed("vad", || vad.process(&frame, stream)))
             .transpose()?
             .flatten();
-        capture
-            .metrics
-            .boundary(vad_event.as_ref(), state.parent_span.as_deref());
+        // A reset can invalidate this slot while the detector is running.
+        // Its owner will cancel the segment when it releases the slot.
+        if vad_event.is_some()
+            && capture.metrics.enabled()
+            && !self.streams.teardown_pending(stream)
+        {
+            capture
+                .metrics
+                .boundary(vad_event.as_ref(), state.parent_span.as_deref());
+        }
         vad::observe_event(&mut frame, &mut state.speaking, vad_event.as_ref());
         Ok(InboundResult { frame, vad_event })
     }
