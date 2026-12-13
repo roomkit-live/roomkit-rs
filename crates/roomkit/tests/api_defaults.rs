@@ -196,7 +196,10 @@ fn create_room_options_defaults_as_python() {
     // roomkit.RoomKit.create_room(room_id) = None
     assert!(defaults.room_id.is_none());
     // roomkit.RoomKit.create_room(recorders) = None
-    assert!(defaults.recorders.is_empty());
+    assert_eq!(
+        defaults.recorders,
+        Vec::<roomkit::recorder::RoomRecorderBinding>::new()
+    );
     // roomkit.RoomKit.create_room(timers) = None
     assert!(defaults.timers.is_none());
 }
