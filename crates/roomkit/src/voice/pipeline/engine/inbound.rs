@@ -40,7 +40,7 @@ impl AudioPipeline {
                     vad_event: None,
                 });
             }
-            self.capture_input(state, stream, frame)
+            self.capture_input(state, stream, frame, 0)
                 .map(|result| result.input)
         })
     }
@@ -52,6 +52,7 @@ impl AudioPipeline {
         &self,
         session: &VoiceSession,
         frame: &AudioFrame,
+        epoch: u64,
     ) -> Result<Option<(InboundResult, Option<super::super::DiarizationResult>)>, ChannelError>
     {
         let stream = &session.id;
@@ -66,7 +67,7 @@ impl AudioPipeline {
             {
                 return Ok(None);
             }
-            let result = self.capture_input(state, stream, frame)?;
+            let result = self.capture_input(state, stream, frame, epoch)?;
             Ok(Some((result.input, result.change)))
         })
     }
@@ -76,8 +77,9 @@ impl AudioPipeline {
         state: &mut Stream,
         stream: &str,
         frame: &AudioFrame,
+        epoch: u64,
     ) -> Result<super::activity::ProcessedInput, ChannelError> {
-        let (frame, _) = self.prepare_input(state, stream, frame)?;
+        let (frame, _) = self.prepare_input(state, stream, frame, epoch)?;
         let detected = self.detect_speech(state, stream, frame)?;
         detected.tap_segment(state.taps.as_ref());
         self.finish_input(state, stream, detected)
@@ -200,7 +202,7 @@ impl AudioPipeline {
                     .dispatch
                     .worker(owner, &state.ended, self.callback_home.as_ref())
             });
-        let (frame, tone) = self.prepare_input(state, &session.id, input)?;
+        let (frame, tone) = self.prepare_input(state, &session.id, input, 0)?;
         if let Some(tone) = tone
             && !tone_listeners.is_empty()
         {
@@ -247,6 +249,7 @@ impl AudioPipeline {
         state: &mut Stream,
         stream: &str,
         frame: &AudioFrame,
+        epoch: u64,
     ) -> Result<(AudioFrame, Option<ObservedTone>), ChannelError> {
         frame.validate()?;
         let recording = state.recorder.as_deref().filter(|r| r.admitted());
@@ -263,7 +266,7 @@ impl AudioPipeline {
             )
         });
         let mut frame = if self.config.contract.is_some() {
-            capture.normalize(frame.clone())?
+            capture.normalize_capture(frame.clone(), epoch)?
         } else {
             frame.clone()
         };

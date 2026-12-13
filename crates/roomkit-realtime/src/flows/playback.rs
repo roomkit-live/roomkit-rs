@@ -37,7 +37,7 @@ impl Playback {
         (std::mem::take(&mut self.position).millis(), self.responding)
     }
 
-    pub(super) fn rendered(&mut self, frame: &roomkit::voice::AudioFrame) -> bool {
+    pub(super) fn rendered(&mut self, frame: &roomkit::voice::AudioFrame) {
         if frame
             .metadata
             .get("playback_ended")
@@ -46,10 +46,9 @@ impl Playback {
         {
             self.forwarded = false;
             self.position = super::position::Position::default();
-            return false;
+            return;
         }
         self.position.rendered(frame);
-        true
     }
 
     pub(super) fn stop(&mut self, flows: &super::SessionFlows) {
@@ -259,7 +258,7 @@ impl Inner {
                 audio.engine.end_outbound(&entry.session)?;
             }
             self.transport.end_of_response(&entry.session);
-            let reported = self.audio.is_some() && self.transport.supports_playback_callback();
+            let reported = self.transport.supports_playback_callback();
             let finished = {
                 let mut p = lock(&entry.flows.playback);
                 let done = p.output_index == index && p.generation == generation && !p.responding;
@@ -290,7 +289,7 @@ impl Inner {
         if data.is_empty() || entry.flows.output_muted() {
             return Ok(());
         }
-        let estimate = self.local_vad() && !self.transport.supports_playback_callback();
+        let estimate = !self.transport.supports_playback_callback();
         {
             let mut p = lock(&entry.flows.playback);
             if p.generation != generation || *entry.ending.borrow() {

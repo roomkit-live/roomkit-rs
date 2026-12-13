@@ -22,6 +22,27 @@ impl AudioPipeline {
         self.with_echo(stream, true, |echo| echo.feed(frame, true));
     }
 
+    /// Prime the reference converter before the first greeting.
+    #[doc(hidden)]
+    pub fn realtime_capture_rate(&self, stream: &str, hz: u32) {
+        self.with_echo(stream, false, |echo| echo.negotiated_capture(hz));
+    }
+
+    /// A device can deliver its last reference samples and end marker together.
+    #[doc(hidden)]
+    pub fn realtime_played(&self, stream: &str, frame: &AudioFrame) {
+        let marked =
+            |key: &str| frame.metadata.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+        self.with_echo(stream, false, |echo| {
+            if !marked("capture_paused") {
+                echo.feed(frame, true);
+            }
+            if marked("playback_ended") {
+                echo.playback_marker(marked("reference_continues"));
+            }
+        });
+    }
+
     /// Track a playback source. With no source specified, the source is `playback`.
     pub fn set_aec_active(&self, stream: &str, active: bool, source: Option<&str>) {
         self.with_echo(stream, active, |echo| {

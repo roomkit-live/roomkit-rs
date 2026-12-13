@@ -1,6 +1,6 @@
 //! Estimate the portion of an interrupted reply retained in the model's context.
 use super::{Inner, lock};
-use roomkit::voice::{AudioFrame, pipeline::AudioPipeline};
+use roomkit::voice::AudioFrame;
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
@@ -62,12 +62,14 @@ impl Position {
 }
 
 impl Inner {
-    pub(super) fn observe_playback(self: &Arc<Self>, engine: &AudioPipeline) {
+    pub(super) fn observe_playback(self: &Arc<Self>) {
         if !self.transport.supports_playback_callback() {
             return;
         }
-        if engine.runs_aec() && !self.transport.feeds_aec_reference() {
-            engine.enable_playback_aec_feed();
+        if let Some(audio) = &self.audio
+            && !self.transport.feeds_aec_reference()
+        {
+            audio.engine.enable_playback_aec_feed();
         }
         let weak = Arc::downgrade(self);
         self.unsubscribe_with(
@@ -77,14 +79,9 @@ impl Inner {
                     let Some(entry) = inner.entry(&session).filter(|e| e.live()) else {
                         return;
                     };
-                    let Some(processing) = &inner.audio else {
-                        return;
-                    };
-                    let playing = lock(&entry.flows.playback).rendered(frame);
-                    if playing {
-                        processing.engine.feed_aec_reference(frame, &session.id);
-                    } else {
-                        processing.engine.set_aec_active(&session.id, false, None);
+                    lock(&entry.flows.playback).rendered(frame);
+                    if let Some(audio) = &inner.audio {
+                        audio.engine.realtime_played(&session.id, frame);
                     }
                 })),
         );

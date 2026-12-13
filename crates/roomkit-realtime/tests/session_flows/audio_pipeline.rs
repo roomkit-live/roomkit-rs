@@ -137,3 +137,63 @@ async fn a_local_interruption_cancels_before_trimming_and_leaves_the_next_sessio
     assert_eq!(provider.sent_audio().len(), 2);
     channel.close().await;
 }
+
+#[tokio::test]
+async fn server_vad_trims_without_repeating_the_interrupt() {
+    let (channel, provider, transport) = peers(RealtimeVoiceChannelOptions::default());
+    let session = start(&channel, Metadata::new()).await;
+    provider.simulate_response_start(&session).await.unwrap();
+    provider
+        .simulate_audio(&session, pcm([5000; 480]))
+        .await
+        .unwrap();
+    delivered(&transport, 1).await;
+    provider.simulate_speech_start(&session).await.unwrap();
+    let calls: Vec<_> = provider.calls().into_iter().map(|c| c.method).collect();
+    assert!(calls.contains(&"truncate_audio".into()), "{calls:?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| matches!(c.as_str(), "interrupt" | "send_activity_start"))
+    );
+    channel.close().await;
+}
+
+#[derive(Debug)]
+struct WrongFormat;
+
+impl roomkit::voice::AudioPostProcessor for WrongFormat {
+    fn name(&self) -> &'static str {
+        "stereo"
+    }
+    fn process(
+        &self,
+        input: &roomkit::voice::AudioFrame,
+        _: &str,
+    ) -> Result<roomkit::voice::AudioFrame, roomkit::ChannelError> {
+        let mut changed = input.clone();
+        changed.channels = 2;
+        changed.sample_rate = 48_000;
+        changed.data = pcm([9; 1920]);
+        Ok(changed)
+    }
+}
+
+#[tokio::test]
+async fn a_byte_transport_keeps_the_last_frame_in_its_negotiated_format() {
+    let (channel, provider, transport) = peers(RealtimeVoiceChannelOptions {
+        pipeline: Some(AudioPipelineConfig {
+            postprocessors: vec![Arc::new(WrongFormat)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let session = start(&channel, Metadata::new()).await;
+    provider.simulate_response_start(&session).await.unwrap();
+    provider
+        .simulate_audio(&session, pcm([5000; 480]))
+        .await
+        .unwrap();
+    assert_eq!(delivered(&transport, 1).await, pcm([5000; 480]));
+    channel.close().await;
+}

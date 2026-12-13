@@ -252,7 +252,11 @@ impl AudioPipeline {
             &self.config.postprocessors,
             frame.clone(),
             &session.id,
-            require_pcm16,
+            if require_pcm16 {
+                outbound::OutputFormat::Realtime
+            } else {
+                outbound::OutputFormat::Flexible
+            },
             state.taps.as_ref(),
             || false,
         )?;

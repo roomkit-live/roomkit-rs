@@ -139,8 +139,11 @@ impl RealtimeVoiceProvider for Provider {
             if self.config["reconnects_on_reconfigure"] == true {
                 self.disconnect(&session).await?;
                 session.renegotiate();
-                self.connect(Arc::clone(&session), &ConnectOptions::from(options))
-                    .await?;
+                self.connect(
+                    Arc::clone(&session),
+                    &ConnectOptions::reconnect(&session, options),
+                )
+                .await?;
             } else if options.tools.is_some() {
                 self.record_tools(options.tools.as_deref());
             }

@@ -83,6 +83,7 @@ async fn start_notification_failure_rolls_back_live_session() {
 
 #[derive(Default)]
 struct Toolless {
+    profiles: Mutex<Vec<(bool, u32, u32)>>,
     mock: MockRealtimeProvider,
     declarations: Mutex<Vec<Option<Vec<Value>>>>,
     images: Mutex<Vec<(String, Bytes, roomkit_realtime::InjectImageOptions)>>,
@@ -104,6 +105,11 @@ impl RealtimeVoiceProvider for Toolless {
             .lock()
             .unwrap()
             .push(options.tools.clone());
+        self.profiles.lock().unwrap().push((
+            options.server_vad,
+            options.input_sample_rate,
+            options.output_sample_rate,
+        ));
         self.mock.connect(session, options)
     }
     fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
@@ -154,6 +160,45 @@ impl RealtimeVoiceProvider for Toolless {
     fn on_error(&self, callback: RealtimeErrorCallback) {
         self.mock.on_error(callback);
     }
+}
+
+#[tokio::test]
+async fn reconnect_preserves_local_detection_and_audio_rates() {
+    use roomkit::voice::pipeline::{AudioPipelineConfig, EnergyVadProvider};
+    let provider = Arc::new(Toolless::default());
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("voice").unwrap(),
+        Arc::<Toolless>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeVoiceChannelOptions {
+            input_sample_rate: 24_000,
+            output_sample_rate: 16_000,
+            pipeline: Some(AudioPipelineConfig {
+                vad: Some(Arc::new(EnergyVadProvider::new(
+                    roomkit::voice::pipeline::EnergyVadProviderOptions::default(),
+                ))),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let session = start(&channel, Metadata::new()).await.unwrap();
+    channel
+        .reconfigure_session(
+            &session,
+            &ReconfigureOptions {
+                voice: Some("new".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    channel.close().await;
+    assert_eq!(
+        *provider.profiles.lock().unwrap(),
+        [(false, 24_000, 16_000); 2]
+    );
 }
 
 #[tokio::test]

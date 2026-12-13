@@ -149,7 +149,7 @@ impl Inner {
         if let Some(wiring) = &wiring {
             wiring.start_realtime_span(&entry.session, self.provider.name());
         }
-        self.connect(entry, connection).await?;
+        self.connect(entry, connection, admitted).await?;
         if let Some(wiring) = &wiring {
             let rate = {
                 let options = lock(&self.options);

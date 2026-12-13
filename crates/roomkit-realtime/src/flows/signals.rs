@@ -101,6 +101,8 @@ impl Inner {
             }
             if self.local_vad() {
                 self.signal_activity(entry, start, cut).await?;
+            } else if let Some((ms, _)) = cut {
+                self.provider.truncate_audio(s, ms).await?;
             }
         }
         self.speech_hooks(entry, start, interrupted, cut.map_or(0, |(ms, _)| ms))
@@ -140,7 +142,7 @@ impl Inner {
             let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
             if let Some(interrupted_text) = interrupted {
                 hooks
-                    .observe_after_context(&BargeInEvent {
+                    .observe_and_wait(&BargeInEvent {
                         session: Arc::clone(s),
                         interrupted_text,
                         audio_position_ms: position,
@@ -150,11 +152,11 @@ impl Inner {
             }
             if start {
                 hooks
-                    .observe_after_context(&SpeechBoundary::<true>(Arc::clone(s)))
+                    .observe_and_wait(&SpeechBoundary::<true>(Arc::clone(s)))
                     .await;
             } else {
                 hooks
-                    .observe_after_context(&SpeechBoundary::<false>(Arc::clone(s)))
+                    .observe_and_wait(&SpeechBoundary::<false>(Arc::clone(s)))
                     .await;
             }
             self.message(

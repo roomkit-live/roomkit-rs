@@ -6,8 +6,11 @@ use roomkit::{
     ChannelError,
     model::ChannelType,
     voice::{
-        AudioFrame, AudioFrameOptions, SpeakerChangeEvent, VoiceBackend, VoiceSession,
-        pipeline::{AudioPipeline, AudioPipelineOptions, DiarizationResult, VadEventType},
+        AudioFrame, AudioFrameOptions, SpeakerChangeEvent, VadAudioLevelEvent, VadSilenceEvent,
+        VoiceBackend, VoiceSession,
+        pipeline::{
+            AudioPipeline, AudioPipelineOptions, DiarizationResult, VadEvent, VadEventType,
+        },
     },
 };
 use std::sync::Arc;
@@ -17,6 +20,7 @@ pub(crate) struct Processing {
     pub(crate) engine: Arc<AudioPipeline>,
     workers: Option<Arc<Semaphore>>,
     vad: bool,
+    pub(crate) records: bool,
 }
 
 pub(super) fn frame(data: Bytes, sample_rate: u32) -> Result<AudioFrame, ChannelError> {
@@ -67,6 +71,7 @@ impl Processing {
             engine: Arc::new(engine),
             workers: (limit > 0).then(|| Arc::new(Semaphore::new(limit))),
             vad: config.vad.is_some(),
+            records: config.recorder.is_some() && config.recording_config.is_some(),
         }))
     }
 
@@ -76,28 +81,30 @@ impl Processing {
         entry: &Arc<Entry>,
         audio: Bytes,
         source: u32,
+        epoch: u64,
     ) -> Result<Option<AudioFrame>, ChannelError> {
-        let permit = match &self.workers {
-            Some(pool) => Some(Arc::clone(pool).acquire_owned().await?),
-            None => None,
+        let frame = frame(audio, source)?;
+        let result = if let Some(pool) = &self.workers {
+            let permit = Arc::clone(pool).acquire_owned().await?;
+            let pipeline = Arc::clone(&self.engine);
+            let session = Arc::clone(&entry.session);
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                pipeline.process_realtime_input(&session, &frame, epoch)
+            })
+            .await??
+        } else {
+            self.engine
+                .process_realtime_input(&entry.session, &frame, epoch)?
         };
-        let pipeline = Arc::clone(&self.engine);
-        let session = Arc::clone(&entry.session);
-        let result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            pipeline.process_realtime_input(&session, &frame(audio, source)?)
-        })
-        .await??;
         let Some((input, speaker)) = result else {
             return Ok(None);
         };
         if !entry.live() {
             return Ok(None);
         }
-        match input.vad_event.map(|event| event.r#type) {
-            Some(VadEventType::SpeechStart) => owner.speech(entry, true).await?,
-            Some(VadEventType::SpeechEnd) => owner.speech(entry, false).await?,
-            Some(VadEventType::Silence | VadEventType::AudioLevel) | None => {}
+        if let Some(event) = input.vad_event {
+            owner.vad_event(entry, &event).await?;
         }
         if let Some(change) = speaker {
             owner.speaker(&entry.session, change).await;
@@ -111,21 +118,56 @@ impl Inner {
         self.audio.as_ref().is_some_and(|audio| audio.vad)
     }
 
+    async fn vad_event(&self, entry: &Entry, event: &VadEvent) -> Result<(), ChannelError> {
+        match event.r#type {
+            VadEventType::SpeechStart => self.speech(entry, true).await,
+            VadEventType::SpeechEnd => self.speech(entry, false).await,
+            VadEventType::Silence => {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "the hook takes whole milliseconds"
+                )]
+                let duration = event.duration_ms.unwrap_or_default() as i64;
+                self.observe_media(
+                    &entry.session,
+                    VadSilenceEvent::new(Arc::clone(&entry.session), duration),
+                )
+                .await;
+                Ok(())
+            }
+            VadEventType::AudioLevel => {
+                let level = VadAudioLevelEvent::new(
+                    Arc::clone(&entry.session),
+                    event.level_db.unwrap_or_default(),
+                    event.confidence.is_some_and(|value| value > 0.5),
+                );
+                self.observe_media(&entry.session, level).await;
+                Ok(())
+            }
+        }
+    }
+
     async fn speaker(&self, session: &Arc<VoiceSession>, change: DiarizationResult) {
+        let Some(id) = change.speaker_id else { return };
+        self.observe_media(
+            session,
+            SpeakerChangeEvent::new(
+                Arc::clone(session),
+                id,
+                Some(change.confidence),
+                change.is_new_speaker,
+            ),
+        )
+        .await;
+    }
+
+    async fn observe_media<T: roomkit::TurnPayload>(&self, session: &VoiceSession, event: T) {
         let Some(wiring) = lock(&self.wiring).clone() else {
             return;
         };
-        let Some(id) = change.speaker_id else { return };
         let hooks = wiring.channel_hooks(&session.room_id, &self.id, &ChannelType::REALTIME_VOICE);
-        if hooks.has_turn_hooks::<SpeakerChangeEvent>() {
-            hooks
-                .observe_after_context(&SpeakerChangeEvent::new(
-                    Arc::clone(session),
-                    id,
-                    Some(change.confidence),
-                    change.is_new_speaker,
-                ))
-                .await;
+        if hooks.has_turn_hooks::<T>() {
+            hooks.observe_and_wait(&event).await;
         }
     }
 }

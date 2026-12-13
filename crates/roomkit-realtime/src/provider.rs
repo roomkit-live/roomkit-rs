@@ -75,6 +75,20 @@ impl From<&ReconfigureOptions> for ConnectOptions {
     }
 }
 
+impl ConnectOptions {
+    /// Restore the audio contract even when reconfiguration reconnects the provider.
+    #[doc(hidden)]
+    pub fn reconnect(session: &VoiceSession, options: &ReconfigureOptions) -> Self {
+        let mut config = Self::from(options);
+        if let Some(binding) = session.realtime.get() {
+            config.input_sample_rate = binding.input_sample_rate;
+            config.output_sample_rate = binding.output_sample_rate;
+            config.server_vad = binding.server_vad;
+        }
+        config
+    }
+}
+
 pub use roomkit::voice::{InjectionStatus, VoiceInjectionResult};
 
 /// The intent of an event the application reports (RFC §12.4, A reported
@@ -312,7 +326,8 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
         Box::pin(async move {
             self.disconnect(&session).await?;
             session.renegotiate();
-            self.connect(session, &ConnectOptions::from(options)).await
+            let config = ConnectOptions::reconnect(&session, options);
+            self.connect(session, &config).await
         })
     }
     /// Release resources owned by the provider.

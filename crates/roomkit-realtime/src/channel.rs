@@ -67,6 +67,7 @@ pub struct RealtimeVoiceChannelOptions {
     /// Default temperature.
     pub temperature: Option<f64>,
     /// Optional shared audio stages for capture and playback (RFC §12.4).
+    /// A local VAD controls half-duplex turns. In full duplex it only observes speech.
     pub pipeline: Option<roomkit::voice::pipeline::AudioPipelineConfig>,
     /// Default client PCM rate when the transport supplies no negotiated rate.
     pub transport_sample_rate: Option<u32>,
@@ -300,7 +301,7 @@ impl RealtimeVoiceChannel {
                 .recording
                 .as_ref()
                 .is_some_and(|c| c.audio);
-            if record {
+            if record || self.0.audio.as_ref().is_some_and(|a| a.records) {
                 admitted = wiring
                     .recording_identity(&room_id, options.organization_id.as_deref())
                     .await?;

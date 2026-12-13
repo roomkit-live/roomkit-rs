@@ -44,12 +44,13 @@ async fn audio_queued_before_consent_is_not_replayed() -> Result<(), ChannelErro
 #[tokio::test]
 async fn resampling_history_stays_with_the_original_recorder() -> Result<(), ChannelError> {
     for rate in [16_000, 48_000] {
-        check_history(rate).await?;
+        check_history(rate, false).await?;
     }
-    Ok(())
+    check_history(48_000, true).await
 }
 
-async fn check_history(rate: u32) -> Result<(), ChannelError> {
+async fn check_history(rate: u32, pipeline: bool) -> Result<(), ChannelError> {
+    use roomkit::voice::{AudioFormat, AudioPipelineContract, pipeline::AudioPipelineConfig};
     let samples = usize::try_from(rate / 50)?;
     let kit = RoomKit::new(RoomKitOptions::default());
     let id = ChannelId::new("rt")?;
@@ -60,6 +61,16 @@ async fn check_history(rate: u32) -> Result<(), ChannelError> {
         Arc::<MockRealtimeTransport>::clone(&transport),
         RealtimeVoiceChannelOptions {
             transport_sample_rate: Some(rate),
+            pipeline: pipeline.then(|| AudioPipelineConfig {
+                contract: Some(AudioPipelineContract {
+                    transport_inbound_format: AudioFormat {
+                        sample_rate: rate,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
             recording: Some(ChannelRecordingConfig {
                 audio: true,
                 ..Default::default()

@@ -315,13 +315,15 @@ impl crate::turns::ChannelTurnHooks {
     }
 
     /// Observe a session event before advancing the session's audio stream.
-    pub(crate) async fn observe_and_wait<P: TurnPayload>(&self, payload: &P) -> bool {
+    #[doc(hidden)]
+    pub async fn observe_and_wait<P: TurnPayload>(&self, payload: &P) -> bool {
         self.observe_in_room(payload, None).await
     }
 
     // A deferred recording result belongs to the original room even when
     // another tenant has since recreated a room with the same identifier.
-    pub(crate) async fn observe_in_room<P: TurnPayload>(
+    #[doc(hidden)]
+    pub async fn observe_in_room<P: TurnPayload>(
         &self,
         payload: &P,
         room: Option<&crate::recorder::RoomKey>,

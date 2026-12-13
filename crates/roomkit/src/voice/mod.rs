@@ -79,6 +79,8 @@ mod wiring;
 pub(crate) use wiring::{admit, observe, within_delivery, within_event};
 
 pub use audio::{AudioChunk, AudioFormat, AudioFrame, AudioFrameError, AudioFrameOptions};
+#[doc(hidden)]
+pub use session::RealtimeBinding;
 pub use session::{VoiceSession, VoiceSessionEndedError, VoiceSessionOptions, VoiceSessionState};
 
 use std::any::Any;

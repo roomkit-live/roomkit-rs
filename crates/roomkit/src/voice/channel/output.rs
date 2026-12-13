@@ -322,7 +322,11 @@ impl OutputStream {
             &self.chain.stages,
             super::capture::to_frame(&chunk)?,
             &self.key,
-            converter.is_none(),
+            if converter.is_none() {
+                crate::voice::pipeline::outbound::OutputFormat::Pcm16
+            } else {
+                crate::voice::pipeline::outbound::OutputFormat::Flexible
+            },
             taps,
             || cancelled.load(Ordering::Acquire) || self.ended.load(Ordering::Acquire),
         )?;

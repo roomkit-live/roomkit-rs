@@ -69,6 +69,10 @@ impl Rates {
 }
 
 impl SessionFlows {
+    pub(crate) fn capture_rate(&self, fallback: u32) -> u32 {
+        lock(&self.rates).capture_rate.unwrap_or(fallback)
+    }
+
     pub(crate) fn negotiate(
         &self,
         session: &VoiceSession,

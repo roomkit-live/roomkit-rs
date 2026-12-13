@@ -65,11 +65,12 @@ impl Inner {
             return Ok(());
         }
         let provider_rate = lock(&self.options).input_sample_rate;
-        let source = lock(&entry.flows.rates)
-            .capture_rate
-            .unwrap_or(provider_rate);
+        let source = entry.flows.capture_rate(provider_rate);
         let (audio, source) = if let Some(processing) = &self.audio {
-            let Some(frame) = processing.capture(self, entry, audio, source).await? else {
+            let Some(frame) = processing
+                .capture(self, entry, audio, source, epoch)
+                .await?
+            else {
                 return Ok(());
             };
             (frame.data, frame.sample_rate)

@@ -38,6 +38,17 @@ pub struct VoiceSessionOptions {
     /// Application and transport metadata.
     pub metadata: Metadata,
 }
+/// Settings fixed at admission and shared with the realtime crate. Neither
+/// transport metadata nor a change of tools can override them.
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct RealtimeBinding {
+    pub room: Option<crate::recorder::RoomKey>,
+    pub server_vad: bool,
+    pub input_sample_rate: u32,
+    pub output_sample_rate: u32,
+}
+
 /// The session shared by a realtime channel, its transport and its provider (RFC §12.2).
 #[derive(Debug)]
 pub struct VoiceSession {
@@ -55,6 +66,8 @@ pub struct VoiceSession {
     pub created_at: Timestamp,
     /// Application and transport metadata of this session.
     pub metadata: Mutex<Metadata>,
+    #[doc(hidden)]
+    pub realtime: std::sync::OnceLock<RealtimeBinding>,
     pub(super) playback: SessionPlayback,
     pub(super) output: Mutex<Option<Arc<OutputStream>>>,
     state: Mutex<VoiceSessionState>,
@@ -109,6 +122,7 @@ impl VoiceSession {
             output: Mutex::default(),
             state: Mutex::new(options.state),
             readiness: tokio::sync::watch::channel(options.state).0,
+            realtime: std::sync::OnceLock::new(),
             ready_transport: Mutex::default(),
             last_usage: Mutex::default(),
             end_reason: Mutex::default(),

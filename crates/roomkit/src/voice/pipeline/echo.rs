@@ -125,6 +125,17 @@ impl EchoCapture for EchoStream {
 }
 
 impl EchoStream {
+    // A greeting can precede the first microphone frame. With a contract,
+    // the reference always targets its internal format from construction.
+    pub(in crate::voice) fn negotiated_capture(&self, rate: u32) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(work) = state.as_mut()
+            && self.route.contract.is_none()
+        {
+            work.target = Some((rate, 1, 2));
+        }
+    }
+
     pub(in crate::voice) fn begin_playback(self: &Arc<Self>) -> Option<Playback> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let work = state.as_mut()?;

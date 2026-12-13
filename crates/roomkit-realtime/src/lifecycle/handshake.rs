@@ -72,6 +72,7 @@ impl Inner {
         &self,
         entry: &Entry,
         connection: crate::SessionConnection,
+        admitted: Option<&roomkit::recorder::RoomKey>,
     ) -> Result<(), ChannelError> {
         let _guard = entry.connection.lock().await;
         if *entry.ending.borrow() {
@@ -79,6 +80,19 @@ impl Inner {
         }
         let stage = self.pipeline_settings(entry).await?.unwrap_or_default();
         let mut config = self.configuration(&entry.session, stage)?;
+        entry
+            .session
+            .realtime
+            .set(roomkit::voice::RealtimeBinding {
+                room: admitted.cloned(),
+                server_vad: config.server_vad,
+                input_sample_rate: config.input_sample_rate,
+                output_sample_rate: config.output_sample_rate,
+            })
+            .map_err(|_| "realtime session is already bound")?;
+        if config.server_vad && self.local_vad() {
+            tracing::info!("local VAD observes speech only on a full-duplex provider");
+        }
         let tools = config.tools.take();
         let configured = tools.is_some();
         let candidate = self.candidate(entry, tools.unwrap_or_default());
@@ -111,6 +125,10 @@ impl Inner {
             entry
                 .flows
                 .negotiate(&entry.session, &lock(&self.options))?;
+            if let Some(audio) = &self.audio {
+                let rate = entry.flows.capture_rate(config.input_sample_rate);
+                audio.engine.realtime_capture_rate(&entry.session.id, rate);
+            }
             stamp(&entry.session, "transport_ready_at");
             Ok::<(), ChannelError>(())
         };

@@ -11,6 +11,8 @@ mod audio_pipeline;
 mod deferred_calls;
 #[path = "session_flows/delegations.rs"]
 mod delegations;
+#[path = "session_flows/reference.rs"]
+mod reference;
 use bytes::Bytes;
 use roomkit::voice::VoiceFuture;
 use roomkit::{
