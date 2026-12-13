@@ -184,11 +184,27 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
 
 pub(crate) type Channels = std::collections::HashMap<(Option<String>, String), Arc<Fixture>>;
 
+/// A live goodbye has a timer between polls. Once it ends, its teardown
+/// may wait at a scripted gate and no longer owes the clock a timer.
+pub(crate) fn pending_goodbyes(run: &Run) -> usize {
+    lock(&run.voice_channels)
+        .values()
+        .map(|fixture| {
+            lock(&fixture.goodbyes)
+                .iter()
+                .filter_map(Weak::upgrade)
+                .filter(|s| s.state() != roomkit::voice::VoiceSessionState::Ended)
+                .count()
+        })
+        .sum()
+}
+
 pub(crate) struct Fixture {
     pub(crate) channel: RealtimeVoiceChannel,
     provider: Arc<Provider>,
     pub(crate) transport: Arc<RecordingTransport>,
     started: Mutex<Vec<Arc<VoiceSession>>>,
+    goodbyes: Mutex<Vec<Weak<VoiceSession>>>,
     tools: tools::Scripts,
     reasoning: Arc<reasoning::Script>,
     reports: Arc<Mutex<Vec<Value>>>,
@@ -304,11 +320,20 @@ impl Fixture {
             provider,
             transport,
             started: Mutex::default(),
+            goodbyes: Mutex::default(),
             reports,
             reasoning,
             tools,
         }))
     }
+    fn follow_goodbye(&self, session: &Arc<VoiceSession>) {
+        let mut goodbyes = lock(&self.goodbyes);
+        let next = Arc::downgrade(session);
+        if !goodbyes.iter().any(|s| s.ptr_eq(&next)) {
+            goodbyes.push(next);
+        }
+    }
+
     fn session(&self) -> Option<Arc<VoiceSession>> {
         lock(&self.started)
             .first()
@@ -481,6 +506,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
                 options.within = within;
             }
             fixture.channel.hang_up(&session, options).await;
+            fixture.follow_goodbye(&session);
         }
         "realtime.cancel" => fixture.cancel(&session, spec).await?,
         "realtime.delegate" => fixture.delegate(&session, spec).await?,

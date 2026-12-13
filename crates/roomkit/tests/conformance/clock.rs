@@ -12,11 +12,9 @@
 //! two yet).
 //!
 //! An advance ends each wait due by its target in the order they fall due,
-//! each at its due time, and lets the work it resumes run before the next
-//! one ends; on several workers the runner cannot see when that work waits
-//! again, as roomkit's reads its event loop's ready queue, so a scenario
-//! orders what follows a wait with a step that waits for it (`waiters`, a
-//! gate).
+//! each at its due time. Wait for the sleeper to consume its wakeup before
+//! yielding to any work it starts. Another worker can still be preparing its
+//! next wait, so use `waiters` or a gate to order later scenario steps.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -57,7 +55,7 @@ struct State {
 struct Timer {
     due: Duration,
     order: u64,
-    wake: oneshot::Sender<()>,
+    wake: oneshot::Sender<oneshot::Sender<()>>,
 }
 
 impl VirtualClock {
@@ -83,16 +81,44 @@ impl VirtualClock {
     async fn advance(&self, by: Duration, run: Option<&Run>) {
         let target = lock(&self.state).moved + by;
         while let Some(timer) = self.next_due(target) {
-            if timer.wake.send(()).is_ok() {
+            let (ack, consumed) = oneshot::channel();
+            if timer.wake.send(ack).is_ok() {
+                // A yield on the driver thread need not poll a sleeper on a
+                // different worker. Keep its due time visible until it wakes
+                // or is cancelled. Only then give it time to rearm.
+                if tokio::time::timeout(WAITERS_BOUND, consumed).await.is_err() {
+                    if let Some(run) = run {
+                        run.problem(format!(
+                            "a clock wakeup at {:?} was not consumed",
+                            timer.due
+                        ));
+                    }
+                    return;
+                }
                 resumed().await;
                 // A voice worker on another thread may still be preparing the
                 // next silence window. Poll it before skipping to the target.
                 if let Some(run) = run {
                     crate::voice_recording::poll_inputs(run).await;
+                    self.wait_for_goodbyes(run).await;
                 }
             }
         }
         resumed().await;
+    }
+
+    // A goodbye may have consumed its wakeup but still be checking for
+    // new speech. Do not let the caller speak in the next step until that
+    // check has finished and the session has ended or armed its next wait.
+    async fn wait_for_goodbyes(&self, run: &Run) {
+        let waiting = async {
+            while crate::realtime_session::pending_goodbyes(run) > self.pending() {
+                tokio::task::yield_now().await;
+            }
+        };
+        if tokio::time::timeout(WAITERS_BOUND, waiting).await.is_err() {
+            run.problem("a realtime goodbye did not end or schedule its next check".into());
+        }
     }
 
     /// The earliest timer due by `target`, taken off the clock, the clock
@@ -131,8 +157,11 @@ impl VirtualClock {
         Box::pin(async move {
             // A clock dropped with the run ends no wait: its work stays
             // where it waits, as it does on roomkit's.
-            if woken.await.is_err() {
-                std::future::pending::<()>().await;
+            match woken.await {
+                Ok(ack) => {
+                    let _ = ack.send(());
+                }
+                Err(_) => std::future::pending::<()>().await,
             }
         })
     }
@@ -169,11 +198,36 @@ async fn a_captured_deadline_can_be_registered_before_or_after_it_passes() {
     clock.advance(Duration::from_millis(400), None).await;
     let mut wait = clock.sleep_until(deadline);
     assert!(wait.as_mut().now_or_never().is_none());
-    clock.advance(Duration::from_millis(100), None).await;
-    assert!(wait.now_or_never().is_some());
+    tokio::join!(clock.advance(Duration::from_millis(100), None), wait);
+    assert_eq!(clock.now(), deadline);
     tokio::time::timeout(Duration::from_secs(1), clock.sleep_until(deadline))
         .await
         .expect("an elapsed deadline needs no further advance");
+}
+
+#[tokio::test]
+async fn an_advance_keeps_each_deadline_visible_to_a_delayed_sleeper() {
+    let clock = VirtualClock::new();
+    let step = Duration::from_millis(50);
+    let start = clock.now();
+    let first = clock.sleep(step);
+    let advance = clock.advance(step * 3, None);
+    let sleeper = async {
+        // Hold the sleeper past the driver's normal yield budget.
+        for _ in 0..=RESUMED_ROUNDS {
+            tokio::task::yield_now().await;
+        }
+        first.await;
+        assert_eq!(clock.now(), start + step);
+        clock.sleep(step).await;
+        assert_eq!(clock.now(), start + step * 2);
+    };
+    tokio::time::timeout(WAITERS_BOUND, async {
+        tokio::join!(biased; advance, sleeper)
+    })
+    .await
+    .expect("both sleeps fall inside one advance");
+    assert_eq!(clock.now(), start + step * 3);
 }
 
 /// `clock.advance` (README, "Calls"): with `waiters`, first waits until that
