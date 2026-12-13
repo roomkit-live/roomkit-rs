@@ -92,7 +92,10 @@ and endpointing. Its local VAD only reports speech to observers (§12.4.1).
 
 Each session holds up to 1 MiB of microphone input during the handshake. It
 drains the frames in order before the session-start hook. Deferred connections
-also retain provider callbacks until the client is ready. Each direction owns
+also retain provider callbacks until the client is ready. A full-duplex model
+can send continuous silence before the transport connects. The channel skips
+only this leading silence and preserves all frames once the transport is
+ready or the first audible provider frame arrives. Each direction owns
 its streaming sinc filter. Rate conversion runs on the blocking pool. Outbound
 PCM and response-end markers share a queue so a slow transport finishes the
 audio before acknowledging its end. A room's idle wait observes playback and

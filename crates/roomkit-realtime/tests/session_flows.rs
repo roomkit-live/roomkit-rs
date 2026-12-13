@@ -220,6 +220,53 @@ async fn a_pending_usage_observer_does_not_hold_reports_or_share_their_snapshots
     channel.close().await;
 }
 
+// Python: test_realtime_deferred_connection.py::test_duplex_silence_during_ringing_does_not_delay_the_greeting.
+#[tokio::test]
+async fn duplex_silence_during_ringing_does_not_delay_the_greeting() {
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let provider = Arc::new(StartupProvider {
+        mock: MockRealtimeProvider::new(roomkit_realtime::MockRealtimeProviderOptions {
+            full_duplex: true,
+            ..Default::default()
+        }),
+        script: HandshakeScript::Ringing(Arc::clone(&ready)),
+    });
+    let transport = Arc::new(MockRealtimeTransport::new());
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("rt").unwrap(),
+        provider,
+        Arc::<MockRealtimeTransport>::clone(&transport),
+        RealtimeVoiceChannelOptions::default(),
+    )
+    .unwrap();
+    let connection = SessionConnection::Deferred(Box::pin(async move {
+        ready.notified().await;
+        let handle: roomkit::voice::VoiceConnection = Arc::new(());
+        Ok(handle)
+    }));
+    let start = channel.start_session(
+        room(),
+        ParticipantId::new("alice").unwrap(),
+        connection,
+        StartSessionOptions::default(),
+    );
+    tokio::time::timeout(Duration::from_secs(2), start)
+        .await
+        .unwrap()
+        .unwrap();
+    channel
+        .wait_idle(&room(), &WaitIdleOptions::default())
+        .await
+        .unwrap();
+    let frames: Vec<_> = transport
+        .sent_audio()
+        .into_iter()
+        .map(|(_, data)| data)
+        .collect();
+    assert_eq!(frames, [pcm([4096]), pcm([8]), pcm([4096])]);
+    channel.close().await;
+}
+
 #[tokio::test]
 async fn deferred_provider_audio_is_discarded_on_startup_overflow() {
     let upstream = Arc::new(StartupProvider {
@@ -265,6 +312,7 @@ async fn deferred_provider_audio_is_discarded_on_startup_overflow() {
 
 enum HandshakeScript {
     Overflow,
+    Ringing(Arc<tokio::sync::Notify>),
     ToolCall(Arc<tokio::sync::Notify>),
     CallerFrames {
         transport: Arc<MockRealtimeTransport>,
@@ -277,6 +325,10 @@ struct StartupProvider {
     script: HandshakeScript,
 }
 impl RealtimeVoiceProvider for StartupProvider {
+    fn full_duplex(&self) -> bool {
+        self.mock.full_duplex()
+    }
+
     fn name(&self) -> &'static str {
         "startup"
     }
@@ -295,6 +347,17 @@ impl RealtimeVoiceProvider for StartupProvider {
     fn connect<'a>(&'a self, s: Arc<VoiceSession>, options: &'a ConnectOptions) -> VoiceFuture<'a> {
         Box::pin(async move {
             self.mock.connect(Arc::clone(&s), options).await?;
+            if let HandshakeScript::Ringing(ready) = &self.script {
+                // More quiet frames than the startup journal can hold.
+                for _ in 0..600 {
+                    self.mock.simulate_audio(&s, pcm([8])).await?;
+                }
+                for sample in [4096, 8, 4096] {
+                    self.mock.simulate_audio(&s, pcm([sample])).await?;
+                }
+                ready.notify_one();
+                return Ok(());
+            }
             if let HandshakeScript::ToolCall(issued) = &self.script {
                 self.mock
                     .simulate_tool_call(&s, "early", "lookup", None)
@@ -364,6 +427,7 @@ impl RealtimeVoiceProvider for StartupProvider {
             let active = match &self.script {
                 HandshakeScript::ClosingWords(state) => state.lock().unwrap().take(),
                 HandshakeScript::Overflow
+                | HandshakeScript::Ringing(_)
                 | HandshakeScript::ToolCall(_)
                 | HandshakeScript::CallerFrames { .. } => None,
             };

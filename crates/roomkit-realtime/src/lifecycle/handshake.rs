@@ -129,6 +129,7 @@ impl Inner {
                 let rate = entry.flows.capture_rate(config.input_sample_rate);
                 audio.engine.realtime_capture_rate(&entry.session.id, rate);
             }
+            entry.flows.mark_transport_ready();
             stamp(&entry.session, "transport_ready_at");
             Ok::<(), ChannelError>(())
         };

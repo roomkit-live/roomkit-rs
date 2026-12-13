@@ -49,6 +49,7 @@ struct Pending<T> {
 struct Handshake {
     input: Option<Pending<(Bytes, u64)>>,
     provider: Option<Pending<Signal>>,
+    transport_ready: bool,
 }
 pub(crate) struct SessionFlows {
     pub(crate) heard_depth: std::sync::atomic::AtomicU32,
@@ -73,6 +74,7 @@ impl SessionFlows {
         Self {
             heard_depth: std::sync::atomic::AtomicU32::new(0),
             handshake: Mutex::new(Handshake {
+                transport_ready: false,
                 input: Some(Pending::default()),
                 provider: deferred.then(|| Pending {
                     frames: VecDeque::new(),
@@ -93,6 +95,10 @@ impl SessionFlows {
 }
 
 impl SessionFlows {
+    pub(crate) fn mark_transport_ready(&self) {
+        lock(&self.handshake).transport_ready = true;
+    }
+
     pub(crate) async fn finish_transcripts(&self) {
         self.transcripts.finish().await;
     }
@@ -185,9 +191,20 @@ impl Inner {
             | Signal::Transcription(_)
             | Signal::Delegation { .. } => 0,
         };
+        let starting_duplex = !entry.published() && self.provider.full_duplex();
         {
             let mut handshake = lock(&entry.flows.handshake);
+            let waiting = !handshake.transport_ready;
             if let Some(pending) = &mut handshake.provider {
+                // A duplex provider can stream silence throughout ringing
+                // (§12.4.1). Keep pauses once the greeting or transport starts.
+                if waiting
+                    && starting_duplex
+                    && pending.bytes == 0
+                    && matches!(&signal, Signal::Audio(data, _) if !signals::audible(data))
+                {
+                    return Ok(());
+                }
                 if pending.frames.len() < 500
                     && pending.bytes.saturating_add(size) <= 2 * 1024 * 1024
                 {

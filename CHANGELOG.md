@@ -763,6 +763,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A full-duplex provider can connect while a call rings without filling the
+  startup queue with silence. Pauses are preserved from the first audible
+  frame or transport readiness, whichever comes first (RFC §12.4.1).
+
 - With local VAD, speech resumed before the first reply audio holds the reply until transcription. An admitted continuation lasting at least `min_speech_ms` supersedes the unheard answer without a barge-in or a replay in model history. A short, empty or blocked segment releases it (RFC §12.3.12).
 
 - With local VAD, the silence wait after resumed speech counts from the captured speech end, including time queued for turn processing. A complete verdict held during renewed speech uses the configured wait (RFC §12.3.12).
