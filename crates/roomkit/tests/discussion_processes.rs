@@ -1281,11 +1281,8 @@ async fn installing_again_over_a_discussion_seen_uninstalled_starts_it_afresh() 
     holding.cluster.close().await;
 }
 
-// Python: tests/orchestration/test_discussion_background.py::test_an_uninstall_cut_while_it_posts_a_result_leaves_it_posted
-#[tokio::test]
-async fn a_cut_uninstall_hands_back_the_current_post_and_the_rest() {
-    let mut cluster = Cluster::new();
-    let kit = cluster.installed(Duration::ZERO).await;
+/// Two results await the floor when an uninstall starts.
+async fn store_pending_posts(kit: &Kit) {
     let listed: Vec<_> = ["first", "second"]
         .map(|id| {
             serde_json::json!({
@@ -1299,6 +1296,38 @@ async fn a_cut_uninstall_hands_back_the_current_post_and_the_rest() {
         .set_private_state(&room(), "_speak_queue_results", Some(value))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn retrying_a_failed_uninstall_posts_the_stored_results_before_detaching() {
+    let mut cluster = Cluster::new();
+    let kit = cluster.installed(Duration::ZERO).await;
+    store_pending_posts(&kit).await;
+    kit.store().holds.fail_queue_writes();
+    let first = kit
+        .uninstall_strategy(&room(), UninstallStrategyOptions::default())
+        .await;
+    kit.store().holds.release();
+    assert!(first.is_err());
+    assert!(cluster.answers().await.is_empty());
+    uninstall(&kit, false).await;
+    assert_eq!(cluster.answers().await, ["comms", "comms"]);
+    assert!(
+        kit.store()
+            .get_private_state(&room(), "_speak_queue_results")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    cluster.close().await;
+}
+
+// Python: tests/orchestration/test_discussion_background.py::test_an_uninstall_cut_while_it_posts_a_result_leaves_it_posted
+#[tokio::test]
+async fn a_cut_uninstall_hands_back_the_current_post_and_the_rest() {
+    let mut cluster = Cluster::new();
+    let kit = cluster.installed(Duration::ZERO).await;
+    store_pending_posts(&kit).await;
 
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

@@ -469,6 +469,12 @@ impl<S: ConversationStore> RoomKit<S> {
             // one where no host installed it included (RFC §19.7.5 rule 16).
             return self.uninstall_stored_discussion(room).await;
         };
+        // A failed uninstall may have stopped the local driver before it
+        // could clear the stored discussion. Recover its pending posts on
+        // retry, while the agents are still attached.
+        if is_discussion(strategy.as_ref()) && self.inner.discussions.get(room_id).is_none() {
+            self.follow_discussion(room);
+        }
         strategy.uninstall(self, room_id).await?;
         // Released only once all of it is taken back: a room left with part
         // of a strategy is still that strategy's, never open to a second.

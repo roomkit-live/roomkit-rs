@@ -145,6 +145,20 @@ impl ConversationStore for HeldStore {
         self.store.get_room(room_id).await
     }
 
+    async fn set_private_state(
+        &self,
+        room_id: &RoomId,
+        key: &str,
+        value: Option<Metadata>,
+    ) -> Result<(), StoreError> {
+        if key == "_speak_queue_results" && self.holds.failing_queue_writes.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable(StoreFailure::new(
+                "the store refused the result list",
+            )));
+        }
+        self.store.set_private_state(room_id, key, value).await
+    }
+
     async fn patch_room_metadata(
         &self,
         room_id: &RoomId,
@@ -207,7 +221,6 @@ impl ConversationStore for HeldStore {
             options: store::AdvanceDeliveredIndexOptions
         ) -> bool;
         get_private_state(room_id: &RoomId, key: &str) -> Option<Metadata>;
-        set_private_state(room_id: &RoomId, key: &str, value: Option<Metadata>) -> ();
         add_binding(binding: ChannelBinding) -> ChannelBinding;
         get_binding(room_id: &RoomId, channel_id: &ChannelId) -> Option<ChannelBinding>;
         binding_exists(room_id: &RoomId, channel_id: &ChannelId) -> bool;
