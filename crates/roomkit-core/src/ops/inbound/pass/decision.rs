@@ -19,7 +19,7 @@ use super::super::edits::Rewrite;
 use super::super::greeting;
 use super::super::queues::Lineage;
 use super::super::stamp;
-use super::{CommitPass, Observed, PassOrigin, PassResult, State, Verdict};
+use super::{CommitPass, Observed, PassOrigin, PassResult, RowHooks, State, Verdict};
 use crate::model::{
     ChannelBinding, ChannelId, EventStatus, EventType, RoomContext, RoomEvent, Visibility,
 };
@@ -51,6 +51,15 @@ impl CommitPass {
     /// that need the lock, its outcome applied first (RFC §9.5.1); with no
     /// check, the whole chain runs here.
     pub(super) fn start_hooks(&mut self, cx: &mut Cx<'_>, context: Box<RoomContext>) -> State {
+        if let RowHooks::Decided(verdict) =
+            std::mem::replace(&mut self.row_hooks, RowHooks::Ordinary)
+        {
+            return self.apply(cx, *verdict, context, true);
+        }
+        self.run_hooks(cx, context)
+    }
+
+    pub(super) fn run_hooks(&mut self, cx: &mut Cx<'_>, context: Box<RoomContext>) -> State {
         if self.greeting {
             // No hook sees a greeting: it is committed by a path of its own
             // (RFC §7.5 rule 2).
@@ -69,7 +78,7 @@ impl CommitPass {
         self.next_hook(cx, Box::new(run), context)
     }
 
-    /// Runs the next hook of the chain under the room lock, or concludes it
+    /// Runs the next hook of the chain or concludes it
     /// (RFC §10.1 step 9).
     fn next_hook(
         &mut self,
@@ -77,7 +86,7 @@ impl CommitPass {
         mut run: Box<HookRun>,
         context: Box<RoomContext>,
     ) -> State {
-        let locked = Some(&self.event.room_id);
+        let locked = self.held_room();
         if let Some(effect) = run.ask_next(cx, &self.event, &context, self.bound, locked) {
             if self.in_lane_round {
                 cx.io.in_lane_round(effect);
@@ -130,6 +139,10 @@ impl CommitPass {
         }
         let unchanged = (!asked).then_some(context);
         let verdict = Verdict { payload, blocked };
+        if matches!(self.row_hooks, RowHooks::BeforeLock) {
+            self.row_hooks = RowHooks::Decided(Box::new(verdict));
+            return self.lock(cx);
+        }
         match unchanged {
             Some(context) => self.apply(cx, verdict, context, false),
             None => State::Rereading {

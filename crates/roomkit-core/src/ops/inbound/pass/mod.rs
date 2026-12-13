@@ -43,8 +43,8 @@ use super::edits::Accepted;
 use super::identity::Participation;
 use super::queues::Lineage;
 use crate::model::{
-    ChannelId, ErrorRecord, InjectedEvent, Observation, RoomContext, RoomEvent, RoomStatus, Task,
-    Timestamp, Visibility,
+    ChannelId, ErrorRecord, InjectedEvent, Observation, RoomContext, RoomEvent, RoomId, RoomStatus,
+    Task, Timestamp, Visibility,
 };
 use crate::ops::io::Bound;
 use crate::ops::lifecycle::gate::{Applied, Pending, TimerHooks};
@@ -298,9 +298,19 @@ impl Observed {
     }
 }
 
+/// A streamed row gives its hooks a snapshot before taking the lock. The
+/// commit uses a new snapshot and the same verdict (RFC §9.5.1, §13.5).
+#[derive(Debug)]
+enum RowHooks {
+    Ordinary,
+    BeforeLock,
+    Decided(Box<Verdict>),
+}
+
 /// One event's pass through the locked section.
 #[derive(Debug)]
 pub(super) struct CommitPass {
+    row_hooks: RowHooks,
     origin: PassOrigin,
     event: RoomEvent,
     /// Whose cascade the pass belongs to: the call's, or an entry's.
@@ -523,6 +533,7 @@ impl CommitPass {
             event,
             lineage,
             state: State::Start,
+            row_hooks: RowHooks::Ordinary,
             accepted: None,
             bound: Bound::Unbounded,
             checked: None,
@@ -618,19 +629,42 @@ impl CommitPass {
         self.state.awaits() == Some(effect)
     }
 
-    /// Takes the room's lock (RFC §10.1 step 6).
+    /// Only a streamed row checks its whole synchronous chain off the lock.
+    pub(super) fn streamed_row(mut self, cx: &Cx<'_>) -> Self {
+        if cx
+            .config
+            .hooks
+            .has_hooks(Some(HookTrigger::BeforeBroadcast))
+        {
+            self.row_hooks = RowHooks::BeforeLock;
+        }
+        self
+    }
+
     pub(super) fn start(&mut self, cx: &mut Cx<'_>) {
         if matches!(self.state, State::Start) {
-            let room_id = self.event.room_id.clone();
-            let request = HoldRequest::AcquireLock { room_id };
-            self.state = State::Locking(cx.io.issue_within(request, self.bound));
+            self.state = if matches!(self.row_hooks, RowHooks::BeforeLock) {
+                State::LoadingContext(self.load_context(cx))
+            } else {
+                self.lock(cx)
+            };
         }
     }
 
-    /// Asks for `request` under the room's lock, within the call's
+    fn lock(&self, cx: &mut Cx<'_>) -> State {
+        let room_id = self.event.room_id.clone();
+        let request = HoldRequest::AcquireLock { room_id };
+        State::Locking(cx.io.issue_within(request, self.bound))
+    }
+
+    fn held_room(&self) -> Option<&RoomId> {
+        (!matches!(self.row_hooks, RowHooks::BeforeLock)).then_some(&self.event.room_id)
+    }
+
+    /// Asks for `request` with the pass's actual lock state, within its
     /// deadline: what precedes the commit is bounded by it (RFC §13.6).
     fn issue(&self, cx: &mut Cx<'_>, request: StoreRequest) -> EffectId {
-        let locked = Some(self.event.room_id.clone());
+        let locked = self.held_room().cloned();
         cx.io.issue_under(request, self.bound, locked)
     }
 
@@ -797,6 +831,9 @@ impl CommitPass {
     /// allowed then, once its place in the room's lane is taken
     /// ([`Observed`]).
     fn release(&mut self, cx: &mut Cx<'_>, result: Result<PassResult, Abort>) -> State {
+        if self.held_room().is_none() {
+            return State::Finished(result);
+        }
         if let Some(observed) = self.observed.take() {
             observed.fire(cx);
         }

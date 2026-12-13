@@ -42,6 +42,16 @@ impl CommitPass {
             Ok(None) => return self.on_missing_room(cx),
             Err(error) => return self.release(cx, Err(Abort::Store(error))),
         };
+        if matches!(self.row_hooks, super::RowHooks::BeforeLock) {
+            if self
+                .room_created_at
+                .is_some_and(|at| at != context.room.created_at)
+            {
+                return self.on_missing_room(cx);
+            }
+            self.event.index = context.room.event_count;
+            return self.run_hooks(cx, context);
+        }
         let foreign = self
             .direct
             .as_ref()

@@ -18,9 +18,10 @@
 //! The call holds the ticket until its trigger's pass is over, and releases
 //! it on every path (`holds`). The checks of two calls into one room
 //! overlap, and their tickets order their commits (RFC §9.5.1 Order). A
-//! response, a hook's injected event, a refused record and an entry adopted
-//! from the room's own work run every hook under the lock, and take no
-//! ticket (RFC §9.5.1, gap G-070).
+//! buffered response, a hook's injected event, a refused record and an
+//! entry adopted from the room's own work run every hook under the lock.
+//! Streamed rows check the whole chain before the lock. Neither path takes
+//! a ticket (RFC §9.5.1, gap G-070).
 
 use std::mem;
 

@@ -406,7 +406,8 @@ impl StreamRead {
         // the turn was asked finds its room gone (RFC §13.5).
         let pass = CommitPass::new(origin, row)
             .within(job.lineage)
-            .in_room(job.room_created_at);
+            .in_room(job.room_created_at)
+            .streamed_row(cx);
         let skips = streamed.then(|| self.target.clone()).flatten();
         (pass, skips)
     }

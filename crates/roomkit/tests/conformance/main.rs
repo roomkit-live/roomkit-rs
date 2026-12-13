@@ -261,12 +261,6 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          after that set's event_processed",
     ),
     (
-        "streaming/a-streamed-row-s-hooks-run-without-the-room-lock",
-        "RFC §9.5.1, §13.5 (RK-9.5.1-067, RK-13.5-007): a streamed row's BEFORE_BROADCAST \
-         hooks run in the room's locked pass, so no other message commits while a hook holds \
-         the row (RMK-2172)",
-    ),
-    (
         "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
         "RFC RK-11.6-010: the scenario binds the whatsapp and whatsapp_personal platform \
          channels, not ported to roomkit-rs yet, whose contracts come with their lots (RMK-2240)",
