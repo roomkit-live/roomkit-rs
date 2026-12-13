@@ -66,6 +66,11 @@ impl Entry {
             || crate::flows::in_transcript(&self.session.id)
     }
 
+    pub(crate) fn recording_epoch(&self) -> u64 {
+        self.room_audio
+            .get()
+            .map_or(0, roomkit::recorder::SessionAudio::epoch)
+    }
     pub(crate) fn published(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }

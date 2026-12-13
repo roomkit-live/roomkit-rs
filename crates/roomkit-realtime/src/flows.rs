@@ -23,7 +23,7 @@ use tokio::sync::watch;
 
 #[derive(Debug)]
 enum Signal {
-    Audio(Bytes),
+    Audio(Bytes, u64),
     ToolCall(crate::calls::Call),
     CancelCalls(Vec<String>),
     Transcription(Words),
@@ -43,7 +43,7 @@ struct Pending<T> {
 }
 #[derive(Default)]
 struct Handshake {
-    input: Option<Pending<Bytes>>,
+    input: Option<Pending<(Bytes, u64)>>,
     provider: Option<Pending<Signal>>,
 }
 pub(crate) struct SessionFlows {
@@ -115,7 +115,7 @@ impl SessionFlows {
             .flat_map(|pending| pending.frames)
             .filter_map(|signal| match signal {
                 Signal::ToolCall(call) => Some(call),
-                Signal::Audio(_)
+                Signal::Audio(..)
                 | Signal::Speech(_)
                 | Signal::Response(_)
                 | Signal::Delegation { .. }
@@ -157,7 +157,7 @@ impl Inner {
                 Signal::Transcription(words) if entry.published() && words.done => {
                     self.retain_words(entry, words);
                 }
-                Signal::Audio(_)
+                Signal::Audio(..)
                 | Signal::Speech(_)
                 | Signal::Response(_)
                 | Signal::Delegation { .. }
@@ -166,8 +166,12 @@ impl Inner {
             }
             return Ok(());
         }
+        let mut signal = signal;
+        if let Signal::Audio(_, epoch) = &mut signal {
+            *epoch = entry.recording_epoch();
+        }
         let size = match &signal {
-            Signal::Audio(data) => data.len(),
+            Signal::Audio(data, _) => data.len(),
             Signal::Response(_)
             | Signal::ToolCall(_)
             | Signal::CancelCalls(_)
@@ -230,7 +234,7 @@ impl Inner {
                     h.provider = None;
                     break;
                 };
-                if let Signal::Audio(bytes) = &signal {
+                if let Signal::Audio(bytes, _) = &signal {
                     pending.bytes -= bytes.len();
                 }
                 signal

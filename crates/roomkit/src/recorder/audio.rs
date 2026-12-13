@@ -17,8 +17,6 @@ use tokio::time::Instant;
 #[derive(Debug)]
 pub struct SessionAudio {
     feed: RoomRecordingFeed,
-    rate: u32,
-    converter: SincResamplerProvider,
 }
 
 impl TurnWiring {
@@ -44,77 +42,124 @@ impl TurnWiring {
         Ok(self
             .kit
             .recording_track(&session.room_id, organization, track)?
-            .map(|feed| SessionAudio {
-                feed,
-                rate,
-                converter: SincResamplerProvider::default(),
-            }))
+            .map(|feed| SessionAudio { feed }))
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Microphone,
+    Playback,
+    RealtimeInput,
+    RealtimeOutput,
+}
+
 impl SessionAudio {
-    fn pcm(&self, frame: &AudioFrame, stream: &str) -> Result<Bytes, ChannelError> {
-        if (frame.sample_rate, frame.channels, frame.sample_width) == (self.rate, 1, 2) {
-            return Ok(frame.data.clone());
-        }
-        Ok(self
-            .converter
-            .resample(frame, self.rate, 1, 2, stream)?
-            .data)
+    /// Mark the consent boundary before an audio block enters a queue.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.feed.epoch()
     }
-
-    /// Keep at most five seconds of playback ahead of the microphone clock.
-    pub(crate) fn playback(&self, frame: &AudioFrame) {
-        match self.pcm(frame, "output") {
-            Ok(data) => self.feed.playback(&data, self.rate),
-            Err(error) => tracing::warn!(%error,"unusable room recording playback"),
-        }
+    pub(crate) fn playback(&self, frame: &AudioFrame, epoch: u64) {
+        self.submit(frame, Source::Playback, epoch);
     }
-
-    pub(crate) fn microphone(&self, frame: &AudioFrame) {
-        match self.pcm(frame, "input") {
-            Ok(data) => self.write(&data),
-            Err(error) => tracing::warn!(%error,"unusable room recording input"),
-        }
+    pub(crate) fn microphone(&self, frame: &AudioFrame, epoch: u64) {
+        self.submit(frame, Source::Microphone, epoch);
     }
-
-    /// Realtime sends the two directions on the same timestamped track.
-    pub fn realtime(&self, data: &Bytes, rate: u32, output: bool) {
-        let result = AudioFrame::new(
+    /// Record one direction of a realtime conversation.
+    pub fn realtime(&self, data: &Bytes, rate: u32, output: bool, epoch: u64) {
+        match AudioFrame::new(
             data.clone(),
             AudioFrameOptions {
                 sample_rate: rate,
                 ..Default::default()
             },
-        )
-        .map_err(ChannelError::from)
-        .and_then(|frame| self.pcm(&frame, if output { "output" } else { "input" }));
-        match result {
-            Ok(bytes) => self.write(&bytes),
+        ) {
+            Ok(frame) => self.submit(
+                &frame,
+                if output {
+                    Source::RealtimeOutput
+                } else {
+                    Source::RealtimeInput
+                },
+                epoch,
+            ),
             Err(error) => tracing::warn!(%error,"unusable realtime recording frame"),
         }
     }
-    fn write(&self, bytes: &[u8]) {
+    fn submit(&self, frame: &AudioFrame, source: Source, epoch: u64) {
         static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        let timestamp = TokioClock
+        if epoch == 0 || frame.data.is_empty() {
+            return;
+        }
+        let at = TokioClock
             .now()
             .saturating_duration_since(*ORIGIN.get_or_init(|| TokioClock.now()))
             .as_secs_f64()
             * 1000.0;
-        if !bytes.is_empty()
-            && let Err(error) = self.feed.feed(
-                bytes,
-                super::FeedOptions {
-                    timestamp_ms: Some(timestamp),
-                },
-            )
-        {
-            tracing::warn!(%error,"room recording write failed");
-        }
+        self.feed.voice(frame, source, epoch, at);
+    }
+    pub(crate) async fn drain(&self) {
+        self.feed.drain().await;
     }
     /// End this track before retiring its session.
     pub fn close(&self) {
         self.feed.close();
+    }
+}
+
+/// The filter history, like the playback queue, belongs to one handle and track.
+pub(super) struct Mix {
+    rate: u32,
+    playback: Playback,
+    converter: SincResamplerProvider,
+}
+impl Mix {
+    pub(super) fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            playback: Playback::default(),
+            converter: SincResamplerProvider::default(),
+        }
+    }
+    pub(super) fn convert(
+        &mut self,
+        frame: &AudioFrame,
+        source: Source,
+    ) -> Result<Option<Bytes>, ChannelError> {
+        let direction = match source {
+            Source::Microphone | Source::RealtimeInput => "input",
+            Source::Playback | Source::RealtimeOutput => "output",
+        };
+        let pcm = self
+            .converter
+            .resample(frame, self.rate, 1, 2, direction)?
+            .data;
+        match source {
+            Source::Playback => {
+                self.playback.push(&pcm, self.rate);
+                Ok(None)
+            }
+            Source::Microphone => Ok(Some(self.mixed(pcm))),
+            Source::RealtimeInput | Source::RealtimeOutput => Ok(Some(pcm)),
+        }
+    }
+    fn mixed(&mut self, pcm: Bytes) -> Bytes {
+        if self.playback.0.is_empty() {
+            return pcm;
+        }
+        self.playback.mix(&pcm).into_owned().into()
+    }
+    pub(super) fn finish(mut self) -> Vec<Result<Bytes, ChannelError>> {
+        let mut tail = Vec::new();
+        for direction in ["input", "output"] {
+            match self.converter.flush(self.rate, 1, 2, direction) {
+                Ok(Some(frame)) if !frame.data.is_empty() => tail.push(Ok(self.mixed(frame.data))),
+                Err(error) => tail.push(Err(error)),
+                _ => {}
+            }
+        }
+        tail
     }
 }
 

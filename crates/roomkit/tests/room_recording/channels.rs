@@ -10,7 +10,7 @@ use roomkit_realtime::{
     StartSessionOptions,
 };
 
-async fn join(
+pub(super) async fn join(
     kit: &RoomKit,
     id: &ChannelId,
     rec: &Arc<Recorder>,

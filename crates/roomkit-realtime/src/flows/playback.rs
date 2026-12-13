@@ -9,7 +9,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 #[derive(Debug)]
 enum Item {
-    Audio(Bytes),
+    Audio(Bytes, u64),
     End(u64),
 }
 #[derive(Debug, PartialEq, Eq, Default)]
@@ -116,7 +116,7 @@ impl Inner {
         }
         self.start_playback(entry);
     }
-    pub(super) fn output(self: &Arc<Self>, entry: &Arc<Entry>, data: Bytes) {
+    pub(super) fn output(self: &Arc<Self>, entry: &Arc<Entry>, data: Bytes, epoch: u64) {
         if data.is_empty()
             || entry.session.state() == VoiceSessionState::Ended
             || entry.flows.output_muted()
@@ -135,7 +135,7 @@ impl Inner {
             let generation = p.generation;
             p.forwarded = true;
             p.output_index = p.output_index.wrapping_add(1);
-            p.queue.push_back((generation, Item::Audio(data)));
+            p.queue.push_back((generation, Item::Audio(data, epoch)));
             p.publish_idle(entry);
         }
         self.start_playback(entry);
@@ -194,9 +194,9 @@ impl Inner {
         item: Item,
         rate: Option<super::rates::Rate>,
     ) -> Result<(), ChannelError> {
-        let (chunk, end) = match item {
-            Item::Audio(data) => (Some(data), None),
-            Item::End(index) => (None, Some(index)),
+        let (chunk, end, epoch) = match item {
+            Item::Audio(data, epoch) => (Some(data), None, epoch),
+            Item::End(index) => (None, Some(index), 0),
         };
         let recorded = entry.room_audio.get().and_then(|_| chunk.clone());
         let data = super::rates::Rate::convert(rate, chunk).await?;
@@ -209,7 +209,7 @@ impl Inner {
                 .await?;
             if let (Some(track), Some(raw)) = (entry.room_audio.get(), recorded) {
                 let rate = lock(&self.options).output_sample_rate;
-                track.realtime(&raw, rate, true);
+                track.realtime(&raw, rate, true, epoch);
             }
             self.audio_level(entry, &data, true).await;
         }

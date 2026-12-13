@@ -32,7 +32,7 @@ impl Inner {
                     lock(&entry.calls).abandon(&ids);
                 }
             }
-            Signal::Audio(data) => self.output(entry, data),
+            Signal::Audio(data, epoch) => self.output(entry, data, epoch),
             Signal::Response(start) => {
                 self.response(entry, start);
                 self.message(
@@ -251,7 +251,7 @@ impl Inner {
 /// start the answer to a tool result inside an already-open response.
 fn starts_answer(signal: &Signal) -> bool {
     match signal {
-        Signal::Audio(data) => audible(data),
+        Signal::Audio(data, _) => audible(data),
         Signal::Transcription(words) => {
             !words.done && words.role == TranscriptionRole::Assistant && !words.text.is_empty()
         }
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn pcm16_activity_uses_the_full_frame_energy_and_ignores_a_trailing_byte() {
         let audible =
-            |bytes: &'static [u8]| starts_answer(&Signal::Audio(Bytes::from_static(bytes)));
+            |bytes: &'static [u8]| starts_answer(&Signal::Audio(Bytes::from_static(bytes), 0));
         assert!(!audible(&[]));
         assert!(!audible(&[255]));
         assert!(!audible(&[8, 0, 248, 255]));

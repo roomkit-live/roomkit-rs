@@ -2,7 +2,9 @@
 //! Session recording in the voice pipeline has its own lifecycle (§12.3.7).
 
 mod audio;
+mod feed;
 mod registry;
+mod worker;
 use crate::{
     ChannelError,
     model::{Metadata, Timestamp},
@@ -10,8 +12,8 @@ use crate::{
 };
 #[doc(hidden)]
 pub use audio::SessionAudio;
-pub(crate) use registry::{Batch, Registry, RoomTracks};
-pub use registry::{FeedOptions, RoomRecordingFeed};
+pub use feed::{FeedOptions, RoomRecordingFeed};
+pub(crate) use registry::{Batch, Registry, RoomKey, RoomTracks};
 use std::sync::Arc;
 
 /// Description of the bytes on a track (RFC §12.11).
@@ -174,8 +176,9 @@ impl Default for MediaRecordingResult {
     }
 }
 
-/// Receiver for the tracks of a room (RFC §12.11). Calls for a room's
-/// media are serialized. Implementations should return promptly and never
+/// Receiver for the tracks of a room (RFC §12.11). Each handle has a
+/// dedicated worker. Different handles may be written concurrently.
+/// Implementations should return promptly and never
 /// call back into the same room's feeds. A file recorder must validate its
 /// directory and extension and refuse unprotected storage (§17.6).
 pub trait MediaRecorder: std::fmt::Debug + Send + Sync {

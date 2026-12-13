@@ -39,6 +39,7 @@ impl NativeInputs {
 
 /// Keep the capture inputs alongside the chunk until the pipeline processes it.
 pub(super) struct Input {
+    pub(super) epoch: u64,
     pub(super) buffered: Option<tokio::sync::oneshot::Sender<()>>,
     pub(super) native: Option<Arc<(AudioFrame, AudioFrame)>>,
     pub(super) chunk: AudioChunk,
@@ -82,7 +83,7 @@ pub(super) async fn frame<S: ConversationStore>(
 ) -> Result<AudioFrame, ChannelError> {
     let frame = processed(kit, bound, input).await?;
     if !frame.data.is_empty() && !*bound.stopped.borrow() {
-        bound.media.received(bound, &frame);
+        bound.media.received(bound, &frame, input.epoch);
     }
     Ok(frame)
 }

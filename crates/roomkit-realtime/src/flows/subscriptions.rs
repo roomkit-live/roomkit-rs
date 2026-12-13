@@ -45,7 +45,7 @@ impl Inner {
             };
         let audio = dispatch.clone();
         self.provider
-            .on_audio(Arc::new(move |s, b| audio(s, Signal::Audio(b))));
+            .on_audio(Arc::new(move |s, b| audio(s, Signal::Audio(b, 0))));
         let weak = Arc::downgrade(self);
         self.provider
             .on_transcription(Arc::new(move |session, text, role, done| {

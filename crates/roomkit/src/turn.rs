@@ -1753,7 +1753,7 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
         let Some(tracks) = inner.recordings.find(room) else {
             return Ok(None);
         };
-        tracks.add(room, scope, track)
+        tracks.add(scope, track)
     }
     fn admit_voice_session(
         &self,

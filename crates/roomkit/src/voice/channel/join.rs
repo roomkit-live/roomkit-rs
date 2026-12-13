@@ -92,7 +92,7 @@ impl<S: ConversationStore> RoomKit<S> {
             room_id,
             binding,
             options.backend,
-            false,
+            Some(&self.downgrade()),
         ) {
             if let Some(backend) = &created
                 && let Err(error) = backend.disconnect(&session).await

@@ -52,6 +52,13 @@ tracks and then live media. A refused group is discarded together. Closing
 a track flushes it once. Stopping a recording returns its results, and
 closing the room or the kit also finalizes the remaining handles.
 
+Each handle has a dedicated worker. Live audio enters a bounded queue
+of 256 operations without waiting for the codec or storage. A full queue
+drops the incoming block with a warning. A synchronous feed waits for
+its write result. Each wait has a one-second limit. If finalization times
+out, the kit reports the loss of confirmation and omits that result.
+A provider still in use is released only after its last worker exits.
+
 Classic voice sessions that join a recording room publish one mono 16 kHz
 track each. Set `VoiceChannelOptions.recording` to
 `Some(ChannelRecordingConfig::default())` to opt out. Playback mixes into

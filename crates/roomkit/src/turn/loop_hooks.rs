@@ -316,13 +316,27 @@ impl crate::turns::ChannelTurnHooks {
 
     /// Observe a session event before advancing the session's audio stream.
     pub(crate) async fn observe_and_wait<P: TurnPayload>(&self, payload: &P) -> bool {
+        self.observe_in_room(payload, None).await
+    }
+
+    // A deferred recording result belongs to the original room even when
+    // another tenant has since recreated a room with the same identifier.
+    pub(crate) async fn observe_in_room<P: TurnPayload>(
+        &self,
+        payload: &P,
+        room: Option<&crate::recorder::RoomKey>,
+    ) -> bool {
         let hooks = self.hooks::<P>();
-        if hooks.is_empty() && !self.trigger_registered::<P>() {
+        if room.is_none() && hooks.is_empty() && !self.trigger_registered::<P>() {
             return true;
         }
         let Some(context) = self.context(P::TRIGGER).await else {
             return false;
         };
+        if room.is_some_and(|key| !key.matches(&context.room)) {
+            tracing::warn!("discarding recording notification for a replaced room");
+            return false;
+        }
         let floor = self.host().map_or(0, |host| host.shared.response_depth);
         futures_util::future::join_all(
             hooks

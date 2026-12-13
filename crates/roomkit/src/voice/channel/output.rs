@@ -412,7 +412,11 @@ pub(super) fn bridged(
     {
         out.feed_reference(&processed, false);
     }
-    bound.media.sent(bound, &chunk);
+    let epoch = bound
+        .room_audio
+        .get()
+        .map_or(0, crate::recorder::SessionAudio::epoch);
+    bound.media.sent(bound, &chunk, epoch);
     Ok(chunk)
 }
 

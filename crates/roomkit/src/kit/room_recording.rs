@@ -43,7 +43,7 @@ impl<S: ConversationStore> RoomKit<S> {
                     });
                 }
                 self.inner.open()?;
-                let batch = Batch::open(room_id, recorders)?;
+                let batch = self.inner.recordings.open(room_id, recorders)?;
                 self.announce_and_adopt(&room, batch).await
             })
             .await;
@@ -65,7 +65,10 @@ impl<S: ConversationStore> RoomKit<S> {
         let result = section
             .scope(async {
                 self.inner.open()?;
-                let batch = Batch::open(&id, std::mem::take(&mut options.recorders))?;
+                let batch = self
+                    .inner
+                    .recordings
+                    .open(&id, std::mem::take(&mut options.recorders))?;
                 let room = self.create_room_record(options, false).await?;
                 self.prepare_new_room(&room);
                 self.announce_and_adopt(&room, batch).await?;
@@ -85,7 +88,7 @@ impl<S: ConversationStore> RoomKit<S> {
         if handles.is_empty() {
             return Ok(handles);
         }
-        let tracks = self.inner.recordings.prepare(&room.id)?;
+        let tracks = self.inner.recordings.prepare(room)?;
         let wiring = self.inner.wiring();
         let hooks = wiring.channel_hooks(&room.id, &ChannelId::system(), &ChannelType::SYSTEM);
         for handle in &handles {
@@ -94,14 +97,14 @@ impl<S: ConversationStore> RoomKit<S> {
                 room_id: room.id.to_string(),
                 ..Default::default()
             };
-            if !hooks.observe_and_wait(&event).await {
+            if !hooks.observe_in_room(&event, Some(&tracks.key)).await {
                 return Err(RoomKitError::RoomNotFound(room.id.clone()));
             }
             self.inner.open()?;
             emit(&wiring, &room.id, "recording_started", data(&handle.id)).await;
         }
         self.inner.open()?;
-        tracks.adopt(&room.id, room.organization_id.clone(), batch)?;
+        tracks.adopt(batch)?;
         Ok(handles)
     }
 
@@ -134,7 +137,7 @@ impl<S: ConversationStore> RoomKit<S> {
         else {
             return Ok(None);
         };
-        tracks.add(room_id, options.organization_id.as_deref(), track)
+        tracks.add(options.organization_id.as_deref(), track)
     }
 
     /// Finalize the room's recordings and return successful outputs. Stop
@@ -152,8 +155,11 @@ impl<S: ConversationStore> RoomKit<S> {
                 let tracks = self
                     .reachable(room_id, options.organization_id.as_deref())
                     .await?;
-                let results = tracks.map_or_else(Vec::new, |t| t.finish());
-                self.report_stopped(room_id, &results);
+                let Some(tracks) = tracks else {
+                    return Ok(Vec::new());
+                };
+                let results = tracks.finish(false);
+                self.report_stopped(&tracks.key, &results);
                 Ok(results)
             })
             .await;
@@ -177,17 +183,22 @@ impl<S: ConversationStore> RoomKit<S> {
             .is_some_and(|r| !roomkit_core::rules::organizations::admits(scope, r))
             || !tracks
                 .as_ref()
-                .map_or(room.is_some(), |t| t.accessible(scope, room.is_none()))
+                .map_or(room.is_some(), |t| t.accessible(scope, room.as_ref()))
         {
             return Err(RoomKitError::RoomNotFound(room_id.clone()));
         }
         Ok(tracks)
     }
 
-    pub(super) fn report_stopped(&self, room: &RoomId, results: &[MediaRecordingResult]) {
+    pub(super) fn report_stopped(
+        &self,
+        key: &crate::recorder::RoomKey,
+        results: &[MediaRecordingResult],
+    ) {
         for result in results {
             let wiring = self.inner.wiring();
-            let room = room.clone();
+            let key = key.clone();
+            let room = key.id.clone();
             let mut fields = data(&result.id);
             fields.insert("url".into(), result.url.clone().into());
             fields.insert("duration_seconds".into(), result.duration_seconds.into());
@@ -203,7 +214,7 @@ impl<S: ConversationStore> RoomKit<S> {
             };
             self.inner.tasks.spawn_recording_report(async move {
                 let hooks = wiring.channel_hooks(&room, &ChannelId::system(), &ChannelType::SYSTEM);
-                if hooks.observe_and_wait(&event).await {
+                if hooks.observe_in_room(&event, Some(&key)).await {
                     emit(&wiring, &room, "recording_stopped", fields).await;
                 }
             });
@@ -216,9 +227,10 @@ pub(super) fn on_room_close<S: ConversationStore>(
     kit: Weak<Inner<S>>,
 ) -> Box<dyn Fn(&RoomId) + Send + Sync> {
     Box::new(move |room| {
-        if let Some(inner) = kit.upgrade() {
-            let results = inner.recordings.end(room);
-            RoomKit { inner }.report_stopped(room, &results);
+        if let Some(inner) = kit.upgrade()
+            && let Some((key, results)) = inner.recordings.end(room)
+        {
+            RoomKit { inner }.report_stopped(&key, &results);
         }
     })
 }

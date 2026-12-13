@@ -31,6 +31,13 @@ impl VoiceChannelSession {
     }
 
     pub(crate) async fn settle(&self) {
+        self.settle_input().await;
+        if let Some(track) = self.0.room_audio.get() {
+            track.drain().await;
+        }
+    }
+
+    async fn settle_input(&self) {
         let Some(probes) = self.0.probes.get() else {
             return;
         };
@@ -66,6 +73,11 @@ impl VoiceChannelSession {
         {
             return Ok(());
         }
+        let epoch = self
+            .0
+            .room_audio
+            .get()
+            .map_or(0, crate::recorder::SessionAudio::epoch);
         self.0.level::<true>(&chunk.data).await;
         let sender = lock(&self.0.audio).clone().ok_or("voice input closed")?;
         let bound = &self.0;
@@ -86,6 +98,7 @@ impl VoiceChannelSession {
             .map(|_| tokio::sync::oneshot::channel());
         let (buffered, done) = receipt.unzip();
         let mut input = super::capture::Input {
+            epoch,
             buffered,
             chunk,
             native,
@@ -141,8 +154,11 @@ impl VoiceChannelSession {
     /// Returns the recognizer or room delivery error that ended the session.
     pub async fn wait(&self) -> Result<(), ChannelError> {
         let mut finished = self.0.finished.subscribe();
-        let result = finished.wait_for(Option::is_some).await?;
-        result.clone().unwrap_or(Ok(())).map_err(Into::into)
+        let result = finished.wait_for(Option::is_some).await?.clone();
+        if let Some(track) = self.0.room_audio.get() {
+            track.drain().await;
+        }
+        result.unwrap_or(Ok(())).map_err(Into::into)
     }
 }
 

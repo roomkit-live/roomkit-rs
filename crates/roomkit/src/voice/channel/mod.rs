@@ -568,7 +568,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.bind_using(session, room_id, binding, None, true)
+        self.bind_using(session, room_id, binding, None, None)
     }
     /// Bind an incoming session to an explicit transport instead of inferring it.
     ///
@@ -581,7 +581,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         binding: ChannelBinding,
         backend: Arc<dyn VoiceBackend>,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.bind_using(session, room_id, binding, Some(backend), true)
+        self.bind_using(session, room_id, binding, Some(backend), None)
     }
 
     fn bind_using(
@@ -590,7 +590,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
         backend: Option<Arc<dyn VoiceBackend>>,
-        listening: bool,
+        joining: Option<&WeakRoomKit<S>>,
     ) -> Result<VoiceChannelSession, ChannelError> {
         self.check_binding(&session, room_id, &binding)?;
         let mut options = self.0.options.clone();
@@ -598,7 +598,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let mut state = lock(&self.0.state);
         state.check_can_bind(&session.id)?;
         let (audio, rx) = mpsc::channel(500);
-        let prepared = self.prepare_session(&session, room_id, &options)?;
+        let prepared = self.prepare_session(&session, room_id, &options, joining)?;
         let kit = prepared.kit;
         let recognizer = prepared.recognizer;
         let bound = self.build_session(
@@ -614,7 +614,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .sessions
             .insert(bound.session.id.clone(), Arc::clone(&bound));
         drop(state);
-        if listening {
+        if joining.is_none() {
             self.activate(&bound).inspect_err(|_| self.stop(&bound))?;
         }
         Ok(VoiceChannelSession(bound))
@@ -625,6 +625,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         session: &Arc<VoiceSession>,
         room_id: &RoomId,
         options: &VoiceChannelOptions,
+        joining: Option<&'a WeakRoomKit<S>>,
     ) -> Result<Prepared<'a, S>, ChannelError> {
         let vad = self.0.options.pipeline.as_ref().and_then(|p| p.vad.clone());
         let mut capture = options.capture_stages(&session.id);
@@ -645,22 +646,18 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || recording.is_some();
         let monitor =
             native_report::Monitor::configured(options, &session.id, recognizer.streams_words);
-        let room_media = options.recording.as_ref().is_none_or(|c| c.audio)
-            && self
-                .0
-                .kit
-                .get()
-                .and_then(WeakRoomKit::upgrade)
-                .is_some_and(|kit| kit.inner.recordings.find(room_id).is_some());
-        let active = room_media
-            || monitor.is_some()
+        let active = monitor.is_some()
             || pipeline.is_some_and(|p| p.contract.is_some())
             || recognizer.provider.is_some()
             || vad.is_some()
             || diarizer.is_some()
             || dsp
             || recording.is_some();
-        let kit = self.framework_for_input(active)?;
+        // Recording can start while a join awaits the transport. Keep an
+        // input worker even on a phone that has no other audio stages.
+        let kit = self
+            .framework_for_input(active)?
+            .or_else(|| joining.filter(|_| options.recording.as_ref().is_none_or(|c| c.audio)));
         if let (Some(bridge), Some(backend)) = (&self.0.media.bridge, &options.backend) {
             bridge.add_session(Arc::clone(session), room_id, Arc::clone(backend))?;
         }

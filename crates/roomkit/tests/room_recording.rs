@@ -21,6 +21,11 @@ struct Recorder {
     refuse_track: bool,
     stopped: AtomicUsize,
     closed: AtomicUsize,
+    write_thread: Mutex<Option<std::thread::ThreadId>>,
+    blocked: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+    stopped_at_close: AtomicUsize,
+    released: tokio::sync::Notify,
+    wrote: tokio::sync::Notify,
     tracks: Mutex<Vec<String>>,
     data: Mutex<Vec<(String, Vec<u8>)>>,
 }
@@ -65,10 +70,18 @@ impl MediaRecorder for Recorder {
         data: &[u8],
         _: Option<f64>,
     ) -> Result<(), ChannelError> {
+        *self.write_thread.lock().unwrap() = Some(std::thread::current().id());
+        if let Some(blocked) = &self.blocked {
+            blocked
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(8))?;
+        }
         self.data
             .lock()
             .unwrap()
             .push((t.id.clone(), data.to_vec()));
+        self.wrote.notify_one();
         Ok(())
     }
     fn on_recording_stop(
@@ -86,7 +99,10 @@ impl MediaRecorder for Recorder {
         })
     }
     fn close(&self) {
+        self.stopped_at_close
+            .store(self.stopped.load(Ordering::SeqCst), Ordering::SeqCst);
         self.closed.fetch_add(1, Ordering::SeqCst);
+        self.released.notify_one();
     }
 }
 
@@ -265,6 +281,8 @@ async fn track_replay_failure_keeps_the_live_feed_and_flushes_only_once() -> Res
 
 #[path = "room_recording/channels.rs"]
 mod channels;
+#[path = "room_recording/workers.rs"]
+mod workers;
 
 #[tokio::test]
 async fn cancellation_during_consent_discards_the_pending_batch() -> Result<(), ChannelError> {

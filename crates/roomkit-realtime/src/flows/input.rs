@@ -10,6 +10,7 @@ impl Inner {
         entry: &Arc<Entry>,
         audio: Bytes,
     ) -> Result<(), ChannelError> {
+        let epoch = entry.recording_epoch();
         if audio.is_empty() || *entry.ending.borrow() {
             return Ok(());
         }
@@ -18,12 +19,12 @@ impl Inner {
             if let Some(pending) = &mut handshake.input {
                 if pending.bytes.saturating_add(audio.len()) <= 1024 * 1024 {
                     pending.bytes += audio.len();
-                    pending.frames.push_back(audio);
+                    pending.frames.push_back((audio, epoch));
                 }
                 return Ok(());
             }
         }
-        self.forward_input(entry, audio).await
+        self.forward_input(entry, audio, epoch).await
     }
 
     pub(super) async fn drain_input(&self, entry: &Arc<Entry>) -> Result<(), ChannelError> {
@@ -39,13 +40,18 @@ impl Inner {
                 }
                 std::mem::take(pending)
             };
-            for frame in batch.frames {
-                self.forward_input(entry, frame).await?;
+            for (frame, epoch) in batch.frames {
+                self.forward_input(entry, frame, epoch).await?;
             }
         }
     }
 
-    async fn forward_input(&self, entry: &Arc<Entry>, audio: Bytes) -> Result<(), ChannelError> {
+    async fn forward_input(
+        &self,
+        entry: &Arc<Entry>,
+        audio: Bytes,
+        epoch: u64,
+    ) -> Result<(), ChannelError> {
         let _send = entry.flows.input.lock().await;
         if !entry.live()
             || entry.flows.input_muted()
@@ -72,7 +78,7 @@ impl Inner {
         }
         if let Some(track) = entry.room_audio.get() {
             let rate = lock(&self.options).input_sample_rate;
-            track.realtime(&data, rate, false);
+            track.realtime(&data, rate, false, epoch);
         }
         let mut ending = entry.ending.subscribe();
         tokio::select! {

@@ -445,8 +445,12 @@ pub(super) async fn send(
             if let Ok(chunk) = &chunk
                 && !chunk.data.is_empty()
             {
+                let epoch = bound
+                    .room_audio
+                    .get()
+                    .map_or(0, crate::recorder::SessionAudio::epoch);
                 bound.level::<false>(&chunk.data).await;
-                bound.media.sent(bound, chunk);
+                bound.media.sent(bound, chunk, epoch);
                 bound.dialogue.capture(chunk);
                 length.add(chunk);
                 lock(&bound.playing).note_chunk(length.duration());

@@ -143,8 +143,9 @@ impl<S: ConversationStore> RoomKit<S> {
     // Clear earlier consent and hooks once, before announcing any recording.
     pub(super) fn prepare_new_room(&self, room: &Room) {
         // Its old context is gone. Never give the replacement room the old URLs.
-        let ended = self.inner.recordings.end(&room.id);
-        if !ended.is_empty() {
+        if let Some((_, ended)) = self.inner.recordings.end(&room.id)
+            && !ended.is_empty()
+        {
             tracing::info!(
                 count = ended.len(),
                 "finalized recordings of a replaced room"
