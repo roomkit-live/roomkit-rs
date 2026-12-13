@@ -1309,7 +1309,7 @@ async fn retrying_a_failed_uninstall_posts_the_stored_results_before_detaching()
         .await;
     kit.store().holds.release();
     assert!(first.is_err());
-    assert!(cluster.answers().await.is_empty());
+    assert_eq!(cluster.answers().await, Vec::<String>::new());
     uninstall(&kit, false).await;
     assert_eq!(cluster.answers().await, ["comms", "comms"]);
     assert!(
