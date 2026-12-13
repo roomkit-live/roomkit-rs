@@ -49,6 +49,9 @@ impl CommitPass {
             {
                 return self.on_missing_room(cx);
             }
+            if !context.room.status.accepts_events() {
+                return self.refuse_status(cx, context.room.status);
+            }
             self.event.index = context.room.event_count;
             return self.run_hooks(cx, context);
         }
@@ -108,17 +111,7 @@ impl CommitPass {
         }
         let status = context.room.status;
         if !status.accepts_events() {
-            if self.greeting {
-                greeting::log_refused(&self.event);
-            } else {
-                super::super::report::room_refused(cx, &self.event, &self.origin, status);
-            }
-            return self.release(
-                cx,
-                Ok(PassResult::Refused {
-                    status: Some(status),
-                }),
-            );
+            return self.refuse_status(cx, status);
         }
         let mut context = context;
         if let Some(participation) = self.participation.take() {
@@ -126,6 +119,20 @@ impl CommitPass {
             return self.write_participant(cx, context, writes);
         }
         self.after_status(cx, context)
+    }
+
+    fn refuse_status(&mut self, cx: &mut Cx<'_>, status: crate::model::RoomStatus) -> State {
+        if self.greeting {
+            greeting::log_refused(&self.event);
+        } else {
+            super::super::report::room_refused(cx, &self.event, &self.origin, status);
+        }
+        self.release(
+            cx,
+            Ok(PassResult::Refused {
+                status: Some(status),
+            }),
+        )
     }
 
     /// Writes the next of `writes`, the sender's record as identity
