@@ -39,11 +39,9 @@ cargo run --locked --example realtime_mock
 For a conversation with OpenAI, the
 [GPT-Live example in roomkit-providers](https://github.com/roomkit-live/roomkit-providers#try-a-gpt-live-voice-conversation)
 runs with a local headset or a browser. Both modes have an offline echo option.
-In shared conformance, 209 realtime scenarios run with the features this
-implementation provides. The runner skips eight cases that require the optional
-voice processing pipeline, including voice activity detection and acoustic echo
-cancellation. Another 70 require additional features such as conference, recording
-or shared capture.
+Room recording is available to both voice channels. The application supplies
+the recorder and controls storage. See [the example](examples/room_recording.rs)
+for a local test that holds the samples in memory.
 
 ## Try it locally
 
@@ -191,6 +189,7 @@ and skip counts for each runtime (CONTRIBUTING.md, "Conformance results").
 
 | Example | What it demonstrates |
 | --- | --- |
+| [room_recording](examples/room_recording.rs) | Record two independent audio tracks in memory and finalize the room recording |
 | [realtime_mock](examples/realtime_mock.rs) | A realtime voice session exchanging PCM offline |
 | [voice_session_ending](examples/voice_session_ending.rs) | A call that ends after a silence, or when the model hangs up |
 | [file_event_source](examples/file_event_source.rs) | A host attaches a file-change source and delivers a report to one agent. Run `cargo run --example file_event_source -- path/to/file` and edit that file. |

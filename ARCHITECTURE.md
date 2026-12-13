@@ -45,8 +45,22 @@ behind traits.
 | `bind_session(..., backend=...)` | `bind_session_with_backend` selects a transport explicitly. The three-argument `bind_session` keeps its original signature. |
 | Optional transport callbacks | `VoiceBackend::start_listening` and `on_dtmf_received` have defaults so transports can opt in without dynamic lookup. |
 
-Room-wide recording (§12.11, RMK-2661) remains a separate capability from
-session recording and diagnostic WAV taps.
+Room-wide recording (§12.11) has its own consent and lifetime. Supply
+`RoomRecorderBinding` values to `create_room` or `start_room_recording`.
+After the start hooks return, new recorders receive declarations for open
+tracks and then live media. A refused group is discarded together. Closing
+a track flushes it once. Stopping a recording returns its results, and
+closing the room or the kit also finalizes the remaining handles.
+
+Classic voice sessions that join a recording room publish one mono 16 kHz
+track each. Set `VoiceChannelOptions.recording` to
+`Some(ChannelRecordingConfig::default())` to opt out. Playback mixes into
+the participant's microphone clock, with a separate queue per recorder.
+Realtime voice opts in with `audio: true` and sends both directions at
+the configured output rate. Other publishers can use
+`add_room_recording_track` directly. The application implements
+`MediaRecorder` and owns storage and protection (§17.6). Session recording
+and diagnostic WAV taps have separate lifetimes.
 
 ## Realtime voice
 

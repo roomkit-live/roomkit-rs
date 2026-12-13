@@ -190,3 +190,7 @@ path = "ai_router_local_or_hosted.rs"
 [[example]]
 name = "close_with_work_in_flight"
 path = "close_with_work_in_flight.rs"
+
+[[example]]
+name = "room_recording"
+path = "room_recording.rs"
