@@ -2133,22 +2133,10 @@ approved = "2026-12-02"
 reason = "language: the two Python skill_delivery_mode string values are a Rust enum."
 
 [[missing]]
-python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["pipeline"]
-scope = "media"
-reason = "Realtime audio processing belongs to a subsequent media lot."
-
-[[missing]]
 python = "roomkit.RealtimeVoiceChannel"
 members = ["start_audio_stream"]
 scope = "media"
 reason = "Realtime session lifecycle is implemented. Channel delivery, tool configuration and streaming remain outside this slice of the media port."
-
-[[missing]]
-python = "roomkit.voice.realtime.RealtimeVoiceProvider"
-members = ["send_activity_end", "send_activity_start", "truncate_audio", "is_responding"]
-scope = "media"
-reason = "Realtime session lifecycle is implemented. Audio flow, speech activity and usage remain outside this slice of the media port."
 
 [[missing]]
 python = "roomkit.voice.realtime.RealtimeVoiceProvider"

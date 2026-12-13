@@ -35,13 +35,20 @@ impl Inner {
             Signal::Audio(data, epoch) => self.output(entry, data, epoch),
             Signal::Response(start) => {
                 self.response(entry, start);
+                if start && let Some(audio) = &self.audio {
+                    audio.engine.set_aec_active(&entry.session.id, true, None);
+                }
                 self.message(
                     entry,
                     json!({"type":"speaking","speaking":start,"who":"assistant"}),
                 )
                 .await?;
             }
-            Signal::Speech(start) => self.speech(entry, start).await?,
+            Signal::Speech(start) => {
+                if !self.local_vad() {
+                    self.speech(entry, start).await?;
+                }
+            }
             Signal::Delegation { id, target, depth } => {
                 entry.usage.answered();
                 self.observe_delegation(entry, id, target, depth).await;
@@ -66,9 +73,10 @@ impl Inner {
         Ok(())
     }
 
-    async fn speech(&self, entry: &Entry, start: bool) -> Result<(), ChannelError> {
+    pub(super) async fn speech(&self, entry: &Entry, start: bool) -> Result<(), ChannelError> {
         let s = &entry.session;
         let mut interrupted = None;
+        let mut cut = None;
         entry.usage.heard();
         if !self.provider.full_duplex() {
             let playing = self.transport.is_playing(s);
@@ -76,6 +84,7 @@ impl Inner {
                 let mut p = lock(&entry.flows.playback);
                 if p.speech(start, playing) {
                     interrupted = Some(p.last_text.clone());
+                    cut = Some(p.cut_position());
                 }
                 if start {
                     entry.usage.cut();
@@ -85,9 +94,47 @@ impl Inner {
             }
             if start {
                 self.transport.interrupt(s);
+                if let Some(audio) = &self.audio {
+                    audio.engine.set_aec_active(&s.id, false, None);
+                }
                 self.message(entry, json!({"type":"clear_audio"})).await?;
             }
+            if self.local_vad() {
+                self.signal_activity(entry, start, cut).await?;
+            }
         }
+        self.speech_hooks(entry, start, interrupted, cut.map_or(0, |(ms, _)| ms))
+            .await
+    }
+
+    async fn signal_activity(
+        &self,
+        entry: &Entry,
+        start: bool,
+        cut: Option<(u64, bool)>,
+    ) -> Result<(), ChannelError> {
+        let s = &entry.session;
+        if let Some((ms, responding)) = cut {
+            if responding || self.provider.is_responding(&s.id) {
+                self.provider.interrupt(s).await?;
+            }
+            self.provider.truncate_audio(s, ms).await?;
+        }
+        if start {
+            self.provider.send_activity_start(s).await
+        } else {
+            self.provider.send_activity_end(s).await
+        }
+    }
+
+    async fn speech_hooks(
+        &self,
+        entry: &Entry,
+        start: bool,
+        interrupted: Option<String>,
+        position: u64,
+    ) -> Result<(), ChannelError> {
+        let s = &entry.session;
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = wiring {
             let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
@@ -96,7 +143,7 @@ impl Inner {
                     .observe_after_context(&BargeInEvent {
                         session: Arc::clone(s),
                         interrupted_text,
-                        audio_position_ms: 0,
+                        audio_position_ms: position,
                         timestamp: SystemEnvironment.now(),
                     })
                     .await;

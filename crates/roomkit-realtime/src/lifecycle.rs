@@ -272,12 +272,18 @@ impl Inner {
     }
 
     async fn disconnect(&self, entry: &Arc<Entry>) {
+        if let Some(audio) = &self.audio {
+            audio.engine.on_session_ending(&entry.session);
+        }
         self.join_interrupted(entry).await;
         entry.delegations.drain_at_end().await;
         entry.flows.await_playback().await;
         // Ending excludes new operations. Join an existing handshake or reconfiguration,
         // then let the provider's closing callbacks reenter this channel.
         drop(entry.connection.lock().await);
+        if let Some(audio) = &self.audio {
+            audio.engine.on_session_ended(&entry.session);
+        }
         if entry.active.load(Ordering::Acquire)
             && let Err(error) = self.notify_client(&entry.session, "session_ended").await
         {
@@ -341,6 +347,9 @@ impl Inner {
         }
         if let Some(human) = &self.human {
             human.close(&self.id).await;
+        }
+        if let Some(audio) = &self.audio {
+            audio.engine.close();
         }
         self.settle_late_calls().await;
         self.settle_spared().await;

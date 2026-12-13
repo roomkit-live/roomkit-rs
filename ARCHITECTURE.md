@@ -81,6 +81,15 @@ cancelling a start releases both. The channel closes its transport when
 errors through the kit's existing event and hook mechanisms. Audio stays between
 the provider and the transport, outside the core's operation driver.
 
+An optional `RealtimeVoiceChannelOptions::pipeline` shares one audio engine
+across the channel, with separate capture, playback and recorder state per
+session. A transport can subscribe to an `AudioCaptureSource` at a mark
+(§12.12). Replay and live frames enter the same ordered worker path.
+The channel converts the processed frame from its working rate to the model
+rate. With a local VAD, a turn-based model receives activity boundaries and
+relinquishes server VAD. A full-duplex model retains control of interruption
+and endpointing. Its local VAD only reports speech to observers (§12.4.1).
+
 Each session holds up to 1 MiB of microphone input during the handshake. It
 drains the frames in order before the session-start hook. Deferred connections
 also retain provider callbacks until the client is ready. Each direction owns

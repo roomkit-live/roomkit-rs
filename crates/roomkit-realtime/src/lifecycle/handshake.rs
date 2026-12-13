@@ -36,6 +36,7 @@ impl Inner {
             voice: stage.voice.or_else(|| defaults.voice.clone()),
             tools: stage.tools.or_else(|| defaults.tools.clone()),
             temperature: defaults.temperature,
+            server_vad: self.provider.full_duplex() || !self.local_vad(),
             input_sample_rate: defaults.input_sample_rate,
             output_sample_rate: defaults.output_sample_rate,
             ..ConnectOptions::default()
@@ -92,6 +93,9 @@ impl Inner {
                 .prompt(&mut config.system_prompt, policy.as_ref())?;
         }
         lock(&entry.tools).install(candidate.base);
+        if let Some(audio) = &self.audio {
+            audio.engine.on_session_active(&entry.session)?;
+        }
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
             self.provider

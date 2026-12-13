@@ -232,6 +232,33 @@ impl RealtimeVoiceProvider for MockRealtimeProvider {
             Ok(())
         })
     }
+    fn send_activity_start<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            record(&self.calls, "send_activity_start", session, Metadata::new());
+            Ok(())
+        })
+    }
+    fn send_activity_end<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            record(&self.calls, "send_activity_end", session, Metadata::new());
+            Ok(())
+        })
+    }
+    fn truncate_audio<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        audio_end_ms: u64,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            record(
+                &self.calls,
+                "truncate_audio",
+                session,
+                Metadata::from_iter([("audio_end_ms".into(), json!(audio_end_ms))]),
+            );
+            Ok(())
+        })
+    }
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {
             record(&self.calls, "interrupt", session, Metadata::new());

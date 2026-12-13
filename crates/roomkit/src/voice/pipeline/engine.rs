@@ -195,6 +195,25 @@ impl AudioPipeline {
         session: &VoiceSession,
         frame: &AudioFrame,
     ) -> Result<AudioFrame, ChannelError> {
+        self.process_output(session, frame, false)
+    }
+
+    /// Keep PCM16 at the realtime transport boundary when there is no converter.
+    #[doc(hidden)]
+    pub fn process_realtime_output(
+        &self,
+        session: &VoiceSession,
+        frame: &AudioFrame,
+    ) -> Result<AudioFrame, ChannelError> {
+        self.process_output(session, frame, self.config.contract.is_none())
+    }
+
+    fn process_output(
+        &self,
+        session: &VoiceSession,
+        frame: &AudioFrame,
+        require_pcm16: bool,
+    ) -> Result<AudioFrame, ChannelError> {
         frame.validate()?;
         if self.preparing_here(&session.id) {
             return Ok(frame.clone());
@@ -206,7 +225,7 @@ impl AudioPipeline {
                 .get(&session.id);
             if status == Some(true) {
                 let mut ephemeral = Stream::default();
-                let result = self.output(&mut ephemeral, session, frame, None);
+                let result = self.output(&mut ephemeral, session, frame, None, require_pcm16);
                 self.finish(&session.id, ephemeral, EndAction::ReleaseLane);
                 return result;
             }
@@ -216,7 +235,7 @@ impl AudioPipeline {
             } else {
                 None
             };
-            self.output(state, session, frame, reference.as_deref())
+            self.output(state, session, frame, reference.as_deref(), require_pcm16)
         })
     }
 
@@ -226,13 +245,14 @@ impl AudioPipeline {
         session: &VoiceSession,
         frame: &AudioFrame,
         reference: Option<&super::echo::EchoStream>,
+        require_pcm16: bool,
     ) -> Result<AudioFrame, ChannelError> {
         let recording = state.recorder.as_deref().filter(|r| r.admitted());
         let frame = outbound::postprocess(
             &self.config.postprocessors,
             frame.clone(),
             &session.id,
-            false,
+            require_pcm16,
             state.taps.as_ref(),
             || false,
         )?;
@@ -262,6 +282,17 @@ impl AudioPipeline {
             )
         });
         converter.convert(&frame)
+    }
+
+    /// Retire the realtime reply's conversion history without resetting capture.
+    #[doc(hidden)]
+    pub fn end_outbound(&self, session: &VoiceSession) -> Result<(), ChannelError> {
+        self.with_stream(&session.id, |slot, _| {
+            if let Some(state) = slot {
+                state.output = None;
+            }
+            Ok(())
+        })
     }
 
     /// Stop admitting inbound frames while the last audio and recording can drain.

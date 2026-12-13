@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub(super) struct Rate {
     pub(super) src: u32,
-    dst: u32,
+    pub(super) dst: u32,
     state: Arc<Mutex<PcmRateConverter>>,
 }
 impl Rate {
@@ -43,10 +43,22 @@ impl Rate {
 
 #[derive(Default)]
 pub(super) struct Rates {
+    pub(super) capture_rate: Option<u32>,
     pub(super) input: Option<Rate>,
     pub(super) output: Option<Rate>,
 }
 impl Rates {
+    pub(super) fn for_provider(
+        &mut self,
+        src: u32,
+        dst: u32,
+    ) -> Result<Option<Rate>, ChannelError> {
+        if self.input.as_ref().map_or(dst, |filter| filter.src) != src {
+            self.input = Rate::negotiated(src, dst)?;
+        }
+        Ok(self.input.clone())
+    }
+
     pub(super) fn interrupt(&mut self) -> Result<(), ChannelError> {
         // Outstanding DSP work owns the old history and cannot contaminate the next utterance.
         if let Some(old) = &self.output {
@@ -78,6 +90,7 @@ impl SessionFlows {
         let output =
             output.ok_or("negotiated transport output rate must be between 1 and 192000 Hz")?;
         *lock(&self.rates) = Rates {
+            capture_rate: input,
             input: Rate::negotiated(
                 input.unwrap_or(options.input_sample_rate),
                 options.input_sample_rate,

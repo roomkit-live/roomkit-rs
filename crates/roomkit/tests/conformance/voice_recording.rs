@@ -194,6 +194,31 @@ fn audio_format(spec: &Value) -> Result<AudioFormat, ChannelError> {
     })
 }
 
+#[derive(Default)]
+pub(crate) struct RealtimeStages(Arc<Recorder>);
+
+impl RealtimeStages {
+    pub(crate) fn build(
+        &self,
+        run: &Arc<Run>,
+        spec: &Value,
+    ) -> Result<AudioPipelineConfig, ChannelError> {
+        let vad = Arc::new(Vad::from_steps(spec.get("vad"), Arc::clone(&self.0))?);
+        let mut config = pipeline(run, spec, &self.0, vad)?;
+        if spec.get("vad").is_none() {
+            config.vad = None;
+        }
+        config.aec = echo::Echo::from_spec(spec, &self.0)?
+            .map(|e| -> Arc<dyn roomkit::voice::AecProvider> { e });
+        config.inbound_dsp_threads = optional(spec, "inbound_dsp_threads")?;
+        Ok(config)
+    }
+
+    pub(crate) fn read(&self, spec: &Value) -> Result<Vec<Value>, Unreadable> {
+        self.0.selected(spec).map_err(|e| e.to_string())
+    }
+}
+
 fn pipeline(
     run: &Arc<Run>,
     spec: &Value,

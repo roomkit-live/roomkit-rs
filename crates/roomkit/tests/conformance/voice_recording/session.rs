@@ -101,20 +101,7 @@ async fn settle_room(run: &Run, inputs: &[VoiceChannelSession]) -> Result<(), Ch
 
 impl Fixture {
     fn read(&self, spec: &Value) -> Result<Value, ChannelError> {
-        let stages: Option<Vec<String>> = optional(spec, "stages")?;
-        let calls: Option<Vec<String>> = optional(spec, "calls")?;
-        let rows: Vec<_> = lock(&self.recorder.rows)
-            .iter()
-            .filter(|v| {
-                stages
-                    .as_ref()
-                    .is_none_or(|names| names.iter().any(|name| v["stage"] == *name))
-                    && calls
-                        .as_ref()
-                        .is_none_or(|names| names.iter().any(|name| v["call"] == *name))
-            })
-            .cloned()
-            .collect();
+        let rows = self.recorder.selected(spec)?;
         let sessions = lock(&self.sessions);
         let mut result = json!({"stages": rows,"cancel_audio":{},"chunks":{},"dtmf_sent":{}});
         for (who, m) in sessions.iter() {

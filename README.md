@@ -190,6 +190,7 @@ and skip counts for each runtime (CONTRIBUTING.md, "Conformance results").
 | Example | What it demonstrates |
 | --- | --- |
 | [room_recording](examples/room_recording.rs) | Record two independent audio tracks in memory and finalize the room recording |
+| [realtime_capture](examples/realtime_capture.rs) | Replay a marked utterance through realtime voice with a local VAD and one DSP worker |
 | [realtime_mock](examples/realtime_mock.rs) | A realtime voice session exchanging PCM offline |
 | [voice_session_ending](examples/voice_session_ending.rs) | A call that ends after a silence, or when the model hangs up |
 | [file_event_source](examples/file_event_source.rs) | A host attaches a file-change source and delivers a report to one agent. Run `cargo run --example file_event_source -- path/to/file` and edit that file. |

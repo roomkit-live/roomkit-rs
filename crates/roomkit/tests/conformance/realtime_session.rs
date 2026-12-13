@@ -33,6 +33,27 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, Weak};
 use transport::RecordingTransport;
 
+fn validate_pipeline(config: &Value, path: &str, found: &mut Vec<String>) {
+    if let Some(stages) = config.get("pipeline") {
+        crate::shape::members(
+            stages,
+            &[
+                "vad",
+                "aec",
+                "denoiser",
+                "agc",
+                "speakers",
+                "recorder",
+                "inbound_dsp_threads",
+                "contract",
+                "postprocessors",
+            ],
+            &format!("{path}.realtime.pipeline"),
+            found,
+        );
+    }
+}
+
 pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
     let Some(config) = channel.get("realtime") else {
         return;
@@ -66,6 +87,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "mute_on_tool_call",
             "session_ending",
             "full_duplex",
+            "pipeline",
             "capture_source",
             "inject_result",
             "inject_script",
@@ -94,6 +116,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             found,
         );
     }
+    validate_pipeline(config, path, found);
     if let Some(policy) = config.get("tool_policy") {
         crate::shape::tool_policy(policy, &format!("{path}.realtime.tool_policy"), found);
     }
@@ -155,7 +178,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "fail",
             "gate",
         ],
-        "realtime.read" => &["channel_id"],
+        "realtime.read" => &["channel_id", "calls", "stages"],
         "realtime.end" => &["channel_id", "session_id"],
         "realtime.hang_up" => &["channel_id", "within"],
         "realtime.cancel" => &["channel_id", "call_ids"],
@@ -201,6 +224,7 @@ pub(crate) fn pending_goodbyes(run: &Run) -> usize {
 }
 
 pub(crate) struct Fixture {
+    stages: crate::voice_recording::RealtimeStages,
     pub(crate) channel: RealtimeVoiceChannel,
     provider: Arc<Provider>,
     pub(crate) transport: Arc<RecordingTransport>,
@@ -231,6 +255,26 @@ fn recording(config: &Value) -> Result<Option<roomkit::recorder::ChannelRecordin
     )
 }
 
+fn scripted_provider(config: &Value, run: &Arc<Run>) -> Arc<Provider> {
+    Arc::new(Provider {
+        mock: MockRealtimeProvider::new(mock_options(config)),
+        config: config.clone(),
+        declared: Mutex::default(),
+        answers: Mutex::default(),
+        nameless: Mutex::default(),
+        reconfigures: Mutex::default(),
+        run: Arc::downgrade(run),
+        connects: Mutex::default(),
+        outstanding: Mutex::default(),
+        image: Mutex::default(),
+        injections: Mutex::default(),
+        inject_calls: Mutex::default(),
+        connecting: Mutex::default(),
+        gate: Mutex::default(),
+        failure: Mutex::default(),
+    })
+}
+
 impl Fixture {
     pub(crate) fn new(
         id: ChannelId,
@@ -239,23 +283,7 @@ impl Fixture {
         process: Option<&str>,
         skills: Option<roomkit_ai::SkillRegistry>,
     ) -> Result<Arc<Self>, crate::agents::Unbuilt> {
-        let provider = Arc::new(Provider {
-            mock: MockRealtimeProvider::new(mock_options(config)),
-            config: config.clone(),
-            declared: Mutex::default(),
-            answers: Mutex::default(),
-            nameless: Mutex::default(),
-            reconfigures: Mutex::default(),
-            run: Arc::downgrade(run),
-            connects: Mutex::default(),
-            outstanding: Mutex::default(),
-            image: Mutex::default(),
-            injections: Mutex::default(),
-            inject_calls: Mutex::default(),
-            connecting: Mutex::default(),
-            gate: Mutex::default(),
-            failure: Mutex::default(),
-        });
+        let provider = scripted_provider(config, run);
         let tools = tools::Scripts::new(config, run)?;
         let (declarations, handler) =
             tools.with_servers(config, process, &run.mcp.of(id.as_str()))?;
@@ -288,12 +316,19 @@ impl Fixture {
                     Arc::<reasoning::Script>::clone(&reasoning)
                 })
         };
+        let stages = crate::voice_recording::RealtimeStages::default();
+        let pipeline = config
+            .get("pipeline")
+            .map(|spec| stages.build(run, spec))
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let channel = RealtimeVoiceChannel::new(
             id,
             Arc::<Provider>::clone(&provider),
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
                 recording: recording(config)?,
+                pipeline,
                 server_instructions: crate::agents::server_instructions(config)?,
                 human_input_handler: config
                     .get("human_input")
@@ -328,6 +363,7 @@ impl Fixture {
         .map_err(|error| crate::agents::Unbuilt::Refused(error.to_string()))?;
         Ok(Arc::new(Self {
             channel,
+            stages,
             provider,
             transport,
             started: Mutex::default(),
@@ -351,7 +387,7 @@ impl Fixture {
             .cloned()
             .or_else(|| lock(&self.provider.connecting).clone())
     }
-    fn read(&self) -> Value {
+    fn read(&self, stages: &[Value]) -> Value {
         let calls = self.provider.mock.calls();
         let delegation_outputs: Vec<_> = self
             .provider
@@ -361,6 +397,7 @@ impl Fixture {
             .map(|(_, id, text, spoken)| json!({"delegation_id":id,"text":text,"spoken":spoken}))
             .collect();
         json!({
+            "stages": stages,
             "backend_requests": self.reasoning.requests(),
             "backend_calls": self.reasoning.calls(),
             "delegation_outputs": delegation_outputs,
@@ -487,7 +524,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         .ok_or_else(|| format!("no scripted realtime channel {id}"))?;
     match name {
         "realtime.start" => return fixture.start(run, spec).await,
-        "realtime.read" => return Ok(Ok(fixture.read())),
+        "realtime.read" => return Ok(Ok(fixture.read(&fixture.stages.read(spec)?))),
         "realtime.configure" => {
             let result = fixture
                 .channel

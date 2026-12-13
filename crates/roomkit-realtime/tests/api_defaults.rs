@@ -111,6 +111,8 @@ fn realtime_voice_channel_options_matches_python() {
     assert!(defaults.tool_recovery);
     // roomkit.RealtimeVoiceChannel.__init__(tool_result_max_length) = 16384
     assert_eq!(defaults.tool_result_max_length, 16384);
+    // roomkit.RealtimeVoiceChannel.__init__(pipeline) = None
+    assert!(defaults.pipeline.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(transport_sample_rate) = None
     assert!(defaults.transport_sample_rate.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(emit_transcription_events) = True

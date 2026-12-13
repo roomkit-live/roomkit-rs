@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Realtime voice sessions accept an audio pipeline for marked replay, live
+  processing, local speech boundaries, speaker changes and recording. Full-duplex
+  models keep their own turn control (RFC §12.4, §12.12).
+
 - Record a room through application-supplied media recorders. Voice sessions publish participant tracks after the recording start hooks return (RFC §12.11).
 
 - A voice channel can bridge sessions from several transports, forward or mix audio in 20 ms windows, and apply per-listener output processing. Use `bind_session_with_backend` to select the transport explicitly.

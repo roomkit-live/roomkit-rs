@@ -4,6 +4,19 @@ use roomkit::voice::VoiceSession;
 use std::sync::Arc;
 
 impl Inner {
+    pub(super) fn unsubscribe_with(&self, remove: Option<Box<dyn FnOnce() + Send>>) {
+        if let Some(remove) = remove {
+            let mut unsubscribe = lock(&self.unsubscribe);
+            let earlier = unsubscribe.take();
+            *unsubscribe = Some(Box::new(move || {
+                remove();
+                if let Some(earlier) = earlier {
+                    earlier();
+                }
+            }));
+        }
+    }
+
     pub(crate) fn subscribe_flows(self: &Arc<Self>) {
         self.subscribe_delegations();
         let weak = Arc::downgrade(self);
@@ -20,16 +33,8 @@ impl Inner {
                     Ok(())
                 })
             }));
-        if let Some(remove) = remove {
-            let mut unsubscribe = lock(&self.unsubscribe);
-            let earlier = unsubscribe.take();
-            *unsubscribe = Some(Box::new(move || {
-                remove();
-                if let Some(earlier) = earlier {
-                    earlier();
-                }
-            }));
-        }
+        self.unsubscribe_with(remove);
+        self.wire_audio();
         let weak = Arc::downgrade(self);
         let dispatch =
             move |session: Arc<VoiceSession>, signal| -> roomkit::voice::VoiceFuture<'static> {

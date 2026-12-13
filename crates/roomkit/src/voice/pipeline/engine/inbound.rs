@@ -40,12 +40,47 @@ impl AudioPipeline {
                     vad_event: None,
                 });
             }
-            let (frame, _) = self.prepare_input(state, stream, frame)?;
-            let detected = self.detect_speech(state, stream, frame)?;
-            detected.tap_segment(state.taps.as_ref());
-            self.finish_input(state, stream, detected)
+            self.capture_input(state, stream, frame)
                 .map(|result| result.input)
         })
+    }
+
+    /// The realtime worker hands one complete result to its async sender. A late job
+    /// may neither create a new lane nor inject raw audio into a closed session.
+    #[doc(hidden)]
+    pub fn process_realtime_input(
+        &self,
+        session: &VoiceSession,
+        frame: &AudioFrame,
+    ) -> Result<Option<(InboundResult, Option<super::super::DiarizationResult>)>, ChannelError>
+    {
+        let stream = &session.id;
+        self.with_stream(stream, |slot, ended| {
+            let Some(state) = slot.as_mut() else {
+                return Ok(None);
+            };
+            if ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .rejects_input(stream)
+            {
+                return Ok(None);
+            }
+            let result = self.capture_input(state, stream, frame)?;
+            Ok(Some((result.input, result.change)))
+        })
+    }
+
+    fn capture_input(
+        &self,
+        state: &mut Stream,
+        stream: &str,
+        frame: &AudioFrame,
+    ) -> Result<super::activity::ProcessedInput, ChannelError> {
+        let (frame, _) = self.prepare_input(state, stream, frame)?;
+        let detected = self.detect_speech(state, stream, frame)?;
+        detected.tap_segment(state.taps.as_ref());
+        self.finish_input(state, stream, detected)
     }
 
     /// Working capture rate for decoded input at `transport_rate`.

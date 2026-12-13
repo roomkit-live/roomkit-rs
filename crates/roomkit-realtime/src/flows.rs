@@ -1,5 +1,9 @@
 //! Per-session audio, provider callbacks and their handshake boundary.
 mod input;
+mod position;
+mod processing;
+mod recording;
+pub(crate) use processing::Processing;
 mod rates;
 mod subscriptions;
 mod transcripts;

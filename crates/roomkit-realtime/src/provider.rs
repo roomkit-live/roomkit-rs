@@ -236,6 +236,26 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
             self.submit_tool_result(session, call_id, &text).await
         })
     }
+    /// Whether a generation is in progress for this session (RFC §12.4).
+    fn is_responding(&self, _session_id: &str) -> bool {
+        false
+    }
+    /// Open a local VAD turn when the model relies on explicit activity (RFC §12.4).
+    fn send_activity_start<'a>(&'a self, _session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Close a local VAD turn (RFC §12.4).
+    fn send_activity_end<'a>(&'a self, _session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Trim the prior answer to the estimated playback position (RFC §12.4).
+    fn truncate_audio<'a>(
+        &'a self,
+        _session: &'a VoiceSession,
+        _audio_end_ms: u64,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
     /// Interrupt the upstream session's response.
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a>;
     /// Disconnect one upstream session.

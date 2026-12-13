@@ -16,7 +16,7 @@ pub(super) enum Delivery {
 
 pub(super) struct ProcessedInput {
     pub(super) input: InboundResult,
-    change: Option<DiarizationResult>,
+    pub(super) change: Option<DiarizationResult>,
 }
 
 impl InboundResult {

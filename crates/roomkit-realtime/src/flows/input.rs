@@ -20,6 +20,8 @@ impl Inner {
                 if pending.bytes.saturating_add(audio.len()) <= 1024 * 1024 {
                     pending.bytes += audio.len();
                     pending.frames.push_back((audio, epoch));
+                } else {
+                    tracing::warn!("realtime handshake buffer full, dropping incoming audio");
                 }
                 return Ok(());
             }
@@ -62,15 +64,37 @@ impl Inner {
         {
             return Ok(());
         }
-        let rate = lock(&entry.flows.rates).input.clone();
-        // The provider's filter still holds samples from before a new
-        // recorder's consent. Give each recorder the source PCM instead.
-        let recorded = entry.room_audio.get().map(|track| {
-            let source = rate
-                .as_ref()
-                .map_or_else(|| lock(&self.options).input_sample_rate, |r| r.src);
-            (track, audio.clone(), source)
-        });
+        let provider_rate = lock(&self.options).input_sample_rate;
+        let source = lock(&entry.flows.rates)
+            .capture_rate
+            .unwrap_or(provider_rate);
+        let (audio, source) = if let Some(processing) = &self.audio {
+            let Some(frame) = processing.capture(self, entry, audio, source).await? else {
+                return Ok(());
+            };
+            (frame.data, frame.sample_rate)
+        } else {
+            (audio, source)
+        };
+        self.send_input(entry, audio, source, provider_rate, epoch)
+            .await
+    }
+
+    async fn send_input(
+        &self,
+        entry: &Entry,
+        audio: Bytes,
+        source: u32,
+        provider_rate: u32,
+        epoch: u64,
+    ) -> Result<(), ChannelError> {
+        // Each room recorder owns its rate converter, isolated from the provider's
+        // filter history across consent changes.
+        let recorded = entry
+            .room_audio
+            .get()
+            .map(|track| (track, audio.clone(), source));
+        let rate = lock(&entry.flows.rates).for_provider(source, provider_rate)?;
         let data = super::rates::Rate::convert(rate, Some(audio)).await?;
         if !entry.live()
             || matches!(

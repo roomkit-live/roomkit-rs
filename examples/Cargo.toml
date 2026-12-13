@@ -74,6 +74,10 @@ name = "realtime_mock"
 path = "realtime_mock.rs"
 
 [[example]]
+name = "realtime_capture"
+path = "realtime_capture.rs"
+
+[[example]]
 name = "voice_session_ending"
 path = "voice_session_ending.rs"
 

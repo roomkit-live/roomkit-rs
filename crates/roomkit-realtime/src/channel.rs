@@ -66,6 +66,8 @@ pub struct RealtimeVoiceChannelOptions {
     pub tool_timeouts: Option<BTreeMap<String, Option<std::time::Duration>>>,
     /// Default temperature.
     pub temperature: Option<f64>,
+    /// Optional shared audio stages for capture and playback (RFC §12.4).
+    pub pipeline: Option<roomkit::voice::pipeline::AudioPipelineConfig>,
     /// Default client PCM rate when the transport supplies no negotiated rate.
     pub transport_sample_rate: Option<u32>,
     /// Store final transcripts in the room history.
@@ -102,6 +104,7 @@ impl std::fmt::Debug for RealtimeVoiceChannelOptions {
             .field("tool_timeout_seconds", &self.tool_timeout_seconds)
             .field("tool_timeouts", &self.tool_timeouts)
             .field("temperature", &self.temperature)
+            .field("pipeline", &self.pipeline)
             .field("transport_sample_rate", &self.transport_sample_rate)
             .field("emit_transcription_events", &self.emit_transcription_events)
             .field("input_sample_rate", &self.input_sample_rate)
@@ -137,6 +140,7 @@ impl Default for RealtimeVoiceChannelOptions {
             tool_timeout_seconds: Some(std::time::Duration::from_secs(10)),
             tool_timeouts: None,
             temperature: None,
+            pipeline: None,
             transport_sample_rate: None,
             emit_transcription_events: true,
             session_ending: None,
@@ -166,6 +170,7 @@ pub(crate) struct Inner {
     pub(crate) server_instructions: roomkit_ai::ServerInstructions,
     pub(crate) human: Option<crate::human::HumanTools>,
     pub(crate) delegates: Mutex<Vec<roomkit::voice::tools::VoiceDelegate>>,
+    pub(crate) audio: Option<crate::flows::Processing>,
     pub(crate) pipeline: Mutex<Option<Arc<crate::pipeline::Pipeline>>>,
     pub(crate) id: ChannelId,
     pub(crate) provider: Arc<dyn RealtimeVoiceProvider>,
@@ -196,7 +201,7 @@ impl RealtimeVoiceChannel {
     /// Construct a channel with its provider and transport.
     ///
     /// # Errors
-    /// Returns an error for unsupported or duplicate host tool names.
+    /// Returns an error for unsupported or duplicate host tool names or invalid audio stages.
     pub fn new(
         channel_id: ChannelId,
         provider: Arc<dyn RealtimeVoiceProvider>,
@@ -237,6 +242,7 @@ impl RealtimeVoiceChannel {
         let inner = Arc::new(Inner {
             server_instructions: instructions,
             human,
+            audio: crate::flows::Processing::configured(&options, transport.as_ref())?,
             pipeline: Mutex::default(),
             delegates: Mutex::default(),
             backend,

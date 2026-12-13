@@ -3,6 +3,10 @@
     clippy::unwrap_used,
     reason = "fixture and operation failures fail the test"
 )]
+#[path = "session_flows/audio_hooks.rs"]
+mod audio_hooks;
+#[path = "session_flows/audio_pipeline.rs"]
+mod audio_pipeline;
 #[path = "session_flows/deferred_calls.rs"]
 mod deferred_calls;
 #[path = "session_flows/delegations.rs"]

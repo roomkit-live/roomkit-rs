@@ -285,6 +285,19 @@ impl RealtimeVoiceProvider for Provider {
             Ok(())
         })
     }
+    fn send_activity_start<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.mock.send_activity_start(session)
+    }
+    fn send_activity_end<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.mock.send_activity_end(session)
+    }
+    fn truncate_audio<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        audio_end_ms: u64,
+    ) -> VoiceFuture<'a> {
+        self.mock.truncate_audio(session, audio_end_ms)
+    }
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         self.mock.interrupt(session)
     }

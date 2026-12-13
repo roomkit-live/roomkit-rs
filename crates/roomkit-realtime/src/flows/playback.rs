@@ -25,12 +25,33 @@ pub(super) struct Playback {
     worker: bool,
     generation: u64,
     output_index: u64,
+    pipeline_generation: u64,
+    position: super::position::Position,
     caller: CallerSpeech,
     responding: bool,
     forwarded: bool,
     pub(super) last_text: String,
 }
 impl Playback {
+    pub(super) fn cut_position(&mut self) -> (u64, bool) {
+        (std::mem::take(&mut self.position).millis(), self.responding)
+    }
+
+    pub(super) fn rendered(&mut self, frame: &roomkit::voice::AudioFrame) -> bool {
+        if frame
+            .metadata
+            .get("playback_ended")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            self.forwarded = false;
+            self.position = super::position::Position::default();
+            return false;
+        }
+        self.position.rendered(frame);
+        true
+    }
+
     pub(super) fn stop(&mut self, flows: &super::SessionFlows) {
         self.queue.clear();
         flows.idle.send_replace(true);
@@ -100,6 +121,7 @@ impl Inner {
                 lock(&entry.calls).answer_started();
                 p.caller = CallerSpeech::Silent;
                 p.forwarded = false;
+                p.position = super::position::Position::default();
             } else {
                 entry
                     .session
@@ -170,16 +192,27 @@ impl Inner {
     }
     async fn play(&self, entry: &Entry) {
         loop {
-            let queued = {
+            let (queued, reset) = {
                 let mut p = lock(&entry.flows.playback);
                 let Some((generation, item)) = p.queue.pop_front() else {
                     p.worker = false;
                     p.publish_idle(entry);
                     return;
                 };
-                (generation == p.generation)
-                    .then(|| (generation, item, lock(&entry.flows.rates).output.clone()))
+                let reset = p.pipeline_generation != p.generation;
+                p.pipeline_generation = p.generation;
+                (
+                    (generation == p.generation)
+                        .then(|| (generation, item, lock(&entry.flows.rates).output.clone())),
+                    reset,
+                )
             };
+            if reset
+                && let Some(audio) = &self.audio
+                && let Err(error) = audio.engine.end_outbound(&entry.session)
+            {
+                tracing::warn!(%error, "realtime response reset failed");
+            }
             if let Some((generation, item, rate)) = queued
                 && let Err(error) = self.play_item(entry, generation, item, rate).await
             {
@@ -199,29 +232,82 @@ impl Inner {
             Item::End(index) => (None, Some(index), 0),
         };
         let recorded = entry.room_audio.get().and_then(|_| chunk.clone());
+        let source = rate
+            .as_ref()
+            .map_or_else(|| lock(&self.options).output_sample_rate, |r| r.dst);
         let data = super::rates::Rate::convert(rate, chunk).await?;
         if !data.is_empty()
             && !entry.flows.output_muted()
             && lock(&entry.flows.playback).generation == generation
         {
-            self.transport
-                .send_audio(&entry.session, VoiceAudio::Bytes(data.clone()))
+            let (data, hz) = if let Some(audio) = &self.audio {
+                let out = audio.engine.process_realtime_output(
+                    &entry.session,
+                    &super::processing::frame(data, source)?,
+                )?;
+                (out.data, out.sample_rate)
+            } else {
+                (data, source)
+            };
+            self.play_pcm(entry, generation, data, hz, recorded, epoch)
                 .await?;
-            if let (Some(track), Some(raw)) = (entry.room_audio.get(), recorded) {
-                let rate = lock(&self.options).output_sample_rate;
-                track.realtime(&raw, rate, true, epoch);
-            }
-            self.audio_level(entry, &data, true).await;
         }
         if let Some(index) = end
             && lock(&entry.flows.playback).generation == generation
         {
+            if let Some(audio) = &self.audio {
+                audio.engine.end_outbound(&entry.session)?;
+            }
             self.transport.end_of_response(&entry.session);
-            let mut p = lock(&entry.flows.playback);
-            if p.output_index == index && p.generation == generation {
-                p.forwarded = false;
+            let reported = self.audio.is_some() && self.transport.supports_playback_callback();
+            let finished = {
+                let mut p = lock(&entry.flows.playback);
+                let done = p.output_index == index && p.generation == generation && !p.responding;
+                if done && !reported {
+                    p.forwarded = false;
+                }
+                done
+            };
+            if finished
+                && !reported
+                && let Some(audio) = &self.audio
+            {
+                audio.engine.set_aec_active(&entry.session.id, false, None);
             }
         }
+        Ok(())
+    }
+
+    async fn play_pcm(
+        &self,
+        entry: &Entry,
+        generation: u64,
+        data: Bytes,
+        hz: u32,
+        recorded: Option<Bytes>,
+        epoch: u64,
+    ) -> Result<(), ChannelError> {
+        if data.is_empty() || entry.flows.output_muted() {
+            return Ok(());
+        }
+        let estimate = self.local_vad() && !self.transport.supports_playback_callback();
+        {
+            let mut p = lock(&entry.flows.playback);
+            if p.generation != generation || *entry.ending.borrow() {
+                return Ok(());
+            }
+            if estimate {
+                p.position.submitted(data.len(), hz);
+            }
+        }
+        self.transport
+            .send_audio(&entry.session, VoiceAudio::Bytes(data.clone()))
+            .await?;
+        if let (Some(track), Some(raw)) = (entry.room_audio.get(), recorded) {
+            let rate = lock(&self.options).output_sample_rate;
+            track.realtime(&raw, rate, true, epoch);
+        }
+        self.audio_level(entry, &data, true).await;
         Ok(())
     }
 }
