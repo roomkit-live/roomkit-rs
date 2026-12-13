@@ -288,7 +288,17 @@ impl RealtimeVoiceChannel {
             return Err("Realtime voice channel is closing".into());
         }
         let wiring = lock(&self.0.wiring).clone();
+        let mut admitted = None;
         if let Some(wiring) = wiring {
+            let record = lock(&self.0.options)
+                .recording
+                .as_ref()
+                .is_some_and(|c| c.audio);
+            if record {
+                admitted = wiring
+                    .recording_identity(&room_id, options.organization_id.as_deref())
+                    .await?;
+            }
             wiring
                 .admit_voice_session(
                     &room_id,
@@ -306,7 +316,7 @@ impl RealtimeVoiceChannel {
                 participant_id,
                 connection.into(),
                 options.metadata,
-                options.organization_id.as_deref(),
+                admitted.as_ref(),
             )
             .await
     }

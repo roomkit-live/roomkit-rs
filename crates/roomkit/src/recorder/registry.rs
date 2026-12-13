@@ -31,9 +31,11 @@ struct Directory {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RoomKey {
-    pub id: RoomId,
-    owner: Option<String>,
+/// Identity held across a transport handshake (RFC §12.11).
+#[doc(hidden)]
+pub struct RoomKey {
+    pub(crate) id: RoomId,
+    pub(super) owner: Option<String>,
     created: Timestamp,
 }
 impl From<&Room> for RoomKey {

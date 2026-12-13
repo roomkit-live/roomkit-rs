@@ -96,7 +96,7 @@ impl Inner {
         participant: ParticipantId,
         connection: crate::SessionConnection,
         metadata: Metadata,
-        organization: Option<&str>,
+        admitted: Option<&roomkit::recorder::RoomKey>,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
         let deferred = matches!(&connection, crate::SessionConnection::Deferred(_));
         let entry = Entry::new(
@@ -125,7 +125,7 @@ impl Inner {
         let result = tokio::select! {
             biased;
             _ = ending.wait_for(|end| *end) => Err("voice session ended during connection".into()),
-            ready = self.open_and_publish(&entry, connection, organization) => ready,
+            ready = self.open_and_publish(&entry, connection, admitted) => ready,
         };
         if result.is_err() || *entry.ending.borrow() {
             self.end(&entry).await;
@@ -143,7 +143,7 @@ impl Inner {
         self: &Arc<Self>,
         entry: &Arc<Entry>,
         connection: crate::SessionConnection,
-        organization: Option<&str>,
+        admitted: Option<&roomkit::recorder::RoomKey>,
     ) -> Result<(), ChannelError> {
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = &wiring {
@@ -161,7 +161,7 @@ impl Inner {
             };
             if let Some(rate) = rate
                 && let Some(audio) = wiring
-                    .recording_audio(&entry.session, rate, organization)
+                    .recording_audio(&entry.session, rate, admitted)
                     .await?
             {
                 drop(entry.room_audio.set(audio));

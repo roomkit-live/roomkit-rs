@@ -20,6 +20,25 @@ pub struct SessionAudio {
 }
 
 impl TurnWiring {
+    /// Hold the scoped identity before a realtime transport connects (RFC §12.11).
+    /// # Errors
+    /// The store failed or the requested room belongs to another organization.
+    #[doc(hidden)]
+    pub async fn recording_identity(
+        &self,
+        id: &crate::model::RoomId,
+        scope: Option<&str>,
+    ) -> Result<Option<super::RoomKey>, RoomKitError> {
+        let room = self.kit.room(id.clone()).await?;
+        if room
+            .as_ref()
+            .is_some_and(|r| !roomkit_core::rules::organizations::admits(scope, r))
+        {
+            return Err(RoomKitError::RoomNotFound(id.clone()));
+        }
+        Ok(room.as_ref().map(super::RoomKey::from))
+    }
+
     /// Declare a track after the scoped session admission (RFC §12.11).
     /// # Errors
     /// A recorder refused the track.
@@ -28,13 +47,13 @@ impl TurnWiring {
         &self,
         session: &VoiceSession,
         rate: u32,
-        organization: Option<&str>,
+        admitted: Option<&super::RoomKey>,
     ) -> Result<Option<SessionAudio>, RoomKitError> {
         let Some(tracks) = self.kit.recording_room(&session.room_id)? else {
             return Ok(None);
         };
         let room = self.kit.room(session.room_id.clone()).await?;
-        if !room.is_some_and(|r| tracks.key.matches(&r)) {
+        if Some(&tracks.key) != admitted || !room.is_some_and(|r| tracks.key.matches(&r)) {
             return Err(RoomKitError::RoomNotFound(session.room_id.clone()));
         }
         let track = RecordingTrack {
@@ -47,7 +66,7 @@ impl TurnWiring {
             ..Default::default()
         };
         Ok(tracks
-            .add(organization, track)
+            .add(tracks.key.owner.as_deref(), track)
             .await?
             .map(|feed| SessionAudio { feed }))
     }

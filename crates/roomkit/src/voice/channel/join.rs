@@ -49,13 +49,14 @@ impl<S: ConversationStore> RoomKit<S> {
         channel_id: &ChannelId,
         options: JoinOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
-        self.get_room(
-            room_id,
-            crate::GetRoomOptions {
-                organization_id: options.organization_id.clone(),
-            },
-        )
-        .await?;
+        let admitted = self
+            .get_room(
+                room_id,
+                crate::GetRoomOptions {
+                    organization_id: options.organization_id.clone(),
+                },
+            )
+            .await?;
         let channel = self.voice_channel(channel_id)?;
         let binding = self
             .get_binding(
@@ -108,7 +109,7 @@ impl<S: ConversationStore> RoomKit<S> {
             armed: true,
         };
         if let Err(error) = pending
-            .listen_and_admit(self, options.organization_id.as_deref())
+            .listen_and_admit(self, &crate::recorder::RoomKey::from(&admitted))
             .await
         {
             pending.release();
@@ -164,7 +165,7 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
     async fn listen_and_admit(
         &self,
         kit: &RoomKit<S>,
-        organization: Option<&str>,
+        admitted: &crate::recorder::RoomKey,
     ) -> Result<(), ChannelError> {
         if let Some(backend) = &self.created {
             backend.start_listening(&self.session).await?;
@@ -191,7 +192,7 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             && let Some(audio) = kit
                 .inner
                 .wiring()
-                .recording_audio(&self.session, 16_000, organization)
+                .recording_audio(&self.session, 16_000, Some(admitted))
                 .await?
         {
             drop(input.0.room_audio.set(audio));

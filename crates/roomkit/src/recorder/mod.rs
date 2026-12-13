@@ -13,7 +13,9 @@ use crate::{
 #[doc(hidden)]
 pub use audio::SessionAudio;
 pub use feed::{FeedOptions, RoomRecordingFeed};
-pub(crate) use registry::{Batch, Registry, RoomKey, RoomTracks};
+#[doc(hidden)]
+pub use registry::RoomKey;
+pub(crate) use registry::{Batch, Registry, RoomTracks};
 use std::sync::Arc;
 
 /// Description of the bytes on a track (RFC §12.11).

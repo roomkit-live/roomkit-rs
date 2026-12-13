@@ -347,3 +347,6 @@ async fn replacing_a_room_never_reuses_the_previous_publishers() -> Result<(), C
 
 #[path = "room_recording/pressure.rs"]
 mod pressure;
+
+#[path = "room_recording/handshake.rs"]
+mod handshake;
