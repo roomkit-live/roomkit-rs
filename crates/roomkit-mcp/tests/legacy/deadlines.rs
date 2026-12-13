@@ -121,7 +121,11 @@ async fn an_endpoint_read_timeout_closes_get_but_keeps_the_opening_bound() {
     }
     tokio::time::advance(Duration::from_secs(301)).await;
     manual.abort();
+    // Give the loopback peer real time to observe the socket close. An idle
+    // paused runtime can jump to the peer's timeout before the OS reports EOF.
+    tokio::time::resume();
     peer.closed().await;
+    tokio::time::pause();
     assert!(!opening.is_finished());
     let result = tokio::time::timeout(Duration::from_secs(301), &mut opening)
         .await

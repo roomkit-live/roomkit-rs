@@ -300,6 +300,7 @@ mod symlinks {
 
     // Python: tests/skills/test_local_files.py::test_lists_preserve_non_utf8_filenames_and_python_sort_order
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "APFS requires UTF-8 filenames")]
     fn test_lists_preserve_non_utf8_filenames_and_python_sort_order() {
         use std::os::unix::ffi::OsStringExt;
         let files = TempDir::new();

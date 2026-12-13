@@ -44,6 +44,7 @@ impl Fake {
     }
 
     /// The same server, given the variable `key` set to `value`.
+    #[cfg(target_os = "linux")]
     pub(crate) fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.options
             .env
@@ -188,11 +189,13 @@ impl PidFile {
 
     /// `command`, a wrapper, having the server it starts as its child
     /// write its process's id to this file.
+    #[cfg(target_os = "linux")]
     pub(crate) fn on_child(&self, command: Fake) -> Fake {
         command.arg("--child-pid-file").arg(&self.path)
     }
 
     /// The file's path.
+    #[cfg(target_os = "linux")]
     pub(crate) fn path(&self) -> &PathBuf {
         &self.path
     }
