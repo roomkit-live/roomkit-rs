@@ -632,12 +632,10 @@ const CHANNEL_CALL: &[&str] = &[
     "capture_error",
 ];
 
-/// A capture source's or an audio focus's arguments.
-fn device_arguments(name: &str) -> Option<&'static [&'static str]> {
-    crate::capture::arguments(name).or_else(|| crate::audio_focus::arguments(name))
-}
-
 fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
+    if let Some(arguments) = crate::calls::media_arguments(call) {
+        return Some(arguments);
+    }
     Some(match call {
         "close"
         | "enter"
@@ -679,9 +677,6 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "update_event" => &["room_id", "event_id", "content", "source", "metadata"],
         "delete_event" => &["room_id", "event_id", "cascade_replies"],
         "create_room" => &["room", "orchestration", "recorders"],
-        name if crate::room_recording::arguments(name).is_some() => {
-            crate::room_recording::arguments(name).unwrap_or_default()
-        }
         "pause_room" | "resume_room" | "reopen_room" | "close_room" | "archive_room"
         | "check_timers" | "regenerate_target" | "agent_presence" => {
             &["room_id", "wait_for_online"]
@@ -689,13 +684,6 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "set_room_timers" => &["room_id", "timers"],
         "set_agent_response_policy" => &["room_id", "policy"],
         "send_greeting" => &["room_id", "channel_id", "agent_id", "greeting"],
-        name if device_arguments(name).is_some() => device_arguments(name).unwrap_or_default(),
-        name if crate::realtime_session::arguments(name).is_some() => {
-            crate::realtime_session::arguments(name).unwrap_or_default()
-        }
-        name if crate::voice_recording::arguments(name).is_some() => {
-            crate::voice_recording::arguments(name).unwrap_or_default()
-        }
         "stt.transcribe_stream" => &["reply", "language"],
         "register_channel" => &["channel"],
         "unregister_channel" | "acp.close" | "release_channel" => &["channel_id"],

@@ -391,22 +391,40 @@ async fn media_call(
     name: &str,
     spec: &Value,
 ) -> Option<Result<Called, Unreadable>> {
-    if crate::room_recording::arguments(name).is_some() {
-        return Some(crate::room_recording::call(run, name, spec).await);
-    }
-    if crate::voice_recording::arguments(name).is_some() {
-        return Some(crate::voice_recording::call(run, name, spec).await);
-    }
-    if crate::realtime_session::arguments(name).is_some() {
-        return Some(crate::realtime_session::call(run, name, spec).await);
-    }
-    if crate::capture::arguments(name).is_some() {
-        return Some(crate::capture::call(run, name, spec).await);
-    }
-    if crate::audio_focus::arguments(name).is_some() {
-        return Some(crate::audio_focus::call(run, name, spec).await);
-    }
-    None
+    let (kind, _) = media_call_spec(name)?;
+    Some(match kind {
+        MediaCall::Room => crate::room_recording::call(run, name, spec).await,
+        MediaCall::Voice => crate::voice_recording::call(run, name, spec).await,
+        MediaCall::Realtime => crate::realtime_session::call(run, name, spec).await,
+        MediaCall::Capture => crate::capture::call(run, name, spec).await,
+        MediaCall::Focus => crate::audio_focus::call(run, name, spec).await,
+    })
+}
+
+enum MediaCall {
+    Room,
+    Voice,
+    Realtime,
+    Capture,
+    Focus,
+}
+
+fn media_call_spec(name: &str) -> Option<(MediaCall, &'static [&'static str])> {
+    Some(match name.split_once('.')?.0 {
+        "recording" => (MediaCall::Room, crate::room_recording::arguments(name)?),
+        "voice" => (MediaCall::Voice, crate::voice_recording::arguments(name)?),
+        "realtime" => (
+            MediaCall::Realtime,
+            crate::realtime_session::arguments(name)?,
+        ),
+        "capture" => (MediaCall::Capture, crate::capture::arguments(name)?),
+        "focus" => (MediaCall::Focus, crate::audio_focus::arguments(name)?),
+        _ => return None,
+    })
+}
+
+pub(crate) fn media_arguments(name: &str) -> Option<&'static [&'static str]> {
+    media_call_spec(name).map(|(_, args)| args)
 }
 
 /// A process's close, a discussion's or a handoff's call, or a call of the
