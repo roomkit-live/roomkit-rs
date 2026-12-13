@@ -737,7 +737,14 @@ impl Arrival {
         else {
             return Progress::Done(Ok(arrived));
         };
-        let step = Verifying::start(cx, arrived.event, arrived.context, sender, self.bound);
+        let step = Verifying::start(
+            cx,
+            arrived.event,
+            arrived.context,
+            sender,
+            self.bound,
+            self.entry,
+        );
         self.state = State::Verifying(Box::new(step));
         Progress::Waiting
     }

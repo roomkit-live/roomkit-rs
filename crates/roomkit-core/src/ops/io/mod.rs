@@ -444,8 +444,7 @@ impl Io {
         }
     }
 
-    /// Marks `effect`, a commit or a stream's read issued for the next step,
-    /// as storing or reading an answer of `of`'s cascade (`Effect::answers`).
+    /// Identifies the caller of a commit, stream read or verification attempt.
     pub(crate) fn answers(&mut self, effect: EffectId, of: AnswerOf) {
         if let Some(issued) = self.issued.iter_mut().find(|issued| issued.id == effect) {
             issued.answers = Some(of);

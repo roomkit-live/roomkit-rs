@@ -38,7 +38,7 @@ mod indexes;
 mod regenerate;
 mod spans;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
@@ -428,6 +428,7 @@ async fn drive<S: ConversationStore, O: Operation>(
         effect_of_task: HashMap::new(),
         call_of_effect: HashMap::new(),
         callers: HashMap::new(),
+        deferred_entries: HashSet::new(),
         following: HashMap::new(),
         muted: Vec::new(),
         deliveries: HashMap::new(),
@@ -535,6 +536,8 @@ struct Driver<'kit, S> {
     call_of_effect: HashMap<EffectId, AbortHandle>,
     /// The callers of the entries the operation adopted, until settled.
     callers: HashMap<EntryId, oneshot::Sender<Reply>>,
+    /// Kept until settlement even if the nested caller stopped waiting.
+    deferred_entries: HashSet<EntryId>,
     /// The origin of each entry the operation adopted whose call that
     /// origin's code made in its own task, until settled: the entry follows
     /// that code, given up with it (RFC §9.5.1 Reentrance).
@@ -1275,7 +1278,10 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                 calls::discussion(&inner, request).await
             }),
             Request::Identity(request) => {
-                let deferred = self.caller.as_ref().is_some_and(|caller| caller.defers());
+                let deferred = match answers {
+                    Some(AnswerOf::Entry(entry)) => self.deferred_entries.contains(&entry),
+                    _ => self.caller.as_deref().is_some_and(Caller::defers),
+                };
                 self.spawn(id, work, deadline, None, async move {
                     calls::identity(&inner, request, deferred).await
                 });
@@ -1802,6 +1808,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             entry,
             deadline,
             precharged,
+            defer_delivery,
             origin,
             reply,
             delivered,
@@ -1830,6 +1837,9 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                 self.spans.adopted(id, late, span);
                 if let Some(named) = named {
                     self.entry_named.insert(id, (named, Arc::clone(&cancel)));
+                }
+                if defer_delivery {
+                    self.deferred_entries.insert(id);
                 }
                 self.callers.insert(id, reply);
                 self.deliveries.insert(id, delivered);
@@ -1881,6 +1891,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
     /// Answers the caller of a settled entry, at its commit, once its
     /// delivery is named.
     fn answer(&mut self, settled: Settled) {
+        self.deferred_entries.remove(&settled.entry);
         self.name_settled(&settled);
         self.following.remove(&settled.entry);
         let Some(caller) = self.callers.remove(&settled.entry) else {

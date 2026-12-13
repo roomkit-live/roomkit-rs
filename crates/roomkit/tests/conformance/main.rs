@@ -267,12 +267,6 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          the row (RMK-2172)",
     ),
     (
-        "verification/a-deferred-code-reply-from-a-locked-hook-is-answered-after-the-hook-s-work",
-        "RFC §11.7.6 (RK-11.7.6-008): a deferred code reply sent from a hook's locked section \
-         has its released message answered before that hook's event is delivered, the \
-         release's rerun placed in the room's lane ahead of it (RMK-2183)",
-    ),
-    (
         "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
         "RFC RK-11.6-010: the scenario binds the whatsapp and whatsapp_personal platform \
          channels, not ported to roomkit-rs yet, whose contracts come with their lots (RMK-2240)",

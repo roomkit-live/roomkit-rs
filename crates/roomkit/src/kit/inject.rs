@@ -257,23 +257,24 @@ impl<S: ConversationStore> RoomKit<S> {
             .as_ref()
             .filter(|named| named.named().has_key())
             .map(|named| Arc::clone(named.named()));
-        let entry = match context::adopt(entry, adopted_named, deadline, charged.is_some()).await {
-            // The run that adopted it names its delivery until its set ran.
-            Adopting::Settled(result, completion) => {
-                return Ok(Entered {
-                    result: (*result).map_err(refused)?,
-                    following: Following::Adopted(completion),
-                });
-            }
-            // A run the kit's shutdown ended abandons the calls it adopted:
-            // their callers are told the call was cancelled, as the call
-            // that adopted it was.
-            Adopting::Abandoned => {
-                self.inner.open()?;
-                return Err(RoomKitError::Cancelled);
-            }
-            Adopting::Apart(entry) => entry,
-        };
+        let entry =
+            match context::adopt(entry, adopted_named, deadline, charged.is_some(), defer).await {
+                // The run that adopted it names its delivery until its set ran.
+                Adopting::Settled(result, completion) => {
+                    return Ok(Entered {
+                        result: (*result).map_err(refused)?,
+                        following: Following::Adopted(completion),
+                    });
+                }
+                // A run the kit's shutdown ended abandons the calls it adopted:
+                // their callers are told the call was cancelled, as the call
+                // that adopted it was.
+                Adopting::Abandoned => {
+                    self.inner.open()?;
+                    return Err(RoomKitError::Cancelled);
+                }
+                Adopting::Apart(entry) => entry,
+            };
         let room_id = entry.room_id().clone();
         let operation = self.operation(entry)?;
         let operation = match charged {

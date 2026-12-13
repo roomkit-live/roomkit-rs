@@ -37,7 +37,7 @@ use crate::model::{
     EventType, Identity, IdentityId, RoomContext, RoomEvent, Verification, VerificationStatus,
 };
 use crate::ops::io::Bound;
-use crate::ops::protocol::{EffectId, HookRequest, IdentityRequest, Outcome};
+use crate::ops::protocol::{AnswerOf, EffectId, EntryId, HookRequest, IdentityRequest, Outcome};
 use crate::ops::{Cx, FrameworkEvent, Notice, Progress};
 use crate::rules::hook_chain::{ChainDecision, HookChain, HookIncident, HookProblem};
 use crate::rules::hook_registry::{HookId, HookTrigger};
@@ -73,6 +73,7 @@ pub(super) fn sender(
 #[derive(Debug)]
 pub(super) struct Verifying {
     event: RoomEvent,
+    entry: Option<EntryId>,
     context: Box<RoomContext>,
     identity_id: IdentityId,
     organization_id: Option<String>,
@@ -110,6 +111,7 @@ impl Verifying {
         context: Box<RoomContext>,
         (identity_id, organization_id): (IdentityId, Option<String>),
         bound: Bound,
+        entry: Option<EntryId>,
     ) -> Self {
         let request = IdentityRequest::Verification {
             identity_id: identity_id.clone(),
@@ -118,6 +120,7 @@ impl Verifying {
         let effect = cx.io.issue_within(request, bound);
         Self {
             event,
+            entry,
             context,
             identity_id,
             organization_id,
@@ -179,7 +182,11 @@ impl Verifying {
                 room_id: self.event.room_id.clone(),
                 code,
             };
-            self.state = State::Trying(cx.io.issue(request), state);
+            let effect = cx.io.issue(request);
+            if let Some(entry) = self.entry {
+                cx.io.answers(effect, AnswerOf::Entry(entry));
+            }
+            self.state = State::Trying(effect, state);
             return Progress::Waiting;
         }
         self.label(cx, &state)

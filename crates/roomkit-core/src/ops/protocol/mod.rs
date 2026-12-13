@@ -120,6 +120,8 @@ pub struct Effect {
     /// as Python's cleanup reads `end_owed` on its own cascade's streams.
     /// The driver joins the requested turn to that cascade's cancellation
     /// before its executor can start (RFC §10.1).
+    /// For a verification code reply from an adopted entry, the entry
+    /// whose delivery mode governs the attempt (RFC §11.7.4).
     /// `None` for any other request.
     pub answers: Option<AnswerOf>,
     /// This delivery carries an event injected by a hook (RFC §9.4). A voice

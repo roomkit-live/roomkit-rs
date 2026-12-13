@@ -763,6 +763,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Honor a verification reply's own delivery mode when a hook submits it under the room lock (RMK-2183).
+
 - Closing the kit gives a delegated task's final status the same grace as its room hooks on multi-thread runtimes (RFC §19.8).
 
 - A full-duplex provider can connect while a call rings without filling the
