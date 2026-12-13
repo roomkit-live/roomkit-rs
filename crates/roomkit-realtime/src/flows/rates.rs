@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub(super) struct Rate {
-    src: u32,
+    pub(super) src: u32,
     dst: u32,
     state: Arc<Mutex<PcmRateConverter>>,
 }

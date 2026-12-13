@@ -25,6 +25,10 @@ impl PcmStream {
             target,
         }
     }
+    pub(in crate::voice) fn reset(&self) {
+        self.provider.reset(Some(&self.key));
+    }
+
     pub(in crate::voice) fn convert(&self, frame: &AudioFrame) -> Result<AudioFrame, ChannelError> {
         let target = &self.target;
         let out = self.provider.resample(
@@ -46,6 +50,6 @@ impl PcmStream {
 
 impl Drop for PcmStream {
     fn drop(&mut self) {
-        self.provider.reset(Some(&self.key));
+        self.reset();
     }
 }

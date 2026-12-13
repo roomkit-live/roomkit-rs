@@ -160,7 +160,9 @@ impl Inner {
                     .then_some(options.output_sample_rate)
             };
             if let Some(rate) = rate
-                && let Some(audio) = wiring.recording_audio(&entry.session, rate, organization)?
+                && let Some(audio) = wiring
+                    .recording_audio(&entry.session, rate, organization)
+                    .await?
             {
                 drop(entry.room_audio.set(audio));
                 let ending = *entry.ending.borrow();

@@ -188,10 +188,11 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             .recording
             .as_ref()
             .is_none_or(|c| c.audio)
-            && let Some(audio) =
-                kit.inner
-                    .wiring()
-                    .recording_audio(&self.session, 16_000, organization)?
+            && let Some(audio) = kit
+                .inner
+                .wiring()
+                .recording_audio(&self.session, 16_000, organization)
+                .await?
         {
             drop(input.0.room_audio.set(audio));
             let stopped = *input.0.stopped.borrow();

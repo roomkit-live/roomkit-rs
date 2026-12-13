@@ -43,6 +43,14 @@ async fn audio_queued_before_consent_is_not_replayed() -> Result<(), ChannelErro
 
 #[tokio::test]
 async fn resampling_history_stays_with_the_original_recorder() -> Result<(), ChannelError> {
+    for rate in [16_000, 48_000] {
+        check_history(rate).await?;
+    }
+    Ok(())
+}
+
+async fn check_history(rate: u32) -> Result<(), ChannelError> {
+    let samples = usize::try_from(rate / 50)?;
     let kit = RoomKit::new(RoomKitOptions::default());
     let id = ChannelId::new("rt")?;
     let transport = Arc::new(MockRealtimeTransport::new());
@@ -51,6 +59,7 @@ async fn resampling_history_stays_with_the_original_recorder() -> Result<(), Cha
         Arc::new(MockRealtimeProvider::default()),
         Arc::<MockRealtimeTransport>::clone(&transport),
         RealtimeVoiceChannelOptions {
+            transport_sample_rate: Some(rate),
             recording: Some(ChannelRecordingConfig {
                 audio: true,
                 ..Default::default()
@@ -73,7 +82,7 @@ async fn resampling_history_stays_with_the_original_recorder() -> Result<(), Cha
         )
         .await?;
     transport
-        .simulate_client_audio(&session, 3000_i16.to_le_bytes().repeat(320).into())
+        .simulate_client_audio(&session, 3000_i16.to_le_bytes().repeat(samples).into())
         .await?;
     kit.start_room_recording(
         &room,
@@ -82,7 +91,7 @@ async fn resampling_history_stays_with_the_original_recorder() -> Result<(), Cha
     )
     .await?;
     transport
-        .simulate_client_audio(&session, vec![0; 640].into())
+        .simulate_client_audio(&session, vec![0; samples * 2].into())
         .await?;
     channel.end_session(&session).await;
     kit.close().await?;
@@ -166,6 +175,30 @@ async fn stop_does_not_publish_old_urls_to_a_recreated_room() -> Result<(), Chan
     assert!(kit.store().delete_room(&room).await?);
     other.organization_id = Some("other".into());
     kit.store().create_room(other).await?;
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(id.clone(), VoiceChannelOptions::default())?;
+    kit.register_channel(framework_aware(voice))?;
+    kit.attach_channel(&room, &id, AttachChannelOptions::default())
+        .await?;
+    let session = roomkit::voice::VoiceSession::new(
+        "replacement".into(),
+        room.clone(),
+        ParticipantId::new("bob")?,
+        id.clone(),
+        Default::default(),
+    );
+    let result = kit
+        .join(
+            &room,
+            &id,
+            roomkit::voice::JoinOptions {
+                session: Some(Arc::new(session)),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(rec.tracks.lock().unwrap().is_empty());
     assert!(matches!(
         kit.room_recordings(&room, roomkit::RoomRecordingsOptions::default())
             .await,
@@ -205,5 +238,52 @@ async fn shutdown_releases_a_shared_provider_after_the_pending_batch_rolls_back(
     tokio::time::timeout(Duration::from_secs(2), rec.released.notified()).await?;
     assert_eq!(rec.stopped_at_close.load(Ordering::SeqCst), 2);
     assert_eq!(rec.closed.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn classic_normalization_cannot_replay_pre_consent_audio() -> Result<(), ChannelError> {
+    use roomkit::voice::{AudioFormat, AudioPipelineContract, pipeline::AudioPipelineConfig};
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            pipeline: Some(AudioPipelineConfig {
+                contract: Some(AudioPipelineContract {
+                    transport_inbound_format: AudioFormat {
+                        sample_rate: 48_000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let first = Arc::new(Recorder::default());
+    let late = Arc::new(Recorder::default());
+    let session = channels::join(&kit, &id, &first, "alice").await?;
+    let input = voice.bound_input(&session).ok_or("missing input")?;
+    let chunk = |sample: i16| AudioChunk {
+        sample_rate: 48_000,
+        ..AudioChunk::new(sample.to_le_bytes().repeat(960).into())
+    };
+    input.feed_audio(chunk(3000)).await?;
+    kit.start_room_recording(
+        &session.room_id,
+        vec![late.binding()],
+        roomkit::StartRoomRecordingOptions::default(),
+    )
+    .await?;
+    input.feed_audio(chunk(0)).await?;
+    input.finish_input();
+    input.wait().await?;
+    kit.close().await?;
+    let silent = late.data.lock().unwrap();
+    assert!(!silent.is_empty());
+    assert!(silent.iter().flat_map(|(_, data)| data).all(|b| *b == 0));
     Ok(())
 }

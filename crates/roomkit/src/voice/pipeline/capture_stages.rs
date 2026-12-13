@@ -17,6 +17,7 @@ pub(in crate::voice) struct CaptureStages {
     agc: Option<Arc<dyn AgcProvider>>,
     native_gain: bool,
     converter: Option<PcmStream>,
+    recording_epoch: Option<u64>,
     denoiser: Option<Arc<dyn DenoiserProvider>>,
     taps: Option<DebugTapSession>,
 }
@@ -38,6 +39,7 @@ impl CaptureStages {
             echo,
             agc,
             native_gain,
+            recording_epoch: None,
             converter: pipeline.and_then(|p| {
                 Some(PcmStream::new(
                     p.resampler.clone()?,
@@ -48,6 +50,24 @@ impl CaptureStages {
             denoiser: pipeline.and_then(|p| p.denoiser.clone()),
             taps,
         }
+    }
+
+    // A transport converter can retain part of a microphone block.
+    // Cut its history at consent without bypassing DTMF redaction.
+    pub(in crate::voice) fn normalize_capture(
+        &mut self,
+        frame: AudioFrame,
+        epoch: u64,
+    ) -> Result<AudioFrame, ChannelError> {
+        if self
+            .recording_epoch
+            .replace(epoch)
+            .is_some_and(|old| old != epoch)
+            && let Some(converter) = &self.converter
+        {
+            converter.reset();
+        }
+        self.normalize(frame)
     }
 
     pub(in crate::voice) fn normalize(

@@ -63,6 +63,14 @@ impl Inner {
             return Ok(());
         }
         let rate = lock(&entry.flows.rates).input.clone();
+        // The provider's filter still holds samples from before a new
+        // recorder's consent. Give each recorder the source PCM instead.
+        let recorded = entry.room_audio.get().map(|track| {
+            let source = rate
+                .as_ref()
+                .map_or_else(|| lock(&self.options).input_sample_rate, |r| r.src);
+            (track, audio.clone(), source)
+        });
         let data = super::rates::Rate::convert(rate, Some(audio)).await?;
         if !entry.live()
             || matches!(
@@ -76,9 +84,8 @@ impl Inner {
         if entry.flows.input_muted() {
             return Ok(());
         }
-        if let Some(track) = entry.room_audio.get() {
-            let rate = lock(&self.options).input_sample_rate;
-            track.realtime(&data, rate, false, epoch);
+        if let Some((track, raw, source)) = recorded {
+            track.realtime(&raw, source, false, epoch);
         }
         let mut ending = entry.ending.subscribe();
         tokio::select! {

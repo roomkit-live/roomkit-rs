@@ -24,12 +24,19 @@ impl TurnWiring {
     /// # Errors
     /// A recorder refused the track.
     #[doc(hidden)]
-    pub fn recording_audio(
+    pub async fn recording_audio(
         &self,
         session: &VoiceSession,
         rate: u32,
         organization: Option<&str>,
     ) -> Result<Option<SessionAudio>, RoomKitError> {
+        let Some(tracks) = self.kit.recording_room(&session.room_id)? else {
+            return Ok(None);
+        };
+        let room = self.kit.room(session.room_id.clone()).await?;
+        if !room.is_some_and(|r| tracks.key.matches(&r)) {
+            return Err(RoomKitError::RoomNotFound(session.room_id.clone()));
+        }
         let track = RecordingTrack {
             id: format!("audio:{}", session.id),
             kind: "audio".into(),
@@ -39,9 +46,8 @@ impl TurnWiring {
             sample_rate: Some(rate),
             ..Default::default()
         };
-        Ok(self
-            .kit
-            .recording_track(&session.room_id, organization, track)?
+        Ok(tracks
+            .add(organization, track)?
             .map(|feed| SessionAudio { feed }))
     }
 }
