@@ -179,6 +179,7 @@ pub(crate) struct Run {
     pub(crate) capture: crate::capture::Sources,
     /// The audio focuses the steps build (README, "Scripted audio focus").
     pub(crate) focus: crate::audio_focus::Focuses,
+    pub(crate) room_recordings: crate::room_recording::Fixtures,
     pub(crate) recording_channels: crate::voice_recording::Channels,
     pub(crate) voice_channels: Mutex<crate::realtime_session::Channels>,
     pub(crate) captured_errors: Mutex<HashMap<String, roomkit::RoomKitError>>,
@@ -383,6 +384,7 @@ impl Run {
             capture: crate::capture::Sources::default(),
             focus: crate::audio_focus::Focuses::default(),
             voice_channels: Mutex::default(),
+            room_recordings: crate::room_recording::Fixtures::default(),
             recording_channels: Mutex::default(),
             captured_errors: Mutex::default(),
             turn_workers: Mutex::default(),
@@ -873,7 +875,7 @@ impl Run {
         if let Some(pending_id) = request["pending_id"].as_str() {
             saw_request(&mut lock(&self.observed), pending_id);
         }
-        self.record_payload_hook(name, trigger, room_id, "request", request);
+        self.record_payload_hook(name, trigger, room_id, "request", request, None);
     }
 
     pub(crate) fn record_payload_hook(
@@ -883,6 +885,7 @@ impl Run {
         room_id: &str,
         member: &str,
         payload: Value,
+        context: Option<&RoomContext>,
     ) {
         if !self.recording.load(Ordering::SeqCst) {
             return;
@@ -892,6 +895,11 @@ impl Run {
             "room_id": room_id,
             "event": null,
         });
+        if member == "recording"
+            && let Some(context) = context
+        {
+            call["context_room"] = json!(context.room);
+        }
         call[member] = payload;
         let mut observed = lock(&self.observed);
         observed
@@ -1321,6 +1329,10 @@ impl Run {
 const KIT_CALLS: &[&str] = &[
     "process_inbound",
     "create_room",
+    "recording.start",
+    "recording.list",
+    "recording.track",
+    "recording.stop",
     "attach_channel",
     "deliver",
     "add_room_hook",

@@ -487,6 +487,8 @@ impl HookTrigger {
         matches!(
             self,
             Self::OnSessionStarted
+                | Self::OnRecordingStarted
+                | Self::OnRecordingStopped
                 | Self::OnRealtimeTextInjected
                 | Self::OnRealtimeDelegation
                 | Self::OnDeliveryStatus

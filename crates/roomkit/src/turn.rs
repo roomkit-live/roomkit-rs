@@ -1498,6 +1498,12 @@ pub(crate) trait TurnKit: Send + Sync {
         room: RoomId,
         participant: ParticipantId,
     ) -> BoxFuture<'static, Result<Option<&'static str>, RoomKitError>>;
+    fn recording_track(
+        &self,
+        room: &RoomId,
+        scope: Option<&str>,
+        track: crate::recorder::RecordingTrack,
+    ) -> Result<Option<crate::recorder::RoomRecordingFeed>, RoomKitError>;
     fn admit_voice_session(
         &self,
         room: RoomId,
@@ -1736,6 +1742,18 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
             let record = kit.store().get_participant(&room, &participant).await?;
             Ok(record.map(|record| roomkit_core::rules::roles::role_name(record.role)))
         })
+    }
+    fn recording_track(
+        &self,
+        room: &RoomId,
+        scope: Option<&str>,
+        track: crate::recorder::RecordingTrack,
+    ) -> Result<Option<crate::recorder::RoomRecordingFeed>, RoomKitError> {
+        let inner = self.upgrade().ok_or(RoomKitError::KitClosed)?;
+        let Some(tracks) = inner.recordings.find(room) else {
+            return Ok(None);
+        };
+        tracks.add(room, scope, track)
     }
     fn admit_voice_session(
         &self,

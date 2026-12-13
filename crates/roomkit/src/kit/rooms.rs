@@ -68,7 +68,7 @@ impl<S: ConversationStore> RoomKit<S> {
             .room_id
             .as_ref()
             .is_some_and(|room_id| self.earlier_room_left(room_id));
-        if orchestration.is_none() && !forgets {
+        if orchestration.is_none() && !forgets && options.recorders.is_empty() {
             let room = self.create_room_record(options, true).await?;
             // A registration that began once the id was checked counts the
             // room as holding it.
@@ -91,7 +91,13 @@ impl<S: ConversationStore> RoomKit<S> {
         options: CreateRoomOptions<S>,
         orchestration: Option<Arc<dyn Orchestration<S>>>,
     ) -> Result<Room, RoomKitError> {
-        let room = self.create_room_record(options, false).await?;
+        let room = if options.recorders.is_empty() {
+            let room = self.create_room_record(options, false).await?;
+            self.prepare_new_room(&room);
+            room
+        } else {
+            self.create_recorded_room(options).await?
+        };
         self.set_up_created_room(&room, orchestration).await?;
         let announce = AnnounceRoomCreated::new(self.config(), room.id.clone());
         let announce = RefusedOnceSealed::new(announce, Arc::clone(&self.inner.tasks));
@@ -120,6 +126,7 @@ impl<S: ConversationStore> RoomKit<S> {
         if orchestration.is_none() && !self.earlier_room_left(&room.id) {
             return Ok(());
         }
+        self.prepare_new_room(room);
         self.set_up_created_room(room, orchestration).await
     }
 
@@ -127,9 +134,23 @@ impl<S: ConversationStore> RoomKit<S> {
     /// record or ephemeral subscriptions, which a room created with the id
     /// takes back.
     fn earlier_room_left(&self, room_id: &RoomId) -> bool {
-        self.holds_strategy_record(room_id)
+        self.inner.recordings.find(room_id).is_some()
+            || self.holds_strategy_record(room_id)
             || self.has_room_hooks_to_settle(room_id)
             || self.inner.room_subscriptions.holds(room_id)
+    }
+
+    // Clear earlier consent and hooks once, before announcing any recording.
+    pub(super) fn prepare_new_room(&self, room: &Room) {
+        // Its old context is gone. Never give the replacement room the old URLs.
+        let ended = self.inner.recordings.end(&room.id);
+        if !ended.is_empty() {
+            tracing::info!(
+                count = ended.len(),
+                "finalized recordings of a replaced room"
+            );
+        }
+        self.forget_room_hooks(&room.id, room.created_at);
     }
 
     /// `room`, written and not yet announced, set up: what an earlier room
@@ -139,9 +160,6 @@ impl<S: ConversationStore> RoomKit<S> {
         room: &Room,
         orchestration: Option<Arc<dyn Orchestration<S>>>,
     ) -> Result<(), RoomKitError> {
-        // The room hooks registered while an earlier room held the id
-        // belonged to that room, and so did the strategy recorded for it.
-        self.forget_room_hooks(&room.id, room.created_at);
         // So were its subscriptions to the room's ephemerals (RFC §8.4).
         for subscription_id in self.inner.room_subscriptions.earlier_room(&room.id) {
             self.inner.realtime.unsubscribe(&subscription_id).await;
@@ -156,7 +174,7 @@ impl<S: ConversationStore> RoomKit<S> {
 
     /// The room `options` describes, written, its creation announced when
     /// `announced`.
-    async fn create_room_record(
+    pub(super) async fn create_room_record(
         &self,
         options: CreateRoomOptions<S>,
         announced: bool,

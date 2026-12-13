@@ -446,7 +446,7 @@ pub(super) async fn send(
                 && !chunk.data.is_empty()
             {
                 bound.level::<false>(&chunk.data).await;
-                bound.media.sent(&bound.session, chunk);
+                bound.media.sent(bound, chunk);
                 bound.dialogue.capture(chunk);
                 length.add(chunk);
                 lock(&bound.playing).note_chunk(length.duration());

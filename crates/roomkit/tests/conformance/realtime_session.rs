@@ -58,6 +58,7 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tool_result_images",
             "skills",
             "script_executor",
+            "recording",
             "skill_delivery_mode",
             "native_tools",
             "mcp_servers",
@@ -221,6 +222,15 @@ fn mock_options(config: &Value) -> roomkit_realtime::MockRealtimeProviderOptions
     }
 }
 
+fn recording(config: &Value) -> Result<Option<roomkit::recorder::ChannelRecordingConfig>, String> {
+    Ok(
+        optional(config, "recording")?.map(|audio| roomkit::recorder::ChannelRecordingConfig {
+            audio,
+            ..Default::default()
+        }),
+    )
+}
+
 impl Fixture {
     pub(crate) fn new(
         id: ChannelId,
@@ -283,6 +293,7 @@ impl Fixture {
             Arc::<Provider>::clone(&provider),
             Arc::<RecordingTransport>::clone(&transport),
             RealtimeVoiceChannelOptions {
+                recording: recording(config)?,
                 server_instructions: crate::agents::server_instructions(config)?,
                 human_input_handler: config
                     .get("human_input")

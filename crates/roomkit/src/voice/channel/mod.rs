@@ -61,6 +61,8 @@ use tokio::sync::{mpsc, watch};
     reason = "independent options mirror VoiceChannel's Python constructor"
 )]
 pub struct VoiceChannelOptions {
+    /// Room audio is included unless an explicit configuration opts out (RFC §12.11).
+    pub recording: Option<crate::recorder::ChannelRecordingConfig>,
     /// Deliver replies over the live transport (default true). Offline storage is unsupported.
     pub streaming: bool,
     /// Drop excess input frames in each per-session one-second window.
@@ -174,6 +176,7 @@ impl VoiceChannelOptions {
 impl Default for VoiceChannelOptions {
     fn default() -> Self {
         Self {
+            recording: None,
             streaming: true,
             max_audio_frames_per_second: None,
             max_sentences: None,
@@ -285,6 +288,7 @@ struct Stages {
 }
 
 struct Bound {
+    room_audio: OnceLock<crate::recorder::SessionAudio>,
     readiness: Mutex<signals::Readiness>,
     bridge_converter: Mutex<Option<super::pipeline::pcm_stream::PcmStream>>,
     media: Arc<media::Media>,
@@ -641,7 +645,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
             || recording.is_some();
         let monitor =
             native_report::Monitor::configured(options, &session.id, recognizer.streams_words);
-        let active = monitor.is_some()
+        let room_media = options.recording.as_ref().is_none_or(|c| c.audio)
+            && self
+                .0
+                .kit
+                .get()
+                .and_then(WeakRoomKit::upgrade)
+                .is_some_and(|kit| kit.inner.recordings.find(room_id).is_some());
+        let active = room_media
+            || monitor.is_some()
             || pipeline.is_some_and(|p| p.contract.is_some())
             || recognizer.provider.is_some()
             || vad.is_some()
@@ -701,6 +713,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self.0.kit.get();
         let room_id = &session.room_id;
         Arc::new(Bound {
+            room_audio: OnceLock::new(),
             readiness: Mutex::default(),
             bridge_converter: Mutex::default(),
             media: Arc::clone(&self.0.media),
@@ -862,6 +875,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         bound.cut.send_modify(|v| *v = v.wrapping_add(1));
         self.0.media.remove(&bound.session);
+        if let Some(audio) = bound.room_audio.get() {
+            audio.close();
+        }
         if let Some(backend) = &bound.backend {
             backend.interrupt(&bound.session);
         }

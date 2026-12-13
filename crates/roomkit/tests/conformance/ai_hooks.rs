@@ -30,6 +30,9 @@ pub(crate) const AI_EVENTS: [&str; 2] = ["before_ai_generation", "ai_response"];
 pub(crate) trait Scripted: TurnPayload {
     /// The member a hook's call records it under.
     const MEMBER: &'static str;
+    fn member(&self) -> &'static str {
+        Self::MEMBER
+    }
 
     /// The payload as the scenario reads it.
     fn record(&self) -> Value;
@@ -340,7 +343,14 @@ pub(crate) fn turn_hook_handler<P: Scripted>(
                 return Ok(allow);
             };
             let room_id = context.room.id.to_string();
-            run.record_payload_hook(&name, &trigger, &room_id, P::MEMBER, payload.record());
+            run.record_payload_hook(
+                &name,
+                &trigger,
+                &room_id,
+                payload.member(),
+                payload.record(),
+                Some(&context),
+            );
             let Some(reaction) = reactions.pick(&json!({ "room_id": room_id })) else {
                 return Ok(allow);
             };

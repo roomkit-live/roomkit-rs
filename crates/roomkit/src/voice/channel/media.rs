@@ -68,13 +68,23 @@ impl Media {
         }
     }
 
-    pub(super) fn sent(&self, session: &VoiceSession, chunk: &AudioChunk) {
+    pub(super) fn sent(&self, bound: &Bound, chunk: &AudioChunk) {
+        let session = &bound.session;
+        if let Some(audio) = bound.room_audio.get() {
+            match super::capture::to_frame(chunk) {
+                Ok(frame) => audio.playback(&frame),
+                Err(error) => tracing::warn!(%error,"skipping non-PCM playback on room track"),
+            }
+        }
         let taps = lock(&self.outbound).clone();
         for tap in taps {
             tap(session, &chunk.data, chunk.sample_rate);
         }
     }
     pub(super) fn received(&self, bound: &Bound, frame: &AudioFrame) {
+        if let Some(audio) = bound.room_audio.get() {
+            audio.microphone(frame);
+        }
         let taps = lock(&self.inbound).clone();
         for tap in taps {
             tap(&bound.session, frame);

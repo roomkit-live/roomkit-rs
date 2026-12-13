@@ -297,6 +297,8 @@ impl Normalizer {
         // A participant's or an identity's id is the scenario's own (RFC
         // §5.5, §5.6), and an ACP option's id, are not event ids.
         let own_id = object.contains_key("identification")
+            || (object.get("scope").is_some_and(|scope| scope == "room")
+                && object.contains_key("id"))
             || object.contains_key("channel_addresses")
             || (object.contains_key("gender")
                 && object.contains_key("language")
@@ -312,7 +314,7 @@ impl Normalizer {
                 .and_then(|raw| self.index_member(object, key, raw));
             let normalized = match index {
                 Some(index) => index,
-                None if own_id && key == "id" => item.clone(),
+                None if (own_id && key == "id") || key == "recording_id" => item.clone(),
                 None => self.value_under(item, Some(key)),
             };
             result.insert(self.key(key), normalized);

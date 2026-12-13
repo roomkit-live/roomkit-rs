@@ -412,7 +412,7 @@ pub(super) fn bridged(
     {
         out.feed_reference(&processed, false);
     }
-    bound.media.sent(&bound.session, &chunk);
+    bound.media.sent(bound, &chunk);
     Ok(chunk)
 }
 

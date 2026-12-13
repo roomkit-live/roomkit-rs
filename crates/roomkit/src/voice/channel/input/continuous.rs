@@ -56,7 +56,7 @@ async fn stage<S: ConversationStore>(
         && !bound.filters_audio()
         && bound.diarization.is_none()
         && bound.media.bridge.is_none()
-        && bound.media.observes()
+        && (bound.media.observes() || bound.room_audio.get().is_some())
     {
         super::super::capture::frame(kit, bound, &input).await?;
     }

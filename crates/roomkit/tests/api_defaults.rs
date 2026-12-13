@@ -195,6 +195,8 @@ fn create_room_options_defaults_as_python() {
     assert!(defaults.organization_id.is_none());
     // roomkit.RoomKit.create_room(room_id) = None
     assert!(defaults.room_id.is_none());
+    // roomkit.RoomKit.create_room(recorders) = None
+    assert!(defaults.recorders.is_empty());
     // roomkit.RoomKit.create_room(timers) = None
     assert!(defaults.timers.is_none());
 }
@@ -2105,6 +2107,8 @@ fn continuous_voice_channel_defaults() {
     // roomkit.VoiceChannel.wait_playback_done(timeout) = 15.0
     assert_eq!(wait.timeout, Duration::from_secs(15));
     let options = roomkit::VoiceChannelOptions::default();
+    // roomkit.VoiceChannel.__init__(recording) = None
+    assert!(options.recording.is_none());
     // roomkit.VoiceChannel.__init__(pipeline) = None
     assert!(options.pipeline.is_none());
     // roomkit.VoiceChannel.__init__(backend) = None
@@ -2458,4 +2462,38 @@ fn classic_voice_join_defaults() {
     assert!(options.backend.is_none());
     // roomkit.RoomKit.join(organization_id) = None
     assert!(options.organization_id.is_none());
+}
+
+#[test]
+fn room_recording_defaults_match_python() {
+    // roomkit.RoomKit.add_room_recording_track(organization_id) = None
+    assert!(
+        roomkit::AddRoomRecordingTrackOptions::default()
+            .organization_id
+            .is_none()
+    );
+    // roomkit.RoomKit.room_recordings(organization_id) = None
+    assert!(
+        roomkit::RoomRecordingsOptions::default()
+            .organization_id
+            .is_none()
+    );
+    // roomkit.RoomKit.start_room_recording(organization_id) = None
+    assert!(
+        roomkit::StartRoomRecordingOptions::default()
+            .organization_id
+            .is_none()
+    );
+    // roomkit.RoomKit.stop_room_recording(organization_id) = None
+    assert!(
+        roomkit::StopRoomRecordingOptions::default()
+            .organization_id
+            .is_none()
+    );
+    // roomkit.recorder.RoomRecordingFeed.feed(timestamp_ms) = None
+    assert!(
+        roomkit::recorder::FeedOptions::default()
+            .timestamp_ms
+            .is_none()
+    );
 }

@@ -67,6 +67,7 @@ mod registry;
 mod room_created;
 mod room_hook_lifetime;
 mod room_hooks;
+mod room_recording;
 mod room_settings;
 mod room_subscriptions;
 mod rooms;
@@ -122,13 +123,14 @@ pub use self::members::{
 };
 pub use self::named_hooks::{DisableRoomHookOptions, EnableRoomHookOptions};
 pub use self::options::{
-    ArchiveRoomOptions, AttachChannelOptions, CheckAllTimersOptions, CheckRoomTimersOptions,
-    CloseRoomOptions, CommitEventOptions, CreateRoomOptions, DeleteEventOptions,
-    DetachChannelOptions, GetBindingOptions, GetRoomOptions, GetTimelineOptions,
-    ListBindingsOptions, ListMembersOptions, MuteOptions, PauseRoomOptions, PostOptions,
-    ProcessInboundOptions, ReopenRoomOptions, ResumeRoomOptions, RoomKitOptions, SendEventOptions,
-    SetAccessOptions, SetAgentResponsePolicyOptions, SetRoomTimersOptions, SetVisibilityOptions,
-    UnmuteOptions, UpdateBindingMetadataOptions, UpdateEventOptions,
+    AddRoomRecordingTrackOptions, ArchiveRoomOptions, AttachChannelOptions, CheckAllTimersOptions,
+    CheckRoomTimersOptions, CloseRoomOptions, CommitEventOptions, CreateRoomOptions,
+    DeleteEventOptions, DetachChannelOptions, GetBindingOptions, GetRoomOptions,
+    GetTimelineOptions, ListBindingsOptions, ListMembersOptions, MuteOptions, PauseRoomOptions,
+    PostOptions, ProcessInboundOptions, ReopenRoomOptions, ResumeRoomOptions, RoomKitOptions,
+    RoomRecordingsOptions, SendEventOptions, SetAccessOptions, SetAgentResponsePolicyOptions,
+    SetRoomTimersOptions, SetVisibilityOptions, StartRoomRecordingOptions,
+    StopRoomRecordingOptions, UnmuteOptions, UpdateBindingMetadataOptions, UpdateEventOptions,
 };
 pub use self::output::{MuteOutputOptions, UnmuteOutputOptions};
 pub use self::read_markers::{ListReadMarkersOptions, MarkAllReadOptions, MarkReadOptions};
@@ -330,6 +332,9 @@ pub(crate) struct Inner<S> {
     pub(crate) default_orchestration: Option<Arc<dyn crate::Orchestration<S>>>,
     /// The strategies installed through the kit, by room (RFC §19.7).
     pub(crate) room_strategies: strategies::RoomStrategies<S>,
+    /// Recording handles belong to the kit that opened them (RFC §12.11).
+    pub(crate) recordings: crate::recorder::Registry,
+    on_recording_room_close: Box<dyn Fn(&RoomId) + Send + Sync>,
     /// The room hooks waiting for the room created under their id: a
     /// room's hooks end with the room (RFC §9.1, §17.2).
     pub(crate) room_hook_lifetime: room_hook_lifetime::RoomHookLifetime,
@@ -504,6 +509,8 @@ impl<S: ConversationStore> RoomKit<S> {
             delivery_keys: Arc::default(),
             default_orchestration: orchestration,
             room_strategies: strategies::RoomStrategies::default(),
+            recordings: crate::recorder::Registry::default(),
+            on_recording_room_close: room_recording::on_room_close(Weak::clone(kit)),
             room_hook_lifetime: room_hook_lifetime::RoomHookLifetime::default(),
             room_subscriptions: room_subscriptions::RoomSubscriptions::default(),
             turn_runners: crate::turn_runners::TurnRunners::default(),
@@ -814,6 +821,7 @@ impl<S> Inner<S> {
             &notice
         {
             self.agent_presence.forget(room_id, None);
+            (self.on_recording_room_close)(room_id);
             (self.on_presence_room_close)(room_id);
         }
         let event = FrameworkEvent::of(notice, self.environment.now());

@@ -70,6 +70,10 @@ impl Inner {
         if entry.flows.input_muted() {
             return Ok(());
         }
+        if let Some(track) = entry.room_audio.get() {
+            let rate = lock(&self.options).input_sample_rate;
+            track.realtime(&data, rate, false);
+        }
         let mut ending = entry.ending.subscribe();
         tokio::select! {
             biased;

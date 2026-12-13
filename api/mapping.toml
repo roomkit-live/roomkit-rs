@@ -44,6 +44,7 @@ builtin_payloads = ["roomkit::model::Visibility::Channels"]
 # The Python packages a Rust module's items are looked for in, in order. A
 # module not listed takes its closest listed parent's.
 [rules.packages]
+"roomkit::recorder" = ["roomkit.recorder"]
 "roomkit::sources" = ["roomkit.sources"]
 roomkit = ["roomkit"]
 "roomkit::model" = ["roomkit", "roomkit.models"]
@@ -1095,15 +1096,6 @@ reason = "Rust has no decorator: the decorated function is the call's argument, 
 [[missing]]
 python = "roomkit.RoomKit"
 members = [
-    "add_room_recording_track", "room_recordings", "start_room_recording",
-    "stop_room_recording",
-]
-scope = "media"
-reason = "not in 0.x: recording"
-
-[[missing]]
-python = "roomkit.RoomKit"
-members = [
     "connect_websocket", "disconnect_websocket",
     "subscribe_websocket", "unsubscribe_websocket",
 ]
@@ -1138,12 +1130,6 @@ python = "roomkit.RoomKit.__init__"
 params = ["stt", "tts", "voice"]
 scope = "media"
 reason = "not in 0.x: voice"
-
-[[missing]]
-python = "roomkit.RoomKit.create_room"
-params = ["recorders"]
-scope = "media"
-reason = "not in 0.x: recording"
 
 [[exception]]
 rust = "roomkit_ai::ToolPolicy::resolve"
@@ -2148,9 +2134,9 @@ reason = "language: the two Python skill_delivery_mode string values are a Rust 
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel.__init__"
-params = ["pipeline", "recording"]
+params = ["pipeline"]
 scope = "media"
-reason = "Audio processing and recording belong to subsequent media lots."
+reason = "Realtime audio processing belongs to a subsequent media lot."
 
 [[missing]]
 python = "roomkit.RealtimeVoiceChannel"
@@ -2401,12 +2387,6 @@ params = ["language", "gender", "query"]
 approved = "2026-12-03"
 reason = "language: None leaves the corresponding voice catalog filter unset."
 
-
-[[missing]]
-python = "roomkit.VoiceChannel.__init__"
-params = ["recording"]
-scope = "media"
-reason = "Room-wide recording (§12.11) is separate from the session recorder in the audio pipeline."
 
 [[exception]]
 python = "roomkit.VoiceChannel.bind_session"

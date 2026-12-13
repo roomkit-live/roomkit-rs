@@ -41,6 +41,12 @@ fn session_inject_text_options_match_python() {
 
 #[test]
 fn session_ending_defaults_match_python() {
+    // roomkit.RealtimeVoiceChannel.__init__(recording) = None
+    assert!(
+        roomkit_realtime::RealtimeVoiceChannelOptions::default()
+            .recording
+            .is_none()
+    );
     // roomkit.RealtimeVoiceChannel.__init__(session_ending) = None
     assert!(
         RealtimeVoiceChannelOptions::default()

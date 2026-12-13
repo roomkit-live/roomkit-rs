@@ -56,14 +56,18 @@ impl Scripted for roomkit::voice::VadAudioLevelEvent {
 }
 
 macro_rules! recording {
-    ($event:ty) => {
+    ($event:ty $(,$extra:ident)?) => {
         impl Scripted for $event {
             const MEMBER: &'static str = "voice";
             fn record(&self) -> Value {
+                if self.session.is_none(){
+                    return json!({"room_id":self.room_id,"recording_id":self.id $(,stringify!($extra):self.$extra)?});
+                }
                 let mut v = self.session.as_deref().map_or_else(|| json!({}), voice);
                 v["id"] = json!(self.id);
                 v
             }
+            fn member(&self)->&'static str{if self.session.is_some(){Self::MEMBER}else{"recording"}}
             fn patched(self, _: &Value) -> Result<Self, String> {
                 Ok(self)
             }
@@ -71,7 +75,7 @@ macro_rules! recording {
     };
 }
 recording!(roomkit::voice::RecordingStartedEvent);
-recording!(roomkit::voice::RecordingStoppedEvent);
+recording!(roomkit::voice::RecordingStoppedEvent, urls);
 
 impl Scripted for roomkit::voice::DtmfDetectedEvent {
     const MEMBER: &'static str = "voice";

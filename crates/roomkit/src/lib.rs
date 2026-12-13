@@ -85,6 +85,7 @@ pub mod providers;
 mod queues;
 mod raised;
 pub mod realtime;
+pub mod recorder;
 mod registered;
 mod room_turns;
 mod router;
@@ -241,14 +242,15 @@ pub use self::kit::{
     RenameMemberOptions, ResolveParticipantOptions,
 };
 pub use self::kit::{
-    AddRoomHookOptions, AgentPresenceOptions, ArchiveRoomOptions, AttachChannelOptions,
-    CheckAllTimersOptions, CheckRoomTimersOptions, CloseRoomOptions, CommitEventOptions,
-    CreateRoomOptions, DeleteEventOptions, DetachChannelOptions, GetBindingOptions, GetRoomOptions,
-    GetTimelineOptions, HasHooksOptions, HookEngine, IdentityHookOptions, ListBindingsOptions,
-    ListMembersOptions, MuteOptions, MuteOutputOptions, PauseRoomOptions, PostOptions,
-    ProcessInboundOptions, RemoveRoomHookOptions, ReopenRoomOptions, ResumeRoomOptions, RoomKit,
-    RoomKitOptions, SendEventOptions, SendGreetingOptions, SetAccessOptions,
-    SetAgentResponsePolicyOptions, SetRoomTimersOptions, SetVisibilityOptions, UnmuteOptions,
+    AddRoomHookOptions, AddRoomRecordingTrackOptions, AgentPresenceOptions, ArchiveRoomOptions,
+    AttachChannelOptions, CheckAllTimersOptions, CheckRoomTimersOptions, CloseRoomOptions,
+    CommitEventOptions, CreateRoomOptions, DeleteEventOptions, DetachChannelOptions,
+    GetBindingOptions, GetRoomOptions, GetTimelineOptions, HasHooksOptions, HookEngine,
+    IdentityHookOptions, ListBindingsOptions, ListMembersOptions, MuteOptions, MuteOutputOptions,
+    PauseRoomOptions, PostOptions, ProcessInboundOptions, RemoveRoomHookOptions, ReopenRoomOptions,
+    ResumeRoomOptions, RoomKit, RoomKitOptions, RoomRecordingsOptions, SendEventOptions,
+    SendGreetingOptions, SetAccessOptions, SetAgentResponsePolicyOptions, SetRoomTimersOptions,
+    SetVisibilityOptions, StartRoomRecordingOptions, StopRoomRecordingOptions, UnmuteOptions,
     UnmuteOutputOptions, UpdateBindingMetadataOptions, UpdateEventOptions, WeakRoomKit,
 };
 pub use self::kit::{

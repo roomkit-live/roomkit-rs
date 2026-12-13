@@ -186,6 +186,9 @@ pub(crate) fn error_of(error: &RoomKitError) -> Option<Value> {
             let verb = message.split(" needs a turn: ").next().unwrap_or_default();
             json!({ "name": "needs_turn", "reason": verb })
         }
+        RoomKitError::Runtime(message) if message.starts_with("room recorder: ") => {
+            named("provider_failed")
+        }
         RoomKitError::Store(_) => named("store_failed"),
         RoomKitError::VerificationRefused { reason } => {
             json!({ "name": "verification_refused", "reason": reason })

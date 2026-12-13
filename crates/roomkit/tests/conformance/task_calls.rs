@@ -536,7 +536,7 @@ pub(crate) fn payload_hook_handler<P: Serialize + Send + 'static>(
                 return Ok(allow);
             };
             let room_id = context.room.id.to_string();
-            run.record_payload_hook(&name, &trigger, &room_id, member, payload);
+            run.record_payload_hook(&name, &trigger, &room_id, member, payload, None);
             if let Some(reaction) = reactions.pick(&json!({ "room_id": room_id })) {
                 perform(&run, &reaction, &Scope::in_room(&room_id)).await?;
             }

@@ -15,6 +15,7 @@ tokio::task_local! {
 }
 
 pub(crate) struct Entry {
+    pub(crate) room_audio: std::sync::OnceLock<roomkit::recorder::SessionAudio>,
     pub(crate) agent: std::sync::Mutex<Option<Arc<roomkit_ai::VoiceAgent>>>,
     pub(crate) session: Arc<VoiceSession>,
     pub(crate) delegations: crate::flows::Ledger,
@@ -39,6 +40,7 @@ impl Entry {
             .upgrade()
             .and_then(|inner| lock(&inner.wiring).clone());
         Arc::new(Self {
+            room_audio: std::sync::OnceLock::new(),
             agent: std::sync::Mutex::default(),
             session,
             owner,
@@ -89,6 +91,7 @@ impl Inner {
         participant: ParticipantId,
         connection: crate::SessionConnection,
         metadata: Metadata,
+        organization: Option<&str>,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
         let deferred = matches!(&connection, crate::SessionConnection::Deferred(_));
         let entry = Entry::new(
@@ -117,7 +120,7 @@ impl Inner {
         let result = tokio::select! {
             biased;
             _ = ending.wait_for(|end| *end) => Err("voice session ended during connection".into()),
-            ready = self.open_and_publish(&entry, connection) => ready,
+            ready = self.open_and_publish(&entry, connection, organization) => ready,
         };
         if result.is_err() || *entry.ending.borrow() {
             self.end(&entry).await;
@@ -135,12 +138,32 @@ impl Inner {
         self: &Arc<Self>,
         entry: &Arc<Entry>,
         connection: crate::SessionConnection,
+        organization: Option<&str>,
     ) -> Result<(), ChannelError> {
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = &wiring {
             wiring.start_realtime_span(&entry.session, self.provider.name());
         }
         self.connect(entry, connection).await?;
+        if let Some(wiring) = &wiring {
+            let rate = {
+                let options = lock(&self.options);
+                options
+                    .recording
+                    .as_ref()
+                    .is_some_and(|c| c.audio)
+                    .then_some(options.output_sample_rate)
+            };
+            if let Some(rate) = rate
+                && let Some(audio) = wiring.recording_audio(&entry.session, rate, organization)?
+            {
+                drop(entry.room_audio.set(audio));
+                let ending = *entry.ending.borrow();
+                if ending && let Some(audio) = entry.room_audio.get() {
+                    audio.close();
+                }
+            }
+        }
         self.open_flows(entry).await?;
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = wiring {
@@ -210,6 +233,9 @@ impl Inner {
         }
         if let Some(reason) = reason {
             entry.session.set_end_reason(reason);
+        }
+        if let Some(audio) = entry.room_audio.get() {
+            audio.close();
         }
         self.cut_session_calls(entry);
         entry.calls_cut.send_replace(true);

@@ -678,7 +678,10 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         "commit_event" => &["room_id", "event"],
         "update_event" => &["room_id", "event_id", "content", "source", "metadata"],
         "delete_event" => &["room_id", "event_id", "cascade_replies"],
-        "create_room" => &["room", "orchestration"],
+        "create_room" => &["room", "orchestration", "recorders"],
+        name if crate::room_recording::arguments(name).is_some() => {
+            crate::room_recording::arguments(name).unwrap_or_default()
+        }
         "pause_room" | "resume_room" | "reopen_room" | "close_room" | "archive_room"
         | "check_timers" | "regenerate_target" | "agent_presence" => {
             &["room_id", "wait_for_online"]

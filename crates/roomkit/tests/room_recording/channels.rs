@@ -1,0 +1,186 @@
+use super::*;
+use roomkit::{
+    AttachChannelOptions, VoiceChannel, VoiceChannelOptions, framework_aware,
+    model::{ChannelId, ParticipantId},
+    recorder::ChannelRecordingConfig,
+    voice::{AudioChunk, JoinOptions, PlayOptions, VoiceSession, VoiceSessionOptions},
+};
+use roomkit_realtime::{
+    MockRealtimeProvider, MockRealtimeTransport, RealtimeVoiceChannel, RealtimeVoiceChannelOptions,
+    StartSessionOptions,
+};
+
+async fn join(
+    kit: &RoomKit,
+    id: &ChannelId,
+    rec: &Arc<Recorder>,
+    name: &str,
+) -> Result<Arc<VoiceSession>, ChannelError> {
+    let room = start(kit, rec).await?;
+    kit.attach_channel(&room, id, AttachChannelOptions::default())
+        .await?;
+    let session = Arc::new(VoiceSession::new(
+        name.to_owned(),
+        room.clone(),
+        ParticipantId::new(name)?,
+        id.clone(),
+        VoiceSessionOptions::default(),
+    ));
+    kit.join(
+        &room,
+        id,
+        JoinOptions {
+            session: Some(session),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+fn wav(sample: i16) -> Vec<u8> {
+    let mut bytes = Vec::from(b"RIFF\x64\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x40\x01\0\0");
+    bytes.extend(sample.to_le_bytes().repeat(160));
+    bytes
+}
+
+async fn speak(
+    voice: &VoiceChannel,
+    session: &VoiceSession,
+    value: i16,
+) -> Result<(), ChannelError> {
+    let input = voice.bound_input(session).ok_or("missing voice input")?;
+    input
+        .feed_audio(AudioChunk::new(value.to_le_bytes().repeat(160).into()))
+        .await?;
+    input.finish_input();
+    tokio::time::timeout(std::time::Duration::from_secs(3), input.wait()).await??;
+    Ok(())
+}
+
+// Python: tests/test_recording_session_scope.py::test_a_session_writes_only_its_own_track
+// Python: tests/test_recording_session_scope.py::test_speech_to_one_room_is_not_mixed_into_another_rooms_recording
+#[tokio::test]
+async fn a_session_writes_only_its_own_track() -> Result<(), ChannelError> {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::new(MockRealtimeTransport::new())),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let a = Arc::new(Recorder::default());
+    let b = Arc::new(Recorder::default());
+    let late = Arc::new(Recorder::default());
+    let alice = join(&kit, &id, &a, "alice").await?;
+    let bob = join(&kit, &id, &b, "bob").await?;
+    voice.play(&bob, wav(2_000), PlayOptions::default()).await?;
+    kit.start_room_recording(
+        &bob.room_id,
+        vec![late.binding()],
+        roomkit::StartRoomRecordingOptions::default(),
+    )
+    .await?;
+    speak(&voice, &alice, 1000).await?;
+    speak(&voice, &bob, 3000).await?;
+    assert_eq!(
+        *a.data.lock().unwrap(),
+        [("audio:alice".to_owned(), 1000_i16.to_le_bytes().repeat(160))]
+    );
+    assert_eq!(
+        *b.data.lock().unwrap(),
+        [("audio:bob".to_owned(), 5000_i16.to_le_bytes().repeat(160))]
+    );
+    assert_eq!(
+        *late.data.lock().unwrap(),
+        [("audio:bob".to_owned(), 3000_i16.to_le_bytes().repeat(160))]
+    );
+    kit.leave(&alice).await?;
+    kit.leave(&bob).await?;
+    for rec in [a, b, late] {
+        assert!(rec.tracks.lock().unwrap().is_empty());
+    }
+    kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn classic_recording_can_be_disabled_on_the_channel() -> Result<(), ChannelError> {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            recording: Some(ChannelRecordingConfig::default()),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice))?;
+    let rec = Arc::new(Recorder::default());
+    let session = join(&kit, &id, &rec, "alice").await?;
+    assert!(rec.tracks.lock().unwrap().is_empty());
+    kit.leave(&session).await?;
+    kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn realtime_records_both_directions_only_when_enabled() -> Result<(), ChannelError> {
+    for enabled in [false, true] {
+        let kit = RoomKit::new(RoomKitOptions::default());
+        let id = ChannelId::new("realtime")?;
+        let provider = Arc::new(MockRealtimeProvider::default());
+        let transport = Arc::new(MockRealtimeTransport::new());
+        let voice = RealtimeVoiceChannel::new(
+            id.clone(),
+            Arc::<MockRealtimeProvider>::clone(&provider),
+            Arc::<MockRealtimeTransport>::clone(&transport),
+            RealtimeVoiceChannelOptions {
+                recording: enabled.then(|| ChannelRecordingConfig {
+                    audio: true,
+                    ..Default::default()
+                }),
+                input_sample_rate: 16_000,
+                output_sample_rate: 16_000,
+                ..Default::default()
+            },
+        )?;
+        kit.register_channel(voice.clone())?;
+        let rec = Arc::new(Recorder::default());
+        let room = start(&kit, &rec).await?;
+        kit.attach_channel(&room, &id, AttachChannelOptions::default())
+            .await?;
+        let session = voice
+            .start_session(
+                room,
+                ParticipantId::new("alice")?,
+                Arc::new(()),
+                StartSessionOptions::default(),
+            )
+            .await?;
+        let mic = 1200_i16.to_le_bytes().repeat(320);
+        let output = (-700_i16).to_le_bytes().repeat(320);
+        transport
+            .simulate_client_audio(&session, mic.clone().into())
+            .await?;
+        provider.simulate_response_start(&session).await?;
+        provider
+            .simulate_audio(&session, output.clone().into())
+            .await?;
+        provider.simulate_response_end(&session).await?;
+        voice.drain_media(&session).await;
+        voice.end_session(&session).await;
+        let id = format!("audio:{}", session.id);
+        let expected = if enabled {
+            vec![(id.clone(), mic), (id, output)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(*rec.data.lock().unwrap(), expected);
+        assert!(rec.tracks.lock().unwrap().is_empty());
+        kit.close().await?;
+    }
+    Ok(())
+}

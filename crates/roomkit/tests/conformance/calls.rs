@@ -385,8 +385,21 @@ async fn cancel_or_steer(
     Ok(Ok(json!(cancelled)))
 }
 
-/// A capture source's or an audio focus's call, when `name` is one.
-async fn device_call(run: &Run, name: &str, spec: &Value) -> Option<Result<Called, Unreadable>> {
+/// Dispatch calls that manage devices, sessions and recordings.
+async fn media_call(
+    run: &std::sync::Arc<Run>,
+    name: &str,
+    spec: &Value,
+) -> Option<Result<Called, Unreadable>> {
+    if crate::room_recording::arguments(name).is_some() {
+        return Some(crate::room_recording::call(run, name, spec).await);
+    }
+    if crate::voice_recording::arguments(name).is_some() {
+        return Some(crate::voice_recording::call(run, name, spec).await);
+    }
+    if crate::realtime_session::arguments(name).is_some() {
+        return Some(crate::realtime_session::call(run, name, spec).await);
+    }
     if crate::capture::arguments(name).is_some() {
         return Some(crate::capture::call(run, name, spec).await);
     }
@@ -407,14 +420,8 @@ async fn other_call(
         return crate::host_verbs::call(run, name, spec).await;
     }
 
-    if crate::voice_recording::arguments(name).is_some() {
-        return crate::voice_recording::call(run, name, spec).await;
-    }
-    if let Some(called) = device_call(run, name, spec).await {
+    if let Some(called) = media_call(run, name, spec).await {
         return called;
-    }
-    if crate::realtime_session::arguments(name).is_some() {
-        return crate::realtime_session::call(run, name, spec).await;
     }
     if name == "agent.direct_prompt" {
         return agents::direct_prompt::call(run, spec).await;
@@ -541,6 +548,19 @@ async fn setting_call(
     Ok(finish(run, name, outcome, dump))
 }
 
+async fn create_from_spec(run: &std::sync::Arc<Run>, spec: &Value) -> Result<Called, Unreadable> {
+    let orchestration = crate::strategy_calls::room_orchestration(run, spec)?;
+    let kit = run.kit_of(spec)?;
+    create_room_on(
+        run,
+        &kit,
+        &spec["room"],
+        orchestration,
+        crate::room_recording::bindings(run, spec)?,
+    )
+    .await
+}
+
 async fn lifecycle_call(
     run: &std::sync::Arc<Run>,
     name: &str,
@@ -567,11 +587,7 @@ async fn lifecycle_call(
             let outcome = run.kit().delete_event(&room, &event, options).await;
             finish(run, name, outcome, dump)
         }
-        "create_room" => {
-            let orchestration = crate::strategy_calls::room_orchestration(run, spec)?;
-            let kit = run.kit_of(spec)?;
-            create_room_on(run, &kit, &spec["room"], orchestration).await?
-        }
+        "create_room" => create_from_spec(run, spec).await?,
         "attach_channel" => {
             let (room, channel) = (room_id(spec)?, channel_id(spec)?);
             let options = AttachChannelOptions {
@@ -763,7 +779,7 @@ pub(crate) async fn create_room(
     room: &Value,
     orchestration: Option<Option<crate::strategy_calls::Strategy>>,
 ) -> Result<Called, Unreadable> {
-    create_room_on(run, run.kit(), room, orchestration).await
+    create_room_on(run, run.kit(), room, orchestration, Vec::new()).await
 }
 
 /// [`create_room`] on `kit`, the run's own or another process's.
@@ -776,6 +792,7 @@ async fn create_room_on(
     kit: &crate::Kit,
     room: &Value,
     orchestration: Option<Option<crate::strategy_calls::Strategy>>,
+    recorders: Vec<roomkit::recorder::RoomRecorderBinding>,
 ) -> Result<Called, Unreadable> {
     // The whole timers, an explicit last activity among them, which the
     // room keeps (Python's `create_room(timers=)`).
@@ -785,6 +802,7 @@ async fn create_room_on(
         metadata: optional::<Metadata>(room, "metadata")?.unwrap_or_default(),
         organization_id: organization_id(room),
         timers,
+        recorders,
         orchestration,
         ..Default::default()
     };

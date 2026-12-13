@@ -62,7 +62,7 @@ impl<S: ConversationStore> RoomKit<S> {
                 room_id,
                 channel_id,
                 crate::GetBindingOptions {
-                    organization_id: options.organization_id,
+                    organization_id: options.organization_id.clone(),
                 },
             )
             .await?;
@@ -107,7 +107,10 @@ impl<S: ConversationStore> RoomKit<S> {
             created,
             armed: true,
         };
-        if let Err(error) = pending.listen_and_admit(self).await {
+        if let Err(error) = pending
+            .listen_and_admit(self, options.organization_id.as_deref())
+            .await
+        {
             pending.release();
             if let Some(backend) = pending.created.take()
                 && let Err(error) = backend.disconnect(&session).await
@@ -158,7 +161,11 @@ struct PendingJoin<'a, S: ConversationStore> {
 }
 
 impl<S: ConversationStore> PendingJoin<'_, S> {
-    async fn listen_and_admit(&self, kit: &RoomKit<S>) -> Result<(), ChannelError> {
+    async fn listen_and_admit(
+        &self,
+        kit: &RoomKit<S>,
+        organization: Option<&str>,
+    ) -> Result<(), ChannelError> {
         if let Some(backend) = &self.created {
             backend.start_listening(&self.session).await?;
         }
@@ -174,6 +181,24 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             None,
         )
         .await?;
+        if self
+            .channel
+            .0
+            .options
+            .recording
+            .as_ref()
+            .is_none_or(|c| c.audio)
+            && let Some(audio) =
+                kit.inner
+                    .wiring()
+                    .recording_audio(&self.session, 16_000, organization)?
+        {
+            drop(input.0.room_audio.set(audio));
+            let stopped = *input.0.stopped.borrow();
+            if stopped && let Some(audio) = input.0.room_audio.get() {
+                audio.close();
+            }
+        }
         self.channel.activate(&input.0)
     }
 

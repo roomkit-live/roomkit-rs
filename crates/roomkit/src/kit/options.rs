@@ -271,6 +271,14 @@ scoped_options! {
     /// What [`RoomKit::get_room`](crate::RoomKit::get_room) takes beside the
     /// room: Python's `get_room(room_id, *, organization_id=None)`.
     GetRoomOptions;
+    /// Organization for starting room recordings (RFC §12.11).
+    StartRoomRecordingOptions;
+    /// Organization for listing room recordings (RFC §12.11).
+    RoomRecordingsOptions;
+    /// Organization for adding a track (RFC §12.11).
+    AddRoomRecordingTrackOptions;
+    /// Organization for stopping room recordings (RFC §12.11).
+    StopRoomRecordingOptions;
     /// What [`RoomKit::close_room`](crate::RoomKit::close_room) takes beside
     /// the room.
     CloseRoomOptions;
@@ -331,6 +339,8 @@ scoped_options! {
 /// `create_room(room_id=None, metadata=None, ..., organization_id=None,
 /// timers=None, agent_response_policy=None)`.
 pub struct CreateRoomOptions<S = InMemoryStore> {
+    /// Recorders to open before storing the room (RFC §12.11).
+    pub recorders: Vec<crate::recorder::RoomRecorderBinding>,
     /// The room's id; `None`, a generated one.
     pub room_id: Option<RoomId>,
     /// Integrator-defined data. A key only the framework writes, under
@@ -355,6 +365,7 @@ pub struct CreateRoomOptions<S = InMemoryStore> {
 impl<S> Default for CreateRoomOptions<S> {
     fn default() -> Self {
         Self {
+            recorders: Vec::new(),
             room_id: None,
             metadata: Metadata::default(),
             organization_id: None,
@@ -368,6 +379,7 @@ impl<S> Default for CreateRoomOptions<S> {
 impl<S> Clone for CreateRoomOptions<S> {
     fn clone(&self) -> Self {
         Self {
+            recorders: self.recorders.clone(),
             room_id: self.room_id.clone(),
             metadata: self.metadata.clone(),
             organization_id: self.organization_id.clone(),
@@ -391,6 +403,7 @@ impl<S> PartialEq for CreateRoomOptions<S> {
             && self.organization_id == other.organization_id
             && self.timers == other.timers
             && self.agent_response_policy == other.agent_response_policy
+            && self.recorders == other.recorders
             && same_strategy
     }
 }
@@ -399,6 +412,7 @@ impl<S> fmt::Debug for CreateRoomOptions<S> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CreateRoomOptions")
+            .field("recorders", &self.recorders.len())
             .field("room_id", &self.room_id)
             .field("metadata", &self.metadata)
             .field("organization_id", &self.organization_id)

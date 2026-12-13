@@ -1094,6 +1094,7 @@ pub(crate) fn session_hook_handler(
                         "session_id": session.id, "channel_id": session.channel_id,
                         "participant_id": session.participant_id, "room_id": session.room_id
                     }),
+                    Some(&context),
                 );
             } else {
                 run.record_hook(&name, &trigger, &room_id, None, &context);

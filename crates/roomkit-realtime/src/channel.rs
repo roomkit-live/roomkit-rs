@@ -20,6 +20,8 @@ use crate::mock::lock;
     reason = "independent flags match the realtime channel's public configuration"
 )]
 pub struct RealtimeVoiceChannelOptions {
+    /// Opt in to recording the two audio directions in the room (RFC §12.11).
+    pub recording: Option<roomkit::recorder::ChannelRecordingConfig>,
     /// Whether closing the channel also closes the transport; true by default.
     pub owns_transport: bool,
     /// Application backend owned by the channel for integrator-side delegations.
@@ -113,6 +115,7 @@ impl Default for RealtimeVoiceChannelOptions {
     fn default() -> Self {
         Self {
             owns_transport: true,
+            recording: None,
             reasoning_backend: None,
             reasoning_timeout_s: std::time::Duration::from_secs(120),
             system_prompt: None,
@@ -291,14 +294,20 @@ impl RealtimeVoiceChannel {
                     &room_id,
                     &participant_id,
                     &self.0.id,
-                    options.organization_id,
+                    options.organization_id.clone(),
                 )
                 .await?;
         } else if options.organization_id.is_some() {
             return Err(RoomKitError::RoomNotFound(room_id).into());
         }
         self.0
-            .start(room_id, participant_id, connection.into(), options.metadata)
+            .start(
+                room_id,
+                participant_id,
+                connection.into(),
+                options.metadata,
+                options.organization_id.as_deref(),
+            )
             .await
     }
 

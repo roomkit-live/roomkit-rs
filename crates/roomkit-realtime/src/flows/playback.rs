@@ -198,6 +198,7 @@ impl Inner {
             Item::Audio(data) => (Some(data), None),
             Item::End(index) => (None, Some(index)),
         };
+        let recorded = entry.room_audio.get().and_then(|_| chunk.clone());
         let data = super::rates::Rate::convert(rate, chunk).await?;
         if !data.is_empty()
             && !entry.flows.output_muted()
@@ -206,6 +207,10 @@ impl Inner {
             self.transport
                 .send_audio(&entry.session, VoiceAudio::Bytes(data.clone()))
                 .await?;
+            if let (Some(track), Some(raw)) = (entry.room_audio.get(), recorded) {
+                let rate = lock(&self.options).output_sample_rate;
+                track.realtime(&raw, rate, true);
+            }
             self.audio_level(entry, &data, true).await;
         }
         if let Some(index) = end
