@@ -185,7 +185,7 @@ async fn stop_does_not_publish_old_urls_to_a_recreated_room() -> Result<(), Chan
         room.clone(),
         ParticipantId::new("bob")?,
         id.clone(),
-        Default::default(),
+        roomkit::voice::VoiceSessionOptions::default(),
     );
     let result = kit
         .join(

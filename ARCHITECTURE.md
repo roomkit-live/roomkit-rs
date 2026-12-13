@@ -53,7 +53,8 @@ a track flushes it once. Stopping a recording returns its results, and
 closing the room or the kit also finalizes the remaining handles.
 
 Each handle has a dedicated worker. Live audio enters a bounded queue
-of 256 operations without waiting for the codec or storage. A full queue
+of 256 operations without waiting for the codec or storage. Each declared
+track reserves its own removal outside that limit. A full queue
 drops the incoming block with a warning. A synchronous feed waits for
 its write result. Each wait has a one-second limit. If finalization times
 out, the kit reports the loss of confirmation and omits that result.

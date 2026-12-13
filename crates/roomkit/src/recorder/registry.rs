@@ -53,6 +53,7 @@ impl RoomKey {
 #[derive(Debug)]
 pub(crate) struct RoomTracks {
     pub key: RoomKey,
+    registration: tokio::sync::Mutex<()>,
     pub(super) state: Mutex<State>,
 }
 #[derive(Debug, Default)]
@@ -118,6 +119,7 @@ impl Registry {
         let tracks = rooms.rooms.entry(room.id.clone()).or_insert_with(|| {
             Arc::new(RoomTracks {
                 key: room.into(),
+                registration: tokio::sync::Mutex::default(),
                 state: Mutex::default(),
             })
         });
@@ -147,18 +149,21 @@ impl Registry {
 }
 
 impl RoomTracks {
-    pub(crate) fn adopt(&self, mut batch: Batch) -> Result<(), RoomKitError> {
+    pub(crate) async fn adopt(&self, mut batch: Batch) -> Result<(), RoomKitError> {
+        let _order = self.registration.lock().await;
+        let mut replay = worker::Declarations::default();
+        let tracks = lock(&self.state).tracks.clone();
+        for track in tracks {
+            replay.queue(&batch.0, &track)?;
+            replay.wait().await?;
+        }
         let mut state = lock(&self.state);
         if state.ended {
             return Err(RoomKitError::RoomClosed {
                 room_id: self.key.id.clone(),
             });
         }
-        for writer in &batch.0 {
-            for track in &state.tracks {
-                writer.add(track)?;
-            }
-        }
+        replay.commit(&state.tracks);
         state.epoch = state.epoch.saturating_add(1);
         for writer in &mut batch.0 {
             writer.epoch = state.epoch;
@@ -180,32 +185,33 @@ impl RoomTracks {
             .map(|a| a.handle.clone())
             .collect()
     }
-    pub(crate) fn add(
+    pub(crate) async fn add(
         self: &Arc<Self>,
         scope: Option<&str>,
         track: RecordingTrack,
     ) -> Result<Option<RoomRecordingFeed>, RoomKitError> {
+        let _order = self.registration.lock().await;
+        let track = Arc::new(track);
+        let mut declarations = worker::Declarations::default();
+        {
+            let state = lock(&self.state);
+            if state.live.is_empty() {
+                return Ok(None);
+            }
+            if scope.is_some() && self.key.owner.as_deref() != scope {
+                return Err(RoomKitError::RoomNotFound(self.key.id.clone()));
+            }
+            if state.tracks.iter().any(|existing| existing.id == track.id) {
+                return Err(RoomKitError::Value("recording track already exists".into()));
+            }
+            declarations.queue(&state.live, &track)?;
+        }
+        declarations.wait().await?;
         let mut state = lock(&self.state);
         if state.live.is_empty() {
             return Ok(None);
         }
-        if scope.is_some() && self.key.owner.as_deref() != scope {
-            return Err(RoomKitError::RoomNotFound(self.key.id.clone()));
-        }
-        if state.tracks.iter().any(|existing| existing.id == track.id) {
-            return Err(RoomKitError::Value("recording track already exists".into()));
-        }
-        let track = Arc::new(track);
-        for (index, writer) in state.live.iter().enumerate() {
-            if let Err(error) = writer.add(&track) {
-                for prior in state.live.iter().take(index) {
-                    if let Err(error) = prior.remove(&track).and_then(worker::Receipt::wait) {
-                        tracing::warn!(%error,"could not roll back recording track");
-                    }
-                }
-                return Err(error);
-            }
-        }
+        declarations.commit(std::slice::from_ref(&track));
         state.tracks.push(Arc::clone(&track));
         Ok(Some(RoomRecordingFeed {
             room: Arc::downgrade(self),

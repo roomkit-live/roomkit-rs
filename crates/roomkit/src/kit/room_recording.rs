@@ -104,7 +104,7 @@ impl<S: ConversationStore> RoomKit<S> {
             emit(&wiring, &room.id, "recording_started", data(&handle.id)).await;
         }
         self.inner.open()?;
-        tracks.adopt(batch)?;
+        tracks.adopt(batch).await?;
         Ok(handles)
     }
 
@@ -137,7 +137,7 @@ impl<S: ConversationStore> RoomKit<S> {
         else {
             return Ok(None);
         };
-        tracks.add(options.organization_id.as_deref(), track)
+        tracks.add(options.organization_id.as_deref(), track).await
     }
 
     /// Finalize the room's recordings and return successful outputs. Stop

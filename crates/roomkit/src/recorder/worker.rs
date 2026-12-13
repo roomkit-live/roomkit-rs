@@ -1,11 +1,13 @@
 //! A bounded FIFO per recording keeps codec and storage calls off the
 //! audio path. A stalled writer owns its provider until the last call exits.
+mod registration;
 use super::{
     MediaRecorder, MediaRecordingConfig, MediaRecordingHandle, MediaRecordingResult,
     RecordingTrack,
     audio::{Mix, Source},
 };
 use crate::{ChannelError, RoomKitError, model::RoomId};
+pub(super) use registration::Declarations;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, mpsc},
@@ -134,7 +136,8 @@ fn failed(error: impl std::fmt::Display) -> RoomKitError {
 pub(super) struct Writer {
     pub handle: MediaRecordingHandle,
     pub epoch: u64,
-    jobs: mpsc::SyncSender<Job>,
+    jobs: Arc<mpsc::Sender<Job>>,
+    capacity: Arc<tokio::sync::Semaphore>,
     done: mpsc::Receiver<Outcome>,
 }
 
@@ -145,7 +148,7 @@ impl Writer {
         config: MediaRecordingConfig,
     ) -> Result<Self, RoomKitError> {
         let (opening, ready) = mpsc::channel();
-        let (jobs, rx) = mpsc::sync_channel::<Job>(CAPACITY);
+        let (jobs, rx) = mpsc::channel::<Job>();
         let (finish, done) = mpsc::channel();
         let id = room.to_string();
         std::thread::Builder::new()
@@ -178,7 +181,8 @@ impl Writer {
         let handle = ready.recv_timeout(WAIT).map_err(failed)?.map_err(failed)?;
         Ok(Self {
             handle,
-            jobs,
+            jobs: Arc::new(jobs),
+            capacity: Arc::new(tokio::sync::Semaphore::new(CAPACITY)),
             done,
             epoch: 0,
         })
@@ -188,7 +192,17 @@ impl Writer {
         &self,
         job: impl FnOnce(&mut Sink) + Send + 'static,
     ) -> Result<(), RoomKitError> {
-        self.jobs.try_send(Box::new(job)).map_err(failed)
+        // Bound ordinary jobs, leaving one removal per accepted declaration
+        // available even when a track fills the entire audio budget.
+        let slot = Arc::clone(&self.capacity)
+            .try_acquire_owned()
+            .map_err(failed)?;
+        self.jobs
+            .send(Box::new(move |sink| {
+                drop(slot);
+                job(sink);
+            }))
+            .map_err(failed)
     }
     pub(super) fn send(
         &self,
@@ -201,18 +215,6 @@ impl Writer {
         Ok(Receipt(rx))
     }
 
-    pub(super) fn add(&self, track: &Arc<RecordingTrack>) -> Result<(), RoomKitError> {
-        let track = Arc::clone(track);
-        self.send(move |s| s.recorder.on_track_added(&s.handle, &track))?
-            .wait()
-    }
-    pub(super) fn remove(&self, track: &Arc<RecordingTrack>) -> Result<Receipt, RoomKitError> {
-        let track = Arc::clone(track);
-        self.send(move |s| {
-            s.flush(&track);
-            s.recorder.on_track_removed(&s.handle, &track)
-        })
-    }
     fn finish(self) -> (String, mpsc::Receiver<Outcome>) {
         drop(self.jobs);
         (self.handle.id, self.done)

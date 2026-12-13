@@ -344,3 +344,6 @@ async fn replacing_a_room_never_reuses_the_previous_publishers() -> Result<(), C
     kit.close().await?;
     Ok(())
 }
+
+#[path = "room_recording/pressure.rs"]
+mod pressure;

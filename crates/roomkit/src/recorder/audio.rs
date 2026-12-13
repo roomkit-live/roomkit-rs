@@ -47,7 +47,8 @@ impl TurnWiring {
             ..Default::default()
         };
         Ok(tracks
-            .add(organization, track)?
+            .add(organization, track)
+            .await?
             .map(|feed| SessionAudio { feed }))
     }
 }
