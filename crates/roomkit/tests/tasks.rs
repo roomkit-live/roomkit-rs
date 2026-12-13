@@ -375,6 +375,7 @@ async fn a_tasks_terminal_status_reaches_its_room_on_other_workers_before_close(
 
 async fn assert_terminal_status_at_close() {
     let kit = RoomKit::new(RoomKitOptions::default());
+    let (release, finished) = slow_subscriber(&kit).await;
     let worker = Agent::new("worker", true);
     kit.register_channel(worker.clone()).unwrap();
     let room = RoomId::new("p").unwrap();
@@ -416,6 +417,31 @@ async fn assert_terminal_status_at_close() {
         heard.lock().unwrap().clone(),
         vec![posted("pending", "go"), posted("failed", "cancelled")]
     );
+    // The subscriber after the kit can finish independently of its close.
+    release.notify_one();
+    tokio::time::timeout(BOUND, finished.notified())
+        .await
+        .unwrap();
+}
+
+async fn slow_subscriber(kit: &RoomKit) -> (Arc<Notify>, Arc<Notify>) {
+    let release = Arc::new(Notify::new());
+    let finished = Arc::new(Notify::new());
+    let wait = Arc::clone(&release);
+    let done = Arc::clone(&finished);
+    kit.status_bus()
+        .subscribe(Arc::new(move |entry| {
+            let wait = Arc::clone(&wait);
+            let done = Arc::clone(&done);
+            Box::pin(async move {
+                if entry.status == roomkit::orchestration::StatusLevel::Failed {
+                    wait.notified().await;
+                    done.notify_one();
+                }
+            })
+        }))
+        .await;
+    (release, finished)
 }
 
 /// A kit with its room `p` and `worker`, and what its `ON_TASK_COMPLETED`

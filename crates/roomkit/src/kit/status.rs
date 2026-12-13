@@ -424,6 +424,7 @@ impl<S: ConversationStore> Inner<S> {
             let kit = Weak::clone(&kit);
             Box::pin(async move {
                 if let Some(inner) = kit.upgrade() {
+                    let _hold = StatusBus::take_hold(&inner.tasks, &entry);
                     inner.on_status_posted(entry).await;
                 }
             })

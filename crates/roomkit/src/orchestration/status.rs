@@ -1,6 +1,7 @@
 //! The status bus (RFC §19.8): Python's `StatusBus`, `StatusEntry` and
 //! `StatusLevel`.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
@@ -18,7 +19,20 @@ use crate::context::ExecutionContext;
 use crate::environment::SystemEnvironment;
 use crate::error::{RoomKitError, repr};
 use crate::start_order::StartOrder;
-use crate::tasks::{Kind, Tasks};
+use crate::tasks::{Kind, Tasks, Tracked};
+
+// A backend can have other subscribers, including other kits. Hold the
+// posting kit open only through its own callback. If it never runs, the
+// publication drops the hold on return. The bus always owns publication.
+struct Handoff {
+    owner: std::sync::Weak<Tasks>,
+    entry: StatusEntry,
+    hold: RefCell<Option<Tracked>>,
+}
+
+tokio::task_local! {
+    static HANDOFF: Handoff;
+}
 
 /// What a subscriber runs for each entry posted: Python's `StatusCallback`,
 /// `(entry) -> Awaitable[None] | None`. A callback that panics is logged,
@@ -319,11 +333,6 @@ impl StatusBus {
         status: StatusLevel,
         options: PostOptions,
     ) {
-        if tasks.cut_at().is_some() {
-            // A late result still belongs to the bus after the kit's cut.
-            self.post(agent_id, action, status, options);
-            return;
-        }
         let entry = StatusEntry::posted(
             agent_id.to_owned(),
             action.to_owned(),
@@ -332,7 +341,29 @@ impl StatusBus {
             options.metadata,
         );
         log_post(&entry);
-        drop(tasks.spawn_alone(Kind::Observer, self.publication(entry)));
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let hold = tasks.track_unabortable(Kind::Hold);
+            let handoff = Handoff {
+                owner: Arc::downgrade(tasks),
+                entry: entry.clone(),
+                hold: RefCell::new(tasks.cut_at().is_none().then_some(hold)),
+            };
+            drop(runtime.spawn(HANDOFF.scope(handoff, self.publication(entry))));
+        }
+    }
+
+    /// Take over the grace until the kit has scheduled its room observers.
+    pub(crate) fn take_hold(tasks: &Arc<Tasks>, entry: &StatusEntry) -> Option<Tracked> {
+        HANDOFF
+            .try_with(|handoff| {
+                if handoff.owner.ptr_eq(&Arc::downgrade(tasks)) && &handoff.entry == entry {
+                    handoff.hold.take()
+                } else {
+                    None
+                }
+            })
+            .ok()
+            .flatten()
     }
 
     /// Posts `agent_id`'s `action` at `status` and returns its entry once
