@@ -72,6 +72,7 @@ pub(super) struct GivenTurn {
 pub(super) struct Live {
     pub(super) queue: SpeakQueueState,
     pub(super) instructions: HashMap<String, RoomEvent>,
+    pub(super) posts: Vec<super::posts::ListedResult>,
     /// What the speaking agent committed during its turn, read at its end.
     pub(super) turn_rows: Vec<RoomEvent>,
     /// The turn this process gave.
@@ -110,7 +111,7 @@ pub(crate) struct Install {
 pub(crate) struct DiscussionRoom<S> {
     pub(super) kit: WeakRoomKit<S>,
     /// Itself, for the driver an install over a followed discussion starts.
-    this: Weak<Self>,
+    pub(super) this: Weak<Self>,
     pub(super) room_id: RoomId,
     pub(super) organization_id: Option<String>,
     /// Who this process is, as the lease names it (rule 16).
@@ -1167,6 +1168,17 @@ impl<S: ConversationStore> DiscussionRoom<S> {
             live.forgotten = true;
         }
         self.stop_driver().await;
+        // Another process took the private list. Replay any result still
+        // held here once its turn has ended, including an unlisted one.
+        let held: Vec<_> = self
+            .state()
+            .posts
+            .iter()
+            .map(|post| post.id.clone())
+            .collect();
+        for id in held {
+            self.post_later(id);
+        }
     }
 
     fn category_refusal(
@@ -1242,6 +1254,13 @@ impl<S: ConversationStore> DiscussionSeam for DiscussionRoom<S> {
         context: RoomContext,
     ) -> BoxFuture<'_, Result<(), RoomKitError>> {
         Box::pin(self.committed(event, reach, context))
+    }
+
+    fn queue_post(
+        &self,
+        post: super::posts::ListedResult,
+    ) -> BoxFuture<'_, Result<bool, RoomKitError>> {
+        Box::pin(self.queue_result(post))
     }
 
     fn queue_instruction(&self, event: RoomEvent) -> BoxFuture<'_, Result<(), RoomKitError>> {

@@ -43,7 +43,7 @@ use crate::tasks::{
     SubmitOptions, TaskReach, TaskRunner, end_reason_metadata, failed_task_words, task_end_words,
     task_work,
 };
-use crate::{AttachChannelOptions, CreateRoomOptions, GetRoomOptions, SendEventOptions, driver};
+use crate::{AttachChannelOptions, CreateRoomOptions, GetRoomOptions, driver};
 
 /// The fewest of the parent room's latest messages a delegation's
 /// conversation is read from: Python's `recent_limit` floor.
@@ -1004,24 +1004,47 @@ impl<S: ConversationStore> RoomKit<S> {
         if self.inner.tasks.is_closing() {
             return;
         }
-        let options = SendEventOptions {
-            chain_depth,
-            metadata: hand_back_metadata(result, task),
-            addressed_to: Some(Vec::new()),
-            idempotency_key: Some(self.inner.environment().new_event_id().to_string()),
-            ..SendEventOptions::default()
-        };
         if let Err(error) = self
-            .send_event(
+            .post_or_queue(
                 &result.parent_room_id,
                 agent_id,
-                TextContent::new(text),
-                options,
+                chain_depth,
+                text,
+                hand_back_metadata(result, task),
             )
             .await
         {
             tracing::warn!(target: "roomkit::tasks", task = %result.task_id, %error, "the result was not posted");
         }
+    }
+
+    async fn post_or_queue(
+        &self,
+        room_id: &RoomId,
+        agent_id: &ChannelId,
+        depth: u32,
+        text: String,
+        metadata: Metadata,
+    ) -> Result<(), RoomKitError> {
+        use crate::orchestration::strategies::discussion::posts::ListedResult;
+        let Some(binding) = self.store().get_binding(room_id, agent_id).await? else {
+            tracing::info!(%room_id, %agent_id, "the posting agent is no longer attached");
+            return Ok(());
+        };
+        let post = ListedResult::new(
+            self.inner.environment().new_event_id().to_string(),
+            agent_id.clone(),
+            depth,
+            text,
+            metadata,
+            binding.channel_type,
+        );
+        if let Some(discussion) = self.inner.discussions.get(room_id)
+            && discussion.queue_post(post.clone()).await?
+        {
+            return Ok(());
+        }
+        post.commit(self, room_id).await
     }
 }
 

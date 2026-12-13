@@ -763,6 +763,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Give background results their own discussion turn and recover pending posts on uninstall, keyed for replay (RMK-2193).
+
 - Keep speaker names outside quotes when compacting a turn, including after a memory summary (RMK-1229).
 
 - Run streamed rows' broadcast hooks outside the room lock, then recheck the room and commit under the lock (RMK-2172).

@@ -236,7 +236,17 @@ impl<S: ConversationStore> DiscussionRoom<S> {
         let ran = {
             // Over however the run ends, a stop's abort included.
             let _over = TurnOver(self);
-            self.run_watched(&kit, named).await
+            let ran = self.run_watched(&kit, named).await;
+            let posting = self
+                .state()
+                .turn
+                .as_ref()
+                .filter(|turn| turn.entry.post)
+                .map(|turn| turn.entry.clone());
+            if let Some(entry) = posting {
+                self.post_turn(&entry).await;
+            }
+            ran
         };
         let (given, deciding) = {
             let mut live = self.state();
@@ -668,6 +678,24 @@ impl<S: ConversationStore> DiscussionRoom<S> {
             if !state.entries.contains(&entry) {
                 continue;
             }
+            if entry.post {
+                let held = entry
+                    .instruction
+                    .as_ref()
+                    .is_some_and(|id| self.holds_result(id));
+                if !held {
+                    self.not_given(state, &entry, changes);
+                    continue;
+                }
+                self.take_turn(
+                    state,
+                    &entry,
+                    &Value::Null,
+                    entry.instruction.clone(),
+                    changes,
+                );
+                return Ok(next);
+            }
             if let Some(turn) = self.give(kit, state, entry, context, changes).await? {
                 next.turn = Some(Box::new(turn));
                 return Ok(next);
@@ -722,15 +750,14 @@ impl<S: ConversationStore> DiscussionRoom<S> {
             self.not_given(state, &entry, changes);
             return Ok(None);
         };
-        if !entry.post
-            && kit
-                .known_offline(
-                    std::slice::from_ref(&entry.agent),
-                    &self.room_id,
-                    self.organization_id.as_deref(),
-                )
-                .await
-                .contains(&entry.agent)
+        if kit
+            .known_offline(
+                std::slice::from_ref(&entry.agent),
+                &self.room_id,
+                self.organization_id.as_deref(),
+            )
+            .await
+            .contains(&entry.agent)
         {
             self.skip_offline(state, &entry, &answered, changes);
             return Ok(None);
@@ -741,12 +768,33 @@ impl<S: ConversationStore> DiscussionRoom<S> {
         }
         let notes = self.notes(kit, &entry, &answered, context);
         let mark = issue_mark(vec![notes]);
+        if !self.take_turn(state, &entry, &mark, Some(answered.id.to_string()), changes) {
+            retire_mark(&mark);
+            return Ok(None);
+        }
+        Ok(Some(DiscussionTurn {
+            agent: entry.agent,
+            answered: Box::new(answered),
+            mark,
+            max_depth: self.config().max_depth,
+        }))
+    }
+
+    /// Give the floor to one agent, whether generating or posting.
+    fn take_turn(
+        &self,
+        state: &mut SpeakQueueState,
+        entry: &Entry,
+        mark: &Value,
+        event_id: Option<String>,
+        changes: &mut Vec<Change>,
+    ) -> bool {
         {
             // One read with the set: a stop either sees this turn to cut, or
             // this sees the stop and gives none.
             let mut live = self.state();
             let listening = state.listening.contains(&entry.agent);
-            if !live.closed && state.take(&entry) {
+            if !live.closed && state.take(entry) {
                 live.turn_rows.clear();
                 live.turn = Some(GivenTurn {
                     entry: entry.clone(),
@@ -756,9 +804,7 @@ impl<S: ConversationStore> DiscussionRoom<S> {
                     lease_ends: state.lease_expires,
                 });
             } else {
-                drop(live);
-                retire_mark(&mark);
-                return Ok(None);
+                return false;
             }
         }
         if self.max_turns_given(state) {
@@ -768,14 +814,9 @@ impl<S: ConversationStore> DiscussionRoom<S> {
         changes.push((
             SpeakQueueChange::TurnGiven,
             vec![entry.agent.clone()],
-            Some(answered.id.to_string()),
+            event_id,
         ));
-        Ok(Some(DiscussionTurn {
-            agent: entry.agent,
-            answered: Box::new(answered),
-            mark,
-            max_depth: self.config().max_depth,
-        }))
+        true
     }
 
     fn skip_offline(
@@ -982,7 +1023,7 @@ impl<S: ConversationStore> DiscussionRoom<S> {
                     }
                 }
                 let mut queued: Vec<ChannelId> = Vec::new();
-                if !state.over {
+                if !state.over && !entry.post {
                     for row in &rows {
                         for agent in self.queue_turn_names(state, &entry.agent, row, &context) {
                             if !queued.contains(&agent) {
@@ -1034,6 +1075,10 @@ impl<S: ConversationStore> DiscussionRoom<S> {
             let Some(instruction) = &entry.instruction else {
                 continue;
             };
+            if entry.post && live.posts.iter().any(|post| post.id == *instruction) {
+                self.post_later(instruction.clone());
+                continue;
+            }
             forget_instruction(instruction, state, &mut live.instructions);
             changes.push((
                 SpeakQueueChange::InstructionDropped,
@@ -1181,15 +1226,16 @@ impl<S: ConversationStore> DiscussionRoom<S> {
             let room = kit.store().get_room(&self.room_id).await?;
             let metadata = room.map(|room| room.metadata).unwrap_or_default();
             let state = read_queue(&metadata);
+            let listed = self.take_listed(&kit).await?;
             kit.store()
                 .patch_room_metadata(&self.room_id, patch, PatchRoomMetadataOptions::default())
                 .await?;
-            Ok::<_, RoomKitError>(state)
+            Ok::<_, RoomKitError>((state, listed))
         };
-        let state = section.scope(forgetting).await?;
+        let (state, listed) = section.scope(forgetting).await?;
         drop(section);
         for entry in &state.entries {
-            if entry.holder.as_deref() == Some(self.me.as_str()) {
+            if !entry.post && entry.holder.as_deref() == Some(self.me.as_str()) {
                 self.fire(
                     SpeakQueueChange::InstructionDropped,
                     vec![entry.agent.clone()],
@@ -1197,6 +1243,7 @@ impl<S: ConversationStore> DiscussionRoom<S> {
                 );
             }
         }
+        listed.finish(&kit).await;
         Ok(())
     }
 }

@@ -10,6 +10,7 @@ mod driver;
 mod lease;
 mod models;
 mod notes;
+pub(crate) mod posts;
 mod queue;
 mod regenerate;
 pub(crate) mod room;

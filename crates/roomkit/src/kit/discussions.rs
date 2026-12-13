@@ -48,6 +48,14 @@ pub(crate) trait DiscussionSeam: Send + Sync + 'static {
     /// 7).
     fn queue_instruction(&self, event: RoomEvent) -> BoxFuture<'_, Result<(), RoomKitError>>;
 
+    /// Take a result for a turn without a generation, acquiring the lock here.
+    fn queue_post(
+        &self,
+        _post: crate::orchestration::strategies::discussion::posts::ListedResult,
+    ) -> BoxFuture<'_, Result<bool, RoomKitError>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Queue selected regenerations after releasing the selection lock.
     /// The discussion reads its current stored state and takes its own lock.
     fn queue_regeneration(

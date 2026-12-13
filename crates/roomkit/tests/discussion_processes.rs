@@ -1280,3 +1280,61 @@ async fn installing_again_over_a_discussion_seen_uninstalled_starts_it_afresh() 
     assert_one_investigator_answer(&holding).await;
     holding.cluster.close().await;
 }
+
+// Python: tests/orchestration/test_discussion_background.py::test_an_uninstall_cut_while_it_posts_a_result_leaves_it_posted
+#[tokio::test]
+async fn a_cut_uninstall_hands_back_the_current_post_and_the_rest() {
+    let mut cluster = Cluster::new();
+    let kit = cluster.installed(Duration::ZERO).await;
+    let listed: Vec<_> = ["first", "second"]
+        .map(|id| {
+            serde_json::json!({
+                "id": id, "agent": "comms", "depth": 1,
+                "result": {"body": id, "metadata": {}, "channel_type": "ai"}
+            })
+        })
+        .into();
+    let value = Metadata::from_iter([("results".into(), listed.into())]);
+    kit.store()
+        .set_private_state(&room(), "_speak_queue_results", Some(value))
+        .await
+        .unwrap();
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let once = Arc::new(Mutex::new(Some((
+        Arc::clone(&started),
+        Arc::clone(&release),
+    ))));
+    let hook = move |_: RoomEvent, _: RoomContext| {
+        let gate = once.lock().unwrap().take();
+        async move {
+            if let Some((started, release)) = gate {
+                started.notify_one();
+                release.notified().await;
+            }
+            HookResult::allow(AllowOptions::default())
+        }
+    };
+    kit.hook(HookTrigger::BeforeBroadcast, hook, HookOptions::default())
+        .unwrap();
+    let room_id = room();
+    tokio::select! {
+        result = kit.uninstall_strategy(&room_id, UninstallStrategyOptions::default()) => panic!("uninstall ended early: {result:?}"),
+        entered = tokio::time::timeout(Duration::from_secs(5), started.notified()) => entered.unwrap(),
+    }
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), idle(&kit))
+        .await
+        .unwrap();
+    for key in ["first", "second"] {
+        assert!(
+            kit.store()
+                .check_idempotency(&room_id, key, Some(&id("comms")))
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(cluster.answers().await, ["comms", "comms"]);
+    cluster.close().await;
+}
