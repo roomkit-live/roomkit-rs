@@ -41,12 +41,6 @@ fn session_inject_text_options_match_python() {
 
 #[test]
 fn session_ending_defaults_match_python() {
-    // roomkit.RealtimeVoiceChannel.__init__(recording) = None
-    assert!(
-        roomkit_realtime::RealtimeVoiceChannelOptions::default()
-            .recording
-            .is_none()
-    );
     // roomkit.RealtimeVoiceChannel.__init__(session_ending) = None
     assert!(
         RealtimeVoiceChannelOptions::default()
@@ -89,6 +83,8 @@ fn voice_tool_and_skill_options_match_python() {
 #[test]
 fn realtime_voice_channel_options_matches_python() {
     let defaults = RealtimeVoiceChannelOptions::default();
+    // roomkit.RealtimeVoiceChannel.__init__(recording) = None
+    assert!(defaults.recording.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(reasoning_backend) = None
     assert!(defaults.reasoning_backend.is_none());
     // roomkit.RealtimeVoiceChannel.__init__(reasoning_timeout_s) = 120.0
