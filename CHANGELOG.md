@@ -763,6 +763,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Keep speaker names outside quotes when compacting a turn, including after a memory summary (RMK-1229).
+
 - Run streamed rows' broadcast hooks outside the room lock, then recheck the room and commit under the lock (RMK-2172).
 
 - Honor a verification reply's own delivery mode when a hook submits it under the room lock (RMK-2183).

@@ -17,13 +17,13 @@ use roomkit_core::rules::transcript::{
 use super::Loop;
 use super::generation::Failed;
 use crate::provider::{
-    AiContentPart, AiContext, AiMessage, AiMessageContent, AiRole, AiTextPart, AiToolResultPart,
-    ProviderError,
+    AiContentPart, AiContext, AiMessage, AiMessageContent, AiRole, AiToolResultPart, ProviderError,
 };
 use crate::tool_eviction::{
     REREAD_TOOL, ToolEviction, char_len, is_placeholder, kept_whole, texts_of,
 };
 use crate::tools::ToolResult;
+use crate::user_text::{joined_before, leading_text, without_labels};
 
 /// How much of each summarized message the summary quotes.
 const SUMMARY_MESSAGE_CHARS: usize = 500;
@@ -320,28 +320,96 @@ fn line(message: &AiMessage) -> String {
     format!("[{}]: {}", message.role.as_str(), said(message))
 }
 
-/// What the summary quotes of `message`: its text, a line per part, each
-/// delimited block named rather than quoted, cut short and quoted on one
-/// line (Python's `_said`, of a message whose speaker the context does not
-/// name: roomkit-rs keeps no speaker on a message, RMK-1229).
+/// A summary joined ahead of a labelled turn is quoted separately.
+/// Only a user message can carry the transcript's speaker (RFC §6.4).
 fn said(message: &AiMessage) -> String {
-    let text = match &message.content {
-        AiMessageContent::Text(text) => text.clone(),
+    let speaker = message
+        .metadata
+        .get("speaker")
+        .and_then(|value| value.as_str())
+        .filter(|_| message.role == AiRole::User);
+    let (lead, body) = match &message.content {
+        AiMessageContent::Text(text) => {
+            let (lead, own) = speaker.map_or(("", text.as_str()), |_| leading_text(message, text));
+            let body =
+                match speaker.and_then(|name| without_labels(own, name).map(|text| (name, text))) {
+                    Some((name, text)) => format!("{name}: {}", quote_body(&text)),
+                    None => quote_body(own),
+                };
+            (lead, body)
+        }
         AiMessageContent::Parts(parts) => {
-            parts.iter().map(part_said).collect::<Vec<_>>().join("\n")
+            let ahead = message
+                .metadata
+                .get("leading_text")
+                .and_then(|value| value.as_str());
+            let (lead, parts) = match parts.as_slice() {
+                [AiContentPart::Text(first), rest @ ..]
+                    if speaker.is_some() && Some(first.text.as_str()) == ahead =>
+                {
+                    (first.text.as_str(), rest)
+                }
+                all => ("", all),
+            };
+            (lead, said_parts(parts, speaker))
         }
     };
-    quoted(&named_blocks(&text, FENCED_TAGS), SUMMARY_MESSAGE_CHARS)
+    if lead.is_empty() {
+        body
+    } else {
+        format!("{}\n{body}", quote_body(lead))
+    }
+}
+
+fn quote_body(text: &str) -> String {
+    quoted(&named_blocks(text, FENCED_TAGS), SUMMARY_MESSAGE_CHARS)
+}
+
+/// Decode each part before naming blocks and cutting it. A bare label
+/// before an image supplies the speaker without adding any words.
+fn said_parts(parts: &[AiContentPart], speaker: Option<&str>) -> String {
+    let mut first = true;
+    let mut label = None;
+    let mut words = Vec::new();
+    for part in parts {
+        if let AiContentPart::Text(text) = part {
+            if text.text.trim().is_empty() {
+                continue;
+            }
+            if let Some(name) = speaker
+                && let Some(own) = without_labels(&text.text, name)
+            {
+                if first {
+                    label = Some(name);
+                }
+                words.push(part_text(&own));
+            } else {
+                words.push(part_text(&text.text));
+            }
+        } else {
+            words.push(part_said(part));
+        }
+        first = false;
+    }
+    let quote = quote_body(&words.join("\n"));
+    match label {
+        Some(name) => format!("{name}: {quote}"),
+        None => quote,
+    }
+}
+
+fn part_text(text: &str) -> String {
+    named_blocks(text, FENCED_TAGS)
+        .chars()
+        .take(SUMMARY_PART_CHARS)
+        .collect()
 }
 
 /// A part's own words as the summary takes them, its blocks named, cut to
 /// a part's share; another part by its type (Python's `_part_said`).
 fn part_said(part: &AiContentPart) -> String {
     match part {
-        AiContentPart::Text(part) => named_blocks(&part.text, FENCED_TAGS)
-            .chars()
-            .take(SUMMARY_PART_CHARS)
-            .collect(),
+        AiContentPart::Text(part) => part_text(&part.text),
         AiContentPart::Image(_) => "[image]".to_owned(),
         AiContentPart::ToolCall(_) => "[tool_call]".to_owned(),
         AiContentPart::ToolResult(_) => "[tool_result]".to_owned(),
@@ -361,23 +429,6 @@ fn with_leading_text(text: Option<String>, mut messages: Vec<AiMessage>) -> Vec<
         _ => messages.insert(0, AiMessage::new(AiRole::User, text)),
     }
     messages
-}
-
-/// `message` with `text` joined before its own content: a text content
-/// stays text, a blank line between, a list gains a text part (Python's
-/// `joined(..., before=True)`).
-fn joined_before(message: &mut AiMessage, text: String) {
-    message.content =
-        match std::mem::replace(&mut message.content, AiMessageContent::Text(String::new())) {
-            AiMessageContent::Text(own) if own.is_empty() => AiMessageContent::Text(text),
-            AiMessageContent::Text(own) if text.is_empty() => AiMessageContent::Text(own),
-            AiMessageContent::Text(own) => AiMessageContent::Text(format!("{text}\n\n{own}")),
-            AiMessageContent::Parts(parts) => AiMessageContent::Parts(
-                std::iter::once(AiContentPart::Text(AiTextPart::new(text)))
-                    .chain(parts)
-                    .collect(),
-            ),
-        };
 }
 
 #[cfg(test)]

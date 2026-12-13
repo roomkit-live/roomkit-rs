@@ -249,12 +249,6 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          private state until committed and keyed by the result's id (RMK-2193)",
     ),
     (
-        "memory/a-turn-a-memory-s-summary-joins-keeps-its-label-out-of-the-compaction-s-quote",
-        "RFC §6.4 (RK-6.4-376): a compaction's summary quotes a labelled turn whole, the \
-         summary a memory joined ahead of it and its label inside the quote, since the \
-         transcript keeps no speaker on its messages (RMK-1229)",
-    ),
-    (
         "regenerate/a-regeneration-the-lane-refuses-behind-a-set-is-reported-before-that-set-s-event-processed",
         "RFC §13.6, §8.2 (RK-13.6-028, RK-8.2-020): the lane's round is not ported (RMK-2331): \
          a set leaves its place before its reports, so the regeneration behind it is refused \

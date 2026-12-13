@@ -137,6 +137,7 @@ mod turn_budget;
 mod turn_config;
 mod turn_notes;
 mod turn_settings;
+mod user_text;
 
 pub use self::agent::{Agent, AgentOptions, BuildIdentityBlockOptions, ConfigOnly};
 pub use self::channel::{

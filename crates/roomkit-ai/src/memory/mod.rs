@@ -113,22 +113,7 @@ pub(crate) fn after_memory(memory: &[AiMessage], mut rest: Vec<AiMessage>) -> Ve
     match rest.first_mut() {
         Some(first) if first.role == AiRole::User => {
             messages.pop();
-            first.content =
-                match std::mem::replace(&mut first.content, AiMessageContent::Parts(Vec::new())) {
-                    AiMessageContent::Text(text) if text.is_empty() => {
-                        AiMessageContent::Text(leading)
-                    }
-                    AiMessageContent::Text(text) if leading.is_empty() => {
-                        AiMessageContent::Text(text)
-                    }
-                    AiMessageContent::Text(text) => {
-                        AiMessageContent::Text(format!("{leading}\n\n{text}"))
-                    }
-                    AiMessageContent::Parts(parts) => {
-                        let lead = AiContentPart::Text(AiTextPart::new(leading));
-                        AiMessageContent::Parts(std::iter::once(lead).chain(parts).collect())
-                    }
-                };
+            crate::user_text::joined_before(first, leading);
         }
         // A user message of its own, as Python's `with_leading_text` makes
         // it: the text alone, what the memory's message carried beside it

@@ -7,6 +7,7 @@ use roomkit_core::rules::{
 use serde_json::Value;
 
 use super::Thought;
+use crate::user_text::{leading_text, space, without_labels};
 use crate::{AiContentPart, AiMessage, AiMessageContent, AiRole, split_turn_notes};
 
 pub(super) fn thinker_input(previous: &Thought, messages: &[AiMessage]) -> String {
@@ -78,92 +79,17 @@ fn transcript_line(message: &AiMessage) -> String {
     .join("\n")
 }
 
-fn leading_text<'a>(message: &'a AiMessage, text: &'a str) -> (&'a str, &'a str) {
-    let lead = message
-        .metadata
-        .get("leading_text")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim_matches(space);
-    if !lead.is_empty()
-        && let Some(own) = text.trim_start_matches(space).strip_prefix(lead)
-    {
-        return (lead, own.trim_matches(space));
-    }
-    ("", text)
-}
-
 fn said_by(text: &str, speaker: Option<&str>) -> String {
     let Some(speaker) = speaker else {
         return quoted(text, 2000);
     };
-    let prefix = format!("{speaker}: ");
-    let bare = format!("{speaker}:");
-    let lines = lines(text);
-    let first = lines
-        .iter()
-        .find(|line| !line.trim_matches(space).is_empty())
-        .copied()
-        .unwrap_or_default();
-    if !first.starts_with(&prefix) && first.trim_matches(space) != bare {
+    let Some(own) = without_labels(text, speaker) else {
         return quoted(text, 2000);
-    }
-    let own = lines
-        .into_iter()
-        .filter(|line| line.trim_matches(space) != bare)
-        .map(|line| read_line(line, &prefix))
-        .collect::<String>();
+    };
     let label = if reads_as(speaker, "you") {
         format!("{speaker} (a participant)")
     } else {
         speaker.to_owned()
     };
     format!("{label}: {}", quoted(&own, 2000))
-}
-
-fn read_line(line: &str, prefix: &str) -> String {
-    let Some(body) = line.strip_prefix(prefix) else {
-        return line.to_owned();
-    };
-    let content = body.trim_end_matches(['\r', '\n']);
-    let read = serde_json::from_str::<String>(content)
-        .or_else(|_| serde_json::from_str::<String>(&format!("{content}\"")));
-    format!(
-        "{}{}",
-        read.as_deref().unwrap_or(content),
-        body.get(content.len()..).unwrap_or_default()
-    )
-}
-
-fn lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, character)) = chars.next() {
-        if matches!(
-            character,
-            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'
-                ..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        ) {
-            let mut end = at + character.len_utf8();
-            if character == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n') {
-                chars.next();
-                end += 1;
-            }
-            if let Some(line) = text.get(start..end) {
-                lines.push(line);
-            }
-            start = end;
-        }
-    }
-    if start < text.len()
-        && let Some(line) = text.get(start..)
-    {
-        lines.push(line);
-    }
-    lines
-}
-
-fn space(character: char) -> bool {
-    character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
 }
