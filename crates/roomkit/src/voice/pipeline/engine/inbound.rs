@@ -266,7 +266,7 @@ impl AudioPipeline {
             )
         });
         let mut frame = if self.config.contract.is_some() {
-            capture.normalize_capture(frame.clone(), epoch)?
+            capture.normalize_capture(frame.clone(), epoch, recording.is_some())?
         } else {
             frame.clone()
         };

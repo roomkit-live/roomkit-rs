@@ -66,14 +66,35 @@ impl Inner {
         } else {
             "recording_started"
         };
-        Some(Box::pin(async move {
-            // The pipeline admits samples only when this future succeeds.
+        let entry = self.entry(session);
+        let immediate = duration.is_none() && room.is_some() && !hooks.has_turn_hooks::<T>();
+        let started = entry
+            .as_ref()
+            .and_then(|e| lock(&e.flows.start_report).take());
+        let report: VoiceFuture<'static> = Box::pin(async move {
+            if let Some(started) = started {
+                let _ = started.await;
+            }
             let room = room.ok_or("recording has no admitted room")?;
             if !hooks.observe_in_room(&event, Some(&room)).await {
                 return Err("recording room is unavailable or has been replaced".into());
             }
             hooks.emit(kind, data).await;
             Ok(())
-        }))
+        });
+        if immediate && let Some(entry) = entry {
+            // Without a start hook, admit even a synchronous replay. Only
+            // the stop notification must wait for the framework event.
+            let (sent, received) = tokio::sync::oneshot::channel();
+            *lock(&entry.flows.start_report) = Some(received);
+            entry.runtime.spawn(async move {
+                let _sent = sent;
+                if let Err(error) = report.await {
+                    tracing::warn!(%error, "could not announce recording start");
+                }
+            });
+            return None;
+        }
+        Some(report)
     }
 }

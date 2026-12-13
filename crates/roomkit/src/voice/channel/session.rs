@@ -112,7 +112,11 @@ impl VoiceChannelSession {
                 .run(move || -> Result<_, ChannelError> {
                     let frame = super::capture::to_frame(&input.chunk)?;
                     let frame = if normalize {
-                        let frame = lock(&bound.capture).normalize_capture(frame, input.epoch)?;
+                        let frame = lock(&bound.capture).normalize_capture(
+                            frame,
+                            input.epoch,
+                            record.is_some(),
+                        )?;
                         super::formats::write_frame(&mut input.chunk, &frame)?;
                         input.normalized = Some(frame.clone());
                         frame

@@ -53,6 +53,7 @@ struct Handshake {
 pub(crate) struct SessionFlows {
     pub(crate) heard_depth: std::sync::atomic::AtomicU32,
     handshake: Mutex<Handshake>,
+    start_report: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     rates: Mutex<Rates>,
     input: tokio::sync::Mutex<()>,
     playback: Mutex<playback::Playback>,
@@ -78,6 +79,7 @@ impl SessionFlows {
                     bytes: 0,
                 }),
             }),
+            start_report: Mutex::default(),
             rates: Mutex::default(),
             input: tokio::sync::Mutex::default(),
             playback: Mutex::default(),

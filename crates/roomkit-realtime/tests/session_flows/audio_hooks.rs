@@ -11,8 +11,11 @@ use roomkit::{
     },
 };
 
-#[derive(Debug)]
-struct Stages(AtomicUsize);
+#[derive(Debug, Default)]
+struct Stages {
+    frames: AtomicUsize,
+    nonzero: std::sync::atomic::AtomicBool,
+}
 impl AudioRecorder for Stages {
     fn name(&self) -> &'static str {
         "record"
@@ -24,8 +27,11 @@ impl AudioRecorder for Stages {
     ) -> Result<RecordingHandle, ChannelError> {
         Ok(RecordingHandle::new("capture".into(), s.id.clone()))
     }
-    fn tap_inbound(&self, _: &RecordingHandle, _: &AudioFrame) -> Result<(), ChannelError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+    fn tap_inbound(&self, _: &RecordingHandle, frame: &AudioFrame) -> Result<(), ChannelError> {
+        self.frames.fetch_add(1, Ordering::SeqCst);
+        if frame.data.iter().any(|b| *b != 0) {
+            self.nonzero.store(true, Ordering::SeqCst);
+        }
         Ok(())
     }
     fn tap_outbound(&self, _: &RecordingHandle, _: &AudioFrame) -> Result<(), ChannelError> {
@@ -111,7 +117,7 @@ fn hooked() -> (
 #[tokio::test]
 async fn recording_and_speaker_changes_keep_the_original_session() {
     let (kit, mut events) = hooked();
-    let (channel, transport) = recording(&kit, Arc::new(Stages(AtomicUsize::default()))).await;
+    let (channel, transport) = recording(&kit, Arc::new(Stages::default())).await;
     let session = start(&channel, Metadata::new()).await;
     let mut next = async || {
         tokio::time::timeout(Duration::from_secs(3), events.recv())
@@ -173,20 +179,8 @@ async fn attach(kit: &RoomKit, channel: &RealtimeVoiceChannel) {
 async fn a_pending_announcement_keeps_capture_and_stop_behind_consent() {
     let (kit, mut events) = hooked();
     let facts = roomkit::testing::EventTap::on(&kit, &["recording_started", "recording_stopped"]);
-    let release = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::clone(&release);
-    kit.hook(
-        HookTrigger::OnRecordingStarted,
-        move |_: RecordingStartedEvent, _: RoomContext| {
-            let gate = Arc::clone(&gate);
-            async move {
-                gate.notified().await;
-            }
-        },
-        observer(),
-    )
-    .unwrap();
-    let stages = Arc::new(Stages(AtomicUsize::default()));
+    let release = pause_start(&kit);
+    let stages = Arc::new(Stages::default());
     let (channel, transport) = recording(&kit, Arc::clone(&stages)).await;
     let session = start(&channel, Metadata::new()).await;
     assert_eq!(events.recv().await.unwrap().1, "capture");
@@ -194,7 +188,7 @@ async fn a_pending_announcement_keeps_capture_and_stop_behind_consent() {
         .simulate_client_audio(&session, pcm([0; 320]))
         .await
         .unwrap();
-    assert_eq!(stages.0.load(Ordering::SeqCst), 0);
+    assert_eq!(stages.frames.load(Ordering::SeqCst), 0);
     channel.end_session(&session).await;
     assert!(
         tokio::time::timeout(Duration::from_millis(30), events.recv())
@@ -224,7 +218,7 @@ async fn a_pending_announcement_keeps_capture_and_stop_behind_consent() {
 #[tokio::test]
 async fn a_recreated_room_does_not_receive_the_previous_recording() {
     let (kit, mut events) = hooked();
-    let (channel, _) = recording(&kit, Arc::new(Stages(AtomicUsize::default()))).await;
+    let (channel, _) = recording(&kit, Arc::new(Stages::default())).await;
     let session = start(&channel, Metadata::new()).await;
     assert_eq!(events.recv().await.unwrap().1, "capture");
     let mut other = kit
@@ -242,6 +236,9 @@ async fn a_recreated_room_does_not_receive_the_previous_recording() {
     );
     kit.close().await.unwrap();
 }
+
+#[path = "consent.rs"]
+mod consent;
 
 #[derive(Debug)]
 struct Reports;
@@ -313,4 +310,21 @@ async fn local_level_and_silence_reports_finish_in_capture_order() {
     assert_eq!(rx.try_recv().unwrap(), "125");
     assert_eq!(rx.try_recv().unwrap(), "-30 true");
     kit.close().await.unwrap();
+}
+
+fn pause_start(kit: &RoomKit) -> Arc<tokio::sync::Notify> {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::clone(&release);
+    kit.hook(
+        HookTrigger::OnRecordingStarted,
+        move |_: RecordingStartedEvent, _: RoomContext| {
+            let gate = Arc::clone(&gate);
+            async move {
+                gate.notified().await;
+            }
+        },
+        observer(),
+    )
+    .unwrap();
+    release
 }
