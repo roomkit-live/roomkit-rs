@@ -365,6 +365,15 @@ async fn a_task_delegated_while_the_runner_closes_ends_at_once() {
 /// close's start.
 #[tokio::test]
 async fn the_end_of_a_task_the_close_cuts_reaches_the_status_hooks() {
+    assert_terminal_status_at_close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tasks_terminal_status_reaches_its_room_on_other_workers_before_close() {
+    assert_terminal_status_at_close().await;
+}
+
+async fn assert_terminal_status_at_close() {
     let kit = RoomKit::new(RoomKitOptions::default());
     let worker = Agent::new("worker", true);
     kit.register_channel(worker.clone()).unwrap();

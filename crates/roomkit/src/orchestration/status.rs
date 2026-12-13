@@ -308,6 +308,33 @@ impl StatusBus {
         entry
     }
 
+    /// A delegated task's publication belongs to the kit until it hands
+    /// its observers over. A close must not see an idle kit in between.
+    /// Posts made directly on the bus remain independent of that grace.
+    pub(crate) fn post_tracked(
+        &self,
+        tasks: &Arc<Tasks>,
+        agent_id: &str,
+        action: &str,
+        status: StatusLevel,
+        options: PostOptions,
+    ) {
+        if tasks.cut_at().is_some() {
+            // A late result still belongs to the bus after the kit's cut.
+            self.post(agent_id, action, status, options);
+            return;
+        }
+        let entry = StatusEntry::posted(
+            agent_id.to_owned(),
+            action.to_owned(),
+            status,
+            options.detail,
+            options.metadata,
+        );
+        log_post(&entry);
+        drop(tasks.spawn_alone(Kind::Observer, self.publication(entry)));
+    }
+
     /// Posts `agent_id`'s `action` at `status` and returns its entry once
     /// every subscriber ran: Python's `post_async`.
     pub async fn post_async(

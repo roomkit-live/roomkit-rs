@@ -29,7 +29,7 @@ use super::preparation::{CloseHold, Preparing};
 use crate::context::ExecutionContext;
 use crate::error::{RoomKitError, repr};
 use crate::orchestration::StatusLevel;
-use crate::orchestration::lifecycle::post_agent_lifecycle;
+use crate::orchestration::lifecycle::lifecycle_options;
 use crate::store::ConversationStore;
 use crate::store::PatchRoomMetadataOptions;
 use crate::tasks::background::validate_hand_back;
@@ -925,7 +925,14 @@ impl<S: ConversationStore> RoomKit<S> {
         detail: &str,
         metadata: Metadata,
     ) {
-        post_agent_lifecycle(self, agent_id, level, TASK_ACTION, detail, metadata);
+        let options = lifecycle_options(level, detail, metadata);
+        self.status_bus().post_tracked(
+            &self.inner.tasks,
+            agent_id.as_str(),
+            TASK_ACTION,
+            level,
+            options,
+        );
     }
 
     /// Hands a background task's result back to `notify` in its parent

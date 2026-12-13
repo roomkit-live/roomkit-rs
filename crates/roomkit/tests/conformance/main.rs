@@ -273,12 +273,6 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          release's rerun placed in the room's lane ahead of it (RMK-2183)",
     ),
     (
-        "status/a-task-the-close-cuts-reaches-the-status-hooks-before-the-store-is-sealed",
-        "timing: RFC §19.8 (RK-19.8-018): on several workers the end a cut turn posts during \
-         the kit's close is published on a task the close cuts before its room's \
-         ON_STATUS_POSTED hooks run; one thread runs them in time (RMK-2184)",
-    ),
-    (
         "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
         "RFC RK-11.6-010: the scenario binds the whatsapp and whatsapp_personal platform \
          channels, not ported to roomkit-rs yet, whose contracts come with their lots (RMK-2240)",

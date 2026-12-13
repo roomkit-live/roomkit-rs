@@ -28,18 +28,26 @@ pub(crate) fn post_agent_lifecycle<S: ConversationStore>(
     level: StatusLevel,
     action: &str,
     detail: &str,
-    mut metadata: Metadata,
+    metadata: Metadata,
 ) {
+    let options = lifecycle_options(level, detail, metadata);
+    kit.status_bus()
+        .post(agent_id.as_str(), action, level, options);
+}
+
+pub(crate) fn lifecycle_options(
+    level: StatusLevel,
+    detail: &str,
+    mut metadata: Metadata,
+) -> PostOptions {
     let summary = bounded_text(detail, DETAIL_LIMIT);
     if level == StatusLevel::Completed && summary != detail {
         metadata
             .entry("result")
             .or_insert_with(|| json!(bounded_text(detail, RESULT_LIMIT)));
     }
-    let options = PostOptions {
+    PostOptions {
         detail: summary,
         metadata: Some(metadata),
-    };
-    kit.status_bus()
-        .post(agent_id.as_str(), action, level, options);
+    }
 }
