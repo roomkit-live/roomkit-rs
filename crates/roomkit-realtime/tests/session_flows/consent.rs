@@ -49,7 +49,7 @@ async fn a_session_recorder_never_hears_the_tail_of_an_unapproved_frame() {
     });
     attach(&kit, &channel).await;
     let session = start(&channel, Metadata::new()).await;
-    assert_eq!(events.recv().await.unwrap().1, "capture");
+    assert_eq!(next_event(&mut events).await.1, "capture");
     transport
         .simulate_client_audio(&session, pcm([3000; 960]))
         .await

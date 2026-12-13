@@ -71,10 +71,16 @@ fn observer() -> HookOptions {
     }
 }
 
-fn hooked() -> (
-    RoomKit,
-    tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
-) {
+type Events = tokio::sync::mpsc::UnboundedReceiver<(String, String)>;
+
+async fn next_event(events: &mut Events) -> (String, String) {
+    tokio::time::timeout(Duration::from_secs(3), events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn hooked() -> (RoomKit, Events) {
     let kit = RoomKit::new(RoomKitOptions::default());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let started = tx.clone();
@@ -119,13 +125,10 @@ async fn recording_and_speaker_changes_keep_the_original_session() {
     let (kit, mut events) = hooked();
     let (channel, transport) = recording(&kit, Arc::new(Stages::default())).await;
     let session = start(&channel, Metadata::new()).await;
-    let mut next = async || {
-        tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    };
-    assert_eq!(next().await, (session.id.clone(), "capture".into()));
+    assert_eq!(
+        next_event(&mut events).await,
+        (session.id.clone(), "capture".into())
+    );
     for sample in [1, 0, 1, 2] {
         transport
             .simulate_client_audio(&session, pcm([sample; 320]))
@@ -133,10 +136,16 @@ async fn recording_and_speaker_changes_keep_the_original_session() {
             .unwrap();
     }
     for name in ["A", "B"] {
-        assert_eq!(next().await, (session.id.clone(), name.into()));
+        assert_eq!(
+            next_event(&mut events).await,
+            (session.id.clone(), name.into())
+        );
     }
     channel.end_session(&session).await;
-    assert_eq!(next().await, (session.id.clone(), "capture.wav".into()));
+    assert_eq!(
+        next_event(&mut events).await,
+        (session.id.clone(), "capture.wav".into())
+    );
     kit.close().await.unwrap();
     assert!(events.try_recv().is_err());
 }
@@ -183,7 +192,7 @@ async fn a_pending_announcement_keeps_capture_and_stop_behind_consent() {
     let stages = Arc::new(Stages::default());
     let (channel, transport) = recording(&kit, Arc::clone(&stages)).await;
     let session = start(&channel, Metadata::new()).await;
-    assert_eq!(events.recv().await.unwrap().1, "capture");
+    assert_eq!(next_event(&mut events).await.1, "capture");
     transport
         .simulate_client_audio(&session, pcm([0; 320]))
         .await
@@ -197,14 +206,7 @@ async fn a_pending_announcement_keeps_capture_and_stop_behind_consent() {
     );
     assert_eq!(facts.types(), Vec::<String>::new());
     release.notify_one();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-            .1,
-        "capture.wav"
-    );
+    assert_eq!(next_event(&mut events).await.1, "capture.wav");
     tokio::time::timeout(
         Duration::from_secs(3),
         facts.wait_for(|e| e.r#type == "recording_stopped"),
@@ -220,7 +222,7 @@ async fn a_recreated_room_does_not_receive_the_previous_recording() {
     let (kit, mut events) = hooked();
     let (channel, _) = recording(&kit, Arc::new(Stages::default())).await;
     let session = start(&channel, Metadata::new()).await;
-    assert_eq!(events.recv().await.unwrap().1, "capture");
+    assert_eq!(next_event(&mut events).await.1, "capture");
     let mut other = kit
         .get_room(&room(), roomkit::GetRoomOptions::default())
         .await
