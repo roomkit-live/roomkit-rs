@@ -11,7 +11,7 @@
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use roomkit_core::model::{
@@ -421,10 +421,14 @@ impl<S: ConversationStore> Inner<S> {
     pub(super) fn subscribe_status_bus(self: &Arc<Self>) {
         let kit = Arc::downgrade(self);
         let callback: StatusCallback = Arc::new(move |entry| {
-            let kit = Weak::clone(&kit);
+            // A backend can poll this future in another task.
+            let inner = kit.upgrade();
+            let hold = inner
+                .as_ref()
+                .and_then(|owner| StatusBus::take_hold(&owner.tasks, &entry));
             Box::pin(async move {
-                if let Some(inner) = kit.upgrade() {
-                    let _hold = StatusBus::take_hold(&inner.tasks, &entry);
+                let _hold = hold;
+                if let Some(inner) = inner {
                     inner.on_status_posted(entry).await;
                 }
             })
