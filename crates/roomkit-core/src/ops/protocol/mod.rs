@@ -99,7 +99,8 @@ pub struct Effect {
     /// in its admission order (`locked`, `admitted`) carries the budget of
     /// the cascade its section works for, so that a direct change its code
     /// makes is that cascade's work, its triggers' bodies drawing on its hook
-    /// calls. `None` for any other request.
+    /// calls. A streamed row's hook outside both sections carries its
+    /// stream's budget, charging reentry as a delivery does. `None` otherwise.
     pub budget: Option<ReentryBudget>,
     /// The call's result once this request, the commit of the call's own
     /// event, is stored: the commit at which the call is decided (RFC §10.1

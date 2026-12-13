@@ -91,7 +91,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use roomkit_core::model::{ChannelCategory, RoomId};
-use roomkit_core::ops::{ChannelRequest, Effect, EffectId, Request};
+use roomkit_core::ops::{ChannelRequest, Effect, EffectId, HookRequest, Request};
 use roomkit_core::rules::chain_depth::{self, Draw, ReentryBudget};
 
 pub(crate) use self::adoption::{Adopting, Adoption, Completion, Reply, adopt, adopt_by_own_run};
@@ -125,8 +125,8 @@ pub(crate) struct Work {
     /// The room in whose admission order the call runs (`Effect::admitted`,
     /// RFC §9.5.1).
     pub(crate) admitted: Option<RoomId>,
-    /// The room a delivery set delivers in, for its `on_event()` and
-    /// `deliver()` calls (RFC §10.2).
+    /// The room the delivery set delivers in, including the stream's
+    /// reads and its row hooks outside the lock (RFC §10.2).
     pub(crate) delivering: Option<RoomId>,
     /// The depth of a turn's response, for a turn: an intelligence
     /// channel's `on_event()` (RFC §8.3, §10.6).
@@ -257,6 +257,15 @@ impl Work {
                 Some(answers.room_id.clone()),
                 Some(chain_depth::response_depth(answers)),
             ),
+            // Streamed rows run their hooks without a lock or admission
+            // ticket. A call back into the room must still draw a pass.
+            Request::Hook(HookRequest::RunHook { event, .. })
+                if effect.budget.is_some()
+                    && effect.locked.is_none()
+                    && effect.admitted.is_none() =>
+            {
+                (Some(event.room_id.clone()), None)
+            }
             Request::Channel(
                 ChannelRequest::HandleInbound { .. }
                 | ChannelRequest::StreamsIn { .. }

@@ -88,6 +88,9 @@ impl CommitPass {
     ) -> State {
         let locked = self.held_room();
         if let Some(effect) = run.ask_next(cx, &self.event, &context, self.bound, locked) {
+            if matches!(self.row_hooks, RowHooks::BeforeLock) {
+                cx.io.lend_to_row_hook(effect);
+            }
             if self.in_lane_round {
                 cx.io.in_lane_round(effect);
             }

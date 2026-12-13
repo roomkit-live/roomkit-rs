@@ -468,9 +468,9 @@ pub(crate) async fn two_agents(rounds: usize) -> usize {
 /// How a hook calls into the room on every row of the agent's turn.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Echo {
-    /// A locked SYNC `BEFORE_BROADCAST` hook's `send_event` from the SMS
-    /// channel: an entry the hook's operation adopts, which draws one pass
-    /// of the cascade's reentry budget as it starts (RFC §8.3, §9.5.1).
+    /// A streamed row's SYNC `BEFORE_BROADCAST` hook calls `send_event`
+    /// from the SMS channel, drawing one pass of the cascade's reentry
+    /// budget as it starts (RFC §8.3, §9.5.1).
     HookSend,
     /// An ASYNC `AFTER_BROADCAST` observer's `post` addressed to the
     /// agent: a call of a hook's body, which draws one of the cascade's

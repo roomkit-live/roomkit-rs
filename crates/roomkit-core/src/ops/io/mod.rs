@@ -451,6 +451,14 @@ impl Io {
         }
     }
 
+    /// A streamed row's hook still belongs to the delivery cascade when
+    /// it runs outside both a lock and the admission order (RFC §8.3).
+    pub(crate) fn lend_to_row_hook(&mut self, effect: EffectId) {
+        if let Some(issued) = self.issued.iter_mut().find(|issued| issued.id == effect) {
+            issued.budget.clone_from(&self.work);
+        }
+    }
+
     /// Marks `effect`, a SYNC hook issued for the next step, as running on
     /// a pass in the round of a set the room's lane ran
     /// (`Effect::in_lane_round`).
