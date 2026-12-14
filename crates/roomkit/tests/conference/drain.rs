@@ -147,6 +147,14 @@ async fn a_presence_waiting_for_its_lock_cannot_resume_after_shutdown() {
     // Python: tests/conference/test_conference_races.py::TestARosterWriteOutlivingTheChannel
     let wait = Duration::from_millis(100);
     assert!(tokio::time::timeout(wait, m.channel.close()).await.is_err());
+    assert!(
+        m.service
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c["call"] == "close")
+    );
     let begin = tokio::time::Instant::now();
     m.kit.close().await.unwrap();
     assert!(begin.elapsed() >= Duration::from_millis(100));

@@ -69,21 +69,20 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             // At the deadline dropping each lifetime cancels the pending mints.
             // Count only work that outlived the backend's final release barrier.
             let work: Vec<_> = rooms.values().map(|room| room.work.clone()).collect();
-            // Give all arrivals and departures one shared budget. A roster
-            // write still in the store then belongs to the kit's final unwind.
-            // It must never keep the bot in the meeting.
-            let meetings = futures_util::future::join_all(
+            let drains = futures_util::future::join_all(
                 rooms.into_values().map(|a| channel.close_meeting(a)),
-            );
-            let (drains, roster) = tokio::join!(
-                meetings,
-                tokio::time::timeout(DRAIN, channel.0.roster.closed()),
-            );
-            if roster.is_err() {
-                tracing::warn!("conference roster work exceeded its close budget");
-            }
+            )
+            .await;
             let spent = drains.iter().any(|(ok, _, _)| !*ok) || !channel.state().leaving.is_empty();
             let mut outcome = channel.release_service(spent).await;
+            // Wait for roster writes only after releasing the media service.
+            // All callbacks share one budget before the kit's final unwind.
+            if tokio::time::timeout(DRAIN, channel.0.roster.closed())
+                .await
+                .is_err()
+            {
+                tracing::warn!("conference roster work exceeded its close budget");
+            }
             if drains.iter().any(|(_, _, ok)| !*ok) {
                 outcome.push(issue(
                     "realtime",

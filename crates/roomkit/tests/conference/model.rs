@@ -26,7 +26,7 @@ async fn meeting(mut service: Service) -> (Meeting, Arc<MockRealtimeProvider>) {
     (m, provider)
 }
 
-async fn feed(m: &Meeting) -> Arc<VoiceSession> {
+async fn send_window(m: &Meeting) {
     let track = ConferenceTrack::new(
         "mic".into(),
         m.room.clone(),
@@ -39,11 +39,16 @@ async fn feed(m: &Meeting) -> Arc<VoiceSession> {
         .unwrap();
     m.channel.active_lanes().get("mic").unwrap().drain().await;
     roomkit::testing::drain_conference_mix(&m.channel).await;
+}
+
+async fn feed(m: &Meeting) -> Arc<VoiceSession> {
+    send_window(m).await;
     m.channel.get_room_sessions(&m.room).pop().unwrap()
 }
 
-#[tokio::test]
-async fn the_next_window_reconnects_a_model_ended_by_the_provider() {
+#[tokio::test(start_paused = true)]
+async fn reconnecting_after_a_failed_binding_check_ends_the_old_utterance() {
+    use roomkit::{Channel, ConversationStore};
     let (m, provider) = meeting(Service::default()).await;
     let first = feed(&m).await;
     provider.simulate_response_start(&first).await.unwrap();
@@ -55,6 +60,16 @@ async fn the_next_window_reconnects_a_model_ended_by_the_provider() {
     first.set_state(VoiceSessionState::Ended).unwrap();
     provider.simulate_error(&first, "unavailable", "disconnected");
     assert_eq!(m.channel.get_room_sessions(&m.room).len(), 0);
+    // The first reconnect attempt cannot see the binding. The same
+    // attachment is available again at the next retry.
+    let id = m.channel.channel_id();
+    let store = m.kit.store();
+    let binding = store.get_binding(&m.room, &id).await.unwrap().unwrap();
+    assert!(store.remove_binding(&m.room, &id).await.unwrap());
+    send_window(&m).await;
+    assert_eq!(m.channel.get_room_sessions(&m.room).len(), 0);
+    store.add_binding(binding).await.unwrap();
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
     let second = feed(&m).await;
     assert_ne!(first.id, second.id);
     assert_eq!(published(&m), [false, true]);
