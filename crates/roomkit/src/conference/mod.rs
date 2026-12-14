@@ -290,7 +290,7 @@ impl<S: ConversationStore> FrameworkAwareChannel<S> for ConferenceChannel<S> {
             .set(framework)
             .map_err(|_| RoomKitError::Value("conference already registered".into()))?;
         if let Some(host) = self.model() {
-            host.wire(self.kit()?.inner.wiring());
+            host.wire(self.kit()?.inner.wiring())?;
         }
         Ok(())
     }

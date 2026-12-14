@@ -73,8 +73,16 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 rooms.into_values().map(|a| channel.close_meeting(a)),
             )
             .await;
-            let spent = drains.iter().any(|(ok, _)| !*ok) || !channel.state().leaving.is_empty();
+            let spent = drains.iter().any(|(ok, _, _)| !*ok) || !channel.state().leaving.is_empty();
             let mut outcome = channel.release_service(spent).await;
+            if drains.iter().any(|(_, _, ok)| !*ok) {
+                outcome.push(issue(
+                    "realtime",
+                    "disconnect",
+                    "failed",
+                    "conference model did not disconnect within budget",
+                ));
+            }
             for (room, sessions) in &channel.state().leaving {
                 for (id, status) in sessions {
                     let mut entry = issue(
@@ -98,7 +106,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             let records = channel.state().media.recording.take();
             if let Some(rec) = records {
-                let recorded = drains.iter().all(|(_, ok)| *ok);
+                let recorded = drains.iter().all(|(_, ok, _)| *ok);
                 if !rec.release(&channel).await || !recorded {
                     outcome.push(issue(
                         "recorder",
@@ -113,9 +121,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         completion
     }
 
-    async fn close_meeting(&self, mut a: super::Attachment) -> (bool, bool) {
+    async fn close_meeting(&self, mut a: super::Attachment) -> (bool, bool, bool) {
         a.meeting.voice.cancel();
-        a.meeting.model.stop().await;
+        let disconnected = a.meeting.model.stop().await;
         for lane in a.meeting.lanes.values() {
             lane.stop();
         }
@@ -129,7 +137,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         {
             self.ended(unit, &bot).await;
         }
-        (drained, recorded)
+        (drained, recorded, disconnected)
     }
     async fn release_service(&self, spent: bool) -> Outcome {
         // Stop new work before waiting for roster writes and backend calls

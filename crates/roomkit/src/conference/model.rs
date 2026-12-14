@@ -33,7 +33,10 @@ pub trait ConferenceModel: Send + Sync {
 /// Operations owned by the model runtime, independently of the meeting service.
 pub trait ConferenceHost: RealtimeModelHost {
     /// Connect to the framework's hook and tool routing.
-    fn wire(&self, wiring: TurnWiring);
+    ///
+    /// # Errors
+    /// A closed human input handler cannot accept new registrations.
+    fn wire(&self, wiring: TurnWiring) -> Result<(), crate::RoomKitError>;
     /// Model provider name.
     fn name(&self) -> &str;
     /// Mixed input rate in Hz.
@@ -81,10 +84,12 @@ impl ModelRoom {
         self.live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .filter(|c| c.session.state() != crate::voice::VoiceSessionState::Ended)
+            .cloned()
     }
 
-    pub(super) async fn stop(&self) {
+    pub(super) async fn stop(&self) -> bool {
         self.stopped.send_replace(true);
         let connection = self
             .live
@@ -92,10 +97,15 @@ impl ModelRoom {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(c) = connection
-            && c.host.disconnect(&c.session).await.is_err()
+            && !matches!(
+                tokio::time::timeout(super::binding::DRAIN, c.host.disconnect(&c.session)).await,
+                Ok(Ok(()))
+            )
         {
             tracing::warn!("conference model disconnect failed");
+            return false;
         }
+        true
     }
 
     async fn ensure<S: ConversationStore>(

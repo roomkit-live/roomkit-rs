@@ -517,5 +517,12 @@ async fn model_call(f: &Fixture, name: &str, spec: &Value) -> Result<Called, Unr
         .pop()
         .or_else(|| model.last())
         .ok_or("conference has no session")?;
-    model.call(name, &session, spec).await.map(Ok)
+    let value = model.call(name, &session, spec).await?;
+    if name == "conference.cancel" && !model.pending_tools() {
+        // Cancellation starts a report on a separate task. Settle that report
+        // before the fixture starts another call, without awaiting a wire result
+        // for the abandoned call or blocking a concurrent tool.
+        roomkit::testing::drain_conference_model(&f.channel, &f.room).await;
+    }
+    Ok(Ok(value))
 }

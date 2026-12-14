@@ -43,6 +43,7 @@ pub struct VoiceSessionOptions {
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct RealtimeBinding {
+    pub conference: bool,
     pub room: Option<crate::recorder::RoomKey>,
     pub server_vad: bool,
     pub input_sample_rate: u32,

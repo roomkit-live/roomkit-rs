@@ -53,6 +53,9 @@ impl Model {
     pub(crate) fn last(&self) -> Option<Arc<VoiceSession>> {
         lock(&self.provider.connecting).clone()
     }
+    pub(crate) fn pending_tools(&self) -> bool {
+        !lock(&self.provider.outstanding).is_empty()
+    }
     pub(crate) fn read(&self) -> (Value, Value) {
         let mock = &self.provider.mock;
         let mut all = Vec::new();
@@ -107,8 +110,9 @@ impl Model {
         match name {
             "conference.tool_call" => return self.tool(s, v).await,
             "conference.cancel" => {
-                mock.simulate_tool_call_cancellation(s, &field::<Vec<String>>(v, "call_ids")?)
-                    .await
+                let ids = field::<Vec<String>>(v, "call_ids")?;
+                lock(&self.provider.outstanding).retain(|id| !ids.contains(id));
+                mock.simulate_tool_call_cancellation(s, &ids).await
             }
             "realtime.response" if start => mock.simulate_response_start(s).await,
             "realtime.response" => mock.simulate_response_end(s).await,
@@ -152,6 +156,7 @@ impl Model {
     async fn tool(&self, s: &Arc<VoiceSession>, v: &Value) -> Result<Value, Unreadable> {
         let id = field::<String>(v, "call_id")?;
         let args = RealtimeToolArguments::Object(optional(v, "arguments")?.unwrap_or_default());
+        lock(&self.provider.outstanding).insert(id.clone());
         self.provider
             .mock
             .simulate_tool_call(s, &id, &field::<String>(v, "name")?, Some(args))
@@ -195,6 +200,59 @@ async fn a_connect_error_without_a_provider_callback_still_reaches_the_room() {
         "expect":{"hooks":{"errors":[{"room_id":"r1","event":{"metadata":{
             "error_category":"realtime_provider","error_type":"ChannelError"
         }}}]}}
+    });
+    let differences = crate::harness::run(&scenario).await;
+    assert!(differences.is_empty(), "{differences:?}");
+}
+#[tokio::test]
+async fn the_service_is_released_and_a_failed_model_shutdown_is_reported() {
+    for fault in [
+        json!({"test_disconnect":"fail"}),
+        json!({"test_close":"fail"}),
+        json!({"test_disconnect":"stall"}),
+    ] {
+        let scenario = json!({
+            "setup":{"rooms":[{"id":"r1"}]},
+            "steps":[
+                {"call":"conference.open","channel_id":"conf","room_id":"r1","tools":{},"realtime":fault},
+                {"call":"conference.join","channel_id":"conf","participant_id":"alice"},
+                {"call":"conference.publish","channel_id":"conf","participant_id":"alice","track_id":"mic","kind":"audio"},
+                {"idle":true},
+                {"call":"conference.feed","channel_id":"conf","track_id":"mic","frames":[BASE64_STANDARD.encode([1;640])]},
+                {"call":"conference.settle","channel_id":"conf","mix":true},
+                {"call":"conference.close","channel_id":"conf","expect":{"error":"conference_close_failed"}},
+                {"call":"conference.read","channel_id":"conf","calls":["leave","close"],
+                 "expect":{"result":{"calls":[{"call":"leave"},{"call":"close"}]}}},
+                {"call":"close","expect":{"error":"channel_close_failed"}}
+            ]
+        });
+        let differences =
+            tokio::time::timeout(Duration::from_secs(14), crate::harness::run(&scenario))
+                .await
+                .unwrap();
+        assert!(differences.is_empty(), "{fault}: {differences:?}");
+    }
+}
+
+#[tokio::test]
+async fn unplugging_the_recognizer_discards_its_pending_result_on_a_shared_lane() {
+    let scenario = json!({
+        "setup":{"rooms":[{"id":"r1"}]},
+        "steps":[
+            {"call":"conference.open","channel_id":"conf","room_id":"r1","tools":{},
+             "vad":[{"type":"speech_start"},{"type":"speech_end"}],
+             "stt":{"streams":[{"results":[{"text":"Late result"}],"gate":"recognizing"}]}},
+            {"call":"conference.join","channel_id":"conf","participant_id":"alice"},
+            {"call":"conference.publish","channel_id":"conf","participant_id":"alice","track_id":"mic","kind":"audio"},
+            {"idle":true},
+            {"call":"conference.feed","channel_id":"conf","track_id":"mic","frames":["AQA=","AgA="]},
+            {"wait_for":"recognizing"},
+            {"call":"conference.unplug","channel_id":"conf","kind":"stt"},
+            {"open":"recognizing"},
+            {"call":"conference.settle","channel_id":"conf"},
+            {"idle":true}
+        ],
+        "expect":{"timeline":{"r1":[]}}
     });
     let differences = crate::harness::run(&scenario).await;
     assert!(differences.is_empty(), "{differences:?}");

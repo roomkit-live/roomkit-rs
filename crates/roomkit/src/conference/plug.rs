@@ -124,7 +124,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             if state.media.tts.is_some() || state.media.model.is_some() {
                 return Err(RoomKitError::Value(
-                    "unplug the current TTS provider first".into(),
+                    "unplug the current TTS or realtime provider first".into(),
                 ));
             }
             state.media.tts = Some(tts);
@@ -136,13 +136,15 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     /// Stop transcription and release its pipeline.
     pub async fn unplug_stt(&self) {
         let _change = self.0.changes.lock().await;
-        let (stt, pipeline, lanes) = {
+        let (stt, recognition, pipeline, lanes) = {
             let mut state = self.state();
             let Some(stt) = state.media.stt.take() else {
                 return;
             };
             let (pipe, lanes) = Self::unused_capture(&mut state);
-            (stt, pipe, lanes)
+            let recognition = std::mem::take(&mut state.media.recognition);
+            recognition.send_replace(());
+            (stt, recognition, pipe, lanes)
         };
         for lane in &lanes {
             lane.stop();
@@ -152,8 +154,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         if let Some(pipe) = pipeline {
             pipe.close();
         }
-        if self.0.options.close_providers && stt.close().await.is_err() {
-            tracing::warn!("conference recognizer close failed");
+        if self.0.options.close_providers {
+            recognition.closed().await;
+            if stt.close().await.is_err() {
+                tracing::warn!("conference recognizer close failed");
+            }
         }
     }
 
@@ -233,7 +238,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let pipe = self.input_pipeline(options.pipeline)?;
         let host = self.build_model(config.as_ref())?;
         if let Ok(kit) = self.kit() {
-            host.wire(kit.inner.wiring());
+            host.wire(kit.inner.wiring())?;
         }
         {
             let mut state = self.state();
@@ -261,13 +266,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                     (
                         std::mem::take(&mut a.meeting.model),
                         Arc::clone(&a.meeting.voice),
+                        a.meeting.bot.clone(),
                     )
                 })
                 .collect();
             (host, rooms, Self::unused_capture(&mut state))
         };
-        for (room, voice) in rooms {
+        for (room, voice, bot) in rooms {
             voice.stop(self.0.backend.as_ref()).await;
+            if let Some(bot) = bot {
+                voice
+                    .end_model(self.0.backend.as_ref(), &bot, host.output_rate())
+                    .await;
+            }
             room.stop().await;
         }
         for lane in &lanes {
@@ -278,7 +289,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         if let Some(pipe) = pipe {
             pipe.close();
         }
-        if host.shutdown().await.is_err() {
+        if !matches!(
+            tokio::time::timeout(super::binding::DRAIN, host.shutdown()).await,
+            Ok(Ok(()))
+        ) {
             tracing::warn!("conference model shutdown failed");
         }
     }

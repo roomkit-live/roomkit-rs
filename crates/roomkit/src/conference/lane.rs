@@ -251,15 +251,28 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         frame: AudioFrame,
         timing: UtteranceTiming,
     ) -> Result<(), ChannelError> {
-        let result = {
-            let _lease = self.0.operations.read().await;
-            let Some(stt) = self.state().media.stt.clone() else {
+        let lease = self.0.operations.read().await;
+        let (stt, generation, mut retired) = {
+            let state = self.state();
+            let Some(stt) = state.media.stt.clone() else {
                 return Ok(());
             };
-            stt.transcribe(SttAudio::Frame(frame), None).await?
+            let generation = state.media.recognition.clone();
+            (stt, generation.clone(), generation.subscribe())
+        };
+        // The model can keep this lane alive after its recognizer is removed.
+        let result = tokio::select! {
+            biased;
+            _ = retired.changed() => return Ok(()),
+            r = stt.transcribe(SttAudio::Frame(frame), None) => r?,
+        };
+        drop(retired);
+        drop(lease);
+        let active = || {
+            self.accepts(track, queue) && self.state().media.recognition.same_channel(&generation)
         };
         let room = &track.room_id;
-        if result.text.trim().is_empty() || !self.accepts(track, queue) {
+        if result.text.trim().is_empty() || !active() {
             return Ok(());
         }
         let kit = self.kit()?;
@@ -277,7 +290,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             })
             .await;
         let body = decision.payload.text;
-        if decision.blocked.is_some() || body.is_empty() || !self.accepts(track, queue) {
+        if decision.blocked.is_some() || body.is_empty() || !active() {
             return Ok(());
         }
         let mut message = InboundMessage::new(

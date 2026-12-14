@@ -2,7 +2,7 @@
 use crate::{RealtimeVoiceChannel, RealtimeVoiceChannelOptions, RealtimeVoiceProvider};
 use bytes::Bytes;
 use roomkit::{
-    Channel, ChannelError,
+    ChannelError,
     conference::{BotSession, ConferenceHost, ConferenceModel},
     model::{ChannelBinding, ChannelId, Metadata, ParticipantId, RoomContext, RoomEvent},
     turns::TurnWiring,
@@ -92,6 +92,7 @@ impl ConferenceRealtimeConfig {
 
 pub(crate) struct Settings {
     pub(crate) close_provider: bool,
+    pub(crate) close_failed: std::sync::atomic::AtomicBool,
     pub(crate) server_vad: bool,
     pub(crate) provider_config: Option<Metadata>,
 }
@@ -124,6 +125,7 @@ impl ConferenceModel for ConferenceRealtimeConfig {
         };
         let settings = Settings {
             close_provider: close_providers,
+            close_failed: std::sync::atomic::AtomicBool::new(false),
             server_vad: self.server_vad,
             provider_config: self.provider_config.clone(),
         };
@@ -138,8 +140,8 @@ impl ConferenceModel for ConferenceRealtimeConfig {
     }
 }
 impl ConferenceHost for RealtimeVoiceChannel {
-    fn wire(&self, wiring: TurnWiring) {
-        self.set_turn_wiring(wiring);
+    fn wire(&self, wiring: TurnWiring) -> Result<(), roomkit::RoomKitError> {
+        wiring.wire(self)
     }
     fn name(&self) -> &str {
         self.0.provider.name()
@@ -190,7 +192,15 @@ impl ConferenceHost for RealtimeVoiceChannel {
     }
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {
-            self.end_session(session).await;
+            if let Some(entry) = self.0.entry(session) {
+                self.0.end(&entry).await;
+                if entry
+                    .disconnect_failed
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Err("conference model disconnect failed".into());
+                }
+            }
             Ok(())
         })
     }
@@ -203,6 +213,14 @@ impl ConferenceHost for RealtimeVoiceChannel {
     fn shutdown(&self) -> VoiceFuture<'_> {
         Box::pin(async move {
             self.0.shutdown().await;
+            if self
+                .0
+                .conference
+                .as_ref()
+                .is_some_and(|c| c.close_failed.load(std::sync::atomic::Ordering::Acquire))
+            {
+                return Err("conference model close failed".into());
+            }
             Ok(())
         })
     }

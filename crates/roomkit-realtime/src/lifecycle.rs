@@ -26,6 +26,7 @@ pub(crate) struct Entry {
     pub(crate) connection: Mutex<()>,
     active: AtomicBool,
     connection_error_reported: AtomicBool,
+    pub(crate) disconnect_failed: AtomicBool,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) ending: watch::Sender<bool>,
     pub(crate) calls_cut: watch::Sender<bool>,
@@ -53,6 +54,7 @@ impl Entry {
             connection: Mutex::new(()),
             active: AtomicBool::new(false),
             connection_error_reported: AtomicBool::new(false),
+            disconnect_failed: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
             ending: watch::Sender::new(ended),
             calls_cut: watch::Sender::new(ended),
@@ -301,7 +303,16 @@ impl Inner {
         {
             tracing::debug!(%error, "voice client end notification failed");
         }
-        if let Err(error) = self.provider.disconnect(&entry.session).await {
+        let disconnect = self.provider.disconnect(&entry.session);
+        if self.conference.is_some() {
+            if !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), disconnect).await,
+                Ok(Ok(()))
+            ) {
+                entry.disconnect_failed.store(true, Ordering::Release);
+                tracing::warn!("conference provider disconnect failed");
+            }
+        } else if let Err(error) = disconnect.await {
             tracing::warn!(%error, "voice provider disconnect failed");
         }
         entry.flows.finish_transcripts().await;
@@ -375,7 +386,12 @@ impl Inner {
         if self.conference.as_ref().is_none_or(|c| c.close_provider)
             && let Err(error) = self.provider.close().await
         {
-            tracing::warn!(%error, "voice provider close failed");
+            if let Some(settings) = &self.conference {
+                settings.close_failed.store(true, Ordering::Release);
+                tracing::warn!("conference provider close failed");
+            } else {
+                tracing::warn!(%error, "voice provider close failed");
+            }
         }
         let owns_transport = lock(&self.options).owns_transport;
         if owns_transport && let Err(error) = self.transport.close().await {

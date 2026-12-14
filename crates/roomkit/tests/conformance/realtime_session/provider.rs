@@ -308,7 +308,19 @@ impl RealtimeVoiceProvider for Provider {
         self.mock.interrupt(session)
     }
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
-        self.mock.disconnect(session)
+        match self.config["test_disconnect"].as_str() {
+            Some("fail") => Box::pin(async { Err("refused".into()) }),
+            Some("stall") => Box::pin(std::future::pending()),
+            _ => self.mock.disconnect(session),
+        }
+    }
+    fn close(&self) -> VoiceFuture<'_> {
+        Box::pin(async {
+            if self.config["test_close"] == "fail" {
+                return Err("provider failed to close".into());
+            }
+            Ok(())
+        })
     }
     fn on_audio(&self, cb: roomkit_realtime::RealtimeAudioCallback) {
         self.mock.on_audio(cb);

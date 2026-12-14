@@ -9,7 +9,7 @@ use roomkit::{
 use std::{sync::Arc, time::Duration};
 
 #[derive(Debug)]
-struct Listener;
+pub(super) struct Listener;
 impl SttProvider for Listener {
     fn transcribe<'a>(
         &'a self,

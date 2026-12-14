@@ -1,5 +1,5 @@
 //! The conference bot is the transport for one live model per meeting.
-use super::{ConferenceChannel, ConferenceHost, ConferenceModel, Inner};
+use super::{ConferenceChannel, ConferenceHost, ConferenceModel, Inner, playback::Playback};
 use crate::{
     ConversationStore, RoomKitError,
     voice::{AudioChunk, VoiceAudio, VoiceBackend, VoiceFuture, VoiceSession},
@@ -7,6 +7,30 @@ use crate::{
 use std::sync::{Arc, Weak, atomic::Ordering};
 
 struct Bridge<S>(Weak<Inner<S>>);
+
+impl Playback {
+    // The model is already unpublished on unplug. Its callbacks can no longer
+    // terminate the response, but the bot can stay for other consumers.
+    pub(super) async fn end_model(
+        &self,
+        backend: &dyn super::ConferenceBackend,
+        bot: &super::BotSession,
+        rate: u32,
+    ) {
+        let _turn = self.turn.lock().await;
+        if !self.model_audio.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        self.finish_model();
+        let mut chunk = AudioChunk::new(bytes::Bytes::new());
+        chunk.sample_rate = rate;
+        chunk.is_final = true;
+        if backend.publish_audio(bot, chunk).await.is_err() {
+            self.unterminated.store(true, Ordering::Release);
+            tracing::warn!("conference model could not finish the bot utterance");
+        }
+    }
+}
 
 impl<S: ConversationStore> ConferenceChannel<S> {
     pub(super) fn build_model(
@@ -25,12 +49,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     fn playback(
         &self,
         session: &VoiceSession,
-    ) -> Option<(
-        Arc<super::BotSession>,
-        Arc<super::playback::Playback>,
-        u32,
-        bool,
-    )> {
+    ) -> Option<(Arc<super::BotSession>, Arc<Playback>, u32, bool)> {
         let state = self.state();
         let a = state.rooms.get(&session.room_id)?;
         let c = a.meeting.model.current()?;
@@ -50,10 +69,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         data: bytes::Bytes,
     ) -> Result<(), crate::ChannelError> {
         let _lease = self.0.operations.read().await;
-        let Some((bot, voice, rate, muted)) = self.playback(session) else {
+        let Some((_, voice, _, _)) = self.playback(session) else {
             return Ok(());
         };
         let _turn = voice.turn.lock().await;
+        let Some((bot, _, rate, muted)) = self.playback(session) else {
+            return Ok(());
+        };
         if voice.unterminated.load(Ordering::Acquire) {
             return Ok(());
         }

@@ -175,10 +175,20 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let audio_position_ms = playing.heard.map_or(0, |t| {
             u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
-        if let Some(c) = self.model_room(room).and_then(|r| r.current())
-            && c.host.interrupt(&c.session).await.is_err()
-        {
-            tracing::warn!("conference model interrupt failed");
+        if let Some(c) = self.model_room(room).and_then(|r| r.current()) {
+            // Latch the cut before stopping the transport. A provider's wire
+            // cancellation must never hold up the local stop or the hook.
+            let mut cut = Box::pin(async move {
+                if !matches!(
+                    tokio::time::timeout(super::binding::DRAIN, c.host.interrupt(&c.session)).await,
+                    Ok(Ok(()))
+                ) {
+                    tracing::warn!("conference model interrupt failed");
+                }
+            });
+            if futures_util::poll!(&mut cut).is_pending() {
+                self.background(cut);
+            }
         }
         if self.0.backend.stop_playback(&playing.bot).await.is_err() {
             tracing::warn!("conference playback stop failed");
