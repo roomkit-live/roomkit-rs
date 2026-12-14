@@ -57,6 +57,7 @@ impl fmt::Debug for VideoChannelOptions {
 }
 struct Bound {
     session: Arc<VideoSession>,
+    stream: super::pipeline::Stream,
     binding: ChannelBinding,
     ready: bool,
     prior: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -75,6 +76,11 @@ struct State {
     ready: HashMap<String, Weak<VideoSession>>,
     taps: Vec<VideoReceivedCallback>,
 }
+#[derive(Default)]
+struct Shutdown {
+    direct_vision: bool,
+    complete: bool,
+}
 struct Inner {
     id: ChannelId,
     backend: Arc<dyn VideoBackend>,
@@ -84,7 +90,8 @@ struct Inner {
     wiring: OnceLock<TurnWiring>,
     state: Mutex<State>,
     epoch: OnceLock<Instant>,
-    shutdown: tokio::sync::Mutex<()>,
+    runtime: OnceLock<tokio::runtime::Handle>,
+    shutdown: tokio::sync::Mutex<Shutdown>,
 }
 /// Standalone bidirectional video channel. Register it directly on the kit.
 #[derive(Clone)]
@@ -114,20 +121,23 @@ impl VideoChannel {
             wiring: OnceLock::new(),
             state: Mutex::default(),
             epoch: OnceLock::new(),
-            shutdown: tokio::sync::Mutex::const_new(()),
+            runtime: OnceLock::new(),
+            shutdown: tokio::sync::Mutex::default(),
         }));
         let receiver = Arc::downgrade(&channel.0);
         channel
             .backend()
             .on_video_received(Arc::new(move |session, frame| {
                 if let Some(inner) = receiver.upgrade() {
-                    Self(inner).receive(session, frame);
+                    let _guard = inner.runtime.get().map(tokio::runtime::Handle::enter);
+                    Self(Arc::clone(&inner)).receive(session, frame);
                 }
             }));
         let ready = Arc::downgrade(&channel.0);
         channel.backend().on_session_ready(Arc::new(move |session| {
             if let Some(inner) = ready.upgrade() {
-                Self(inner).ready(&session);
+                let _guard = inner.runtime.get().map(tokio::runtime::Handle::enter);
+                Self(Arc::clone(&inner)).ready(&session);
             }
         }));
         let end = Arc::downgrade(&channel.0);
@@ -135,7 +145,8 @@ impl VideoChannel {
             .backend()
             .on_client_disconnected(Arc::new(move |session| {
                 if let Some(inner) = end.upgrade() {
-                    Self(inner).unbind_session(&session);
+                    let _guard = inner.runtime.get().map(tokio::runtime::Handle::enter);
+                    Self(Arc::clone(&inner)).unbind_session(&session);
                 }
             }));
         channel

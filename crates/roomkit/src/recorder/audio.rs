@@ -13,6 +13,16 @@ use bytes::Bytes;
 use std::{borrow::Cow, collections::VecDeque};
 use tokio::time::Instant;
 
+// Audio and video timestamps use the same monotonic clock.
+pub(super) fn media_time_ms() -> f64 {
+    static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    TokioClock
+        .now()
+        .saturating_duration_since(*ORIGIN.get_or_init(|| TokioClock.now()))
+        .as_secs_f64()
+        * 1000.0
+}
+
 /// One session's room recording, shared with the realtime channel (RFC §12.11).
 #[derive(Debug)]
 pub struct SessionAudio {
@@ -114,15 +124,10 @@ impl SessionAudio {
         }
     }
     fn submit(&self, frame: &AudioFrame, source: Source, epoch: u64) {
-        static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         if epoch == 0 || frame.data.is_empty() {
             return;
         }
-        let at = TokioClock
-            .now()
-            .saturating_duration_since(*ORIGIN.get_or_init(|| TokioClock.now()))
-            .as_secs_f64()
-            * 1000.0;
+        let at = media_time_ms();
         self.feed.voice(frame, source, epoch, at);
     }
     pub(crate) async fn drain(&self) {

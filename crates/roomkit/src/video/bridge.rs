@@ -63,6 +63,9 @@ impl Member {
         if frame.keyframe
             || since.is_some_and(|start| now.duration_since(start).as_secs_f64() >= wait)
         {
+            if !frame.keyframe && since.is_some() {
+                tracing::warn!(source=id, target=%self.peer.0.id, wait, "no video keyframe, forwarding deltas");
+            }
             *since = None;
         }
         since.is_none()

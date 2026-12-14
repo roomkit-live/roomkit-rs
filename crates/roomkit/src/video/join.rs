@@ -239,6 +239,9 @@ impl Drop for Admission {
 }
 impl Session for VideoSession {
     async fn exit<S: ConversationStore>(&self, kit: &RoomKit<S>) -> Result<(), ChannelError> {
+        if kit.inner.tasks.is_closing() {
+            return Ok(());
+        }
         if let Ok(channel) = kit.video_channel(&self.channel_id) {
             channel.disconnect_session(self, &self.room_id).await?;
         }

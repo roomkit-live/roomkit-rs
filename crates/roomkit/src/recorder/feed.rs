@@ -87,10 +87,15 @@ impl RoomRecordingFeed {
             .map_or(0, |room| lock(&room.state).epoch)
     }
     pub(crate) fn video(&self, frame: &crate::video::VideoFrame) {
+        let timestamp = Some(super::audio::media_time_ms());
         self.submit(self.epoch(), |writer| {
-            let track = Arc::clone(&self.track);
+            let mut track = self.track.as_ref().clone();
+            track.codec.clone_from(&frame.codec);
+            if frame.is_raw() {
+                track.width = Some(frame.width);
+                track.height = Some(frame.height);
+            }
             let data = frame.data.clone();
-            let timestamp = frame.timestamp_ms;
             if let Err(error) = writer.post(move |s| {
                 if let Err(error) = s.recorder.on_data(&s.handle, &track, &data, timestamp) {
                     tracing::warn!(%error,"room recording lost a video frame");

@@ -28,28 +28,37 @@ impl VideoChannel {
             * 1000.
     }
     pub(super) fn receive(&self, session: Arc<VideoSession>, frame: VideoFrame) {
-        let (frame, taps, hooks, life, sample) = {
+        let (stream, life) = {
+            let state = lock(&self.0.state);
+            let Some(bound) = state
+                .sessions
+                .get(&session.id)
+                .filter(|b| Arc::ptr_eq(&session, &b.session))
+            else {
+                return;
+            };
+            (Arc::clone(&bound.stream), bound.lifetime.subscribe())
+        };
+        let (frame, events) = {
+            let mut ctx = lock(&stream);
+            if life.has_changed().is_err() {
+                return;
+            }
+            let Some(processed) = self.0.pipeline.process_stream(&session.id, frame, &mut ctx)
+            else {
+                return;
+            };
+            (processed, std::mem::take(&mut ctx.events))
+        };
+        let (recording, feed, taps, hooks, sample) = {
             let mut state = lock(&self.0.state);
             let Some(bound) = state
                 .sessions
                 .get_mut(&session.id)
-                .filter(|b| Arc::ptr_eq(&b.session, &session))
+                .filter(|b| Arc::ptr_eq(&stream, &b.stream))
             else {
                 return;
             };
-            let Some(frame) = self.0.pipeline.process_inbound(&session.id, frame) else {
-                return;
-            };
-            self.detections(bound);
-            if let (Some(recorder), Some(handle)) =
-                (&self.0.pipeline.config.recorder, &bound.recording)
-                && let Err(error) = recorder.tap_frame(handle, &frame)
-            {
-                tracing::warn!(%error,"video capture failed");
-            }
-            if let Some(feed) = &bound.feed {
-                feed.video(&frame);
-            }
             let sample = self.analyzer().is_some()
                 && bound.sample(
                     &frame,
@@ -57,9 +66,31 @@ impl VideoChannel {
                     self.0.options.vision_interval_ms,
                 );
             let hooks = bound.hooks.clone();
-            let life = bound.lifetime.subscribe();
-            (frame, state.taps.clone(), hooks, life, sample)
+            (
+                bound.recording.clone(),
+                bound.feed.clone(),
+                state.taps.clone(),
+                hooks,
+                sample,
+            )
         };
+        for event in events {
+            if let (Some(mut data), Some(hooks)) = (event.data, hooks.as_ref()) {
+                data.session = Some(Arc::clone(&session));
+                hooks.observe(&data, || {});
+            }
+        }
+        if let (Some(recorder), Some(handle)) = (&self.0.pipeline.config.recorder, recording)
+            && let Err(error) = recorder.tap_frame(&handle, &frame)
+        {
+            tracing::warn!(%error,"video capture failed");
+        }
+        if life.has_changed().is_err() {
+            return;
+        }
+        if let Some(feed) = feed {
+            feed.video(&frame);
+        }
         for tap in taps {
             tap(Arc::clone(&session), frame.clone());
         }
@@ -81,14 +112,6 @@ impl VideoChannel {
                 h.spawn(work);
             } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(work);
-            }
-        }
-    }
-    fn detections(&self, bound: &Bound) {
-        for event in self.0.pipeline.drain_events(&bound.session.id) {
-            if let (Some(mut data), Some(hooks)) = (event.data, bound.hooks.as_ref()) {
-                data.session = Some(Arc::clone(&bound.session));
-                hooks.observe(&data, || {});
             }
         }
     }
@@ -133,7 +156,7 @@ impl VideoChannel {
         let start = Instant::now();
         let result = provider.analyze_frame(&frame, None, None).await;
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (result, hooks) = {
+        let (result, hooks, stream) = {
             let mut state = lock(&self.0.state);
             let Some(bound) = state
                 .sessions
@@ -150,13 +173,15 @@ impl VideoChannel {
                     return;
                 }
             };
-            self.0.pipeline.update_filter_context(&session.id, &result);
             bound.analysis = Some(result.clone());
-            if result.description.is_empty() {
-                return;
-            }
-            (result, bound.hooks.clone())
+            (result, bound.hooks.clone(), Arc::clone(&bound.stream))
         };
+        if !self.0.pipeline.config.filters.is_empty() {
+            lock(&stream).update(&result);
+        }
+        if result.description.is_empty() || life.has_changed().is_err() {
+            return;
+        }
         if let (Some(hooks), Some(wiring)) = (hooks, self.0.wiring.get()) {
             let event = VisionEvent {
                 session: Arc::clone(&session),

@@ -73,6 +73,9 @@ impl VideoChannel {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<(), ChannelError> {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(self.0.runtime.set(runtime));
+        }
         if session.room_id != *room_id
             || session.channel_id != self.0.id
             || binding.room_id != *room_id
@@ -99,7 +102,6 @@ impl VideoChannel {
                 bridge.remove_session(&session.id);
             }
             let mut state = lock(&self.0.state);
-            state.ready.remove(&session.id);
             state.admitting.remove(&session.id);
         }
         result
@@ -140,6 +142,11 @@ impl VideoChannel {
         let wiring = self.0.wiring.get();
         let hooks = wiring.map(|w| w.channel_hooks(room_id, &self.0.id, &ChannelType::VIDEO));
         let mut bound = Bound {
+            stream: self
+                .0
+                .pipeline
+                .stream(&session.id)
+                .ok_or("video pipeline closed")?,
             session: Arc::clone(session),
             binding,
             ready,
@@ -200,7 +207,8 @@ impl VideoChannel {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> impl Future<Output = Result<(), ChannelError>> + Send {
-        std::future::ready(self.bind_session(session, room_id, binding))
+        use futures_util::FutureExt;
+        std::future::ready(binding).map(move |binding| self.bind_session(session, room_id, binding))
     }
     /// Remove this session only. Stale callbacks cannot release a replacement.
     pub fn unbind_session(&self, session: &VideoSession) {
@@ -282,15 +290,16 @@ impl VideoChannel {
     /// # Errors
     /// Returns the first failure after attempting all releases.
     pub async fn close(&self) -> Result<(), ChannelError> {
-        let _guard = self.0.shutdown.lock().await;
-        let sessions = {
+        let mut shutdown = self.0.shutdown.lock().await;
+        if shutdown.complete {
+            return Ok(());
+        }
+        let (first, sessions) = {
             let mut state = lock(&self.0.state);
-            if state.closed {
-                return Ok(());
-            }
+            let first = !state.closed;
             state.closed = true;
             state.ready.clear();
-            std::mem::take(&mut state.sessions)
+            (first, std::mem::take(&mut state.sessions))
         };
         let mut result = Ok(());
         for (_, bound) in sessions {
@@ -301,21 +310,25 @@ impl VideoChannel {
             result = result.and(self.finish_recording(bound.recording));
         }
         let config = &self.0.pipeline.config;
-        if let Some(recorder) = &config.recorder {
+        if first && let Some(recorder) = &config.recorder {
             result = result.and(recorder.close());
         }
         result = result.and(self.0.pipeline.aclose().await);
-        if let Some(vision) = self.vision()
+        if !shutdown.direct_vision
+            && let Some(vision) = self.vision()
             && config
                 .vision
                 .as_ref()
                 .is_none_or(|v| !Arc::ptr_eq(v, vision))
         {
             result = result.and(vision.close().await);
+            shutdown.direct_vision = true;
         }
         if let Some(bridge) = &self.0.bridge {
             bridge.close();
         }
-        result.and(self.backend().close().await)
+        let end = self.backend().close().await;
+        shutdown.complete = true;
+        result.and(end)
     }
 }

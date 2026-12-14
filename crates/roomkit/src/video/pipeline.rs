@@ -42,7 +42,7 @@ pub struct FilterContext {
     pub events: Vec<FilterEvent>,
 }
 impl FilterContext {
-    fn update(&mut self, result: &VisionResult) {
+    pub(super) fn update(&mut self, result: &VisionResult) {
         self.labels_detected = result.labels.iter().cloned().collect();
         self.last_vision_result = Some(result.clone());
     }
@@ -73,30 +73,12 @@ impl std::fmt::Debug for VideoPipelineConfig {
             .finish_non_exhaustive()
     }
 }
-#[derive(Default, Debug)]
-struct Stream {
-    lifetime: Arc<()>,
-    context: FilterContext,
-}
+pub(super) type Stream = Arc<Mutex<FilterContext>>;
+
 #[derive(Default, Debug)]
 struct State {
     sessions: HashMap<String, Stream>,
     closed: bool,
-    vision_closed: bool,
-}
-impl State {
-    fn stream(&mut self, id: &str) -> Option<&mut Stream> {
-        if self.closed {
-            return None;
-        }
-        Some(self.sessions.entry(id.into()).or_insert_with(|| Stream {
-            context: FilterContext {
-                session_id: id.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }))
-    }
 }
 
 /// Ordered synchronous processing with a separate asynchronous vision path.
@@ -104,6 +86,7 @@ impl State {
 pub struct VideoPipeline {
     pub(super) config: VideoPipelineConfig,
     state: Mutex<State>,
+    vision_closed: tokio::sync::Mutex<bool>,
 }
 impl VideoPipeline {
     /// Create an empty set of stream contexts.
@@ -111,12 +94,36 @@ impl VideoPipeline {
         Self {
             config,
             state: Mutex::default(),
+            vision_closed: tokio::sync::Mutex::default(),
         }
     }
+    pub(super) fn stream(&self, id: &str) -> Option<Stream> {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return None;
+        }
+        let stream = state.sessions.entry(id.to_owned()).or_insert_with(|| {
+            Arc::new(Mutex::new(FilterContext {
+                session_id: id.into(),
+                ..Default::default()
+            }))
+        });
+        Some(Arc::clone(stream))
+    }
+
     /// Decode, resize, transform and filter a frame. A failed decoder drops it.
     pub fn process_inbound(&self, session_id: &str, frame: VideoFrame) -> Option<VideoFrame> {
-        let mut state = lock(&self.state);
-        let ctx = &mut state.stream(session_id)?.context;
+        let stream = self.stream(session_id)?;
+        self.process_stream(session_id, frame, &mut lock(&stream))
+    }
+    // The source owns its context. Never invoke application code under
+    // the session registry lock, even for a synchronous decoder.
+    pub(super) fn process_stream(
+        &self,
+        session_id: &str,
+        frame: VideoFrame,
+        ctx: &mut FilterContext,
+    ) -> Option<VideoFrame> {
         let mut current = frame;
         if current.is_encoded()
             && let Some(decoder) = &self.config.decoder
@@ -146,36 +153,33 @@ impl VideoPipeline {
         frame: &VideoFrame,
     ) -> Option<VisionResult> {
         let vision = self.config.vision.as_ref()?;
-        let token = Arc::clone(&lock(&self.state).stream(session_id)?.lifetime);
+        let token = self.stream(session_id)?;
         let result = vision
             .analyze_frame(frame, None, None)
             .await
             .inspect_err(|e| tracing::warn!(%e,"video analysis failed"))
             .ok()?;
-        let mut state = lock(&self.state);
-        let stream = state.sessions.get_mut(session_id)?;
-        if !Arc::ptr_eq(&stream.lifetime, &token) {
+        if !Arc::ptr_eq(lock(&self.state).sessions.get(session_id)?, &token) {
             return None;
         }
         if !self.config.filters.is_empty() {
-            stream.context.update(&result);
+            lock(&token).update(&result);
         }
         Some(result)
     }
     /// Take a session's pending events once.
     pub fn drain_events(&self, session_id: &str) -> Vec<FilterEvent> {
-        lock(&self.state)
-            .sessions
-            .get_mut(session_id)
-            .map(|s| std::mem::take(&mut s.context.events))
+        let stream = lock(&self.state).sessions.get(session_id).map(Arc::clone);
+        stream
+            .map(|s| std::mem::take(&mut lock(&s).events))
             .unwrap_or_default()
     }
     /// Supply an analysis performed by the channel.
     pub fn update_filter_context(&self, session_id: &str, result: &VisionResult) {
         if !self.config.filters.is_empty()
-            && let Some(stream) = lock(&self.state).stream(session_id)
+            && let Some(stream) = self.stream(session_id)
         {
-            stream.context.update(result);
+            lock(&stream).update(result);
         }
     }
     /// Release source-specific state and reset shared stages only on the last source.
@@ -185,13 +189,15 @@ impl VideoPipeline {
             return;
         }
         state.sessions.remove(session_id);
+        let last = state.sessions.is_empty();
+        drop(state);
         if let Some(d) = &self.config.decoder {
             d.reset_session(session_id);
         }
         for f in &self.config.filters {
             f.reset_session(session_id);
         }
-        if state.sessions.is_empty() {
+        if last {
             if let Some(d) = &self.config.decoder {
                 d.reset();
             }
@@ -240,9 +246,11 @@ impl VideoPipeline {
     pub async fn aclose(&self) -> Result<(), ChannelError> {
         let result = self.close();
         if let Some(vision) = &self.config.vision {
-            let closed = std::mem::replace(&mut lock(&self.state).vision_closed, true);
-            if !closed {
-                return result.and(vision.close().await);
+            let mut closed = self.vision_closed.lock().await;
+            if !*closed {
+                let end = vision.close().await;
+                *closed = true;
+                return result.and(end);
             }
         }
         result

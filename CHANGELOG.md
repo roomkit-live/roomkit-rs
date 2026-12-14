@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Use `JoinOptions::default()` for voice and `VideoJoinOptions::default()` for
+  video. A bare `Default::default()` in `kit.join` is ambiguous.
 - Join standalone video sessions with a custom backend. Process, capture, relay
   and analyze frames with per-session context and typed hooks (RMK-2671).
 - Plug a shared realtime speech model into a live conference. Mix microphone

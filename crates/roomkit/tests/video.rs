@@ -1,4 +1,6 @@
 //! Standalone pipeline lifecycle and transport ownership (RFC §12.8).
+#[path = "video/callbacks.rs"]
+mod callbacks;
 use roomkit::{
     ChannelError, RoomKit, RoomKitOptions, VideoChannel, VideoChannelOptions,
     model::{ChannelId, Metadata, ParticipantId, RoomId},
@@ -128,6 +130,8 @@ async fn decoder_drops_transform_preserves_and_cleanup_continues() -> Result<(),
 struct Camera {
     input: OnceLock<VideoReceivedCallback>,
     disconnected: AtomicUsize,
+    ended: OnceLock<roomkit::video::VideoDisconnectCallback>,
+    closed: AtomicUsize,
     source: OnceLock<Arc<VideoSession>>,
     sent: AtomicUsize,
 }
@@ -156,6 +160,13 @@ impl VideoBackend for Camera {
         drop(self.input.set(cb));
     }
     fn on_session_ready(&self, _: VideoSessionReadyCallback) {}
+    fn on_client_disconnected(&self, cb: roomkit::video::VideoDisconnectCallback) {
+        drop(self.ended.set(cb));
+    }
+    fn close(&self) -> VideoFuture<'_> {
+        self.closed.fetch_add(1, Relaxed);
+        Box::pin(async { Ok(()) })
+    }
     fn send_video_sync(self: Arc<Self>, _: Arc<VideoSession>, _: VideoFrame) {
         self.sent.fetch_add(1, Relaxed);
     }

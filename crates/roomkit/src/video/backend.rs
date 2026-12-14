@@ -100,7 +100,7 @@ pub trait VideoBackend: Send + Sync + 'static {
     /// Accept an incoming transport connection.
     fn accept<'a>(
         &'a self,
-        _session: &'a VideoSession,
+        _session: &'a Arc<VideoSession>,
         _connection: Box<dyn Any + Send>,
     ) -> VideoFuture<'a> {
         Box::pin(async { Err("video backend does not implement accept".into()) })
