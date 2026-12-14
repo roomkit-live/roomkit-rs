@@ -69,7 +69,7 @@ impl HumanTools {
     pub(crate) fn registered(&self, registration: u64) {
         self.registration.store(registration, Ordering::Release);
     }
-    pub(crate) fn tool_handler(&self) -> ToolHandler {
+    pub(crate) fn tool_handler(&self, conference: bool) -> ToolHandler {
         let human = self.handler.clone();
         ToolHandler::new(move |name, arguments| {
             let human = human.clone();
@@ -79,7 +79,11 @@ impl HumanTools {
                         &name,
                         arguments,
                         AskOptions {
-                            channel_type: ChannelType::REALTIME_VOICE,
+                            channel_type: if conference {
+                                ChannelType::CONFERENCE
+                            } else {
+                                ChannelType::REALTIME_VOICE
+                            },
                         },
                     )
                     .await

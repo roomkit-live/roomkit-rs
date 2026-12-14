@@ -5,6 +5,8 @@ mod callbacks;
 mod calls;
 pub use callbacks::*;
 mod channel;
+mod conference;
+pub use conference::{ConferenceRealtimeConfig, ConferenceToolBoundOptions};
 mod flows;
 mod host;
 mod human;

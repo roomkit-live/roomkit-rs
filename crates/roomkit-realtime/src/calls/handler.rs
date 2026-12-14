@@ -55,7 +55,10 @@ impl Inner {
         if agent_handler.is_none()
             && let Some(human) = self.human.as_ref().filter(|h| h.serves(name))
         {
-            return (Some(human.tool_handler()), bound.flatten());
+            return (
+                Some(human.tool_handler(self.conference.is_some())),
+                bound.flatten(),
+            );
         }
         (
             agent_handler.or_else(|| options.tool_handler.clone()),

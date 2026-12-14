@@ -168,6 +168,7 @@ pub(crate) struct Sessions {
 }
 
 pub(crate) struct Inner {
+    pub(crate) conference: Option<crate::conference::Settings>,
     pub(crate) server_instructions: roomkit_ai::ServerInstructions,
     pub(crate) human: Option<crate::human::HumanTools>,
     pub(crate) delegates: Mutex<Vec<roomkit::voice::tools::VoiceDelegate>>,
@@ -209,6 +210,15 @@ impl RealtimeVoiceChannel {
         transport: Arc<dyn VoiceBackend>,
         options: RealtimeVoiceChannelOptions,
     ) -> Result<Self, ChannelError> {
+        Self::build(channel_id, provider, transport, options, None)
+    }
+    pub(crate) fn build(
+        channel_id: ChannelId,
+        provider: Arc<dyn RealtimeVoiceProvider>,
+        transport: Arc<dyn VoiceBackend>,
+        options: RealtimeVoiceChannelOptions,
+        conference: Option<crate::conference::Settings>,
+    ) -> Result<Self, ChannelError> {
         crate::tools::validate_defaults(&channel_id, options.tools.as_deref())?;
         crate::tools::validate_bounds(&options)?;
         let backend = options
@@ -228,6 +238,13 @@ impl RealtimeVoiceChannel {
             backend.as_deref(),
             skills.is_some(),
         )?;
+        if conference.is_some()
+            && options.tool_handler.is_none()
+            && crate::tools::names(options.tools.as_deref())
+                .any(|n| !human.as_ref().is_some_and(|h| h.serves(n)))
+        {
+            return Err("conference tools require a tool handler".into());
+        }
         crate::tools::validate_host_names(
             &channel_id,
             options.tools.as_deref(),
@@ -241,6 +258,7 @@ impl RealtimeVoiceChannel {
             instructions.add(label, text.as_deref())?;
         }
         let inner = Arc::new(Inner {
+            conference,
             server_instructions: instructions,
             human,
             audio: crate::flows::Processing::configured(&options, transport.as_ref())?,

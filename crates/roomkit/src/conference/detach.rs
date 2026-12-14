@@ -140,6 +140,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         reservation: Reservation,
     ) -> Result<(), ChannelError> {
         attachment.meeting.voice.cancel();
+        attachment.meeting.model.stop().await;
         let bot = attachment.meeting.bot.clone();
         let unit = attachment.unit;
         for lane in attachment.meeting.lanes.values() {

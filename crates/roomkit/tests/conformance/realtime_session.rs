@@ -4,6 +4,7 @@ mod agent;
 mod delegation_tests;
 pub(crate) mod hooks;
 mod io;
+pub(crate) mod meeting;
 #[cfg(test)]
 mod pipeline_tests;
 mod provider;

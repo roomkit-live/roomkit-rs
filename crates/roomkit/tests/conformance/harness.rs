@@ -333,9 +333,6 @@ pub(crate) async fn run_with(
     found
 }
 
-/// Closes the agents' MCP servers, then reads what they were sent and
-/// what the fixture processes reported, once each ended (README,
-/// `mcp_calls`, `mcp_listings`, `processes`).
 fn collect_conference_close(run: &Run, observed: &mut Observed) {
     if run.has_conference {
         // The Python fixture retains hook reports through the final kit close.
@@ -347,6 +344,9 @@ fn collect_conference_close(run: &Run, observed: &mut Observed) {
     }
 }
 
+/// Closes the agents' MCP servers, then reads what they were sent and
+/// what the fixture processes reported, once each ended (README,
+/// `mcp_calls`, `mcp_listings`, `processes`).
 async fn close_fixtures(run: &Run, observed: &mut Observed) {
     run.mcp.close().await;
     observed.mcp_calls = run.mcp.calls();

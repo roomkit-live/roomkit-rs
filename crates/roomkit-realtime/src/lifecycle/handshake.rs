@@ -36,10 +36,16 @@ impl Inner {
             voice: stage.voice.or_else(|| defaults.voice.clone()),
             tools: stage.tools.or_else(|| defaults.tools.clone()),
             temperature: defaults.temperature,
-            server_vad: self.provider.full_duplex() || !self.local_vad(),
+            server_vad: self.conference.as_ref().map_or_else(
+                || self.provider.full_duplex() || !self.local_vad(),
+                |c| c.server_vad,
+            ),
+            provider_config: self
+                .conference
+                .as_ref()
+                .and_then(|c| c.provider_config.clone()),
             input_sample_rate: defaults.input_sample_rate,
             output_sample_rate: defaults.output_sample_rate,
-            ..ConnectOptions::default()
         };
         let mut meta = lock(&session.metadata);
         meta.insert("connection_timing".into(), serde_json::json!({}));
@@ -112,9 +118,7 @@ impl Inner {
         }
         let provider = async {
             stamp(&entry.session, "provider_connect_started_at");
-            self.provider
-                .connect(Arc::clone(&entry.session), &config)
-                .await?;
+            self.connect_provider(entry, &config).await?;
             stamp(&entry.session, "provider_ready_at");
             Ok::<(), ChannelError>(())
         };
@@ -155,6 +159,32 @@ impl Inner {
         }
         entry.active.store(true, Ordering::Release);
         Ok(())
+    }
+
+    async fn connect_provider(
+        &self,
+        entry: &Entry,
+        config: &ConnectOptions,
+    ) -> Result<(), ChannelError> {
+        let result = self
+            .provider
+            .connect(Arc::clone(&entry.session), config)
+            .await;
+        // A lazy conference connection has no caller to receive its error.
+        // Preserve a provider's typed error callback when it supplied one.
+        if self.conference.is_some()
+            && result.is_err()
+            && !entry.connection_error_reported.load(Ordering::Acquire)
+            && let Some(wiring) = lock(&self.wiring).as_ref()
+        {
+            wiring.voice_provider_error(
+                &entry.session,
+                self.provider.name(),
+                "ChannelError".into(),
+                "Conference model connection failed".into(),
+            );
+        }
+        result
     }
 
     pub(crate) async fn reconfigure(

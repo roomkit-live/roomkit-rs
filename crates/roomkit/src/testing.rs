@@ -541,11 +541,24 @@ impl TurnTap {
     }
 }
 
-/// Wait for the selected conference recording queues to drain.
+/// Settle outstanding room work and drain selected conference recording queues.
 #[doc(hidden)]
 pub async fn drain_conference_recordings<S: ConversationStore>(
     channel: &crate::ConferenceChannel<S>,
     ids: Option<&[String]>,
 ) {
     channel.drain_recordings(ids).await;
+}
+/// Wait for all complete input windows to reach a conference's model.
+#[doc(hidden)]
+pub async fn drain_conference_mix<S: ConversationStore>(channel: &crate::ConferenceChannel<S>) {
+    channel.drain_mix().await;
+}
+/// Wait for work already received from the model without awaiting a future answer.
+#[doc(hidden)]
+pub async fn drain_conference_model<S: ConversationStore>(
+    channel: &crate::ConferenceChannel<S>,
+    room: &RoomId,
+) {
+    channel.drain_model(room).await;
 }

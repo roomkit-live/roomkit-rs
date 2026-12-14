@@ -45,7 +45,9 @@ impl Inner {
                 .await?;
             }
             Signal::Speech(start) => {
-                if !self.local_vad() {
+                if self.conference.is_some() {
+                    lock(&entry.flows.playback).model_speech(entry, start);
+                } else if !self.local_vad() {
                     self.speech(entry, start).await?;
                 }
             }
@@ -175,6 +177,29 @@ impl Inner {
         let Some(wiring) = lock(&self.wiring).clone() else {
             return Ok(());
         };
+        if self.conference.is_some() {
+            if words.role == TranscriptionRole::Assistant && !words.text.is_empty() {
+                let s = &entry.session;
+                self.transport
+                    .send_transcription(
+                        s,
+                        &words.text,
+                        Some(if words.done { "assistant" } else { "partial" }),
+                    )
+                    .await?;
+                if words.done && !words.text.trim().is_empty() {
+                    wiring
+                        .conference_transcript(
+                            s,
+                            self.provider.name(),
+                            words.text.trim(),
+                            words.depth,
+                        )
+                        .await?;
+                }
+            }
+            return Ok(());
+        }
         if !words.done {
             return self.partial_transcript(entry, &wiring, words).await;
         }

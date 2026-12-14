@@ -32,7 +32,15 @@ register the `ConferenceChannel` with `framework_aware`. Admit a room member
 with `mint_access` and return the credential privately to that client.
 The backend carries media directly between clients. RoomKit updates the
 roster and emits arrival and departure notifications without joining a bot.
-The [offline example](examples/conference_quickstart.rs) simulates the service.
+To add a bot, set `stt` for attributed speech, `recording` and `recorder`
+for separate track recordings, or `tts` to speak AI replies. Each track and
+each recording writer drops its oldest queued frame when `max_queued_frames`
+is reached. For speech-to-speech,
+use `realtime: Some(Arc::new(ConferenceRealtimeConfig::new(provider)))`
+from `roomkit-realtime`. A single model hears the mix. Keep STT alongside it
+for participant attribution. TTS and the model cannot own the bot track together.
+A provider can also be plugged into a running meeting. The [offline example](examples/conference_quickstart.rs)
+admits two people, adds a model, feeds their microphones and checks its reply.
 Run it with `cargo run --locked --example conference_quickstart`.
 
 Realtime voice sessions (RFC §12.4) exchange PCM, publish transcriptions and

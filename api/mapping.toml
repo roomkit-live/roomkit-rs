@@ -2538,14 +2538,12 @@ rust = "roomkit::sources::SourceProvider::tracks_status"
 approved = "2026-12-11"
 reason = "language: The trait declares whether to track failures before the first status report, equivalent to opting into BaseSourceProvider in Python."
 
-[[missing]]
-python = "roomkit.ConferenceChannel.__init__"
-params = ["realtime"]
-scope = "media"
-reason = "Media consumers and publishers require the conference bot and its track lanes."
+[[exception]]
+rust = "roomkit::conference::ConferenceModel"
+approved = "2026-12-14"
+reason = "language: the conference uses this factory to attach the realtime configuration without depending on the realtime crate."
 
-[[missing]]
-python = "roomkit.ConferenceChannel"
-members = ["get_room_sessions", "inject_text", "plug_realtime", "realtime_model_plugged", "unplug_realtime", "wait_idle"]
-scope = "media"
-reason = "The shared realtime model session is the remaining conference consumer."
+[[exception]]
+rust = "roomkit::conference::ConferenceHost"
+approved = "2026-12-14"
+reason = "language: the realtime crate implements the operations of a conference bot behind this dependency boundary."

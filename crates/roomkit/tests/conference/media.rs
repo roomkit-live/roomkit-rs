@@ -80,3 +80,113 @@ async fn shutdown_lists_both_provider_and_backend_failures() {
     assert!(!format!("{issues:?}").contains("private"));
     assert!(m.kit.close().await.is_err());
 }
+use roomkit::{
+    ChannelError,
+    recorder::{
+        MediaRecorder, MediaRecordingConfig as Config, MediaRecordingHandle as Handle,
+        MediaRecordingResult as Recorded, RecordingTrack as Track,
+    },
+};
+#[derive(Debug, Default)]
+struct Recorder {
+    stopped: std::sync::atomic::AtomicBool,
+    fail_flush: bool,
+}
+impl MediaRecorder for Recorder {
+    fn name(&self) -> &'static str {
+        "meeting"
+    }
+    fn on_recording_start(&self, _: &Config) -> Result<Handle, ChannelError> {
+        Ok(Handle {
+            id: "rec".into(),
+            ..Handle::default()
+        })
+    }
+    fn on_track_added(&self, _: &Handle, _: &Track) -> Result<(), ChannelError> {
+        Ok(())
+    }
+    fn on_track_removed(&self, _: &Handle, _: &Track) -> Result<(), ChannelError> {
+        if self.fail_flush {
+            return Err("flush failed".into());
+        }
+        Ok(())
+    }
+    fn on_data(&self, _: &Handle, _: &Track, _: &[u8], _: Option<f64>) -> Result<(), ChannelError> {
+        Ok(())
+    }
+    fn on_recording_stop(&self, _: &Handle) -> Result<Recorded, ChannelError> {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(Recorded::default())
+    }
+}
+async fn recorded(recorder: &Arc<Recorder>) -> Meeting {
+    let mut service = Service::default();
+    service.catch_up = true;
+    let options = ConferenceChannelOptions {
+        recorder: Some(Arc::<Recorder>::clone(recorder)),
+        recording: Some(roomkit::ConferenceRecordingConfig::default()),
+        ..Default::default()
+    };
+    let m = Meeting::configured(service, roomkit::RoomKitOptions::default(), options).await;
+    m.channel.ensure_bot(&m.room).await.unwrap();
+    roomkit::testing::idle(&m.kit).await;
+    let track = ConferenceTrack::new(
+        "mic".into(),
+        m.room.clone(),
+        ParticipantId::new("guest").unwrap(),
+        TrackKind::Audio,
+    );
+    let frame = roomkit::voice::AudioFrame::new(
+        vec![0; 640].into(),
+        roomkit::voice::AudioFrameOptions::default(),
+    )
+    .unwrap();
+    m.service.track_audio.get().unwrap()(track, frame)
+        .await
+        .unwrap();
+    roomkit::testing::drain_conference_recordings(&m.channel, None).await;
+    m
+}
+
+#[tokio::test]
+async fn a_recorder_keeps_its_subscription_when_recognition_joins_and_leaves() {
+    let recorder = Arc::new(Recorder::default());
+    let m = recorded(&recorder).await;
+    for _ in 0..2 {
+        assert!(m.channel.active_lanes().is_empty());
+        m.channel
+            .plug_stt(
+                Arc::new(Listener),
+                roomkit::conference::PlugSttOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(m.channel.active_lanes().contains_key("mic"));
+        m.channel.unplug_stt().await;
+    }
+    assert!(!recorder.stopped.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(
+        m.service
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v["call"] == "subscribe_track")
+            .count(),
+        1
+    );
+    m.kit.close().await.unwrap();
+    assert!(recorder.stopped.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_failed_track_flush_still_stops_the_file_and_fails_close() {
+    let recorder = Arc::new(Recorder {
+        fail_flush: true,
+        ..Default::default()
+    });
+    let m = recorded(&recorder).await;
+    assert!(m.channel.close().await.is_err());
+    assert!(recorder.stopped.load(std::sync::atomic::Ordering::Acquire));
+}

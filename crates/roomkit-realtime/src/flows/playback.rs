@@ -19,6 +19,13 @@ enum CallerSpeech {
     Speaking,
     Interrupting,
 }
+#[derive(Default, PartialEq)]
+enum ModelInput {
+    #[default]
+    Quiet,
+    Speech,
+}
+
 #[derive(Default)]
 pub(super) struct Playback {
     queue: VecDeque<(u64, Item)>,
@@ -30,6 +37,7 @@ pub(super) struct Playback {
     caller: CallerSpeech,
     responding: bool,
     forwarded: bool,
+    model_input: ModelInput,
     pub(super) last_text: String,
 }
 impl Playback {
@@ -76,11 +84,21 @@ impl Playback {
         self.caller = CallerSpeech::Speaking;
         true
     }
+    pub(super) fn model_speech(&mut self, entry: &Entry, starts: bool) {
+        self.model_input = if starts {
+            ModelInput::Speech
+        } else {
+            ModelInput::Quiet
+        };
+        self.publish_idle(entry);
+    }
+
     pub(super) fn publish_idle(&self, entry: &Entry) {
         let drained = !self.worker && self.queue.is_empty();
         entry.flows.drained.send_replace(drained);
         entry.flows.idle.send_replace(
             drained
+                && self.model_input == ModelInput::Quiet
                 && self.caller == CallerSpeech::Silent
                 && !self.responding
                 && *entry.delegations.running.borrow() == 0
@@ -108,6 +126,19 @@ impl super::SessionFlows {
 }
 
 impl Inner {
+    // Preserve the boundary behind an outstanding publish, but discard every
+    // queued answer from the interrupted generation.
+    pub(crate) fn interrupt_conference(self: &Arc<Self>, entry: &Arc<Entry>) {
+        {
+            let mut p = lock(&entry.flows.playback);
+            p.speech(true, true);
+            p.queue.clear();
+            let end = (p.generation, Item::End(p.output_index));
+            p.queue.push_back(end);
+            p.publish_idle(entry);
+        }
+        self.start_playback(entry);
+    }
     pub(super) fn response(self: &Arc<Self>, entry: &Arc<Entry>, start: bool) {
         {
             let mut p = lock(&entry.flows.playback);
@@ -115,6 +146,9 @@ impl Inner {
                 return;
             }
             p.responding = start;
+            if self.conference.is_some() {
+                p.caller = CallerSpeech::Silent;
+            }
             lock(&entry.tools).response(start);
             if start {
                 lock(&entry.calls).answer_started();
@@ -256,6 +290,11 @@ impl Inner {
         {
             if let Some(audio) = &self.audio {
                 audio.engine.end_outbound(&entry.session)?;
+            }
+            if self.conference.is_some() {
+                self.transport
+                    .send_audio(&entry.session, VoiceAudio::Bytes(Bytes::new()))
+                    .await?;
             }
             self.transport.end_of_response(&entry.session);
             let reported = self.transport.supports_playback_callback();

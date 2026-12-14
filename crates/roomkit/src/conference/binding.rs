@@ -73,6 +73,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         if lifetime.has_changed().is_err() {
             return Ok(false);
         }
+        let _read = kit
+            .inner
+            .tasks
+            .resource_leases
+            .take(|| format!("conference binding in room {room}"))
+            .ok_or(RoomKitError::KitClosed)?;
         let Some(stored) = kit.store().get_binding(room, &self.0.id).await? else {
             return Ok(false);
         };

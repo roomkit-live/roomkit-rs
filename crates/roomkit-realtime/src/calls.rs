@@ -245,7 +245,11 @@ impl Inner {
     ) -> Result<(), ChannelError> {
         let mut event = roomkit::ToolCallEvent::new(
             self.id.clone(),
-            ChannelType::REALTIME_VOICE,
+            if self.conference.is_some() {
+                ChannelType::CONFERENCE
+            } else {
+                ChannelType::REALTIME_VOICE
+            },
             call.id,
             call.name,
             call.arguments,

@@ -16,6 +16,13 @@ pub struct PlugSttOptions {
     pub pipeline: Option<AudioPipelineConfig>,
 }
 
+/// Processing stages for a model joining a conference without a recognizer.
+#[derive(Clone, Debug, Default)]
+pub struct PlugRealtimeOptions {
+    /// Reuse the active pipeline, or create the default one if necessary.
+    pub pipeline: Option<AudioPipelineConfig>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
     Plug,
@@ -58,13 +65,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let rooms: Vec<_> = state
                 .rooms
                 .values_mut()
-                .map(|a| std::mem::take(&mut a.meeting.captures))
+                .map(|a| a.meeting.captures.take())
                 .collect();
             (records, rooms)
         };
         futures_util::future::join_all(rooms.into_iter().map(|c| c.finish(self))).await;
         self.refresh_rooms(Change::Unplug).await;
-        if !records.release(self, true).await {
+        if !records.release(self).await {
             tracing::warn!("conference recording release failed");
         }
     }
@@ -90,12 +97,8 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 "unplug the current STT provider first".into(),
             ));
         }
-        let capture = Media::capture(
-            stt.as_ref(),
-            self.0.options.e2ee,
-            options.pipeline,
-            self.0.options.close_providers,
-        )?;
+        Media::validate(stt.as_ref(), self.0.options.e2ee)?;
+        let capture = self.input_pipeline(options.pipeline)?;
         {
             let mut state = self.state();
             if state.closed {
@@ -119,7 +122,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             if state.closed {
                 return Err(RoomKitError::KitClosed);
             }
-            if state.media.tts.is_some() {
+            if state.media.tts.is_some() || state.media.model.is_some() {
                 return Err(RoomKitError::Value(
                     "unplug the current TTS provider first".into(),
                 ));
@@ -138,12 +141,8 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let Some(stt) = state.media.stt.take() else {
                 return;
             };
-            let lanes: Vec<_> = state
-                .rooms
-                .values_mut()
-                .flat_map(|a| std::mem::take(&mut a.meeting.lanes).into_values())
-                .collect();
-            (stt, state.media.pipeline.take(), lanes)
+            let (pipe, lanes) = Self::unused_capture(&mut state);
+            (stt, pipe, lanes)
         };
         for lane in &lanes {
             lane.stop();
@@ -179,6 +178,110 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
     }
 
+    fn input_pipeline(
+        &self,
+        config: Option<AudioPipelineConfig>,
+    ) -> Result<Arc<crate::voice::AudioPipeline>, RoomKitError> {
+        if let Some(pipe) = self.state().media.pipeline.clone() {
+            if config.is_some() {
+                return Err(RoomKitError::Value(
+                    "unplug all input consumers before changing the pipeline".into(),
+                ));
+            }
+            return Ok(pipe);
+        }
+        Media::capture(config, self.0.options.close_providers)
+    }
+    fn unused_capture(
+        state: &mut super::State,
+    ) -> (
+        Option<Arc<crate::voice::AudioPipeline>>,
+        Vec<Arc<super::ConferenceLane>>,
+    ) {
+        if state.media.model.is_some() || state.media.stt.is_some() {
+            return (None, vec![]);
+        }
+        let lanes = state
+            .rooms
+            .values_mut()
+            .flat_map(|a| std::mem::take(&mut a.meeting.lanes).into_values())
+            .collect();
+        (state.media.pipeline.take(), lanes)
+    }
+    /// Add a model to existing meetings and future bot connections.
+    ///
+    /// # Errors
+    /// Reject encrypted media, conflicting outputs or competing pipelines.
+    pub async fn plug_realtime(
+        &self,
+        config: Arc<dyn super::ConferenceModel>,
+        options: PlugRealtimeOptions,
+    ) -> Result<(), RoomKitError> {
+        let _change = self.0.changes.lock().await;
+        {
+            let state = self.state();
+            if state.closed
+                || self.0.options.e2ee
+                || state.media.model.is_some()
+                || state.media.tts.is_some()
+            {
+                return Err(RoomKitError::Value(
+                    "conference model needs clear audio and exclusive output".into(),
+                ));
+            }
+        }
+        let pipe = self.input_pipeline(options.pipeline)?;
+        let host = self.build_model(config.as_ref())?;
+        if let Ok(kit) = self.kit() {
+            host.wire(kit.inner.wiring());
+        }
+        {
+            let mut state = self.state();
+            if state.closed {
+                return Err(RoomKitError::KitClosed);
+            }
+            state.media.model = Some(host);
+            state.media.pipeline = Some(pipe);
+        }
+        self.refresh_rooms(Change::Plug).await;
+        Ok(())
+    }
+    /// End model sessions while preserving any independent recognition or recording.
+    pub async fn unplug_realtime(&self) {
+        let _change = self.0.changes.lock().await;
+        let (host, rooms, (pipe, lanes)) = {
+            let mut state = self.state();
+            let Some(host) = state.media.model.take() else {
+                return;
+            };
+            let rooms: Vec<_> = state
+                .rooms
+                .values_mut()
+                .map(|a| {
+                    (
+                        std::mem::take(&mut a.meeting.model),
+                        Arc::clone(&a.meeting.voice),
+                    )
+                })
+                .collect();
+            (host, rooms, Self::unused_capture(&mut state))
+        };
+        for (room, voice) in rooms {
+            voice.stop(self.0.backend.as_ref()).await;
+            room.stop().await;
+        }
+        for lane in &lanes {
+            lane.stop();
+        }
+        futures_util::future::join_all(lanes.iter().map(|l| l.finished())).await;
+        self.refresh_rooms(Change::Unplug).await;
+        if let Some(pipe) = pipe {
+            pipe.close();
+        }
+        if host.shutdown().await.is_err() {
+            tracing::warn!("conference model shutdown failed");
+        }
+    }
     async fn refresh_rooms(&self, change: Change) {
         let rooms: Vec<_> = self
             .state()
@@ -236,15 +339,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     async fn retire(&self, room: &RoomId) {
         self.release_all(room).await;
         self.finish_captures(room).await;
-        let Some((unit, bot)) = self
-            .state()
-            .rooms
-            .get_mut(room)
-            .and_then(|a| Some((a.unit, a.meeting.bot.take()?)))
-        else {
+        let Some((unit, bot, model, voice)) = self.state().rooms.get_mut(room).and_then(|a| {
+            Some((
+                a.unit,
+                a.meeting.bot.take()?,
+                std::mem::take(&mut a.meeting.model),
+                std::mem::take(&mut a.meeting.voice),
+            ))
+        }) else {
             return;
         };
         let _lease = self.0.operations.read().await;
+        voice.cancel();
+        model.stop().await;
         if self.depart(&bot).await {
             self.ended(unit, &bot).await;
         }

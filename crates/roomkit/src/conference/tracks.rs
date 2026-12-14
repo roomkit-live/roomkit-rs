@@ -14,7 +14,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .collect()
     }
 
-    pub(super) fn reserve(&self, track: &ConferenceTrack) -> Option<Arc<()>> {
+    pub(super) fn reserve(&self, track: &ConferenceTrack) -> Option<Pending<S>> {
         let mut state = self.state();
         if track.kind != TrackKind::Audio
             || !state.media.listens()
@@ -33,21 +33,20 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         a.meeting
             .pending
             .insert(track.id.clone(), Arc::clone(&token));
-        Some(token)
+        Some(Pending {
+            channel: self.clone(),
+            track: track.clone(),
+            token,
+        })
     }
 
     pub(super) async fn subscribe(
         &self,
-        track: ConferenceTrack,
-        token: Arc<()>,
+        pending: Pending<S>,
         lifetime: &watch::Receiver<()>,
     ) -> Result<(), ChannelError> {
+        let track = &pending.track;
         let room = &track.room_id;
-        let pending = Pending {
-            channel: self,
-            track: &track,
-            token,
-        };
         if !pending.current() {
             return Ok(());
         }
@@ -76,9 +75,14 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 .is_some_and(|t| t.participant_id == track.participant_id)
         {
             if let Some(rec) = recordings {
-                a.meeting
-                    .captures
-                    .feed(self, &rec, a.unit, track, super::recording::input(&frame));
+                a.meeting.captures.feed(
+                    self,
+                    &rec,
+                    a.unit,
+                    track,
+                    super::recording::input(&frame),
+                    super::recording::Source::Remote,
+                );
             }
             if let Some(lane) = a.meeting.lanes.get(&track.id) {
                 lane.submit(frame);
@@ -93,6 +97,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
             };
+            a.meeting.model.mixer.remove(id);
             a.meeting.pending.remove(id);
             if a.meeting.tracks.remove(id).is_none() {
                 return;
@@ -100,7 +105,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             (
                 a.meeting.lanes.remove(id),
                 a.meeting.bot.clone(),
-                a.meeting.captures.writers.remove(id),
+                a.meeting
+                    .captures
+                    .writers
+                    .remove(&(super::recording::Source::Remote, id.to_owned())),
             )
         };
         if let Some(lane) = lane {
@@ -117,11 +125,35 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
     }
 
+    // A recorder may already own the subscription when a recognizer or model joins.
+    fn start_missing_lanes(&self, room: &RoomId) {
+        let mut state = self.state();
+        let Some(pipe) = state.media.pipeline.clone() else {
+            return;
+        };
+        let Some(a) = state.rooms.get_mut(room).filter(|a| a.collecting) else {
+            return;
+        };
+        for (id, track) in &a.meeting.tracks {
+            a.meeting.lanes.entry(id.clone()).or_insert_with(|| {
+                ConferenceLane::start(self, track.clone(), Arc::clone(&pipe), a.unit)
+            });
+        }
+    }
     pub(super) async fn reconcile(
         &self,
         room: &RoomId,
         lifetime: &watch::Receiver<()>,
     ) -> Result<(), ChannelError> {
+        let Some(serial) = self
+            .state()
+            .rooms
+            .get(room)
+            .map(|a| Arc::clone(&a.meeting.reconcile))
+        else {
+            return Ok(());
+        };
+        let _guard = serial.lock().await;
         let Some((collect, ids)) = self
             .state()
             .rooms
@@ -143,6 +175,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             return Ok(());
         }
+        self.start_missing_lanes(room);
         let people = {
             let _lease = self.0.operations.read().await;
             self.activity(room, lifetime)?;
@@ -153,19 +186,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 && self.activity(room, lifetime).is_ok()
                 && let Some(token) = self.reserve(&track)
             {
-                self.subscribe(track, token, lifetime).await?;
+                self.subscribe(token, lifetime).await?;
             }
         }
         Ok(())
     }
 }
 
-struct Pending<'a, S: ConversationStore> {
-    channel: &'a ConferenceChannel<S>,
-    track: &'a ConferenceTrack,
+pub(super) struct Pending<S: ConversationStore> {
+    channel: ConferenceChannel<S>,
+    track: ConferenceTrack,
     token: Arc<()>,
 }
-impl<S: ConversationStore> Pending<'_, S> {
+impl<S: ConversationStore> Pending<S> {
     fn owns(&self, a: &super::Attachment) -> bool {
         a.collecting
             && a.meeting
@@ -197,13 +230,13 @@ impl<S: ConversationStore> Pending<'_, S> {
         if let Some(pipe) = pipeline {
             a.meeting.lanes.insert(
                 self.track.id.clone(),
-                ConferenceLane::start(self.channel, self.track.clone(), pipe, a.unit),
+                ConferenceLane::start(&self.channel, self.track.clone(), pipe, a.unit),
             );
         }
         true
     }
 }
-impl<S: ConversationStore> Drop for Pending<'_, S> {
+impl<S: ConversationStore> Drop for Pending<S> {
     fn drop(&mut self) {
         if let Some(a) = self.channel.state().rooms.get_mut(&self.track.room_id)
             && a.meeting

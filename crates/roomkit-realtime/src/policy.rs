@@ -26,7 +26,9 @@ impl Inner {
             .into_iter()
             .chain(stage)
             .any(|p| !p.role_overrides.is_empty());
-        let wiring = lock(&self.wiring).clone().filter(|_| needs_role);
+        let wiring = lock(&self.wiring)
+            .clone()
+            .filter(|_| self.conference.is_none() && needs_role);
         let role = match wiring {
             Some(wiring) => wiring.voice_participant_role(session).await?,
             None => None,

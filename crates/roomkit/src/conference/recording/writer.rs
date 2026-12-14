@@ -185,12 +185,13 @@ impl Worker {
     fn finalize(
         &self,
         handle: &MediaRecordingHandle,
-    ) -> Result<MediaRecordingResult, ChannelError> {
+    ) -> Result<(MediaRecordingResult, bool), ChannelError> {
         let recorder = &self.provider.provider;
-        if recorder.on_track_removed(handle, &self.spec).is_err() {
+        let flushed = recorder.on_track_removed(handle, &self.spec).is_ok();
+        if !flushed {
             tracing::warn!("conference recording track flush failed");
         }
-        recorder.on_recording_stop(handle)
+        recorder.on_recording_stop(handle).map(|r| (r, flushed))
     }
     async fn write(&self, handle: &MediaRecordingHandle) {
         while let Some(batch) = self.queue.next().await {
@@ -240,7 +241,8 @@ impl Worker {
         }
         self.write(&handle).await;
         let worker = self.clone();
-        let Ok(Ok(result)) = tokio::task::spawn_blocking(move || worker.finalize(&handle)).await
+        let Ok(Ok((result, flushed))) =
+            tokio::task::spawn_blocking(move || worker.finalize(&handle)).await
         else {
             tracing::warn!("conference recording finalization failed");
             return false;
@@ -248,6 +250,6 @@ impl Worker {
         if let Some(ch) = weak.upgrade().map(ConferenceChannel) {
             ch.recording_finished(unit, &track, result).await;
         }
-        true
+        flushed
     }
 }

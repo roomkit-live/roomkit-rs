@@ -175,6 +175,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         start: &mut Option<(f64, f64)>,
     ) -> Result<(), ChannelError> {
         let output = pipe.process_inbound_stream(&track.id, &frame)?;
+        if self.accepts(track, queue) {
+            self.feed(track, &output.frame);
+        }
         let vad = output.vad_event;
         if vad
             .as_ref()

@@ -207,12 +207,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 // The initial publication can be part of the join handshake.
                 let channel = self.clone();
                 self.background(async move {
-                    if channel.subscribe(track, token, &lifetime).await.is_err() {
+                    if channel.subscribe(token, &lifetime).await.is_err() {
                         tracing::warn!("conference catch-up subscription failed");
                     }
                 });
             } else {
-                self.subscribe(track, token, &lifetime).await?;
+                self.subscribe(token, &lifetime).await?;
             }
         }
         Ok(())

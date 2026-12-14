@@ -10,6 +10,7 @@ use crate::{
 use std::sync::Arc;
 
 pub(super) struct Media {
+    pub model: Option<Arc<dyn super::ConferenceHost>>,
     pub recording: Option<Arc<super::recording::Recordings>>,
     pub stt: Option<Arc<dyn SttProvider>>,
     pub tts: Option<Arc<dyn TtsProvider>>,
@@ -25,18 +26,19 @@ impl Media {
             ));
         }
         let stt = options.stt.take();
-        let pipeline = stt
-            .as_ref()
-            .map(|s| {
-                Self::capture(
-                    s.as_ref(),
-                    options.e2ee,
-                    options.pipeline.take(),
-                    options.close_providers,
-                )
-            })
+        if options.realtime.is_some() && (options.e2ee || options.tts.is_some()) {
+            return Err(RoomKitError::Value(
+                "a conference model requires clear audio and exclusive bot output".into(),
+            ));
+        }
+        if let Some(provider) = &stt {
+            Self::validate(provider.as_ref(), options.e2ee)?;
+        }
+        let pipeline = (stt.is_some() || options.realtime.is_some())
+            .then(|| Self::capture(options.pipeline.take(), options.close_providers))
             .transpose()?;
         Ok(Self {
+            model: None,
             recording: super::recording::Recordings::new(
                 options.recording.take(),
                 options.recorder.take(),
@@ -49,12 +51,7 @@ impl Media {
         })
     }
 
-    pub(super) fn capture(
-        stt: &dyn SttProvider,
-        e2ee: bool,
-        config: Option<AudioPipelineConfig>,
-        owns_providers: bool,
-    ) -> Result<Arc<AudioPipeline>, RoomKitError> {
+    pub(super) fn validate(stt: &dyn SttProvider, e2ee: bool) -> Result<(), RoomKitError> {
         if e2ee {
             return Err(RoomKitError::Value("STT requires unencrypted audio".into()));
         }
@@ -63,6 +60,12 @@ impl Media {
                 "conference STT must not label speakers".into(),
             ));
         }
+        Ok(())
+    }
+    pub(super) fn capture(
+        config: Option<AudioPipelineConfig>,
+        owns_providers: bool,
+    ) -> Result<Arc<AudioPipeline>, RoomKitError> {
         let mut config = config.unwrap_or_else(|| AudioPipelineConfig {
             vad: Some(Arc::new(EnergyVadProvider::new(
                 crate::voice::pipeline::EnergyVadProviderOptions::default(),
@@ -83,7 +86,7 @@ impl Media {
     }
 
     pub(super) fn listens(&self) -> bool {
-        self.stt.is_some() || self.recording.is_some()
+        self.model.is_some() || self.stt.is_some() || self.recording.is_some()
     }
     pub(super) fn needed(&self) -> bool {
         self.listens() || self.tts.is_some()
@@ -92,7 +95,7 @@ impl Media {
         self.rights.unwrap_or_else(|| {
             ConferenceGrants::for_bot(ForBotOptions {
                 listens: self.listens(),
-                speaks: self.tts.is_some(),
+                speaks: self.tts.is_some() || self.model.is_some(),
             })
         })
     }

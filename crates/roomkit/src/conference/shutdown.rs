@@ -99,7 +99,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let records = channel.state().media.recording.take();
             if let Some(rec) = records {
                 let recorded = drains.iter().all(|(_, ok)| *ok);
-                if !rec.release(&channel, recorded).await || !recorded {
+                if !rec.release(&channel).await || !recorded {
                     outcome.push(issue(
                         "recorder",
                         "close",
@@ -115,6 +115,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     async fn close_meeting(&self, mut a: super::Attachment) -> (bool, bool) {
         a.meeting.voice.cancel();
+        a.meeting.model.stop().await;
         for lane in a.meeting.lanes.values() {
             lane.stop();
         }
@@ -164,6 +165,20 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 state.media.tts.take(),
             )
         };
+        let model = self.state().media.model.take();
+        if let Some(host) = model
+            && !matches!(
+                tokio::time::timeout(DRAIN, host.shutdown()).await,
+                Ok(Ok(()))
+            )
+        {
+            issues.push(issue(
+                "realtime",
+                "close",
+                "failed",
+                "conference model did not close",
+            ));
+        }
         if let Some(pipeline) = pipeline {
             pipeline.close();
         }

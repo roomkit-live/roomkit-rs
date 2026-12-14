@@ -167,6 +167,9 @@ impl RealtimeVoiceProvider for Provider {
         Box::pin(async move {
             self.record_tools(options.tools.as_deref());
             *lock(&self.connecting) = Some(Arc::clone(&session));
+            if self.config["meeting"] == true {
+                return self.meeting_connect(session, options).await;
+            }
             lock(&self.connects).push(json!({ "session_id": session.id, "room_id": session.room_id, "server_vad": options.server_vad, "system_prompt": options.system_prompt, "voice": options.voice }));
             let gate = lock(&self.gate).take();
             if let (Some(gate), Some(run)) = (gate, self.run.upgrade()) {
@@ -330,5 +333,33 @@ impl RealtimeVoiceProvider for Provider {
     }
     fn on_error(&self, callback: RealtimeErrorCallback) {
         self.mock.on_error(callback);
+    }
+}
+impl Provider {
+    pub(super) async fn meeting_connect(
+        &self,
+        session: Arc<VoiceSession>,
+        options: &ConnectOptions,
+    ) -> Result<(), roomkit::ChannelError> {
+        let script = {
+            let mut log = lock(&self.connects);
+            let script = self.config["connects"]
+                .get(log.len())
+                .cloned()
+                .unwrap_or_default();
+            let tools: Vec<_> = options.tools.iter().flatten().map(|t| &t["name"]).collect();
+            log.push(json!({"session":session.id,"room_id":session.room_id,"input_sample_rate":options.input_sample_rate,"system_prompt":options.system_prompt,"tools":tools,"failed":script.get("fail").is_some()}));
+            script
+        };
+        if let (Some(gate), Some(run)) = (script["gate"].as_str(), self.run.upgrade()) {
+            run.gates.hold(gate).await;
+        }
+        if let Some(fail) = script["fail"].as_str() {
+            if let Some(code) = script["error_type"].as_str() {
+                self.mock.simulate_error(&session, code, fail);
+            }
+            return Err(ConnectFailure(fail.to_owned()).into());
+        }
+        self.mock.connect(session, options).await
     }
 }

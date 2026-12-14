@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Plug a shared realtime speech model into a live conference. Mix microphone
+  audio for one session per room, publish its replies on the bot track and
+  run tools under the channel policy.
 - Record subscribed conference tracks and bot audio separately. Drain pending
   writes on departure and report incomplete recordings.
 - Let a conference bot subscribe to audio tracks, transcribe each participant,

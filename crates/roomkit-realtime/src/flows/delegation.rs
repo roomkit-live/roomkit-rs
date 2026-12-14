@@ -52,7 +52,11 @@ impl Inner {
         let hooks = wiring.channel_hooks(
             &entry.session.room_id,
             &self.id,
-            &ChannelType::REALTIME_VOICE,
+            &if self.conference.is_some() {
+                ChannelType::CONFERENCE
+            } else {
+                ChannelType::REALTIME_VOICE
+            },
         );
         let event = RealtimeDelegationEvent::new(Arc::clone(&entry.session), id, target);
         // Observers inherit the depth at receipt and run outside the provider's receive loop.

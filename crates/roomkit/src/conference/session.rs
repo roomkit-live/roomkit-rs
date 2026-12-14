@@ -13,8 +13,10 @@ use tokio::sync::{Mutex, watch};
 
 #[derive(Default)]
 pub(super) struct Meeting {
+    pub model: Arc<super::model::ModelRoom>,
     pub captures: super::recording::Captures,
     pub voice: Arc<super::playback::Playback>,
+    pub reconcile: Arc<Mutex<()>>,
     pub gate: Arc<Mutex<()>>,
     pub bot: Option<Arc<BotSession>>,
     pub grants: Option<ConferenceGrants>,
@@ -263,7 +265,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     pub(super) async fn lost(&self, bot: BotSession) {
         let room = &bot.room_id;
-        let (unit, mut lifetime, lanes, captures) = {
+        let (unit, mut lifetime, lanes, captures, model) = {
             let mut state = self.state();
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
@@ -280,13 +282,15 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 a.unit,
                 a.lifetime.subscribe(),
                 std::mem::take(&mut a.meeting.lanes),
-                std::mem::take(&mut a.meeting.captures),
+                a.meeting.captures.take(),
+                std::mem::take(&mut a.meeting.model),
             )
         };
         for lane in lanes.values() {
             lane.stop();
         }
         futures_util::future::join_all(lanes.values().map(|lane| lane.finished())).await;
+        model.stop().await;
         captures.finish(self).await;
         self.ended(unit, &bot).await;
         let channel = self.clone();

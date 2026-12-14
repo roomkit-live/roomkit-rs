@@ -7,16 +7,20 @@ mod backend;
 mod binding;
 mod detach;
 pub(crate) use detach::{Teardowns, reservation_error, reservation_refusal};
+mod bridge;
 mod identity;
 mod info;
 mod lane;
 mod media;
+mod mixer;
+mod model;
+pub use model::{ConferenceHost, ConferenceModel};
 mod metadata;
 mod models;
 mod playback;
 mod plug;
 pub use playback::{ConferenceBargeIn, ConferenceInterruptionConfig, ConferenceInterruptionScope};
-pub use plug::PlugSttOptions;
+pub use plug::{PlugRealtimeOptions, PlugSttOptions};
 mod presence;
 mod recording;
 pub use recording::{
@@ -65,6 +69,8 @@ use tokio::sync::{RwLock, watch};
 pub struct ConferenceChannelOptions {
     /// Permissions and timing for stopping bot speech.
     pub interruption: Option<ConferenceInterruptionConfig>,
+    /// Share a realtime speech model across the room's input tracks.
+    pub realtime: Option<Arc<dyn ConferenceModel>>,
     /// Transcribe each audio track independently.
     pub stt: Option<Arc<dyn SttProvider>>,
     /// Synthesize replies on the bot track.
@@ -75,7 +81,8 @@ pub struct ConferenceChannelOptions {
     pub recording: Option<ConferenceRecordingConfig>,
     /// One shared provider, with a separate handle per track.
     pub recorder: Option<Arc<dyn crate::recorder::MediaRecorder>>,
-    /// Maximum queue length for one input track.
+    /// Maximum queue length per input track and per recording writer.
+    /// On overflow each queue drops its own oldest frame.
     pub max_queued_frames: usize,
     /// Also speak plain text events.
     pub speak_text_events: bool,
@@ -101,6 +108,7 @@ pub struct ConferenceChannelOptions {
 impl Default for ConferenceChannelOptions {
     fn default() -> Self {
         Self {
+            realtime: None,
             interruption: None,
             stt: None,
             tts: None,
@@ -140,6 +148,7 @@ struct Attachment {
     unit: crate::tasks::Unit,
     attached_at: crate::model::Timestamp,
     collecting: bool,
+    output_muted: bool,
 }
 
 struct State {
@@ -197,6 +206,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             ));
         }
         let media = Media::new(&mut options)?;
+        let realtime = options.realtime.take();
         if options.e2ee
             && backend.capabilities() & ConferenceCapability::E2EE == ConferenceCapability::NONE
         {
@@ -219,6 +229,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             shutdown: OnceLock::new(),
             operations: Arc::default(),
         }));
+        if let Some(config) = realtime {
+            let host = channel.build_model(config.as_ref())?;
+            channel.state().media.model = Some(host);
+        }
         channel
             .0
             .backend
@@ -274,11 +288,18 @@ impl<S: ConversationStore> FrameworkAwareChannel<S> for ConferenceChannel<S> {
         self.0
             .kit
             .set(framework)
-            .map_err(|_| RoomKitError::Value("conference already registered".into()))
+            .map_err(|_| RoomKitError::Value("conference already registered".into()))?;
+        if let Some(host) = self.model() {
+            host.wire(self.kit()?.inner.wiring());
+        }
+        Ok(())
     }
 }
 
 impl<S: ConversationStore> Channel for ConferenceChannel<S> {
+    fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
+        Some(self)
+    }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()
     }
@@ -304,6 +325,7 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
     fn update_binding(&self, room: &RoomId, binding: &ChannelBinding) -> Result<(), ChannelError> {
         if let Some(a) = self.state().rooms.get_mut(room) {
             let collect = !binding.muted && binding.access.writes();
+            a.output_muted = binding.output_muted;
             if a.collecting == collect {
                 return Ok(());
             }
@@ -362,6 +384,7 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
                 work: watch::Sender::new(()),
                 unit: crate::tasks::Unit::new(),
                 attached_at: binding.attached_at,
+                output_muted: binding.output_muted,
                 collecting: !binding.muted && binding.access.writes(),
             },
         );
@@ -386,10 +409,14 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
     async fn deliver(
         &self,
         event: RoomEvent,
-        _binding: ChannelBinding,
-        _context: RoomContext,
+        binding: ChannelBinding,
+        context: RoomContext,
     ) -> Result<ChannelOutput, ChannelError> {
-        self.say_event(event).await?;
+        if self.realtime_model_plugged() {
+            self.model_event(event, binding, context).await;
+        } else {
+            self.say_event(event).await?;
+        }
         Ok(ChannelOutput::empty())
     }
 

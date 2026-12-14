@@ -1309,6 +1309,7 @@ impl Run {
             for voice in voices {
                 voice.drain_playback().await;
             }
+            crate::conference::drain(self).await;
             roomkit::testing::idle(kit).await;
             let running = lock(&self.background)
                 .values()

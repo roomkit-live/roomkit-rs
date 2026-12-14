@@ -148,19 +148,13 @@ impl Recordings {
             ..Default::default()
         }
     }
-    pub(super) async fn release<S: ConversationStore>(
-        &self,
-        ch: &ConferenceChannel<S>,
-        wait: bool,
-    ) -> bool {
-        if self.running.receiver_count() > 0
-            && (!wait || !ch.within_budget(self.running.closed()).await)
-        {
-            tracing::warn!("conference recorder still in use at shutdown");
-            return false;
-        }
+    pub(super) async fn release<S: ConversationStore>(&self, ch: &ConferenceChannel<S>) -> bool {
         if !ch.0.options.close_providers {
             return true;
+        }
+        if self.running.receiver_count() > 0 && !ch.within_budget(self.running.closed()).await {
+            tracing::warn!("conference recorder still in use at shutdown");
+            return false;
         }
         let provider = Arc::clone(&self.provider);
         matches!(
@@ -171,12 +165,24 @@ impl Recordings {
     }
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Source {
+    Remote,
+    Bot,
+}
+
 #[derive(Default)]
 pub(super) struct Captures {
-    pub writers: BTreeMap<String, Writer>,
+    pub writers: BTreeMap<(Source, String), Writer>,
     pub dropped: Arc<AtomicU64>,
 }
 impl Captures {
+    pub(super) fn take(&mut self) -> Self {
+        Self {
+            writers: std::mem::take(&mut self.writers),
+            dropped: Arc::clone(&self.dropped),
+        }
+    }
     pub(super) async fn finish<S: ConversationStore>(self, channel: &ConferenceChannel<S>) -> bool {
         futures_util::future::join_all(self.writers.into_values().map(|w| w.finish(channel)))
             .await
@@ -190,30 +196,34 @@ impl Captures {
         unit: Unit,
         track: &ConferenceTrack,
         frame: AudioChunk,
+        source: Source,
     ) {
         if frame.data.is_empty() {
             return;
         }
-        let writer = self.writers.entry(track.id.clone()).or_insert_with(|| {
-            let declaration = RecordingTrack {
-                id: track.id.clone(),
-                channel_id: ch.0.id.to_string(),
-                participant_id: Some(track.participant_id.to_string()),
-                kind: "audio".into(),
-                sample_rate: Some(frame.sample_rate),
-                channels: Some(frame.channels),
-                codec: frame.format.clone(),
-                ..Default::default()
-            };
-            Writer::start(
-                ch,
-                unit,
-                track.clone(),
-                declaration,
-                recordings,
-                Arc::clone(&self.dropped),
-            )
-        });
+        let writer = self
+            .writers
+            .entry((source, track.id.clone()))
+            .or_insert_with(|| {
+                let declaration = RecordingTrack {
+                    id: track.id.clone(),
+                    channel_id: ch.0.id.to_string(),
+                    participant_id: Some(track.participant_id.to_string()),
+                    kind: "audio".into(),
+                    sample_rate: Some(frame.sample_rate),
+                    channels: Some(frame.channels),
+                    codec: frame.format.clone(),
+                    ..Default::default()
+                };
+                Writer::start(
+                    ch,
+                    unit,
+                    track.clone(),
+                    declaration,
+                    recordings,
+                    Arc::clone(&self.dropped),
+                )
+            });
         writer.submit(frame);
     }
 }
@@ -264,7 +274,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         );
         a.meeting
             .captures
-            .feed(self, &records, a.unit, &track, frame.clone());
+            .feed(self, &records, a.unit, &track, frame.clone(), Source::Bot);
     }
 
     async fn recording_opened(
@@ -334,19 +344,30 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .state()
             .rooms
             .get_mut(room)
-            .map(|a| std::mem::take(&mut a.meeting.captures));
+            .map(|a| a.meeting.captures.take());
         if let Some(c) = captures {
             c.finish(self).await;
         }
     }
 
     pub(crate) async fn drain_recordings(&self, ids: Option<&[String]>) {
+        // A binding update removes the writers before awaiting their stop.
+        // Settle that work before taking the snapshot of remaining queues.
+        let rooms: Vec<_> = self
+            .state()
+            .rooms
+            .values()
+            .map(|a| a.work.clone())
+            .collect();
+        for work in rooms {
+            work.closed().await;
+        }
         let waiting: Vec<_> = self
             .state()
             .rooms
             .values()
             .flat_map(|a| a.meeting.captures.writers.iter())
-            .filter(|(k, _)| ids.is_none_or(|list| list.contains(*k)))
+            .filter(|(k, _)| ids.is_none_or(|list| list.contains(&k.1)))
             .map(|(_, w)| w.idle())
             .collect();
         for mut signal in waiting {

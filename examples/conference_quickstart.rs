@@ -1,4 +1,4 @@
-//! Admit Alice and observe Bob's arrival and departure without a media bot.
+//! Admit Alice and Bob, then add a shared speech model to the live meeting.
 //! Run with `cargo run --locked --example conference_quickstart`.
 #[path = "conference_quickstart/service.rs"]
 mod service;
@@ -9,6 +9,10 @@ use roomkit::{
     conference::MintAccessOptions,
     framework_aware,
     model::{ChannelId, ParticipantId, ParticipantStatus},
+};
+use roomkit::{conference::PlugRealtimeOptions, model::RoomId};
+use roomkit_realtime::{
+    ConferenceRealtimeConfig, MockRealtimeProvider, MockRealtimeProviderOptions,
 };
 use shared::Checks;
 use std::{process::ExitCode, sync::Arc};
@@ -47,6 +51,7 @@ async fn main() -> Result<ExitCode, ChannelError> {
         "Bob joined the conference",
         member.is_some_and(|p| p.status == ParticipantStatus::Active),
     );
+    shared_model(&channel, &backend, &room.id, [&alice, &bob], &mut checks).await?;
     backend.depart(&room.id, &bob).await?;
     let member = kit.store().get_participant(&room.id, &bob).await?;
     checks.expect(
@@ -56,4 +61,51 @@ async fn main() -> Result<ExitCode, ChannelError> {
 
     kit.close().await?;
     Ok(checks.finish())
+}
+async fn shared_model(
+    channel: &ConferenceChannel,
+    service: &service::Offline,
+    room: &RoomId,
+    people: [&ParticipantId; 2],
+    checks: &mut Checks,
+) -> Result<(), ChannelError> {
+    let provider = Arc::new(MockRealtimeProvider::new(
+        MockRealtimeProviderOptions::default(),
+    ));
+    let model = ConferenceRealtimeConfig::new(Arc::<MockRealtimeProvider>::clone(&provider));
+    channel
+        .plug_realtime(Arc::new(model), PlugRealtimeOptions::default())
+        .await?;
+
+    for person in people {
+        service.microphone(room, person).await?;
+    }
+    // The offline fixture waits for the input lanes before simulating a reply.
+    for lane in channel.active_lanes().into_values() {
+        lane.drain().await;
+    }
+    roomkit::testing::drain_conference_mix(channel).await;
+    let sessions = channel.get_room_sessions(room);
+    checks.expect(
+        "Both microphones feed one model",
+        channel.active_lanes().len() == 2
+            && sessions.len() == 1
+            && !provider.sent_audio().is_empty(),
+    );
+
+    let session = sessions.first().ok_or("no model session")?;
+    provider.simulate_response_start(session).await?;
+    provider
+        .simulate_audio(session, vec![2; 960].into())
+        .await?;
+    provider.simulate_response_end(session).await?;
+    channel
+        .wait_idle(room, &roomkit::voice::WaitIdleOptions::default())
+        .await?;
+    checks.expect(
+        "The service received the bot reply",
+        service.output.load(std::sync::atomic::Ordering::Acquire) == 960,
+    );
+    channel.unplug_realtime().await;
+    Ok(())
 }

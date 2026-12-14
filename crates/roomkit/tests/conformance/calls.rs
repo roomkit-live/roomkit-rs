@@ -398,7 +398,12 @@ async fn media_call(
     Some(match kind {
         MediaCall::Room => crate::room_recording::call(run, name, spec).await,
         MediaCall::Voice => crate::voice_recording::call(run, name, spec).await,
-        MediaCall::Realtime => crate::realtime_session::call(run, name, spec).await,
+        MediaCall::Realtime => {
+            if let Some(call) = crate::conference::realtime(run, name, spec).await {
+                return Some(call);
+            }
+            crate::realtime_session::call(run, name, spec).await
+        }
         MediaCall::Capture => crate::capture::call(run, name, spec).await,
         MediaCall::Focus => crate::audio_focus::call(run, name, spec).await,
     })

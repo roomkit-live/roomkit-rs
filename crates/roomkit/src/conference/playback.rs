@@ -64,9 +64,10 @@ impl TurnPayload for ConferenceBargeIn {
 
 #[derive(Default)]
 pub(super) struct Playback {
-    turn: Turn<()>,
+    pub(super) turn: Turn<()>,
     cancel: watch::Sender<()>,
     current: Mutex<Option<Playing>>,
+    pub(super) model_audio: std::sync::atomic::AtomicBool,
     pub(super) unterminated: std::sync::atomic::AtomicBool,
 }
 
@@ -77,6 +78,35 @@ struct Playing {
 }
 
 impl Playback {
+    pub(super) fn start_model(&self, bot: &Arc<BotSession>) {
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| Playing {
+                bot: Arc::clone(bot),
+                heard: Some(Instant::now()),
+                text: String::new(),
+            });
+    }
+    pub(super) fn finish_model(&self) {
+        self.current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+    pub(super) fn transcript(&self, text: &str, complete: bool) {
+        if let Some(p) = self
+            .current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            if complete {
+                p.text.clear();
+            }
+            p.text.push_str(text);
+        }
+    }
     pub(super) fn cancel(&self) {
         self.cancel.send_replace(());
     }
@@ -145,6 +175,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let audio_position_ms = playing.heard.map_or(0, |t| {
             u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
+        if let Some(c) = self.model_room(room).and_then(|r| r.current())
+            && c.host.interrupt(&c.session).await.is_err()
+        {
+            tracing::warn!("conference model interrupt failed");
+        }
         if self.0.backend.stop_playback(&playing.bot).await.is_err() {
             tracing::warn!("conference playback stop failed");
         }

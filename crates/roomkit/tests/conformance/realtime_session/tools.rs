@@ -19,6 +19,7 @@ pub(super) fn validate(config: &Value, path: &str, found: &mut Vec<String>) {
                         "reconnect",
                         "result",
                         "returns_parts",
+                        "declines",
                         "fails",
                         "returns_context",
                         "parameters",
@@ -175,6 +176,11 @@ impl Scripts {
                         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                     }
                 }
+                if script["declines"] == true {
+                    completion.returned = true;
+                    lock(&log).push(json!({"name":name,"outcome":"declined"}));
+                    return Err(ToolError::UnservedToolCall(name));
+                }
                 if let Some(error) = script["fails"].as_str() {
                     completion.returned = true;
                     lock(&log).push(json!({"name":name,"outcome":"failed"}));
@@ -199,7 +205,11 @@ impl Scripts {
                     record["context"] = ctx.clone();
                     ctx.to_string()
                 } else {
-                    script["result"].as_str().unwrap_or_default().to_owned()
+                    script
+                        .as_str()
+                        .or_else(|| script["result"].as_str())
+                        .unwrap_or_default()
+                        .to_owned()
                 };
                 completion.returned = true;
                 lock(&log).push(record);
@@ -224,6 +234,26 @@ impl Drop for HandlerRun {
 }
 
 async fn actions(run: &Arc<Run>, script: &Value, process: Option<&str>) -> Result<(), ToolError> {
+    if let Some(delegate) = script.get("delegate") {
+        let room = roomkit_ai::current_tool_room_id()
+            .ok_or_else(|| ToolError::Failed("missing room".into()))?;
+        let agent = super::field(delegate, "agent_id").map_err(ToolError::Failed)?;
+        let task = super::field::<String>(delegate, "task").map_err(ToolError::Failed)?;
+        let notify = optional(delegate, "notify").map_err(ToolError::Failed)?;
+        run.kit()
+            .delegate(
+                &room,
+                &agent,
+                task,
+                roomkit::DelegateOptions {
+                    notify,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| ToolError::Failed(e.to_string()))?;
+        return Ok(());
+    }
     let action = match (script["reconnect"].as_str(), script["action"].as_str()) {
         (None, None) => return Ok(()),
         (Some(_), _) => "reconnect",

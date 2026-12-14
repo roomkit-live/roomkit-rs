@@ -325,3 +325,66 @@ fn image_injection_defaults_match_python() {
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(silent) = False
     assert!(!defaults.silent);
 }
+
+#[test]
+fn conference_injection_and_idle_defaults_match_python() {
+    let defaults = SessionInjectTextOptions::default();
+    // roomkit.ConferenceChannel.inject_text(role) = 'user'
+    assert_eq!(defaults.role, "user");
+    // roomkit.ConferenceChannel.inject_text(silent) = False
+    assert!(!defaults.silent);
+    // roomkit.ConferenceChannel.inject_text(start_audio_stream) = False
+    assert!(!defaults.start_audio_stream);
+    // roomkit.ConferenceChannel.inject_text(chain_depth) = 0
+    assert_eq!(defaults.chain_depth, 0);
+    let idle = WaitIdleOptions::default();
+    // roomkit.ConferenceChannel.wait_idle(timeout) = 15.0
+    assert_eq!(idle.timeout, std::time::Duration::from_secs(15));
+    // roomkit.ConferenceChannel.wait_idle(session_ids) = None
+    assert!(idle.session_ids.is_none());
+}
+#[test]
+fn conference_model_defaults() {
+    let config = ConferenceRealtimeConfig::new(std::sync::Arc::new(MockRealtimeProvider::new(
+        MockRealtimeProviderOptions::default(),
+    )));
+    // roomkit.ConferenceRealtimeConfig.__init__(system_prompt) = None
+    assert!(config.system_prompt.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(voice) = None
+    assert!(config.voice.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(tools) = None
+    assert!(config.tools.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(tool_handler) = None
+    assert!(config.tool_handler.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(temperature) = None
+    assert!(config.temperature.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(provider_config) = None
+    assert!(config.provider_config.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(tool_policy) = None
+    assert!(config.tool_policy.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(human_input_handler) = None
+    assert!(config.human_input_handler.is_none());
+    // roomkit.ConferenceRealtimeConfig.__init__(input_sample_rate) = 24000
+    assert_eq!(config.input_sample_rate, 24000);
+    // roomkit.ConferenceRealtimeConfig.__init__(output_sample_rate) = 24000
+    assert_eq!(config.output_sample_rate, 24000);
+    // roomkit.ConferenceRealtimeConfig.__init__(server_vad) = True
+    assert!(config.server_vad);
+    // roomkit.ConferenceRealtimeConfig.__init__(tool_timeout_seconds) = 10.0
+    assert_eq!(
+        config.tool_timeout_seconds,
+        Some(std::time::Duration::from_secs(10))
+    );
+    // roomkit.ConferenceRealtimeConfig.__init__(tool_timeouts) = <factory>
+    assert!(config.tool_timeouts.is_empty());
+    // roomkit.ConferenceRealtimeConfig.tool_bound(waits) = False
+    assert_eq!(
+        config.tool_bound("search", ConferenceToolBoundOptions::default()),
+        config.tool_timeout_seconds
+    );
+    assert!(
+        config
+            .tool_bound("ask", ConferenceToolBoundOptions { waits: true })
+            .is_none()
+    );
+}

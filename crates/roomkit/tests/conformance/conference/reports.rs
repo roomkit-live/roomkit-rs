@@ -17,6 +17,23 @@ pub(super) async fn change(
 ) -> Result<Called, Unreadable> {
     let ch = &fixture.channel;
     let result = match (name, spec["kind"].as_str()) {
+        ("conference.plug", Some("realtime")) => {
+            let model = crate::realtime_session::meeting::Model::new(run, spec)?;
+            let result = ch
+                .plug_realtime(
+                    model.config(),
+                    roomkit::conference::PlugRealtimeOptions::default(),
+                )
+                .await;
+            if result.is_ok() {
+                *lock(&fixture.model) = Some(model);
+            }
+            result
+        }
+        ("conference.unplug", Some("realtime")) => {
+            ch.unplug_realtime().await;
+            Ok(())
+        }
         ("conference.plug", Some("recording")) => {
             let recorder = if spec["recorder"].is_null() {
                 None
@@ -136,6 +153,9 @@ pub(super) async fn notify(
                 if names.as_ref().is_none_or(|v| v.contains(&id)) {
                     lane.drain().await;
                 }
+            }
+            if spec["mix"] == true {
+                roomkit::testing::drain_conference_mix(&fixture.channel).await;
             }
             Ok(())
         }

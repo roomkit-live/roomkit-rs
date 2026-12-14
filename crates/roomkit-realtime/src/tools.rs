@@ -74,7 +74,7 @@ impl crate::RealtimeVoiceChannel {
     }
 }
 
-fn names(tools: Option<&[Value]>) -> impl Iterator<Item = &str> {
+pub(crate) fn names(tools: Option<&[Value]>) -> impl Iterator<Item = &str> {
     tools
         .into_iter()
         .flatten()

@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Fixture {
+    model: Arc<std::sync::Mutex<Option<Arc<crate::realtime_session::meeting::Model>>>>,
     channel: ConferenceChannel<crate::Store>,
     backend: Arc<Service>,
     room: RoomId,
@@ -35,6 +36,13 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "tts",
             "interruption",
             "bot_joined_at",
+            "tools",
+            "realtime",
+            "system_prompt",
+            "tool_policy",
+            "tool_timeouts",
+            "tool_timeout_seconds",
+            "mcp_servers",
             "max_queued_frames",
             "vad",
             "agc",
@@ -81,7 +89,8 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         ]),
         "conference.read" => Some(&["channel_id", "calls", "stage_calls"]),
         "conference.publish" => Some(&["channel_id", "participant_id", "kind", "track_id"]),
-        "conference.unpublish" | "conference.mute" | "conference.unmute" | "conference.echo" => {
+        "conference.echo" => Some(&["channel_id", "room_id", "track_id"]),
+        "conference.unpublish" | "conference.mute" | "conference.unmute" => {
             Some(&["channel_id", "track_id"])
         }
         "conference.feed" => Some(&[
@@ -93,13 +102,17 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "sample_rate",
             "channels",
         ]),
-        "conference.settle" => Some(&["channel_id", "track_ids"]),
+        "conference.settle" => Some(&["channel_id", "track_ids", "mix"]),
+        "conference.tool_call" => Some(&["channel_id", "call_id", "name", "arguments"]),
+        "conference.cancel" => Some(&["channel_id", "call_ids"]),
         "conference.active_speaker" => Some(&["channel_id", "participant_id"]),
         "conference.connection_quality" => Some(&["channel_id", "participant_id", "quality"]),
         "conference.ensure_bot" | "conference.bot_lost" | "conference.close" => {
             Some(&["channel_id", "room_id"])
         }
-        "conference.plug" | "conference.unplug" => Some(&["channel_id", "kind", "recorder"]),
+        "conference.plug" | "conference.unplug" => {
+            Some(&["channel_id", "kind", "recorder", "realtime"])
+        }
         "conference.set_bot_grants" => Some(&["channel_id", "grants"]),
         _ => None,
     }
@@ -123,7 +136,10 @@ pub(crate) fn supports(scenario: &Value) -> bool {
             opened = true;
         }
         if matches!(name, "conference.plug" | "conference.unplug")
-            && !matches!(step["kind"].as_str(), Some("stt" | "tts" | "recording"))
+            && !matches!(
+                step["kind"].as_str(),
+                Some("stt" | "tts" | "recording" | "realtime")
+            )
         {
             return false;
         }
@@ -154,6 +170,9 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
     let channel = &fixture.channel;
     let service = &fixture.backend;
     let result = match name {
+        "conference.tool_call" | "conference.cancel" => {
+            return model_call(&fixture, name, spec).await;
+        }
         "conference.fault" => {
             lock(&service.faults)
                 .push(serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?);
@@ -262,8 +281,11 @@ fn read(fixture: &Fixture, spec: &Value) -> Result<Value, Unreadable> {
         .as_ref()
         .map(|t| lock(&t.calls).clone())
         .unwrap_or_default();
+    let (model, handlers) = lock(&fixture.model)
+        .as_ref()
+        .map_or_else(|| (Value::Null, json!([])), |m| m.read());
     Ok(
-        json!({"calls":calls,"info":info,"bots":bots,"stages":stages,"stt_streams":streams,"synthesized":spoken,"utterances":utterances,"tts_contexts":contexts,"lane_dropped":dropped,"closed":closed}),
+        json!({"model":model,"handlers":handlers,"calls":calls,"info":info,"bots":bots,"stages":stages,"stt_streams":streams,"synthesized":spoken,"utterances":utterances,"tts_contexts":contexts,"lane_dropped":dropped,"closed":closed}),
     )
 }
 
@@ -331,10 +353,44 @@ fn service(run: &Arc<Run>, spec: &Value) -> Result<Service, Unreadable> {
     }));
     Ok(service)
 }
+fn sensors(
+    run: &Arc<Run>,
+    spec: &Value,
+    stages: &RealtimeStages,
+) -> Result<Option<roomkit::voice::pipeline::AudioPipelineConfig>, Unreadable> {
+    Ok(
+        if ["vad", "agc", "denoiser"]
+            .iter()
+            .any(|k| spec.get(*k).is_some())
+        {
+            let mut sensors = spec.clone();
+            if sensors.get("vad").is_none() {
+                sensors["vad"] = json!([]);
+            }
+            if sensors["vad"].is_null() {
+                sensors.as_object_mut().unwrap().shift_remove("vad");
+            }
+            Some(stages.build(run, &sensors).map_err(|e| e.to_string())?)
+        } else {
+            None
+        },
+    )
+}
+
 async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unreadable> {
+    if let Some(servers) = spec.get("mcp_servers") {
+        run.mcp
+            .connect(&json!([{"id":id,"mcp_servers":servers}]), &run.fixtures)
+            .await?;
+    }
     let service = service(run, spec)?;
     let backend = Arc::new(service);
+    let model = spec
+        .get("tools")
+        .map(|_| crate::realtime_session::meeting::Model::new(run, spec))
+        .transpose()?;
     let recognizer = match spec.get("stt") {
+        None if model.is_some() => None,
         Some(Value::Null) => None,
         s => Some(Scripted::from_spec(run, s.unwrap_or(&json!({}))).map_err(|e| e.to_string())?),
     };
@@ -344,21 +400,7 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
         .transpose()
         .map_err(|e| e.to_string())?;
     let stages = Arc::new(RealtimeStages::default());
-    let pipeline = if ["vad", "agc", "denoiser"]
-        .iter()
-        .any(|k| spec.get(*k).is_some())
-    {
-        let mut sensors = spec.clone();
-        if sensors.get("vad").is_none() {
-            sensors["vad"] = json!([]);
-        }
-        if sensors["vad"].is_null() {
-            sensors.as_object_mut().unwrap().shift_remove("vad");
-        }
-        Some(stages.build(run, &sensors).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
+    let pipeline = sensors(run, spec, &stages)?;
     let recording = spec.get("recording").map(record::config).transpose()?;
     let recorder = if spec["recorder"].is_string()
         || (recording.is_some() && spec.get("recorder").is_none())
@@ -368,6 +410,7 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
         None
     };
     let options = ConferenceChannelOptions {
+        realtime: model.as_ref().map(|m| m.config()),
         recording,
         recorder: recorder
             .clone()
@@ -406,6 +449,7 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
         lock(&run.conferences).insert(
             id,
             Fixture {
+                model: Arc::new(std::sync::Mutex::new(model)),
                 channel,
                 backend,
                 room,
@@ -431,4 +475,47 @@ impl crate::ai_hooks::Scripted for roomkit::ConferenceTranscription {
         }
         Ok(self)
     }
+}
+pub(crate) async fn drain(run: &Run) {
+    let fixtures: Vec<_> = lock(&run.conferences).values().cloned().collect();
+    for f in fixtures {
+        // Once the test releases a connection, let the first mixed window
+        // publish the session before draining its queued provider callbacks.
+        if !run.gates.has_waiters() && lock(&f.model).as_ref().and_then(|m| m.last()).is_some() {
+            roomkit::testing::drain_conference_mix(&f.channel).await;
+        }
+        roomkit::testing::drain_conference_model(&f.channel, &f.room).await;
+    }
+}
+pub(crate) async fn realtime(
+    run: &Arc<Run>,
+    name: &str,
+    spec: &Value,
+) -> Option<Result<Called, Unreadable>> {
+    let id: ChannelId = field(spec, "channel_id").ok()?;
+    let fixture = lock(&run.conferences).get(&id).cloned()?;
+    Some(model_call(&fixture, name, spec).await)
+}
+
+async fn model_call(f: &Fixture, name: &str, spec: &Value) -> Result<Called, Unreadable> {
+    if name == "realtime.wait_idle" {
+        let options = roomkit::voice::WaitIdleOptions {
+            timeout: std::time::Duration::from_millis(field(spec, "timeout_ms")?),
+            ..Default::default()
+        };
+        return Ok(Ok(json!(
+            f.channel
+                .wait_idle(&field(spec, "room_id")?, &options)
+                .await
+                .is_ok()
+        )));
+    }
+    let model = lock(&f.model).clone().ok_or("conference has no model")?;
+    let session = f
+        .channel
+        .get_room_sessions(&f.room)
+        .pop()
+        .or_else(|| model.last())
+        .ok_or("conference has no session")?;
+    model.call(name, &session, spec).await.map(Ok)
 }

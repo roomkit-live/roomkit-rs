@@ -25,6 +25,7 @@ pub(crate) struct Entry {
     pub(crate) calls: std::sync::Mutex<crate::calls::Book>,
     pub(crate) connection: Mutex<()>,
     active: AtomicBool,
+    connection_error_reported: AtomicBool,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) ending: watch::Sender<bool>,
     pub(crate) calls_cut: watch::Sender<bool>,
@@ -51,6 +52,7 @@ impl Entry {
             calls: std::sync::Mutex::default(),
             connection: Mutex::new(()),
             active: AtomicBool::new(false),
+            connection_error_reported: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
             ending: watch::Sender::new(ended),
             calls_cut: watch::Sender::new(ended),
@@ -98,7 +100,10 @@ impl Inner {
         metadata: Metadata,
         admitted: Option<&roomkit::recorder::RoomKey>,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
-        let deferred = matches!(&connection, crate::SessionConnection::Deferred(_));
+        // The conference transport is ready first, but the model can delegate
+        // while connecting. Replay its signals only after the session is live.
+        let deferred = self.conference.is_some()
+            || matches!(&connection, crate::SessionConnection::Deferred(_));
         let entry = Entry::new(
             Arc::new(VoiceSession::new(
                 uuid::Uuid::new_v4().simple().to_string(),
@@ -173,7 +178,9 @@ impl Inner {
         }
         self.open_flows(entry).await?;
         let wiring = lock(&self.wiring).clone();
-        if let Some(wiring) = wiring {
+        if self.conference.is_none()
+            && let Some(wiring) = wiring
+        {
             wiring
                 .voice_session_started(&entry.session, self.provider.name())
                 .await;
@@ -207,6 +214,11 @@ impl Inner {
         };
         if session.state() == VoiceSessionState::Ended {
             *lock(&entry.failure) = Some(format!("Provider connection failed [{code}]: {message}"));
+        }
+        if !entry.published() {
+            entry
+                .connection_error_reported
+                .store(true, Ordering::Release);
         }
         // Provider callbacks can originate on the audio device's own thread.
         let _runtime = entry.runtime.enter();
@@ -299,6 +311,7 @@ impl Inner {
         drop(entry.session.set_state(VoiceSessionState::Ended));
         let wiring = lock(&self.wiring).clone();
         if entry.active.load(Ordering::Acquire)
+            && self.conference.is_none()
             && let Some(wiring) = wiring
         {
             wiring.voice_session_ended(&entry.session).await;
@@ -359,7 +372,9 @@ impl Inner {
         {
             tracing::warn!(%error, "reasoning backend close failed");
         }
-        if let Err(error) = self.provider.close().await {
+        if self.conference.as_ref().is_none_or(|c| c.close_provider)
+            && let Err(error) = self.provider.close().await
+        {
             tracing::warn!(%error, "voice provider close failed");
         }
         let owns_transport = lock(&self.options).owns_transport;

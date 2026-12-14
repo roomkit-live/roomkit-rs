@@ -2546,6 +2546,14 @@ fn conference_defaults_match_python() {
             .pipeline
             .is_none()
     );
+    // roomkit.ConferenceChannel.__init__(realtime) = None
+    assert!(options.realtime.is_none());
+    // roomkit.ConferenceChannel.plug_realtime(pipeline) = None
+    assert!(
+        roomkit::conference::PlugRealtimeOptions::default()
+            .pipeline
+            .is_none()
+    );
     // roomkit.ConferenceChannel.__init__(interruption) = None
     assert!(options.interruption.is_none());
     let policy = roomkit::ConferenceInterruptionConfig::default();

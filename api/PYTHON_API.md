@@ -33,6 +33,8 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit::conference::ConnectionQualityCallback` | `ConferenceBackend` | A connection quality report. Callback arguments are `RoomId, ParticipantId, String`. |
 | `roomkit::conference::BotSessionEndedCallback` | `ConferenceBackend` | Unexpected loss of the bot and the reported reason. Callback arguments are `BotSession, String`. |
 | `roomkit::SessionStartedEvent::bot_session` | `SessionStartedEvent.session` | A conference passes a typed bot connection. Existing voice hooks keep their typed voice session. |
+| `roomkit::conference::ConferenceModel` | `ConferenceRealtimeConfig` | Build the model side in `roomkit-realtime` and pass the configuration to the channel in an `Arc`. |
+| `roomkit::conference::ConferenceHost` | `ConferenceChannel` | The realtime crate implements the shared model session behind this interface. |
 | `roomkit::conference::ConferenceLane` | `ConferenceChannel.active_lanes` | Read-only track handle for observing queue losses and waiting for processing. |
 | `roomkit::conference::ParticipantCallback` | `ConferenceBackend.on_participant_joined`, `ConferenceBackend.on_participant_left` | A shared asynchronous callback carries a room ID and the participant the service reported. |
 | `roomkit::voice::VoiceLibraryAudio` | `VoiceLibrary.replicate_voice(sample, consent)` | Each required recording can borrow an audio content value, WAV bytes or a file path for the duration of the call. |

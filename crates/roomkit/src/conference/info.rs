@@ -14,7 +14,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .map(|(id, attachment)| {
                 (
                     id.to_string(),
-                    room_info(attachment, state.media.recording.is_some()),
+                    room_info(
+                        attachment,
+                        state.media.recording.is_some(),
+                        state.media.stt.is_some(),
+                    ),
                 )
             })
             .collect();
@@ -45,8 +49,14 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 "stt_provider".into(),
                 json!(state.media.stt.as_ref().map(|p| p.name())),
             ),
-            ("realtime_configured".into(), json!(false)),
-            ("realtime_provider".into(), json!(null)),
+            (
+                "realtime_configured".into(),
+                json!(state.media.model.is_some()),
+            ),
+            (
+                "realtime_provider".into(),
+                json!(state.media.model.as_ref().map(|h| h.name())),
+            ),
             ("vision_configured".into(), json!(false)),
             (
                 "recording_configured".into(),
@@ -58,14 +68,14 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     }
 }
 
-fn room_info(attachment: &Attachment, recording: bool) -> Value {
+fn room_info(attachment: &Attachment, recording: bool, stt: bool) -> Value {
     json!({
         "bot_present": attachment.meeting.bot.is_some(), "bot_session_id": attachment.meeting.bot.as_ref().map(|b|&b.id), "bot_hidden": attachment.meeting.grants.filter(|_|attachment.meeting.bot.is_some()).map(|g|g.hidden),
         "detaching": false, "leaving_session_ids": [], "leave_failed": {},
         "collecting": attachment.collecting,
-        "active_lanes": attachment.meeting.lanes.len(), "stt_active": attachment.collecting && !attachment.meeting.lanes.is_empty(),
-        "realtime_active": false, "realtime_dropped_windows": 0,
-        "vision_active": false, "recording_active": recording && attachment.collecting && attachment.meeting.bot.is_some() && !attachment.meeting.tracks.is_empty(),
+        "active_lanes": attachment.meeting.lanes.len(), "stt_active": stt && attachment.collecting && !attachment.meeting.lanes.is_empty(),
+        "realtime_active": attachment.meeting.model.current().is_some(), "realtime_dropped_windows": attachment.meeting.model.mixer.dropped(),
+        "vision_active": false, "recording_active": recording && attachment.collecting && attachment.meeting.bot.is_some() && (!attachment.meeting.tracks.is_empty() || !attachment.meeting.captures.writers.is_empty()),
         "recording_dropped_frames":attachment.meeting.captures.dropped.load(std::sync::atomic::Ordering::Relaxed), "bot_track_unterminated": attachment.meeting.voice.unterminated.load(std::sync::atomic::Ordering::Acquire)
     })
 }

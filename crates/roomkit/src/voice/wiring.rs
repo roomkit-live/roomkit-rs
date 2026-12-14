@@ -134,6 +134,30 @@ impl TurnWiring {
         self.kit.voice_room_works(room)
     }
 
+    /// Only the bot can be attributed from a conference mix.
+    #[doc(hidden)]
+    pub async fn conference_transcript(
+        &self,
+        session: &VoiceSession,
+        provider: &str,
+        text: &str,
+        depth: u32,
+    ) -> Result<(), RoomKitError> {
+        let mut event = roomkit_core::model::DirectEvent::new(
+            session.channel_id.clone(),
+            TextContent::new(text.to_owned()),
+        );
+        event.provider = Some(provider.to_owned());
+        event.chain_depth = depth;
+        event.metadata = Metadata::from_iter([
+            ("source".into(), json!("conference_realtime")),
+            ("role".into(), json!("assistant")),
+        ]);
+        self.kit
+            .send_event(session.room_id.clone(), event)
+            .await
+            .map(|_| ())
+    }
     /// Send a final transcript through the room's regular event pipeline.
     ///
     /// # Errors
