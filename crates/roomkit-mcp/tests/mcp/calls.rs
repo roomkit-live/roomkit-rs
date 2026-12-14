@@ -155,20 +155,16 @@ async fn an_image_s_result_keeps_its_texts_within_the_bound() {
     );
 }
 
-/// A result past 100,000 characters is cut, with a note saying how long it
-/// was, within the bound.
+/// A result the model sees no image of reaches it whole, past 100,000
+/// characters too, as the reference implementation hands it: only a
+/// result with an image is bounded (RFC §21.2).
+// Conformance: mcp/a-result-the-model-sees-no-image-of-reaches-it-whole
 #[tokio::test]
-async fn a_result_past_its_bound_is_cut_with_a_note() {
+async fn a_text_result_past_100000_characters_reaches_the_model_whole() {
     let Ok(ToolResult::Text(text)) = answer("big", &json!({ "chars": 150_000 })).await else {
         panic!("the call failed");
     };
-    assert_eq!(
-        (
-            text.chars().count(),
-            text.ends_with("\n... [truncated: the result was 150000 characters]")
-        ),
-        (100_000, true)
-    );
+    assert_eq!(text.chars().count(), 150_000);
 }
 
 /// A result with no part reads as an empty JSON array, as Python's

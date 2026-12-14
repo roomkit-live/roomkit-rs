@@ -1,6 +1,6 @@
 //! A server's answer to a call, as the model reads it (RFC §21.2, §21.4):
 //! its text, a note for what is not text, its words when it says it
-//! failed, within a bound.
+//! failed; a result with an image the model sees within a bound.
 
 use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 use roomkit_ai::{AiImagePart, AiTextPart, ToolError, ToolResult, ToolResultPart, dumps};
@@ -8,8 +8,10 @@ use roomkit_core::rules::transcript::parse_data_uri;
 
 use crate::texts::bounded_result;
 
-/// The longest result the model reads, in characters: past it, the text is
-/// cut with a note saying how long it was.
+/// The most characters the texts of a result the model sees an image of
+/// hold in all: past it, the text is cut with a note saying how long it
+/// was. A result the model sees no image of reaches it whole, as the
+/// reference implementation hands it (RFC §21.2).
 pub(crate) const RESULT_LIMIT: usize = 100_000;
 
 /// The longest media type a note names.
@@ -38,10 +40,10 @@ const MODEL_IMAGE_BYTES_MAX: usize = 5 * 1024 * 1024;
 ///   [`MODEL_IMAGES_MAX`] of its images within [`MODEL_IMAGE_BYTES_MAX`]
 ///   in all, each image past either a note that counts as a text, as the
 ///   reference implementation's `_bounded_parts`;
-/// - otherwise, within [`RESULT_LIMIT`] characters, each part's text,
-///   one part read as itself and several as a JSON array of them written
-///   as Python's `json.dumps` writes it, as the reference implementation's
-///   handler joins its parts' texts;
+/// - otherwise, whole, each part's text, one part read as itself and
+///   several as a JSON array of them written as Python's `json.dumps`
+///   writes it, as the reference implementation's handler joins its parts'
+///   texts;
 /// - what is not text (an image, audio, a binary resource, a link to a
 ///   resource) as a one-line note naming its kind and type, never its
 ///   encoding, since base64 read as text is noise the model pays for (RFC
@@ -49,10 +51,10 @@ const MODEL_IMAGE_BYTES_MAX: usize = 5 * 1024 * 1024;
 /// - a result with no part, an empty JSON array (`[]`), whatever its
 ///   structured content, which the model never reads;
 /// - a result that says `isError`, a failed call (the tool ran) whose words
-///   the model reads, its parts' texts joined by spaces.
+///   the model reads whole, its parts' texts joined by spaces.
 pub(crate) fn read(name: &str, result: &CallToolResult) -> Result<ToolResult, ToolError> {
     if result.is_error == Some(true) {
-        return Err(ToolError::failed(bounded(name, &error_text(result))));
+        return Err(ToolError::failed(error_text(result)));
     }
     let parts: Vec<ToolResultPart> = result.content.iter().map(model_part).collect();
     if parts
@@ -61,7 +63,7 @@ pub(crate) fn read(name: &str, result: &CallToolResult) -> Result<ToolResult, To
     {
         return Ok(ToolResult::Parts(bounded_parts(name, parts)));
     }
-    Ok(ToolResult::Text(body(name, result)))
+    Ok(ToolResult::Text(body(result)))
 }
 
 /// `parts` with their texts within [`RESULT_LIMIT`] characters in all, as
@@ -155,12 +157,11 @@ fn model_part(part: &ContentBlock) -> ToolResultPart {
 /// `result` as Python's `call_tool` returns it: its text, as [`read`]
 /// reads it, or for a result that says `isError` the envelope
 /// `{"error": "<its words>"}`, written as Python's `json.dumps` writes it.
-pub(crate) fn text(name: &str, result: &CallToolResult) -> String {
+pub(crate) fn text(result: &CallToolResult) -> String {
     if result.is_error == Some(true) {
-        let words = bounded(name, &error_text(result));
-        return dumps(&serde_json::json!({ "error": words }));
+        return dumps(&serde_json::json!({ "error": error_text(result) }));
     }
-    body(name, result)
+    body(result)
 }
 
 /// The words of a result that says `isError`: its parts' texts joined by
@@ -170,29 +171,13 @@ fn error_text(result: &CallToolResult) -> String {
     texts.join(" ")
 }
 
-/// The text of a result that does not say `isError`, within the bound.
-fn body(name: &str, result: &CallToolResult) -> String {
+/// The text of a result that does not say `isError`, whole.
+fn body(result: &CallToolResult) -> String {
     let texts: Vec<String> = result.content.iter().map(text_of).collect();
-    let text = match texts.as_slice() {
+    match texts.as_slice() {
         [only] => only.clone(),
         texts => dumps(&serde_json::Value::from(texts)),
-    };
-    bounded(name, &text)
-}
-
-/// `text` within [`RESULT_LIMIT`], with a warning naming the tool when it
-/// is cut.
-fn bounded(name: &str, text: &str) -> String {
-    let cut = bounded_result(text, RESULT_LIMIT);
-    if cut != text {
-        tracing::warn!(
-            target: "roomkit::mcp",
-            tool = name,
-            kept = RESULT_LIMIT,
-            "an MCP tool's result is cut"
-        );
     }
-    cut
 }
 
 /// One part of a result as the model reads it; a kind of part a later
@@ -340,7 +325,7 @@ mod tests {
             ContentBlock::text("\"42\""),
         ]);
         assert_eq!(
-            text("cancel_order", &result),
+            text(&result),
             r#"{"error": "Commande d\u00e9j\u00e0 exp\u00e9di\u00e9e \"42\""}"#
         );
     }

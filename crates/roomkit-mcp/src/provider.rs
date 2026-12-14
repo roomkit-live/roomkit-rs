@@ -532,7 +532,7 @@ impl McpToolProvider {
         options: CallToolOptions,
     ) -> Result<String, McpError> {
         let result = self.call_result(name, arguments, options.timeout).await?;
-        Ok(results::text(name, &result))
+        Ok(results::text(&result))
     }
 
     /// The same provider, its command's server given `grace` to exit at its
