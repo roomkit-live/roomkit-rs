@@ -123,7 +123,7 @@ impl Inner {
         {
             let mut sessions = lock(&self.sessions);
             if sessions.closing {
-                return Err("Realtime voice channel is closing".into());
+                return Err(roomkit::RoomKitError::KitClosed.into());
             }
             sessions.entries.push(Arc::clone(&entry));
         }

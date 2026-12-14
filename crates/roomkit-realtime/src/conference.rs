@@ -173,8 +173,21 @@ impl ConferenceHost for RealtimeVoiceChannel {
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {
             if let Some(entry) = self.0.entry(session) {
+                let mut ending = entry.ending.subscribe();
+                if *ending.borrow() {
+                    return Ok(());
+                }
                 self.0.interrupt_conference(&entry);
-                self.0.provider.interrupt(session).await?;
+                // A slow provider cut can outlive the local stop. Cancel it
+                // before disconnect releases this connection.
+                tokio::select! {
+                    biased;
+                    _ = ending.changed() => {},
+                    result = async {
+                        let _connection = entry.connection.lock().await;
+                        self.0.provider.interrupt(session).await
+                    } => result?,
+                }
             }
             Ok(())
         })

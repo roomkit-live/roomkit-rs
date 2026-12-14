@@ -32,7 +32,8 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let section = Section::enter(&kit.inner.locks, room).await?;
         let result = section
             .scope(async {
-                let _lease = self.0.operations.read().await;
+                // Roster access only touches the store, already covered by
+                // the kit's resource lease. It must not retain the backend.
                 kit.check_conference_resources()?;
                 if !self.bound(kit, room, lifetime).await? {
                     return Ok(None);

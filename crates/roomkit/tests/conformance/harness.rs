@@ -362,7 +362,8 @@ fn declare_store(store: &crate::Store, kit: &Value) {
     if kit["store_voice_reservations"] == false {
         store.disable_voice_reservations();
     }
-    if kit["store_faults"] == Value::Bool(true) {
+    // The ownership fixture wraps the store with the same operation gates.
+    if kit["store_faults"] == Value::Bool(true) || kit["store_owner"].is_string() {
         store.faults().declare();
     }
     if kit["store_spans"] == Value::Bool(true) {

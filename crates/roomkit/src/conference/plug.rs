@@ -254,6 +254,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     /// End model sessions while preserving any independent recognition or recording.
     pub async fn unplug_realtime(&self) {
         let _change = self.0.changes.lock().await;
+        let lease = self.0.operations.read().await;
         let (host, rooms, (pipe, lanes)) = {
             let mut state = self.state();
             let Some(host) = state.media.model.take() else {
@@ -267,12 +268,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                         std::mem::take(&mut a.meeting.model),
                         Arc::clone(&a.meeting.voice),
                         a.meeting.bot.clone(),
+                        a.work.subscribe(),
                     )
                 })
                 .collect();
             (host, rooms, Self::unused_capture(&mut state))
         };
-        for (room, voice, bot) in rooms {
+        for (room, voice, bot, _work) in rooms {
             voice.stop(self.0.backend.as_ref()).await;
             if let Some(bot) = bot {
                 voice
@@ -281,6 +283,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             room.stop().await;
         }
+        drop(lease);
         for lane in &lanes {
             lane.stop();
         }

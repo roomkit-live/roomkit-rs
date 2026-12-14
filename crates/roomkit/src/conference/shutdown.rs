@@ -140,7 +140,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         (drained, recorded, disconnected)
     }
     async fn release_service(&self, spent: bool) -> Outcome {
-        // Stop new work before waiting for roster writes and backend calls
+        // Stop new work before waiting for backend operations
         // already in progress. Never close the service under an active writer.
         if tokio::time::timeout(SETTLE, self.0.operations.write())
             .await

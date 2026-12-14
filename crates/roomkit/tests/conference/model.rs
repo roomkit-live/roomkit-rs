@@ -10,11 +10,10 @@ use roomkit_realtime::{
 };
 use std::sync::Arc;
 
-async fn meeting() -> (Meeting, Arc<MockRealtimeProvider>) {
+async fn meeting(mut service: Service) -> (Meeting, Arc<MockRealtimeProvider>) {
     let provider = Arc::new(MockRealtimeProvider::new(
         MockRealtimeProviderOptions::default(),
     ));
-    let mut service = Service::default();
     service.catch_up = true;
     let config = ConferenceRealtimeConfig::new(Arc::<MockRealtimeProvider>::clone(&provider));
     let options = ConferenceChannelOptions {
@@ -45,20 +44,27 @@ async fn feed(m: &Meeting) -> Arc<VoiceSession> {
 
 #[tokio::test]
 async fn the_next_window_reconnects_a_model_ended_by_the_provider() {
-    let (m, provider) = meeting().await;
+    let (m, provider) = meeting(Service::default()).await;
     let first = feed(&m).await;
+    provider.simulate_response_start(&first).await.unwrap();
+    provider
+        .simulate_audio(&first, vec![2; 960].into())
+        .await
+        .unwrap();
+    roomkit::testing::drain_conference_model(&m.channel, &m.room).await;
     first.set_state(VoiceSessionState::Ended).unwrap();
     provider.simulate_error(&first, "unavailable", "disconnected");
     assert_eq!(m.channel.get_room_sessions(&m.room).len(), 0);
     let second = feed(&m).await;
     assert_ne!(first.id, second.id);
+    assert_eq!(published(&m), [false, true]);
     assert_eq!(provider.sent_audio().last().unwrap().0, second.id);
     m.kit.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn unplugging_mid_answer_ends_the_utterance_on_the_retained_bot() {
-    let (m, provider) = meeting().await;
+    let (m, provider) = meeting(Service::default()).await;
     m.channel
         .plug_stt(
             Arc::new(super::media::Listener),
@@ -74,17 +80,67 @@ async fn unplugging_mid_answer_ends_the_utterance_on_the_retained_bot() {
         .unwrap();
     roomkit::testing::drain_conference_model(&m.channel, &m.room).await;
     m.channel.unplug_realtime().await;
-    let published: Vec<_> = m
-        .service
+    let published = published(&m);
+    assert_eq!(published, [false, true]);
+    assert!(m.channel.active_lanes().contains_key("mic"));
+    m.channel.unplug_stt().await;
+    m.kit.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_waits_for_a_final_chunk_already_in_flight_on_unplug() {
+    use tokio::sync::Notify;
+    let mut service = Service::default();
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let gate = Arc::clone(&resume);
+    let signal = Arc::clone(&entered);
+    service.hold = Some(Arc::new(move |_| {
+        signal.notify_one();
+        Box::pin(Arc::clone(&gate).notified_owned())
+    }));
+    let (m, provider) = meeting(service).await;
+    let session = feed(&m).await;
+    provider.simulate_response_start(&session).await.unwrap();
+    provider
+        .simulate_audio(&session, vec![2; 960].into())
+        .await
+        .unwrap();
+    roomkit::testing::drain_conference_model(&m.channel, &m.room).await;
+    let fault = serde_json::json!({"method":"publish_audio","gate":"finish"});
+    m.service
+        .faults
+        .lock()
+        .unwrap()
+        .push(serde_json::from_value(fault).unwrap());
+    tokio::join!(m.channel.unplug_realtime(), async {
+        entered.notified().await;
+        let close = m.channel.close();
+        tokio::pin!(close);
+        let delay = std::time::Duration::from_millis(50);
+        assert!(tokio::time::timeout(delay, &mut close).await.is_err());
+        assert!(
+            !m.service
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c["call"] == "leave")
+        );
+        resume.notify_one();
+        close.await.unwrap();
+    });
+    assert_eq!(published(&m), [false, true]);
+    m.kit.close().await.unwrap();
+}
+
+fn published(m: &Meeting) -> Vec<bool> {
+    m.service
         .calls
         .lock()
         .unwrap()
         .iter()
         .filter(|c| c["call"] == "publish_audio")
         .map(|c| c["is_final"] == true)
-        .collect();
-    assert_eq!(published, [false, true]);
-    assert!(m.channel.active_lanes().contains_key("mic"));
-    m.channel.unplug_stt().await;
-    m.kit.close().await.unwrap();
+        .collect()
 }

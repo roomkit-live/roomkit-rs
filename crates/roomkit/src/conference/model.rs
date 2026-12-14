@@ -122,8 +122,18 @@ impl ModelRoom {
             return Some(live);
         }
         let host = channel.model()?;
+        let retired = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let connect = async {
             let bot = channel.ensure_bot(room).await?;
+            if let Some(old) = retired {
+                channel
+                    .finish_retired_model(&bot, old.host.output_rate())
+                    .await;
+            }
             host.connect(&bot).await
         };
         let result = tokio::select! {biased;_=stop.changed()=>return None,r=connect=>r};

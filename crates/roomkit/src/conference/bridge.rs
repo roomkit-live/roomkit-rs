@@ -25,7 +25,10 @@ impl Playback {
         let mut chunk = AudioChunk::new(bytes::Bytes::new());
         chunk.sample_rate = rate;
         chunk.is_final = true;
-        if backend.publish_audio(bot, chunk).await.is_err() {
+        if !matches!(
+            tokio::time::timeout(super::binding::DRAIN, backend.publish_audio(bot, chunk)).await,
+            Ok(Ok(()))
+        ) {
             self.unterminated.store(true, Ordering::Release);
             tracing::warn!("conference model could not finish the bot utterance");
         }
@@ -33,6 +36,19 @@ impl Playback {
 }
 
 impl<S: ConversationStore> ConferenceChannel<S> {
+    pub(super) async fn finish_retired_model(&self, bot: &super::BotSession, rate: u32) {
+        let _lease = self.0.operations.read().await;
+        let active = self
+            .state()
+            .rooms
+            .get(&bot.room_id)
+            .filter(|a| a.meeting.bot.as_ref().is_some_and(|b| b.id == bot.id))
+            .map(|a| (Arc::clone(&a.meeting.voice), a.work.subscribe()));
+        if let Some((voice, _work)) = active {
+            voice.end_model(self.0.backend.as_ref(), bot, rate).await;
+        }
+    }
+
     pub(super) fn build_model(
         &self,
         config: &dyn ConferenceModel,

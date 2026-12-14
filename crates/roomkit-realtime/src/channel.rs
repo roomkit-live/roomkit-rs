@@ -310,7 +310,7 @@ impl RealtimeVoiceChannel {
         options: StartSessionOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
         if lock(&self.0.sessions).closing {
-            return Err("Realtime voice channel is closing".into());
+            return Err(RoomKitError::KitClosed.into());
         }
         let wiring = lock(&self.0.wiring).clone();
         let mut admitted = None;
