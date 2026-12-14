@@ -133,7 +133,9 @@ pub(crate) async fn checked_call(
     {
         return Ok((Err(error), None));
     }
-    call(run, spec).await
+    // A scripted install or hook can invoke another step on this thread.
+    // Keep the largest operation's future out of each nested timeout.
+    Box::pin(call(run, spec)).await
 }
 
 /// Makes the call `spec` names, its references already resolved.
