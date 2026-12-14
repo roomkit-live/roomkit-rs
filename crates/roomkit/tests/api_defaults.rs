@@ -565,6 +565,12 @@ fn room_kit_options_defaults_as_python() {
     assert_eq!(defaults.process_timeout, Duration::from_secs(30));
     // roomkit.RoomKit.__init__(close_grace) = 5.0
     assert_eq!(defaults.close_grace, Duration::from_secs(5));
+    // roomkit.RoomKit.__init__(stt) = None
+    assert!(defaults.stt.is_none());
+    // roomkit.RoomKit.__init__(tts) = None
+    assert!(defaults.tts.is_none());
+    // roomkit.RoomKit.__init__(voice) = None
+    assert!(defaults.voice.is_none());
     // roomkit.RoomKit.__init__(realtime) = None
     assert!(defaults.realtime.is_none());
     // roomkit.RoomKit.__init__(status_bus) = None
@@ -2455,6 +2461,8 @@ fn playback_and_outgoing_tones() {
 #[test]
 fn classic_voice_join_defaults() {
     let options = roomkit::voice::JoinOptions::default();
+    // roomkit.RoomKit.synthesize(voice) = None
+    assert!(roomkit::SynthesizeOptions::default().voice.is_none());
     // roomkit.RoomKit.join(session) = None
     assert!(options.session.is_none());
     // roomkit.RoomKit.join(participant_id) = None

@@ -100,7 +100,8 @@ impl<S: ConversationStore> RoomKit<S> {
     /// [`RoomKitError::ExceptionGroup`] when a channel's close panicked,
     /// the channels after it closed all the same and the rest of the
     /// shutdown run to its end, as the Python implementation's `close`
-    /// raises its `ExceptionGroup`; [`RoomKitError::ShutdownCancelled`]
+    /// raises its `ExceptionGroup`; [`RoomKitError::Runtime`] if the standalone
+    /// voice backend failed to close, and [`RoomKitError::ShutdownCancelled`]
     /// when the shutdown never ended, its task dropped with its runtime or
     /// panicked, as Python's raises `ShutdownCancelledError`.
     pub async fn close(&self) -> Result<(), RoomKitError> {
@@ -271,7 +272,11 @@ impl<S: ConversationStore> RoomKit<S> {
     /// before the cut. The usual rule still spares an observer's own close.
     async fn close_channels_with_observers(&self) -> shutdown::Ended {
         let _observers = self.inner.tasks.closing_observers();
-        let failures = self.inner.close_channels().await;
+        let channels = self.inner.close_channels().await;
+        let voice_failure = match self.voice() {
+            Some(backend) => backend.close().await.err().map(|error| error.to_string()),
+            None => None,
+        };
         for (room, results) in self.inner.recordings.shutdown() {
             self.report_stopped(&room, &results);
         }
@@ -284,7 +289,10 @@ impl<S: ConversationStore> RoomKit<S> {
         .await;
         // Subscriptions end with the channels, as in Python's close.
         self.inner.realtime.close().await;
-        failures
+        shutdown::Ended {
+            channels,
+            voice_failure,
+        }
     }
 
     /// Lets the turns the turn backend's close gave up unwind, within

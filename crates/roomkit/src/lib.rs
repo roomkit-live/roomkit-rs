@@ -250,8 +250,9 @@ pub use self::kit::{
     PauseRoomOptions, PostOptions, ProcessInboundOptions, RemoveRoomHookOptions, ReopenRoomOptions,
     ResumeRoomOptions, RoomKit, RoomKitOptions, RoomRecordingsOptions, SendEventOptions,
     SendGreetingOptions, SetAccessOptions, SetAgentResponsePolicyOptions, SetRoomTimersOptions,
-    SetVisibilityOptions, StartRoomRecordingOptions, StopRoomRecordingOptions, UnmuteOptions,
-    UnmuteOutputOptions, UpdateBindingMetadataOptions, UpdateEventOptions, WeakRoomKit,
+    SetVisibilityOptions, StartRoomRecordingOptions, StopRoomRecordingOptions, SynthesizeOptions,
+    UnmuteOptions, UnmuteOutputOptions, UpdateBindingMetadataOptions, UpdateEventOptions,
+    WeakRoomKit,
 };
 pub use self::kit::{
     CancelDeliveryOptions, CancelTaskOptions, SetupBackgroundOptions, StartTaskOptions,

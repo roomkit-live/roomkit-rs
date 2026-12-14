@@ -111,6 +111,12 @@ pub struct RoomKitOptions<S = InMemoryStore> {
     /// [`Immediate`](crate::Immediate). Shared, a [`Queued`](crate::Queued)
     /// batches the kit's requests.
     pub delivery_strategy: Option<Arc<dyn crate::DeliveryStrategy<S>>>,
+    /// Standalone recognizer for room-independent audio files.
+    pub stt: Option<Arc<dyn crate::voice::SttProvider>>,
+    /// Standalone synthesizer for room-independent audio files.
+    pub tts: Option<Arc<dyn crate::voice::TtsProvider>>,
+    /// Application transport owned by the kit. Channels choose their own backends.
+    pub voice: Option<Arc<dyn crate::voice::VoiceBackend>>,
     /// Python `delivery_backend=None`: the persistent queue `deliver`
     /// enqueues its requests in, which its worker executes (RFC §22.2),
     /// started by [`RoomKit::start`](crate::RoomKit::start) and closed by
@@ -207,6 +213,9 @@ impl<S> RoomKitOptions<S> {
             identity_timeout: IDENTITY_TIMEOUT,
             task_runner: None,
             delivery_strategy: None,
+            stt: None,
+            tts: None,
+            voice: None,
             delivery_backend: None,
             verification_policy: None,
             media_resolver: None,
@@ -232,6 +241,9 @@ impl<S> fmt::Debug for RoomKitOptions<S> {
             .field("agent_response_policy", &self.agent_response_policy)
             .field("process_timeout", &self.process_timeout)
             .field("realtime", &self.realtime.is_some())
+            .field("stt", &self.stt.is_some())
+            .field("tts", &self.tts.is_some())
+            .field("voice", &self.voice.is_some())
             .field("status_bus", &self.status_bus.is_some())
             .field("identity_resolver", &self.identity_resolver.is_some())
             .field("identity_channel_types", &self.identity_channel_types)

@@ -69,6 +69,7 @@ pub use stt::{
     SpeakerSegment, SttAudio, SttLanguageLock, SttLanguageLockOptions, SttProvider,
     TranscriptionResult,
 };
+pub(crate) use tts::refusal;
 pub use tts::{
     ConversationTurn, DialogueTurn, TtsContext, TtsContextLevel, TtsProvider, TtsStreamFilter,
     filter_voices,

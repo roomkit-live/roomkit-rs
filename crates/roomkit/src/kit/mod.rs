@@ -58,6 +58,8 @@ mod message;
 pub(crate) use message::Publishing;
 mod named_hooks;
 mod options;
+mod voice_ops;
+pub use voice_ops::SynthesizeOptions;
 mod output;
 mod post;
 mod preparation;
@@ -281,7 +283,7 @@ pub(crate) struct Inner<S> {
     pub(crate) inbound_limit: Option<crate::sends::InboundLimit>,
     /// Set once the channels were closed at the kit's close, with those
     /// whose close failed: they are closed once.
-    channels_closed: tokio::sync::OnceCell<shutdown::Ended>,
+    channels_closed: tokio::sync::OnceCell<shutdown::ChannelFailures>,
     /// The kit's one shutdown, which every close joins (RFC §12.10.4).
     shutdown: shutdown::Shutdown,
     /// Set once the kit's close released its store: a read the store then
@@ -308,6 +310,9 @@ pub(crate) struct Inner<S> {
     pub(crate) host_tasks: crate::tasks::HostTasks,
     /// The strategy a delivery naming none takes (RFC §22.2).
     pub(crate) delivery_strategy: RwLock<Option<Arc<dyn crate::DeliveryStrategy<S>>>>,
+    pub(crate) stt: Option<Arc<dyn crate::voice::SttProvider>>,
+    pub(crate) tts: Option<Arc<dyn crate::voice::TtsProvider>>,
+    pub(crate) voice: Option<Arc<dyn crate::voice::VoiceBackend>>,
     /// The persistent queue deliveries are enqueued in (RFC §22.2).
     pub(crate) delivery_backend: Option<Arc<dyn crate::DeliveryBackend<S>>>,
     /// What the kit knows of the tasks it runs for each room (RFC §23.4).
@@ -416,6 +421,9 @@ impl<S: ConversationStore> RoomKit<S> {
             identity_timeout,
             task_runner,
             delivery_strategy,
+            stt,
+            tts,
+            voice,
             delivery_backend,
             verification_policy,
             media_resolver,
@@ -496,6 +504,9 @@ impl<S: ConversationStore> RoomKit<S> {
             inline_tasks: crate::tasks::HeldTasks::default(),
             host_tasks: crate::tasks::HostTasks::default(),
             delivery_strategy: RwLock::new(delivery_strategy),
+            stt,
+            tts,
+            voice,
             delivery_backend,
             room_tasks: crate::tasks::RoomTaskRecord::default(),
             task_cancels: crate::tasks::TaskCancels::default(),
@@ -742,7 +753,7 @@ impl<S> Inner<S> {
     /// first one's end. A channel whose close panics is logged and noted,
     /// and the channels after it close all the same (RFC §12.10.4); the
     /// channels whose close failed, each with what its panic said.
-    pub(crate) async fn close_channels(&self) -> shutdown::Ended {
+    pub(crate) async fn close_channels(&self) -> shutdown::ChannelFailures {
         let closed = self.channels_closed.get_or_init(|| async {
             let mut channels: Vec<(ChannelId, Arc<dyn DynChannel>)> = read(&self.channels)
                 .iter()

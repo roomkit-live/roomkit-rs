@@ -304,3 +304,6 @@ mod speakers;
 
 #[path = "voice_channel/batch.rs"]
 mod batch;
+
+#[path = "voice_channel/kit.rs"]
+mod kit;

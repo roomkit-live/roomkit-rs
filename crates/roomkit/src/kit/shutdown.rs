@@ -39,9 +39,15 @@ struct Started {
     callers: Arc<CallerScopes>,
 }
 
-/// How the kit's shutdown ended: the channels whose close failed, each
-/// with what its panic said, none when every channel closed.
-pub(super) type Ended = Arc<[(ChannelId, String)]>;
+/// The channels whose close failed, each with what its panic said.
+pub(super) type ChannelFailures = Arc<[(ChannelId, String)]>;
+
+/// Every caller observes the same shutdown, including a standalone backend failure.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Ended {
+    pub(super) channels: ChannelFailures,
+    pub(super) voice_failure: Option<String>,
+}
 
 /// What a `close()` does once it joined the shutdown.
 #[derive(Debug)]
@@ -101,8 +107,8 @@ impl Shutdown {
 /// # Errors
 ///
 /// Returns [`RoomKitError::ExceptionGroup`] when a channel's close
-/// panicked, and [`RoomKitError::ShutdownCancelled`] when the shutdown never
-/// ended.
+/// panicked, [`RoomKitError::Runtime`] on voice backend failure, and
+/// [`RoomKitError::ShutdownCancelled`] when the shutdown never ended.
 pub(super) async fn wait_for(
     mut ended: watch::Receiver<Option<Ended>>,
 ) -> Result<(), RoomKitError> {
@@ -110,10 +116,13 @@ pub(super) async fn wait_for(
         Ok(ended) => ended.clone().unwrap_or_default(),
         Err(_cut) => return Err(RoomKitError::ShutdownCancelled),
     };
-    if failures.is_empty() {
-        return Ok(());
+    if !failures.channels.is_empty() {
+        return Err(RoomKitError::ExceptionGroup {
+            failures: failures.channels.to_vec(),
+        });
     }
-    Err(RoomKitError::ExceptionGroup {
-        failures: failures.to_vec(),
-    })
+    if let Some(error) = failures.voice_failure {
+        return Err(RoomKitError::Runtime(error));
+    }
+    Ok(())
 }

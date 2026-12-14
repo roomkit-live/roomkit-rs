@@ -1119,17 +1119,9 @@ python = "roomkit.RoomKit"
 members = [
     "bind_voice_session", "connect_video", "connect_voice", "disconnect_video",
     "disconnect_voice",
-    "stt", "synthesize", "transcribe",
-    "tts", "voice",
 ]
 scope = "media"
 reason = "not in 0.x: voice and video"
-
-[[missing]]
-python = "roomkit.RoomKit.__init__"
-params = ["stt", "tts", "voice"]
-scope = "media"
-reason = "not in 0.x: voice"
 
 [[exception]]
 rust = "roomkit_ai::ToolPolicy::resolve"

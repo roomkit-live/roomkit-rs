@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Configure STT, TTS and a voice backend on `RoomKit`, transcribe a file or
+  synthesize a complete audio file without opening a session.
 - Realtime voice sessions accept an audio pipeline for marked replay, live
   processing, local speech boundaries, speaker changes and recording. Full-duplex
   models keep their own turn control (RFC §12.4, §12.12).
