@@ -1,4 +1,25 @@
-//! Video frames exchanged with external conference services.
+//! Video sessions, transport and frame processing (RFC §12.8).
+mod backend;
+mod join;
+pub use join::VideoJoinOptions;
+#[doc(hidden)]
+pub use join::{JoinRequest, Session};
+mod bridge;
+mod channel;
+pub use bridge::*;
+pub use channel::{VideoChannel, VideoChannelOptions};
+mod events;
+pub use events::*;
+mod models;
+mod pipeline;
+mod recording;
+mod vision;
+pub use backend::*;
+pub use models::*;
+pub use pipeline::*;
+pub use recording::*;
+pub use vision::*;
+
 use crate::{RoomKitError, model::Metadata};
 use bytes::Bytes;
 
@@ -82,7 +103,7 @@ impl VideoFrame {
     }
     /// Whether the frame contains encoded video.
     pub fn is_encoded(&self) -> bool {
-        matches!(self.codec.as_str(), "h264" | "vp8" | "vp9" | "av1")
+        encoded(&self.codec)
     }
     /// Whether the frame contains uncompressed pixels.
     pub fn is_raw(&self) -> bool {
@@ -91,4 +112,13 @@ impl VideoFrame {
             "raw_rgb24" | "raw_bgr24" | "raw_yuv420p" | "raw_nv12"
         )
     }
+}
+fn encoded(codec: &str) -> bool {
+    matches!(codec, "h264" | "vp8" | "vp9" | "av1")
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

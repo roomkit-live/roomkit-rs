@@ -469,6 +469,11 @@ impl HookPayload for RoomEvent {
                 HookTrigger::OnSessionStarted
                     | HookTrigger::BeforeTts
                     | HookTrigger::BeforeBridgeAudio
+                    | HookTrigger::BeforeBridgeVideo
+                    | HookTrigger::OnVisionResult
+                    | HookTrigger::OnVideoSessionStarted
+                    | HookTrigger::OnVideoSessionEnded
+                    | HookTrigger::OnVideoDetection
                     | HookTrigger::AfterTts
                     | HookTrigger::OnTurnComplete
                     | HookTrigger::OnTurnIncomplete

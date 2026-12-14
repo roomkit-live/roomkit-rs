@@ -65,7 +65,10 @@ const BREAKER_EVENTS: [&str; 2] = ["circuit_breaker_opened", "circuit_breaker_cl
 
 /// The framework events of a voice session (RFC §8.2, Level 3), recorded
 /// apart, under `media_events`.
-const MEDIA_EVENTS: [&str; 11] = [
+const MEDIA_EVENTS: [&str; 14] = [
+    "video_session_started",
+    "video_session_ended",
+    "video_vision_result",
     "conference_started",
     "conference_ended",
     "conference_bot_grants_changed",
@@ -184,6 +187,7 @@ pub(crate) struct Run {
     pub(crate) capture: crate::capture::Sources,
     /// The audio focuses the steps build (README, "Scripted audio focus").
     pub(crate) focus: crate::audio_focus::Focuses,
+    pub(crate) videos: Mutex<HashMap<ChannelId, crate::video::Fixture>>,
     pub(crate) has_conference: bool,
     pub(crate) conferences: Mutex<HashMap<ChannelId, crate::conference::Fixture>>,
     pub(crate) room_recordings: crate::room_recording::Fixtures,
@@ -396,6 +400,7 @@ impl Run {
                 .into_iter()
                 .flatten()
                 .any(|s| s["call"] == "conference.open"),
+            videos: Mutex::default(),
             conferences: Mutex::default(),
             room_recordings: crate::room_recording::Fixtures::default(),
             recording_channels: Mutex::default(),
@@ -993,7 +998,7 @@ impl Run {
     }
 
     /// Reads the framework events emitted since the last read.
-    fn drain_events(&self) {
+    pub(crate) fn drain_events(&self) {
         let mut read = lock(&self.events_read);
         let events = self.events.events();
         for event in events.iter().skip(*read) {

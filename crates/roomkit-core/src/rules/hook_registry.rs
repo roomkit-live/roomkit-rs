@@ -223,6 +223,16 @@ pub enum HookTrigger {
     OnDtmf,
     /// Inspect, replace or withhold one microphone frame before fan-out.
     BeforeBridgeAudio,
+    /// Inspect or replace a processed frame before forwarding.
+    BeforeBridgeVideo,
+    /// Inspect, replace or withhold vision analysis.
+    OnVisionResult,
+    /// A bound video transport is ready.
+    OnVideoSessionStarted,
+    /// A video session ended.
+    OnVideoSessionEnded,
+    /// A frame filter reported a detection.
+    OnVideoDetection,
     /// A participant arrived in the conference (RFC §12.10.7).
     OnConferenceParticipantJoined,
     /// A participant disconnected from the conference (RFC §12.10.7).
@@ -270,6 +280,8 @@ impl HookTrigger {
             | Self::OnTranscription
             | Self::BeforeTts
             | Self::BeforeBridgeAudio
+            | Self::BeforeBridgeVideo
+            | Self::OnVisionResult
             | Self::BeforeToolUse
             | Self::OnToolCall
             | Self::BeforeDeliver
@@ -324,6 +336,9 @@ impl HookTrigger {
             | Self::OnParticipantIdentified
             | Self::OnParticipantJoined
             | Self::OnParticipantLeft
+            | Self::OnVideoSessionStarted
+            | Self::OnVideoSessionEnded
+            | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
             | Self::OnConferenceTrackPublished
@@ -354,6 +369,8 @@ impl HookTrigger {
             Self::OnTranscription | Self::BeforeTts | Self::BeforeToolUse => true,
             Self::OnToolCall
             | Self::BeforeBridgeAudio
+            | Self::BeforeBridgeVideo
+            | Self::OnVisionResult
             | Self::AfterTts
             | Self::OnSpeechStart
             | Self::OnSpeechEnd
@@ -402,6 +419,9 @@ impl HookTrigger {
             | Self::OnParticipantIdentified
             | Self::OnParticipantJoined
             | Self::OnParticipantLeft
+            | Self::OnVideoSessionStarted
+            | Self::OnVideoSessionEnded
+            | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
             | Self::OnConferenceTrackPublished
@@ -497,6 +517,8 @@ impl HookTrigger {
             | Self::OnTranscription
             | Self::BeforeTts
             | Self::BeforeBridgeAudio
+            | Self::BeforeBridgeVideo
+            | Self::OnVisionResult
             | Self::OnDeliveryStatus
             | Self::OnStatusPosted
             | Self::OnFeedback
@@ -512,6 +534,9 @@ impl HookTrigger {
             | Self::OnParticipantIdentified
             | Self::OnParticipantJoined
             | Self::OnParticipantLeft
+            | Self::OnVideoSessionStarted
+            | Self::OnVideoSessionEnded
+            | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
             | Self::OnConferenceTrackPublished

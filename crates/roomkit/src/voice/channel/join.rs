@@ -83,11 +83,7 @@ impl<S: ConversationStore> RoomKit<S> {
             .cloned()
             .ok_or_else(|| "channel does not support classic voice sessions".into())
     }
-    /// Join a voice session on a room's registered channel.
-    ///
-    /// # Errors
-    /// The kit is closing, the binding is absent, the bridge is full, or the transport failed.
-    pub async fn join(
+    pub(crate) async fn join_voice(
         &self,
         room_id: &RoomId,
         channel_id: &ChannelId,
@@ -175,7 +171,7 @@ impl<S: ConversationStore> RoomKit<S> {
     ///
     /// # Errors
     /// The transport cannot disconnect. A missing channel is already detached.
-    pub async fn leave(&self, session: &VoiceSession) -> Result<(), ChannelError> {
+    pub(crate) async fn leave_voice(&self, session: &VoiceSession) -> Result<(), ChannelError> {
         if self.inner.tasks.is_closing() {
             return Ok(());
         }

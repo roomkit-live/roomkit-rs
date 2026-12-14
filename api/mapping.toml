@@ -44,7 +44,7 @@ builtin_payloads = ["roomkit::model::Visibility::Channels"]
 # The Python packages a Rust module's items are looked for in, in order. A
 # module not listed takes its closest listed parent's.
 [rules.packages]
-"roomkit::video" = ["roomkit.video"]
+"roomkit::video" = ["roomkit.video", "roomkit.video.pipeline", "roomkit.video.pipeline.encoder", "roomkit"]
 "roomkit::recorder" = ["roomkit.recorder"]
 "roomkit::sources" = ["roomkit.sources"]
 roomkit = ["roomkit"]
@@ -1040,12 +1040,10 @@ reason = "language: the same connection block under the store module path (appro
 [[missing]]
 python = "roomkit.HookTrigger"
 members = [
-    "BEFORE_BRIDGE_VIDEO",
-    "ON_VIDEO_DETECTION", "ON_VIDEO_SESSION_ENDED", "ON_VIDEO_SESSION_STARTED",
-    "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED", "ON_VISION_RESULT",
+    "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED",
 ]
 scope = "media"
-reason = "Track, speaker, connectivity, video and vision events remain in the media port."
+reason = "Video track events belong to the combined media port."
 
 [[missing]]
 python = "roomkit.HookTrigger"
@@ -1112,12 +1110,6 @@ python = "roomkit.DeliveryContext.__init__"
 params = ["_voice_sessions", "_voice_channel", "_wait_for_turn"]
 approved = "2026-11-10"
 reason = "Python's private dataclass fields, the delivery path's own, held private: no channel of 0.x plays voice or hosts a realtime model, and whether the call waits for its turn is Queued's to set (architecture: the names table, private fields)"
-
-[[missing]]
-python = "roomkit.RoomKit"
-members = ["connect_video", "disconnect_video"]
-scope = "media"
-reason = "Video session entry points belong to the video port."
 
 [[exception]]
 rust = "roomkit_ai::ToolPolicy::resolve"
@@ -2547,3 +2539,74 @@ reason = "language: the conference uses this factory to attach the realtime conf
 rust = "roomkit::conference::ConferenceHost"
 approved = "2026-12-14"
 reason = "language: the realtime crate implements the operations of a conference bot behind this dependency boundary."
+
+[[exception]]
+rust = "roomkit::video::VideoSessionEvent"
+approved = "2026-12-14"
+reason = "language: The typed start and end hooks share one session payload with a const trigger selector."
+
+[[exception]]
+rust = "roomkit::video::VisionEvent"
+approved = "2026-12-14"
+reason = "language: Typed hook payload from roomkit.models.vision_event, outside the Python export snapshot."
+
+[[exception]]
+rust = "roomkit::video::VideoForwardingStrategy"
+approved = "2026-12-14"
+reason = "language: One enum variant represents the forward literal."
+
+[[exception]]
+rust = "roomkit::video::VideoOutput"
+approved = "2026-12-14"
+reason = "language: An enum represents bytes or an asynchronous stream of video chunks."
+
+[[exception]]
+rust = "roomkit::video::VideoFuture"
+approved = "2026-12-14"
+reason = "language: A boxed future supports asynchronous calls on a shared trait object."
+
+[[exception]]
+rust = "roomkit::video::VideoJoinOptions"
+approved = "2026-12-14"
+reason = "language: The video keyword record selects the video session return type of join."
+
+[[exception]]
+rust = "roomkit::voice::JoinOptions"
+approved = "2026-12-14"
+reason = "language: The voice keyword record selects the voice session return type of join."
+
+[[exception]]
+rust = "roomkit::RoomKit::join"
+params = ["options"]
+approved = "2026-12-14"
+reason = "language: A sealed generic parameter selects either JoinOptions or VideoJoinOptions."
+
+[[exception]]
+python = "roomkit.RoomKit.join"
+params = ["session","participant_id","metadata","backend","connection","organization_id"]
+approved = "2026-12-14"
+reason = "language: JoinOptions and VideoJoinOptions carry the session keywords. Only voice accepts a backend override or a realtime connection."
+
+[[exception]]
+rust = "roomkit::video::VideoBridge::new"
+params = ["config"]
+approved = "2026-12-14"
+reason = "language: None selects the default policy."
+
+[[exception]]
+rust = "roomkit::video::VideoBackend::connect"
+params = ["_metadata"]
+approved = "2026-12-14"
+reason = "language: None omits session metadata."
+
+[[exception]]
+rust = "roomkit::video::VideoBackend::set_video_passthrough"
+params = ["_enabled"]
+approved = "2026-12-14"
+reason = "language: Pass true to enable passthrough."
+
+[[exception]]
+rust = "roomkit::video::VisionProvider::analyze_frame"
+params = ["prompt","response_schema"]
+approved = "2026-12-14"
+reason = "language: None selects the default prompt or unstructured output."

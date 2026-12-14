@@ -601,6 +601,7 @@ fn arguments(call: &str) -> Option<&'static [&'static str]> {
         .or_else(|| crate::platform::arguments(call))
         .or_else(|| crate::below_kit::arguments(call))
         .or_else(|| crate::delivery_strategy::arguments(call))
+        .or_else(|| crate::video::arguments(call))
         .or_else(|| crate::conference::arguments(call))
         .or_else(|| crate::sources::arguments(call))
         .or_else(|| base_arguments(call))

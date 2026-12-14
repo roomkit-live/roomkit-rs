@@ -97,6 +97,7 @@ mod telemetry_calls;
 mod templates;
 mod tool_context;
 mod verification_calls;
+mod video;
 mod voice_recording;
 mod voice_recording_tests;
 #[path = "../support/warnings.rs"]

@@ -38,6 +38,10 @@ workspace = true
 # The RFC's Appendix B flows.
 
 [[example]]
+name = "video_pipeline"
+path = "video_pipeline.rs"
+
+[[example]]
 name = "conference_quickstart"
 path = "conference_quickstart.rs"
 

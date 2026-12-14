@@ -86,6 +86,21 @@ impl RoomRecordingFeed {
             .upgrade()
             .map_or(0, |room| lock(&room.state).epoch)
     }
+    pub(crate) fn video(&self, frame: &crate::video::VideoFrame) {
+        self.submit(self.epoch(), |writer| {
+            let track = Arc::clone(&self.track);
+            let data = frame.data.clone();
+            let timestamp = frame.timestamp_ms;
+            if let Err(error) = writer.post(move |s| {
+                if let Err(error) = s.recorder.on_data(&s.handle, &track, &data, timestamp) {
+                    tracing::warn!(%error,"room recording lost a video frame");
+                }
+            }) {
+                tracing::warn!(%error,"room recorder unavailable or queue full, dropping video");
+            }
+        });
+    }
+
     pub(super) fn voice(
         &self,
         frame: &crate::voice::AudioFrame,

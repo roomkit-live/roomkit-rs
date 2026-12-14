@@ -43,6 +43,14 @@ A provider can also be plugged into a running meeting. The [offline example](exa
 admits two people, adds a model, feeds their microphones and checks its reply.
 Run it with `cargo run --locked --example conference_quickstart`.
 
+For standalone video (§12.8), register a `VideoChannel` with a `VideoBackend`.
+Use `kit.join` with `VideoJoinOptions` and `kit.leave` with the returned session.
+The [offline example](examples/video_pipeline.rs) passes a single RGB pixel
+through a custom transform and checks the processed frame at a media tap.
+Run it with `cargo run --locked --example video_pipeline`. The channel supports
+per-session recording, forwarding and vision hooks. Camera capture, combined
+audio/video sessions, avatars and feeding vision into model turns are separate.
+
 Realtime voice sessions (RFC §12.4) exchange PCM, publish transcriptions and
 usage, call tools, and delegate reasoning to a hosted backend or an application.
 Use `kit.join()` and `kit.leave()` for both classic and realtime voice channels.

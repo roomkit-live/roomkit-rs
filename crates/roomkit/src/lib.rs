@@ -80,6 +80,8 @@ mod lock_manager;
 pub mod sources;
 pub mod video;
 pub use host_locks::track_host_room_lock;
+#[doc(inline)]
+pub use video::{VideoChannel, VideoChannelOptions};
 mod locks;
 mod media;
 pub mod orchestration;

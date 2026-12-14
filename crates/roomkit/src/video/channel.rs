@@ -1,0 +1,276 @@
+mod frames;
+mod lifecycle;
+use super::{
+    BridgeVideoFrameFilter, VideoBackend, VideoBridge, VideoBridgeConfig, VideoPipeline,
+    VideoPipelineConfig, VideoReceivedCallback, VideoRecordingHandle, VideoSession, VisionProvider,
+    VisionResult, lock,
+};
+use crate::{
+    Channel, ChannelError, ConversationStore, FrameworkAwareChannel, RoomKitError, WeakRoomKit,
+    default_inbound_event,
+    model::{
+        ChannelBinding, ChannelCapabilities, ChannelId, ChannelMediaType, ChannelOutput,
+        ChannelType, InboundMessage, Metadata, RoomContext, RoomEvent, RoomId,
+    },
+    recorder::{ChannelRecordingConfig, RoomRecordingFeed},
+    turns::{ChannelTurnHooks, TurnWiring},
+};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
+use tokio::{sync::watch, time::Instant};
+
+/// Video transport options. All frame processing is opt-in.
+#[derive(Clone)]
+pub struct VideoChannelOptions {
+    /// Used when the pipeline does not supply vision.
+    pub vision: Option<Arc<dyn VisionProvider>>,
+    /// Minimum interval between analyses per session, in milliseconds.
+    pub vision_interval_ms: u32,
+    /// Ordered stages and session recorder.
+    pub pipeline: Option<VideoPipelineConfig>,
+    /// Room recording selection. Omission allows video recording.
+    pub recording: Option<ChannelRecordingConfig>,
+    /// None disables bridging. Use the default bridge config to enable it.
+    pub bridge: Option<VideoBridgeConfig>,
+}
+impl Default for VideoChannelOptions {
+    fn default() -> Self {
+        Self {
+            vision: None,
+            vision_interval_ms: 2000,
+            pipeline: None,
+            recording: None,
+            bridge: None,
+        }
+    }
+}
+impl fmt::Debug for VideoChannelOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoChannelOptions")
+            .field("vision_interval_ms", &self.vision_interval_ms)
+            .field("bridge", &self.bridge)
+            .finish_non_exhaustive()
+    }
+}
+struct Bound {
+    session: Arc<VideoSession>,
+    binding: ChannelBinding,
+    ready: bool,
+    prior: Option<tokio::sync::oneshot::Receiver<()>>,
+    recording: Option<VideoRecordingHandle>,
+    feed: Option<Arc<RoomRecordingFeed>>,
+    last_ms: Option<f64>,
+    analysis: Option<VisionResult>,
+    lifetime: watch::Sender<()>,
+    hooks: Option<ChannelTurnHooks>,
+}
+#[derive(Default)]
+struct State {
+    closed: bool,
+    sessions: HashMap<String, Bound>,
+    admitting: HashMap<String, Weak<VideoSession>>,
+    ready: HashMap<String, Weak<VideoSession>>,
+    taps: Vec<VideoReceivedCallback>,
+}
+struct Inner {
+    id: ChannelId,
+    backend: Arc<dyn VideoBackend>,
+    options: VideoChannelOptions,
+    pipeline: VideoPipeline,
+    bridge: Option<VideoBridge>,
+    wiring: OnceLock<TurnWiring>,
+    state: Mutex<State>,
+    epoch: OnceLock<Instant>,
+    shutdown: tokio::sync::Mutex<()>,
+}
+/// Standalone bidirectional video channel. Register it directly on the kit.
+#[derive(Clone)]
+pub struct VideoChannel(Arc<Inner>);
+impl fmt::Debug for VideoChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoChannel")
+            .field("channel_id", &self.0.id)
+            .finish_non_exhaustive()
+    }
+}
+impl VideoChannel {
+    /// Subscribe to the backend's frames and lifecycle signals.
+    pub fn new(
+        channel_id: ChannelId,
+        backend: Arc<dyn VideoBackend>,
+        mut options: VideoChannelOptions,
+    ) -> Self {
+        let pipeline = VideoPipeline::new(options.pipeline.take().unwrap_or_default());
+        let bridge = options.bridge.take().map(|c| VideoBridge::new(Some(c)));
+        let channel = Self(Arc::new(Inner {
+            id: channel_id,
+            backend,
+            options,
+            pipeline,
+            bridge,
+            wiring: OnceLock::new(),
+            state: Mutex::default(),
+            epoch: OnceLock::new(),
+            shutdown: tokio::sync::Mutex::const_new(()),
+        }));
+        let receiver = Arc::downgrade(&channel.0);
+        channel
+            .backend()
+            .on_video_received(Arc::new(move |session, frame| {
+                if let Some(inner) = receiver.upgrade() {
+                    Self(inner).receive(session, frame);
+                }
+            }));
+        let ready = Arc::downgrade(&channel.0);
+        channel.backend().on_session_ready(Arc::new(move |session| {
+            if let Some(inner) = ready.upgrade() {
+                Self(inner).ready(&session);
+            }
+        }));
+        let end = Arc::downgrade(&channel.0);
+        channel
+            .backend()
+            .on_client_disconnected(Arc::new(move |session| {
+                if let Some(inner) = end.upgrade() {
+                    Self(inner).unbind_session(&session);
+                }
+            }));
+        channel
+    }
+    /// Transport used by this channel.
+    pub fn backend(&self) -> &Arc<dyn VideoBackend> {
+        &self.0.backend
+    }
+    /// Vision provider supplied directly to the channel.
+    pub fn vision(&self) -> Option<&Arc<dyn VisionProvider>> {
+        self.0.options.vision.as_ref()
+    }
+    fn analyzer(&self) -> Option<&Arc<dyn VisionProvider>> {
+        self.0
+            .pipeline
+            .config
+            .vision
+            .as_ref()
+            .or_else(|| self.vision())
+    }
+    /// Last provider result, before hook edits.
+    pub fn get_last_vision_result(&self, session_id: &str) -> Option<VisionResult> {
+        lock(&self.0.state)
+            .sessions
+            .get(session_id)?
+            .analysis
+            .clone()
+    }
+    /// Resolve a bound source for protocol traces.
+    pub fn resolve_trace_room(&self, session_id: Option<&str>) -> Option<RoomId> {
+        Some(
+            lock(&self.0.state)
+                .sessions
+                .get(session_id?)?
+                .binding
+                .room_id
+                .clone(),
+        )
+    }
+    /// Inspect each processed frame, even between vision samples.
+    pub fn add_media_tap(&self, callback: VideoReceivedCallback) {
+        lock(&self.0.state).taps.push(callback);
+    }
+    /// Drop or replace frames before relaying them.
+    pub fn set_bridge_filter(&self, r#fn: Option<BridgeVideoFrameFilter>) {
+        if let Some(bridge) = &self.0.bridge {
+            bridge.set_frame_filter(r#fn);
+        }
+    }
+    fn now(&self) -> Instant {
+        self.0
+            .wiring
+            .get()
+            .map_or_else(Instant::now, TurnWiring::voice_instant)
+    }
+    pub(super) fn records_video(&self) -> bool {
+        self.0.options.recording.as_ref().is_none_or(|r| r.video)
+    }
+}
+impl<S: ConversationStore> FrameworkAwareChannel<S> for VideoChannel {
+    fn set_framework(&self, framework: WeakRoomKit<S>) -> Result<(), RoomKitError> {
+        let kit = framework.upgrade().ok_or(RoomKitError::KitClosed)?;
+        self.set_turn_wiring(kit.inner.wiring());
+        Ok(())
+    }
+}
+impl Channel for VideoChannel {
+    fn set_turn_wiring(&self, wiring: TurnWiring) {
+        drop(self.0.wiring.set(wiring));
+    }
+    fn turn_wiring(&self) -> Option<TurnWiring> {
+        self.0.wiring.get().cloned()
+    }
+    fn channel_id(&self) -> ChannelId {
+        self.0.id.clone()
+    }
+    fn channel_type(&self) -> ChannelType {
+        ChannelType::VIDEO
+    }
+    fn provider_name(&self) -> Option<String> {
+        Some(self.backend().name().into())
+    }
+    fn info(&self) -> Metadata {
+        use serde_json::json;
+        Metadata::from_iter([
+            ("backend".into(), json!(self.backend().name())),
+            ("vision".into(), json!(self.vision().map(|v| v.name()))),
+            (
+                "vision_interval_ms".into(),
+                json!(self.0.options.vision_interval_ms),
+            ),
+        ])
+    }
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities {
+            media_types: [ChannelMediaType::Video].into(),
+            supports_video: true,
+            ..Default::default()
+        }
+    }
+    fn update_binding(
+        &self,
+        room_id: &RoomId,
+        binding: &ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        for bound in lock(&self.0.state)
+            .sessions
+            .values_mut()
+            .filter(|b| b.binding.room_id == *room_id)
+        {
+            bound.binding = binding.clone();
+        }
+        Ok(())
+    }
+    fn handle_inbound(
+        &self,
+        message: InboundMessage,
+        context: RoomContext,
+    ) -> impl Future<Output = Result<RoomEvent, ChannelError>> + Send {
+        std::future::ready(Ok(default_inbound_event(self, &message, &context)))
+    }
+    fn deliver(
+        &self,
+        _event: RoomEvent,
+        _binding: ChannelBinding,
+        _context: RoomContext,
+    ) -> impl Future<Output = Result<ChannelOutput, ChannelError>> + Send {
+        std::future::ready(Ok(ChannelOutput::empty()))
+    }
+    async fn close(&self) {
+        if let Err(error) = Self::close(self).await {
+            tracing::warn!(%error,"video cleanup failed");
+        }
+    }
+    async fn close_for_kit(&self) -> Result<(), ChannelError> {
+        Self::close(self).await
+    }
+}

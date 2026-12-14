@@ -13,6 +13,10 @@ the mapping and its tests. The check does not generate or update this document.
 
 | Rust name | Python name | Members or parameters |
 | --- | --- | --- |
+| `roomkit::RoomKit::join`, `roomkit::voice::JoinOptions`, `roomkit::video::VideoJoinOptions` | `RoomKit.join` | The options type selects the returned session. Both forms take `session`, `participant_id`, `metadata` and `organization_id`. Voice also takes `backend` and `connection`. Use `leave` with either session. |
+| `roomkit::video::VideoOutput`, `VideoFuture`, `VideoBackend::connect`, `VideoBackend::set_video_passthrough` | `VideoBackend` | Encoded bytes or an asynchronous chunk stream. Boxed futures let backends share a trait object. Pass `None` for no metadata and `true` for the default passthrough switch. |
+| `roomkit::video::VideoBridge::new`, `VideoForwardingStrategy` | `VideoBridge`, `VideoBridgeConfig` | `None` selects the default config. `Forward` represents the only strategy literal. |
+| `VideoSessionEvent`, `VisionEvent`, `VisionProvider::analyze_frame` | `SessionStartedEvent`, `VisionEvent`, `VisionProvider.analyze_frame` | Start and end carry the original session. The const parameter selects the trigger. Pass `None` for the default prompt or no response schema. |
 | `roomkit::sources::SourceRouting`, `roomkit::sources::SourceDecision` | `attach_source(delivery=...)` | `Fixed` accepts a destination. `Decide` accepts a per-message callback returning an optional destination. Both publish through `deliver`. |
 | `roomkit::sources::SourceFuture`, `roomkit::sources::SourceProvider::tracks_status`, `roomkit::sources::EmitCallback` | `SourceProvider`, `BaseSourceProvider`, `EmitCallback` | A boxed future lets the kit share providers through a trait object. Status-aware providers can opt into failure tracking before their first connection and report transitions on the attachment's callback. |
 | `roomkit::VoiceChannel::say`, `roomkit::voice::VoiceChannel::say`, `roomkit::voice::VoiceBackend::send_transcription` | `VoiceChannel.say`, `VoiceBackend.send_transcription` | Pass `None` to use the provider's voice or the transcript's default user role, respectively. |

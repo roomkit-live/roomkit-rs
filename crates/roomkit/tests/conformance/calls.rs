@@ -145,6 +145,9 @@ pub(crate) async fn call(
     let event_of = |value: &Value| value.get("id").and_then(Value::as_str).map(str::to_owned);
     Ok(match name {
         "process_inbound" => process_inbound(run, spec).await?,
+        call if crate::video::arguments(call).is_some() => {
+            (crate::video::call(run, call, spec).await?, None)
+        }
         call if crate::conference::arguments(call).is_some() => {
             (crate::conference::call(run, call, spec).await?, None)
         }

@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Join standalone video sessions with a custom backend. Process, capture, relay
+  and analyze frames with per-session context and typed hooks (RMK-2671).
 - Plug a shared realtime speech model into a live conference. Mix microphone
   audio for one session per room, publish its replies on the bot track and
   run tools under the channel policy.

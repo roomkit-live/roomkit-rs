@@ -1,0 +1,321 @@
+use super::{
+    Arc, Bound, ChannelBinding, ChannelError, ChannelType, RoomId, RoomKitError, VideoChannel,
+    VideoSession, lock, watch,
+};
+use crate::{
+    recorder::RoomRecordingFeed,
+    turns::{EmitOptions, TurnWiring},
+    video::VideoSessionEvent,
+};
+use serde_json::json;
+use tokio::sync::oneshot;
+
+impl Bound {
+    fn announce<const START: bool>(
+        &mut self,
+        wiring: Option<&TurnWiring>,
+        event: bool,
+        hook: bool,
+    ) {
+        let (Some(wiring), Some(hooks)) = (wiring, self.hooks.as_ref()) else {
+            return;
+        };
+        let payload = VideoSessionEvent::<START> {
+            room_id: self.binding.room_id.clone(),
+            channel_id: self.binding.channel_id.clone(),
+            channel_type: ChannelType::VIDEO,
+            participant_id: self.session.participant_id.clone(),
+            session: Arc::clone(&self.session),
+        };
+        let (done, wait) = oneshot::channel();
+        let prior = self.prior.replace(wait);
+        let wiring = wiring.clone();
+        let observer = hooks.clone();
+        hooks.spawn(Box::pin(async move {
+            if let Some(last) = prior {
+                let _ = last.await;
+            }
+            if event {
+                let kind = if START {
+                    "video_session_started"
+                } else {
+                    "video_session_ended"
+                };
+                let data = [
+                    ("channel_id".into(), json!(payload.channel_id)),
+                    ("session_id".into(), json!(payload.session.id)),
+                ];
+                let options = EmitOptions {
+                    room_id: Some(payload.room_id.clone()),
+                    data: Some(crate::model::Metadata::from_iter(data)),
+                    ..Default::default()
+                };
+                if let Err(error) = wiring.emit(kind, options).await {
+                    tracing::warn!(%error,"video notification failed");
+                }
+            }
+            if hook {
+                observer.observe_and_wait(&payload).await;
+            }
+            drop(done);
+        }));
+    }
+}
+
+impl VideoChannel {
+    /// Bind an existing transport session to its room.
+    ///
+    /// # Errors
+    /// Returns a binding mismatch, capacity error or recorder refusal.
+    pub fn bind_session(
+        &self,
+        session: &Arc<VideoSession>,
+        room_id: &RoomId,
+        binding: ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        if session.room_id != *room_id
+            || session.channel_id != self.0.id
+            || binding.room_id != *room_id
+            || binding.channel_id != self.0.id
+        {
+            return Err("video session does not match binding".into());
+        }
+        {
+            let mut state = lock(&self.0.state);
+            if state.closed {
+                return Err(RoomKitError::KitClosed.into());
+            }
+            if state.sessions.contains_key(&session.id) || state.admitting.contains_key(&session.id)
+            {
+                return Err("video session already bound".into());
+            }
+            state
+                .admitting
+                .insert(session.id.clone(), Arc::downgrade(session));
+        }
+        let result = self.admit(session, room_id, binding);
+        if result.is_err() {
+            if let Some(bridge) = &self.0.bridge {
+                bridge.remove_session(&session.id);
+            }
+            let mut state = lock(&self.0.state);
+            state.ready.remove(&session.id);
+            state.admitting.remove(&session.id);
+        }
+        result
+    }
+    fn admit(
+        &self,
+        session: &Arc<VideoSession>,
+        room_id: &RoomId,
+        binding: ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        if let Some(bridge) = &self.0.bridge {
+            bridge.reserve(Arc::clone(session), room_id, Arc::clone(self.backend()))?;
+        }
+        let config = &self.0.pipeline.config;
+        let recording = config
+            .recorder
+            .as_ref()
+            .zip(config.recording_config.as_ref())
+            .map(|(recorder, options)| recorder.start(session, options))
+            .transpose()?;
+        let mut state = lock(&self.0.state);
+        if state.closed
+            || state
+                .admitting
+                .get(&session.id)
+                .and_then(std::sync::Weak::upgrade)
+                .is_none()
+        {
+            drop(state);
+            self.finish_recording(recording)?;
+            return Err("video session ended during admission".into());
+        }
+        state.admitting.remove(&session.id);
+        let ready = state
+            .ready
+            .remove(&session.id)
+            .is_some_and(|s| std::ptr::eq(s.as_ptr(), session.as_ref()));
+        let wiring = self.0.wiring.get();
+        let hooks = wiring.map(|w| w.channel_hooks(room_id, &self.0.id, &ChannelType::VIDEO));
+        let mut bound = Bound {
+            session: Arc::clone(session),
+            binding,
+            ready,
+            recording,
+            feed: None,
+            last_ms: None,
+            analysis: None,
+            hooks,
+            lifetime: watch::Sender::new(()),
+            prior: None,
+        };
+        bound.announce::<true>(wiring, true, ready);
+        state.sessions.insert(session.id.clone(), bound);
+        drop(state);
+        if let Some(bridge) = &self.0.bridge {
+            bridge.activate(session);
+        }
+        Ok(())
+    }
+    pub(super) fn ready(&self, session: &Arc<VideoSession>) {
+        let mut state = lock(&self.0.state);
+        if state.closed {
+            return;
+        }
+        if let Some(bound) = state.sessions.get_mut(&session.id) {
+            if Arc::ptr_eq(&bound.session, session) && !bound.ready {
+                bound.ready = true;
+                bound.announce::<true>(self.0.wiring.get(), false, true);
+            }
+        } else {
+            state.ready.retain(|_, s| s.strong_count() != 0);
+            state
+                .ready
+                .insert(session.id.clone(), Arc::downgrade(session));
+        }
+    }
+    pub(in crate::video) fn set_feed(
+        &self,
+        session: &VideoSession,
+        feed: Option<RoomRecordingFeed>,
+    ) -> Result<(), ChannelError> {
+        let mut state = lock(&self.0.state);
+        let bound = state
+            .sessions
+            .get_mut(&session.id)
+            .filter(|b| std::ptr::eq(b.session.as_ref(), session))
+            .ok_or("video session closed during admission")?;
+        bound.feed = feed.map(Arc::new);
+        Ok(())
+    }
+    /// Bind a transport session.
+    ///
+    /// # Errors
+    /// Returns the same admission failures as [`Self::bind_session`].
+    pub fn connect_session(
+        &self,
+        session: &Arc<VideoSession>,
+        room_id: &RoomId,
+        binding: ChannelBinding,
+    ) -> impl Future<Output = Result<(), ChannelError>> + Send {
+        std::future::ready(self.bind_session(session, room_id, binding))
+    }
+    /// Remove this session only. Stale callbacks cannot release a replacement.
+    pub fn unbind_session(&self, session: &VideoSession) {
+        if let Err(error) = self.remove(session) {
+            tracing::warn!(%error,"video recorder failed to stop");
+        }
+    }
+    fn remove(&self, session: &VideoSession) -> Result<bool, ChannelError> {
+        let mut bound = {
+            let mut state = lock(&self.0.state);
+            if let Some(pending) = state
+                .admitting
+                .get_mut(&session.id)
+                .filter(|p| std::ptr::eq(p.as_ptr(), session))
+            {
+                *pending = std::sync::Weak::new();
+            }
+            if state
+                .ready
+                .get(&session.id)
+                .is_some_and(|p| std::ptr::eq(p.as_ptr(), session))
+            {
+                state.ready.remove(&session.id);
+            }
+            if !state
+                .sessions
+                .get(&session.id)
+                .is_some_and(|b| std::ptr::eq(b.session.as_ref(), session))
+            {
+                return Ok(false);
+            }
+            state
+                .admitting
+                .insert(session.id.clone(), std::sync::Weak::new());
+            state
+                .sessions
+                .remove(&session.id)
+                .ok_or("unbound video session")?
+        };
+        if let Some(bridge) = &self.0.bridge {
+            bridge.remove_session(&session.id);
+        }
+        if let Some(feed) = bound.feed.take() {
+            feed.close();
+        }
+        let result = self.finish_recording(bound.recording.take());
+        self.0.pipeline.reset(&session.id);
+        bound.announce::<false>(self.0.wiring.get(), true, true);
+        lock(&self.0.state).admitting.remove(&session.id);
+        result.map(|()| true)
+    }
+    fn finish_recording(
+        &self,
+        handle: Option<super::VideoRecordingHandle>,
+    ) -> Result<(), ChannelError> {
+        if let (Some(handle), Some(recorder)) = (handle, &self.0.pipeline.config.recorder) {
+            recorder.stop(&handle)?;
+        }
+        Ok(())
+    }
+    /// Unbind and close the connection.
+    ///
+    /// # Errors
+    /// The transport failed to disconnect.
+    pub async fn disconnect_session(
+        &self,
+        session: &VideoSession,
+        _room_id: &RoomId,
+    ) -> Result<(), ChannelError> {
+        match self.remove(session) {
+            Ok(false) => return Ok(()),
+            Err(error) => tracing::warn!(%error,"video recorder failed to stop"),
+            Ok(true) => {}
+        }
+        self.backend().disconnect(session).await
+    }
+    /// End capture before closing processing stages and the transport.
+    ///
+    /// # Errors
+    /// Returns the first failure after attempting all releases.
+    pub async fn close(&self) -> Result<(), ChannelError> {
+        let _guard = self.0.shutdown.lock().await;
+        let sessions = {
+            let mut state = lock(&self.0.state);
+            if state.closed {
+                return Ok(());
+            }
+            state.closed = true;
+            state.ready.clear();
+            std::mem::take(&mut state.sessions)
+        };
+        let mut result = Ok(());
+        for (_, bound) in sessions {
+            drop(bound.lifetime);
+            if let Some(feed) = bound.feed {
+                feed.close();
+            }
+            result = result.and(self.finish_recording(bound.recording));
+        }
+        let config = &self.0.pipeline.config;
+        if let Some(recorder) = &config.recorder {
+            result = result.and(recorder.close());
+        }
+        result = result.and(self.0.pipeline.aclose().await);
+        if let Some(vision) = self.vision()
+            && config
+                .vision
+                .as_ref()
+                .is_none_or(|v| !Arc::ptr_eq(v, vision))
+        {
+            result = result.and(vision.close().await);
+        }
+        if let Some(bridge) = &self.0.bridge {
+            bridge.close();
+        }
+        result.and(self.backend().close().await)
+    }
+}

@@ -348,6 +348,21 @@ macro_rules! register {
             HookTrigger::AfterTts => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TtsText<false>,
             >($hook, $run))),
+            HookTrigger::OnVideoSessionStarted => Some($apply!(turn_hook_handler::<
+                roomkit::video::VideoSessionEvent<true>,
+            >($hook, $run))),
+            HookTrigger::OnVideoSessionEnded => Some($apply!(turn_hook_handler::<
+                roomkit::video::VideoSessionEvent<false>,
+            >($hook, $run))),
+            HookTrigger::OnVideoDetection => Some($apply!(turn_hook_handler::<
+                roomkit::video::VideoDetectionEvent,
+            >($hook, $run))),
+            HookTrigger::BeforeBridgeVideo => Some($apply!(turn_hook_handler::<
+                roomkit::video::BridgeVideoEvent,
+            >($hook, $run))),
+            HookTrigger::OnVisionResult => Some($apply!(turn_hook_handler::<
+                roomkit::video::VisionEvent,
+            >($hook, $run))),
             HookTrigger::BeforeBridgeAudio => Some($apply!(turn_hook_handler::<
                 roomkit::voice::BridgeAudioEvent,
             >($hook, $run))),

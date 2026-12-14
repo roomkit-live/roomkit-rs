@@ -2675,3 +2675,28 @@ fn conference_recording_defaults_match_python() {
     // roomkit.ConferenceRecordingConfig.__init__(storage_encrypted_at_rest) = False
     assert!(!options.storage_encrypted_at_rest);
 }
+
+#[test]
+fn standalone_video_defaults() {
+    let channel = roomkit::VideoChannelOptions::default();
+    // roomkit.VideoChannel.__init__(bridge) = None
+    assert!(channel.bridge.is_none());
+    // roomkit.VideoChannel.__init__(pipeline) = None
+    assert!(channel.pipeline.is_none());
+    // roomkit.VideoChannel.__init__(recording) = None
+    assert!(channel.recording.is_none());
+    // roomkit.VideoChannel.__init__(vision) = None
+    assert!(channel.vision.is_none());
+    // roomkit.VideoChannel.__init__(vision_interval_ms) = 2000
+    assert_eq!(channel.vision_interval_ms, 2000);
+    let sampling = roomkit::video::VisionAnalyzeStreamOptions::default();
+    // roomkit.video.VisionProvider.analyze_stream(assumed_fps) = 30.0
+    assert_eq!(sampling.assumed_fps.to_bits(), 30_f64.to_bits());
+    // roomkit.video.VisionProvider.analyze_stream(interval_ms) = 2000
+    assert_eq!(sampling.interval_ms, 2000);
+    let options = roomkit::video::VideoJoinOptions::default();
+    assert!(options.session.is_none());
+    assert!(options.participant_id.is_none());
+    assert!(options.metadata.is_none());
+    assert!(options.organization_id.is_none());
+}
