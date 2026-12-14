@@ -27,6 +27,14 @@ conformance scenarios and the [API mapping](api/PYTHON_API.md) track behavior an
 language-specific differences; support for one feature does not imply every
 Python provider or media integration is available in Rust.
 
+For a human-only conference (RFC §12.10), supply a `ConferenceBackend` and
+register the `ConferenceChannel` with `framework_aware`. Admit a room member
+with `mint_access` and return the credential privately to that client.
+The backend carries media directly between clients. RoomKit updates the
+roster and emits arrival and departure notifications without joining a bot.
+The [offline example](examples/conference_quickstart.rs) simulates the service.
+Run it with `cargo run --locked --example conference_quickstart`.
+
 Realtime voice sessions (RFC §12.4) exchange PCM, publish transcriptions and
 usage, call tools, and delegate reasoning to a hosted backend or an application.
 Use `kit.join()` and `kit.leave()` for both classic and realtime voice channels.

@@ -38,6 +38,10 @@ workspace = true
 # The RFC's Appendix B flows.
 
 [[example]]
+name = "conference_quickstart"
+path = "conference_quickstart.rs"
+
+[[example]]
 name = "acp_external_handler"
 path = "acp_external_handler.rs"
 

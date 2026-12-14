@@ -73,6 +73,9 @@ pub enum LifecycleError {
     /// channel declares (RFC §6.2, §10.5). Nothing was read or written.
     #[error("channel {0} is a host channel, never bound as an intelligence channel")]
     HostAsIntelligence(ChannelId),
+    /// Another conference already owns the room (RFC §12.10.4).
+    #[error("room {0} already has conference channel {1}")]
+    ConferenceAlreadyAttached(RoomId, ChannelId),
     /// The room's status is neither one the transition leaves from nor the
     /// one it names: a pause or a resume of a CLOSED or ARCHIVED room, a
     /// reopen of a room that is not CLOSED, a close of an ARCHIVED room

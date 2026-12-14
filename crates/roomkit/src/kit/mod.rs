@@ -32,6 +32,7 @@ mod bindings;
 pub(crate) mod channel_detach;
 mod channel_release;
 pub(crate) mod channel_state;
+mod conference;
 pub use channel_state::ChannelCallOptions;
 mod channel_registration;
 mod declared_hooks;

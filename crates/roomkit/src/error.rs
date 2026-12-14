@@ -128,6 +128,18 @@ pub enum RoomKitError {
         repr(.0.as_str())
     )]
     ChannelAlreadyRegistered(ChannelId),
+    /// A different conference is already bound to the room (RFC §12.10.4).
+    #[error("room {0} already has conference channel {1}")]
+    ConferenceAlreadyAttached(RoomId, ChannelId),
+    /// The backend or conference configuration lacks a required feature.
+    #[error("{0}")]
+    ConferenceCapability(String),
+    /// The conference is no longer attached to this room.
+    #[error("conference is not attached to room {0}")]
+    RoomNotAttached(RoomId),
+    /// A participant on the roster is barred from the conference.
+    #[error("participant {0} is not admitted to the conference")]
+    ParticipantNotAdmitted(ParticipantId),
     /// Python's `ParticipantNotFoundError`: a member call names no
     /// participant of the room (RFC §5.5), `channel_id` `None`; or a
     /// post's speaker names no participant of the room the host channel
@@ -431,6 +443,10 @@ impl RoomKitError {
             | Self::ChannelNotFound { .. }
             | Self::ChannelNotRegistered { .. }
             | Self::ChannelAlreadyRegistered(_)
+            | Self::ConferenceAlreadyAttached(..)
+            | Self::ConferenceCapability(_)
+            | Self::RoomNotAttached(_)
+            | Self::ParticipantNotAdmitted(_)
             | Self::ParticipantNotFound { .. }
             | Self::IdentityNotFound(_)
             | Self::AddressLinked { .. }
@@ -777,6 +793,9 @@ impl From<LifecycleError> for RoomKitError {
             },
             LifecycleError::InternalVisibility => internal_visibility(),
             LifecycleError::HostAsIntelligence(channel_id) => host_as_intelligence(&channel_id),
+            LifecycleError::ConferenceAlreadyAttached(room, channel) => {
+                Self::ConferenceAlreadyAttached(room, channel)
+            }
             LifecycleError::TransitionRefused {
                 room_id,
                 transition,

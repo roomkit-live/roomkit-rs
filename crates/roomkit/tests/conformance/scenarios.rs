@@ -211,7 +211,10 @@ fn missing_features(scenario: &Value) -> Vec<&str> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|name| !PROVIDED_FEATURES.contains(name))
+        .filter(|name| {
+            !(PROVIDED_FEATURES.contains(name)
+                || (*name == "conference" && crate::conference::supports(scenario)))
+        })
         .collect()
 }
 

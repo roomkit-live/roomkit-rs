@@ -223,6 +223,10 @@ pub enum HookTrigger {
     OnDtmf,
     /// Inspect, replace or withhold one microphone frame before fan-out.
     BeforeBridgeAudio,
+    /// A participant arrived in the conference (RFC §12.10.7).
+    OnConferenceParticipantJoined,
+    /// A participant disconnected from the conference (RFC §12.10.7).
+    OnConferenceParticipantLeft,
 }
 
 /// The triggers fired on the turn executor, independent of the room owner's
@@ -304,6 +308,8 @@ impl HookTrigger {
             | Self::OnParticipantIdentified
             | Self::OnParticipantJoined
             | Self::OnParticipantLeft
+            | Self::OnConferenceParticipantJoined
+            | Self::OnConferenceParticipantLeft
             | Self::OnParticipantUpdated
             | Self::OnVerificationCompleted
             | Self::OnVerificationEnded
@@ -372,6 +378,8 @@ impl HookTrigger {
             | Self::OnParticipantIdentified
             | Self::OnParticipantJoined
             | Self::OnParticipantLeft
+            | Self::OnConferenceParticipantJoined
+            | Self::OnConferenceParticipantLeft
             | Self::OnParticipantUpdated
             | Self::OnUserInputRequired
             | Self::OnVerificationCompleted
@@ -472,6 +480,8 @@ impl HookTrigger {
             | Self::OnParticipantIdentified
             | Self::OnParticipantJoined
             | Self::OnParticipantLeft
+            | Self::OnConferenceParticipantJoined
+            | Self::OnConferenceParticipantLeft
             | Self::OnParticipantUpdated
             | Self::OnVerificationCompleted
             | Self::OnVerificationEnded

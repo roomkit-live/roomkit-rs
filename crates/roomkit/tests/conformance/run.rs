@@ -179,6 +179,7 @@ pub(crate) struct Run {
     pub(crate) capture: crate::capture::Sources,
     /// The audio focuses the steps build (README, "Scripted audio focus").
     pub(crate) focus: crate::audio_focus::Focuses,
+    pub(crate) conferences: Mutex<HashMap<ChannelId, crate::conference::Fixture>>,
     pub(crate) room_recordings: crate::room_recording::Fixtures,
     pub(crate) recording_channels: crate::voice_recording::Channels,
     pub(crate) voice_channels: Mutex<crate::realtime_session::Channels>,
@@ -384,6 +385,7 @@ impl Run {
             capture: crate::capture::Sources::default(),
             focus: crate::audio_focus::Focuses::default(),
             voice_channels: Mutex::default(),
+            conferences: Mutex::default(),
             room_recordings: crate::room_recording::Fixtures::default(),
             recording_channels: Mutex::default(),
             captured_errors: Mutex::default(),

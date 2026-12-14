@@ -1,0 +1,104 @@
+//! Reconcile a remote connection with its existing room membership.
+use super::{ConferenceChannel, ConferenceParticipant, ParticipantCallback, metadata};
+use crate::{
+    ConversationStore, RoomKit, RoomKitError,
+    model::{IdentificationStatus, Participant, ParticipantStatus, RoomId},
+};
+use std::sync::Arc;
+
+impl<S: ConversationStore> ConferenceChannel<S> {
+    pub(super) fn callback(&self, joined: bool) -> ParticipantCallback {
+        let channel = Arc::downgrade(&self.0);
+        Arc::new(move |room, participant| {
+            let channel = channel.upgrade();
+            Box::pin(async move {
+                if let Some(inner) = channel {
+                    Self(inner).presence(&room, participant, joined).await?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    async fn presence(
+        &self,
+        room: &RoomId,
+        participant: ConferenceParticipant,
+        joined: bool,
+    ) -> Result<(), RoomKitError> {
+        if participant.participant_id.as_str() == self.0.options.bot_identity {
+            return Ok(());
+        }
+        let Ok(lifetime) = self.attachment(room) else {
+            return Ok(());
+        };
+        let kit = self.kit()?;
+        let held = kit.inner.locks.lock(room).await?;
+        let recorded = if lifetime.has_changed().is_ok() {
+            self.record(&kit, room, &participant, joined).await
+        } else {
+            Ok(())
+        };
+        if let Err(error) = held.release().await {
+            tracing::warn!(%error, "releasing conference roster lock failed");
+        }
+        recorded?;
+        if lifetime.has_changed().is_ok() {
+            kit.announce_conference_presence(room, &self.0.id, &participant.participant_id, joined)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        kit: &RoomKit<S>,
+        room: &RoomId,
+        participant: &ConferenceParticipant,
+        joined: bool,
+    ) -> Result<(), RoomKitError> {
+        let id = &participant.participant_id;
+        if let Some(mut existing) = kit.store().get_participant(room, id).await? {
+            let before = existing.clone();
+            if joined {
+                self.refresh(&mut existing, participant);
+            } else if existing.channel_id == self.0.id
+                && matches!(
+                    existing.status,
+                    ParticipantStatus::Active | ParticipantStatus::Inactive
+                )
+            {
+                existing.status = ParticipantStatus::Left;
+            }
+            if existing != before {
+                kit.store().update_participant(existing).await?;
+            }
+        } else if joined {
+            let mut new = Participant::at(
+                id.clone(),
+                room.clone(),
+                self.0.id.clone(),
+                kit.inner.environment().now(),
+            );
+            new.identification = IdentificationStatus::Unknown;
+            new.external_id = Some(id.to_string());
+            self.refresh(&mut new, participant);
+            kit.store().add_participant(new).await?;
+        }
+        Ok(())
+    }
+
+    fn refresh(&self, existing: &mut Participant, arrival: &ConferenceParticipant) {
+        if let Some(channels) = roomkit_core::ops::channels_reached(existing, &self.0.id) {
+            existing.connected_via = channels;
+        }
+        // A connection can restore a departure on this channel, never a ban.
+        if existing.channel_id == self.0.id && existing.status == ParticipantStatus::Left {
+            existing.status = ParticipantStatus::Active;
+        }
+        if existing.display_name.is_none() {
+            existing.display_name.clone_from(&arrival.display_name);
+        }
+        metadata::merge(&mut existing.metadata, arrival);
+    }
+}

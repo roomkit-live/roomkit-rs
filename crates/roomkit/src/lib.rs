@@ -52,6 +52,7 @@ mod channel;
 pub mod channel_publication;
 mod classed;
 mod clock;
+pub mod conference;
 mod content_logging;
 mod context;
 mod cursors;
@@ -109,6 +110,11 @@ mod turn_record;
 mod turn_runners;
 pub mod turns;
 mod unwind;
+#[doc(inline)]
+pub use conference::{
+    BotSession, ConferenceAccess, ConferenceBackend, ConferenceCapability, ConferenceChannel,
+    ConferenceChannelOptions, ConferenceGrants, ConferenceParticipant, ConferenceTrack, TrackKind,
+};
 pub mod voice;
 pub use delivery::voice_record::VoiceDeliveryRecord;
 #[doc(inline)]

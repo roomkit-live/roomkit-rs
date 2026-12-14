@@ -249,6 +249,17 @@ impl SectionChange for AttachChange {
         cx: &Cx<'_>,
     ) -> Result<Decision<Attached>, LifecycleError> {
         let binding = &self.0;
+        // Check the roster of bindings under the same room lock as the write.
+        if binding.channel_type == crate::model::ChannelType::CONFERENCE
+            && let Some(other) = context.bindings.iter().find(|other| {
+                other.channel_type == binding.channel_type && other.channel_id != binding.channel_id
+            })
+        {
+            return Err(LifecycleError::ConferenceAlreadyAttached(
+                binding.room_id.clone(),
+                other.channel_id.clone(),
+            ));
+        }
         // Once the room is read, as the Python implementation refuses it
         // (RFC §6.2, §10.5): a host channel bound as an intelligence one.
         if host::host_as_intelligence(&binding.channel_type, binding.category) {

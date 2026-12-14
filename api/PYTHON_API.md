@@ -26,6 +26,7 @@ the mapping and its tests. The check does not generate or update this document.
 | `VoiceChannelOptions::tts_filter`, `TtsStreamFilter` | `VoiceChannel(tts_filter=...)`, `TTSStreamFilter` | A cloneable streaming filter is shared as an `Arc` prototype. Each reply gets its own reset clone. `apply` filters a whole text. |
 | `TtsProvider::list_voices`, `roomkit::voice::filter_voices` | `TTSProvider.list_voices`, `filter_voices` | Pass `None` to omit any of the language, gender or query filters. |
 | `roomkit::voice::SttProvider::transcribe`, `roomkit::voice::SttProvider::transcribe_stream` | `STTProvider.transcribe`, `STTProvider.transcribe_stream` | Pass `None` to use the configured language, as when Python omits `language`. |
+| `roomkit::conference::ParticipantCallback` | `ConferenceBackend.on_participant_joined`, `ConferenceBackend.on_participant_left` | A shared asynchronous callback carries a room ID and the participant the service reported. |
 | `roomkit::voice::VoiceLibraryAudio` | `VoiceLibrary.replicate_voice(sample, consent)` | Each required recording can borrow an audio content value, WAV bytes or a file path for the duration of the call. |
 | `roomkit::voice::SttAudio` | `STTProvider.transcribe(audio)` | `Content`, `Chunk` and `Frame` carry the three accepted audio types. |
 | `roomkit::voice::SpeechBoundary`, `AudioLevelEvent` | Voice session and `voice.events.AudioLevelEvent` | The const parameter identifies the registered speech edge or audio direction (HITL 2f73c42c). |

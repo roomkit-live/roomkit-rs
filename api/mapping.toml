@@ -201,6 +201,10 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit.ChannelNotFoundError" = ["room_id", "channel_id"]
 "roomkit.ChannelNotRegisteredError" = ["channel_id", "message"]
 "roomkit.ChannelAlreadyRegisteredError" = ["0"]
+"roomkit.ConferenceAlreadyAttachedError" = ["0", "1"]
+"roomkit.ConferenceCapabilityError" = ["0"]
+"roomkit.RoomNotAttachedError" = ["0"]
+"roomkit.ParticipantNotAdmittedError" = ["0"]
 "roomkit.ParticipantNotFoundError" = ["room_id", "participant_id", "channel_id", "reached_elsewhere"]
 "roomkit.IdentityNotFoundError" = ["0"]
 "roomkit.AddressLinkedError" = ["channel_type"]
@@ -1036,7 +1040,6 @@ python = "roomkit.HookTrigger"
 members = [
     "BEFORE_BRIDGE_VIDEO",
     "ON_ACTIVE_SPEAKER_CHANGED",
-    "ON_CONFERENCE_PARTICIPANT_JOINED", "ON_CONFERENCE_PARTICIPANT_LEFT",
     "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
     "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
     "ON_CONNECTION_QUALITY_CHANGED",
@@ -1046,7 +1049,7 @@ members = [
     "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED", "ON_VISION_RESULT",
 ]
 scope = "media"
-reason = "not in 0.x: the hook triggers of voice, video, realtime, recording, vision and conferences"
+reason = "Track, speaker, connectivity, video and vision events remain in the media port."
 
 [[missing]]
 python = "roomkit.HookTrigger"
@@ -2290,6 +2293,11 @@ approved = "2026-12-02"
 reason = "language: The common CaptureOptions record carries the format and limits of the mock and the device."
 
 [[exception]]
+rust = "roomkit::conference::ParticipantCallback"
+approved = "2026-12-14"
+reason = "language: the two conference presence callbacks share the asynchronous participant signature from the Python backend."
+
+[[exception]]
 rust = "roomkit::voice::VoiceLibraryAudio"
 approved = "2026-12-13"
 reason = "language: each required recording in VoiceLibrary.replicate_voice borrows an AudioContent, WAV bytes or a path."
@@ -2493,3 +2501,27 @@ reason = "language: Rust represents the union of a fixed SourceDelivery and a ca
 rust = "roomkit::sources::SourceProvider::tracks_status"
 approved = "2026-12-11"
 reason = "language: The trait declares whether to track failures before the first status report, equivalent to opting into BaseSourceProvider in Python."
+
+[[missing]]
+python = "roomkit.ConferenceChannel.__init__"
+params = ["identity_address_keys", "identity_trusts_unasserted_metadata"]
+scope = "media"
+reason = "Caller identity resolution on conference arrival follows the roster port."
+
+[[missing]]
+python = "roomkit.ConferenceChannel.__init__"
+params = ["stt", "tts", "realtime", "pipeline", "interruption", "recording", "recorder", "speak_text_events", "max_queued_frames"]
+scope = "media"
+reason = "Media consumers and publishers require the conference bot and its track lanes."
+
+[[missing]]
+python = "roomkit.ConferenceChannel"
+members = ["active_lanes", "get_room_sessions", "inject_text", "may_interrupt", "plug_realtime", "plug_recording", "plug_stt", "plug_tts", "realtime_model_plugged", "set_bot_grants", "unplug_realtime", "unplug_recording", "unplug_stt", "unplug_tts", "wait_idle"]
+scope = "media"
+reason = "The human-only conference has no media lanes or bot session to manage."
+
+[[missing]]
+python = "roomkit.ConferenceBackend"
+members = ["join_as_bot", "leave", "mute_track", "on_active_speaker_changed", "on_bot_session_ended", "on_connection_quality", "on_track_audio", "on_track_muted", "on_track_published", "on_track_unmuted", "on_track_unpublished", "on_track_video", "publish_audio", "publish_video", "remove_participant", "stop_playback", "subscribe_track", "unmute_track", "unsubscribe_track", "update_bot_grants"]
+scope = "media"
+reason = "Bot connections, moderation and track handling follow the conference admission and presence contract."

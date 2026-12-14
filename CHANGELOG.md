@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Admit participants to a human-only conference through an external
+  `ConferenceBackend` and observe arrivals and departures on the room roster.
+
 - Manage custom voices through `VoiceLibrary` with separate sample and consent recordings.
 - Discover realtime models and voices, open audio input before a greeting,
   and let realtime providers accept protocol events.

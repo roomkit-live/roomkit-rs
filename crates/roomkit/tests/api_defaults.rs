@@ -2536,3 +2536,45 @@ fn custom_voice_defaults() {
     // roomkit.VoiceLibrary.replicate_voice(name) = None
     assert!(replicate.name.is_none());
 }
+
+#[test]
+fn conference_defaults_match_python() {
+    let options = roomkit::ConferenceChannelOptions::default();
+    // roomkit.ConferenceChannel.__init__(bot_identity) = 'roomkit'
+    assert_eq!(options.bot_identity, "roomkit");
+    // roomkit.ConferenceChannel.__init__(bot_grants) = None
+    assert!(options.bot_grants.is_none());
+    // roomkit.ConferenceChannel.__init__(default_grants) = None
+    assert!(options.default_grants.is_none());
+    // roomkit.ConferenceChannel.__init__(e2ee) = False
+    assert!(!options.e2ee);
+    // roomkit.ConferenceChannel.__init__(close_room_on_detach) = False
+    assert!(!options.close_room_on_detach);
+    // roomkit.ConferenceChannel.__init__(close_providers) = True
+    assert!(options.close_providers);
+
+    let request = roomkit::conference::MintAccessOptions::default();
+    // roomkit.ConferenceChannel.mint_access(grants) = None
+    assert!(request.grants.is_none());
+    // roomkit.ConferenceChannel.mint_access(attributes) = None
+    assert!(request.attributes.is_none());
+    // roomkit.ConferenceChannel.mint_access(organization_id) = None
+    assert!(request.organization_id.is_none());
+
+    let bot = roomkit::conference::ForBotOptions::default();
+    // roomkit.ConferenceGrants.for_bot(speaks) = False
+    assert!(!bot.speaks);
+    // roomkit.ConferenceGrants.for_bot(listens) = True
+    assert!(bot.listens);
+
+    let room = roomkit::conference::EnsureRoomOptions::default();
+    // roomkit.ConferenceBackend.ensure_room(e2ee) = False
+    assert!(!room.e2ee);
+    // roomkit.ConferenceBackend.ensure_room(metadata) = None
+    assert!(room.metadata.is_none());
+    let access = roomkit::conference::BackendMintAccessOptions::default();
+    // roomkit.ConferenceBackend.mint_access(attributes) = None
+    assert!(access.attributes.is_none());
+    // roomkit.ConferenceBackend.mint_access(display_name) = None
+    assert!(access.display_name.is_none());
+}

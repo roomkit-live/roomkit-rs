@@ -32,6 +32,9 @@ mod channel_verbs;
 mod chat_wire;
 mod clock;
 mod compare;
+mod conference;
+#[path = "../support/conference.rs"]
+mod conference_backend;
 mod continuation;
 mod default_reader;
 mod delegate_calls;
