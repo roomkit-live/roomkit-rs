@@ -54,7 +54,7 @@ use serde_json::{Map, Value};
 use self::again::{AGAIN, applied_again};
 use super::depth::Components;
 use super::reach::{Reach, Reached};
-use super::walk::{Anchors, Compiled, RECURSIVE, Reference, Step, Subschema, recompiles};
+use super::walk::{Anchors, Compiled, RECURSIVE, Reference, Step, Subschema, met, recompiles};
 
 /// What any reading may count.
 pub(super) const BASE: u64 = 10_000;
@@ -133,7 +133,9 @@ fn read(nodes: &[Node]) -> u64 {
 /// read in `draft`: what the root applies, in its dialect, and the targets
 /// of the references, a `$ref`'s siblings left out in drafts 4 to 7.
 pub(super) fn compiled(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashSet<usize> {
-    from_root(Reading::of(draft, schema, reach))
+    Reading::of(draft, schema, reach).map_or_else(HashSet::new, |(nodes, compiled)| {
+        read_at(&nodes, from_root(&compiled))
+    })
 }
 
 /// The nodes of `reach` the root of `schema` applies in `draft`, its own
@@ -142,16 +144,27 @@ pub(super) fn compiled(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashS
 /// whatever dialect an object below the root names, a 2019-09
 /// `$recursiveRef` reaching both its resource's root, as an engine applies
 /// it, and what it names, and an empty reference its resource's root, as
-/// the engine is given them ([`super::adapted`]).
+/// the engine is given them ([`super::adapted`]). A dynamic reference
+/// reaches where it lands in a dynamic scope ([`super::walk::met`]); an
+/// `additionalItems` beside no array of items applies nothing.
 pub(super) fn applied(draft: Draft, schema: &Value, reach: &Reach<'_>) -> HashSet<usize> {
-    from_root(Reading::in_keywords(Keywords::of(draft), schema, reach))
-}
-
-/// The nodes of the reach a reading (`read`) reaches from its root.
-fn from_root(read: Option<(Vec<Node>, Compiled)>) -> HashSet<usize> {
-    let Some((nodes, compiled)) = read else {
+    let Some((nodes, compiled)) = Reading::applying(draft, schema, reach) else {
         return HashSet::new();
     };
+    let mut applied = from_root(&compiled);
+    applied.extend(met(&compiled, bound(BASE, &nodes)));
+    read_at(&nodes, applied)
+}
+
+/// The nodes of the reach the reading `nodes` reads at, of those `read`.
+fn read_at(nodes: &[Node], read: HashSet<usize>) -> HashSet<usize> {
+    read.into_iter()
+        .filter_map(|node| nodes.get(node).and_then(|node| node.at))
+        .collect()
+}
+
+/// The nodes of a reading `compiled` reaches from its root.
+fn from_root(compiled: &Compiled) -> HashSet<usize> {
     let mut seen = HashSet::from([0_usize]);
     let mut pending = vec![0_usize];
     while let Some(node) = pending.pop() {
@@ -169,9 +182,7 @@ fn from_root(read: Option<(Vec<Node>, Compiled)>) -> HashSet<usize> {
             }
         }
     }
-    seen.into_iter()
-        .filter_map(|node| nodes.get(node).and_then(|node| node.at))
-        .collect()
+    seen
 }
 
 /// Where a keyword holds its subschemas.
@@ -435,6 +446,10 @@ struct Filling {
 struct Reading<'r, 's> {
     reach: &'r Reach<'s>,
     keywords: Keywords,
+    /// Whether it reads what the reference implementation applies, rather
+    /// than what jsonschema-rs compiles: an `additionalItems` beside no
+    /// array of items applies nothing.
+    applying: bool,
     nodes: Vec<Node>,
     /// Each node's subschema as jsonschema-rs compiles it, by its node.
     compiled: Compiled,
@@ -463,16 +478,28 @@ impl<'r, 's> Reading<'r, 's> {
         } else {
             Keywords::of(draft)
         };
-        Self::in_keywords(keywords, schema, reach)
+        Self::in_keywords(keywords, schema, reach, false)
+    }
+
+    /// The nodes `schema`, read in `draft`, applies as the reference
+    /// implementation reads it, and how jsonschema-rs compiles them; `None`
+    /// for a schema that is no object.
+    fn applying(
+        draft: Draft,
+        schema: &'s Value,
+        reach: &'r Reach<'s>,
+    ) -> Option<(Vec<Node>, Compiled)> {
+        Self::in_keywords(Keywords::of(draft), schema, reach, true)
     }
 
     /// The nodes `schema` reaches, the root first, and how jsonschema-rs
-    /// compiles them, following `keywords`; `None` for a schema that is no
-    /// object.
+    /// compiles them, following `keywords`, as the reference implementation
+    /// applies them where `applying`; `None` for a schema that is no object.
     fn in_keywords(
         keywords: Keywords,
         schema: &'s Value,
         reach: &'r Reach<'s>,
+        applying: bool,
     ) -> Option<(Vec<Node>, Compiled)> {
         if !schema.is_object() {
             return None;
@@ -480,6 +507,7 @@ impl<'r, 's> Reading<'r, 's> {
         let mut reading = Self {
             reach,
             keywords,
+            applying,
             nodes: Vec::new(),
             compiled: Compiled::default(),
             index: HashMap::new(),
@@ -610,6 +638,12 @@ impl<'r, 's> Reading<'r, 's> {
         let Some(shape) = self.keywords.shape(keyword) else {
             return;
         };
+        if self.applying
+            && keyword == "additionalItems"
+            && !contents.get("items").is_some_and(Value::is_array)
+        {
+            return;
+        }
         let branch = matches!(keyword, "then" | "else");
         if branch && !contents.contains_key("if") {
             // then and else apply only beside an if.

@@ -113,6 +113,16 @@ pub(super) fn recompiles(compiled: &Compiled, weights: &[u64], limit: u64) -> u6
     Walk::new(compiled, weights, limit).run()
 }
 
+/// The subschemas jsonschema-rs compiles, in every scope the walk makes,
+/// each dynamic reference's landing included: one where no dynamic scope
+/// holds it is no landing. Past `limit` compiles, those met so far.
+pub(super) fn met(compiled: &Compiled, limit: u64) -> HashSet<usize> {
+    let weights = vec![1; compiled.subschemas.len()];
+    let mut walk = Walk::new(compiled, &weights, limit);
+    walk.walk();
+    walk.seen
+}
+
 /// A compile's target: its subschema and the pointer naming it, if any.
 type Target<'a> = (usize, Option<&'a str>);
 
@@ -167,6 +177,13 @@ impl<'a> Walk<'a> {
     }
 
     fn run(mut self) -> u64 {
+        self.walk();
+        self.count
+    }
+
+    /// Compiles the root, and what it compiles, until done or past the
+    /// limit.
+    fn walk(&mut self) {
         let root: Target<'a> = (0, None);
         let entered = self.push(EMPTY, self.resource(0));
         self.done.insert((root, entered));
@@ -196,7 +213,6 @@ impl<'a> Walk<'a> {
                 stack.push(next);
             }
         }
-        self.count
     }
 
     /// What `step`, taken by `node` compiling in `scope`, compiles: a

@@ -788,6 +788,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `\-` outside a class, which the engine read, and one past the limits
   Python keeps (more than 32 groups nested, 256 `|` or 64 property
   escapes), where the dialect applies it (RFC §21.2, RMK-2327).
+- An MCP output schema's `additionalItems` beside no array of `items`
+  refuses nothing, as Python reads it: its reference reaching what is no
+  schema invalidated the schema (RFC §21.2, RMK-2327).
 - An MCP tool's result the model sees no image of, and a failed call's
   words, reach the model whole past 100,000 characters, as Python hands
   them: only a result the model sees an image of is bounded (RFC §21.2,

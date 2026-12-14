@@ -372,6 +372,40 @@ fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
                 "Invalid schema for tool count: a pattern is no ECMA-262 regular expression ('[')",
             ),
         ),
+        // What the reference implementation applies, which a pattern is
+        // read in (RMK-2327): where a dynamic reference lands, not an
+        // additionalItems beside no array of items.
+        (
+            "a-pattern-where-a-dynamic-reference-lands",
+            json!({
+                "$id": "https://e.invalid/root",
+                "$ref": "list",
+                "$defs": {
+                    "strict": {"$dynamicAnchor": "item", "pattern": "\\-"},
+                    "list": {
+                        "$id": "list",
+                        "items": {"$dynamicRef": "#item"},
+                        "$defs": {"item": {"$dynamicAnchor": "item"}},
+                    },
+                },
+            }),
+            json!([]),
+            Some(
+                "Invalid schema for tool count: a pattern is no ECMA-262 regular expression ('\\\\-')",
+            ),
+        ),
+        (
+            "a-pattern-under-additional-items-beside-no-array",
+            json!({"$schema": D2019, "additionalItems": {"pattern": "\\-"}}),
+            json!([]),
+            None,
+        ),
+        (
+            "a-reference-under-additional-items-beside-no-array",
+            json!({"$schema": D2019, "additionalItems": {"$ref": "#/x"}, "x": 5}),
+            json!([]),
+            None,
+        ),
         // A pattern past the engine's limits (RMK-2327): 80,000 alternatives
         // overflowed the stack and ended the process, 5,000 groups nested
         // around named groups took a minute to be refused, 64 KiB of
