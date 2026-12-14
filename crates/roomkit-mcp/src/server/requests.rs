@@ -2,8 +2,10 @@
 //!
 //! A request its caller gives up on once it is sent, at its deadline or
 //! dropped, tells the server with `notifications/cancelled`, the reason its
-//! caller's, as Python's SDK does on every transport (RMK-2210); legacy SSE
-//! does it through its writer's queue.
+//! caller's, as Python's SDK does (RMK-2210); legacy SSE does it through its
+//! writer's queue. On a 2026-07-28 Streamable HTTP connection the transport
+//! closes the request's stream instead, that revision's signal, as Python's
+//! does.
 
 use rmcp::model::{
     CallToolRequestParams, CancelledNotification, CancelledNotificationParam, ClientNotification,
@@ -13,6 +15,7 @@ use rmcp::service::{Peer, PeerRequestOptions, RoleClient, ServiceError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
 use super::McpServer;
@@ -80,11 +83,13 @@ const CANCELLED: &str = "caller cancelled";
 const CANCELLATION_WAIT: Duration = Duration::from_secs(5);
 
 /// The cancellations a connection's callers left, until each is written.
-/// Python's SDK writes a request's cancellation before its caller's call
-/// returns; a drop cannot wait, so the connection's next request does: the
-/// server learns of a request given up before what follows it, on a
-/// transport that posts each message on its own as on one that writes them
-/// in turn.
+/// A drop cannot wait for its cancellation's write, so the connection's next
+/// request and its close do, each write bounded by [`CANCELLATION_WAIT`]: the
+/// server learns of a request given up before what the provider sends after
+/// it, on a transport that posts each message on its own as on one that
+/// writes them in turn. Python's provider has that order from its event
+/// loop, which runs the abandoned call's cancellation first, and its one
+/// write stream.
 #[derive(Default)]
 pub(crate) struct Cancellations {
     pending: AtomicUsize,
@@ -93,7 +98,7 @@ pub(crate) struct Cancellations {
 
 impl Cancellations {
     /// Waits for the cancellations left to be written.
-    async fn written(&self) {
+    pub(super) async fn written(&self) {
         loop {
             let written = self.written.notified();
             if self.pending.load(Ordering::Acquire) == 0 {
@@ -101,6 +106,34 @@ impl Cancellations {
             }
             written.await;
         }
+    }
+
+    /// Runs `write`, a cancellation's, on `runtime`, left to write until it
+    /// ends or its task is dropped unrun, as by its runtime's shutdown: no
+    /// request waits for a write that will never come.
+    fn spawn(self: &Arc<Self>, runtime: &Handle, write: impl Future<Output = ()> + Send + 'static) {
+        let left = Left::new(Arc::clone(self));
+        runtime.spawn(async move {
+            let _left = left;
+            write.await;
+        });
+    }
+}
+
+/// A cancellation left to write, counted until dropped.
+struct Left(Arc<Cancellations>);
+
+impl Left {
+    fn new(cancellations: Arc<Cancellations>) -> Self {
+        cancellations.pending.fetch_add(1, Ordering::AcqRel);
+        Self(cancellations)
+    }
+}
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        self.0.pending.fetch_sub(1, Ordering::AcqRel);
+        self.0.written.notify_waiters();
     }
 }
 
@@ -140,21 +173,42 @@ impl Drop for Abandoned {
             return;
         };
         // A drop outside a runtime has no connection left to tell.
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        let Ok(runtime) = Handle::try_current() else {
             return;
         };
         let params = CancelledNotificationParam::new(Some(id), Some(CANCELLED.into()));
         let notification =
             ClientNotification::CancelledNotification(CancelledNotification::new(params));
         let peer = self.peer.clone();
-        let cancellations = Arc::clone(&self.cancellations);
-        cancellations.pending.fetch_add(1, Ordering::AcqRel);
-        runtime.spawn(async move {
+        self.cancellations.spawn(&runtime, async move {
             // A connection closed has no server left to tell.
             let _told =
                 tokio::time::timeout(CANCELLATION_WAIT, peer.send_notification(notification)).await;
-            cancellations.pending.fetch_sub(1, Ordering::AcqRel);
-            cancellations.written.notify_waiters();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cancellation whose task its runtime drops unrun is waited for no
+    /// more: the connection's next request goes out.
+    #[test]
+    fn a_cancellation_dropped_unwritten_is_waited_for_no_more() {
+        let cancellations = Arc::new(Cancellations::default());
+        let gone = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        cancellations.spawn(gone.handle(), std::future::pending());
+        drop(gone);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let written = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), cancellations.written()).await
+        });
+        assert!(written.is_ok());
     }
 }

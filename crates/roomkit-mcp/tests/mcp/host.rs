@@ -144,47 +144,64 @@ async fn test_a_resource_is_read_as_the_server_returns_it() {
     provider.close().await;
 }
 
-/// A request given up at its deadline tells the server over stdio too,
-/// the reason its caller's, as Python's SDK does on every transport: a host
-/// request and a resource read alike, each cancellation naming its request
-/// and reaching the server before the next request (RMK-2210).
+/// A call given up at its deadline tells the server it is cancelled,
+/// naming its request, the reason its caller's, though the provider closes
+/// at once: a host request, a tool call and a resource read alike (RMK-2210).
+// Python: tests/test_mcp_wire_reading.py::test_a_call_given_up_tells_the_server_over_stdio
 // Conformance: mcp-host/requests-given-up-are-cancelled (Streamable HTTP),
 // mcp-construction/from-url-sse-requests-given-up-are-cancelled (legacy SSE).
 #[tokio::test]
-async fn a_request_given_up_tells_the_server_over_stdio() {
-    let provider = fake("host").discover(false).connect().await.unwrap();
-    let bound = Duration::from_millis(40);
-    let held = provider
-        .request("host/hold", None, RequestOptions { timeout: bound })
-        .await;
-    let read = provider
-        .read_resource("resource://hold", ReadResourceOptions { timeout: bound })
-        .await;
-    let state = provider
-        .request("host/state", None, RequestOptions::default())
-        .await
-        .unwrap();
-    let reasons: Vec<&Value> = state["cancelled"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|params| &params["reason"])
-        .collect();
-    assert_eq!(
-        (
-            matches!(held, Err(McpError::CallTimeout { .. })),
-            matches!(read, Err(McpError::CallTimeout { .. })),
-            reasons,
-            state["held"].clone(),
-        ),
-        (
-            true,
-            true,
-            vec![&json!("caller cancelled"), &json!("caller cancelled")],
-            json!(2)
-        )
-    );
-    provider.close().await;
+async fn a_call_given_up_tells_the_server_over_stdio() {
+    let plan = json!({
+        "server/discover": {"error": {"code": -32601, "message": "Method not found"}},
+        "initialize": {"result": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {"tools": {}, "resources": {}},
+            "serverInfo": {"name": "held", "version": "1"},
+        }},
+    });
+    let bound = Duration::from_millis(50);
+    for call in ["request", "call_tool", "read_resource"] {
+        let scripted = Scripted::new();
+        let provider = scripted
+            .server(&plan)
+            .discover(false)
+            .connect()
+            .await
+            .unwrap();
+        let given_up = match call {
+            "request" => provider
+                .request("x/read", None, RequestOptions { timeout: bound })
+                .await
+                .map(drop),
+            "call_tool" => provider
+                .call_tool("echo", Metadata::new(), CallToolOptions { timeout: bound })
+                .await
+                .map(drop),
+            _ => provider
+                .read_resource("file:///a", ReadResourceOptions { timeout: bound })
+                .await
+                .map(drop),
+        };
+        provider.close().await;
+        let received = scripted.received();
+        let [sent, cancelled] = &received[3..] else {
+            panic!("{call}: {received:?}");
+        };
+        let told = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": sent["id"], "reason": "caller cancelled"},
+        });
+        assert_eq!(
+            (
+                matches!(given_up, Err(McpError::CallTimeout { .. })),
+                cancelled
+            ),
+            (true, &told),
+            "{call}"
+        );
+    }
 }
 
 #[tokio::test]

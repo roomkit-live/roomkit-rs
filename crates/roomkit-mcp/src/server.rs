@@ -272,8 +272,11 @@ impl McpServer {
         self.inner
             .closed
             .get_or_init(|| async {
-                // The tasks and the listen stream first, then the connection
-                // they run on.
+                // The cancellations callers left first: a request given up
+                // just before the close still reaches the server (RMK-2210).
+                self.inner.cancellations.written().await;
+                // The tasks and the listen stream, then the connection they
+                // run on.
                 self.close_tasks().await;
                 self.inner.freshness.close().await;
                 let connection = self.inner.connection.lock().await.take();

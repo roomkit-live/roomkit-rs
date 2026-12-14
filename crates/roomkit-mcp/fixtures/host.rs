@@ -15,7 +15,6 @@ pub(super) fn serve(modern: bool) {
             continue;
         }
         let Some(id) = message.get("id") else {
-            state.notified(&message);
             continue;
         };
         let Some(result) = state.answer(&message) else {
@@ -42,8 +41,6 @@ struct State {
     held: Vec<Value>,
     reads: usize,
     modern: bool,
-    /// The `params` of each `notifications/cancelled` received.
-    cancelled: Vec<Value>,
 }
 
 impl State {
@@ -60,7 +57,6 @@ impl State {
             "host/state" => json!({
                 "listings":self.listings,"listing_params":self.listing_params,
                 "echoes":self.echoes,"held":self.held.len(),"reads":self.reads,
-                "cancelled":self.cancelled,
             }),
             "host/hold" => {
                 self.held.push(id.clone());
@@ -92,12 +88,6 @@ impl State {
             _ => return Some(Err("unknown resource")),
         };
         Some(Ok(value))
-    }
-
-    fn notified(&mut self, message: &Value) {
-        if message["method"] == "notifications/cancelled" {
-            self.cancelled.push(message["params"].clone());
-        }
     }
 
     fn release(&mut self) -> Value {

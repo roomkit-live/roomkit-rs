@@ -790,9 +790,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - An MCP request, resource read or tool call given up at its deadline, or
   dropped, tells the server with `notifications/cancelled` over stdio and
-  Streamable HTTP too, with Python's reason `caller cancelled`; the
-  connection's next request waits for that cancellation to be written
-  (RFC §21.2, RMK-2210).
+  Streamable HTTP too (a 2026-07-28 Streamable HTTP connection closes the
+  request's stream instead), with Python's reason `caller cancelled`. The
+  connection's next request, and its close, wait for that cancellation to be
+  written, five seconds at most (RFC §21.2, RMK-2210).
 
 - An MCP output schema's check keeps, for the check, the result of a
   subschema applied to a value: a model closed at each level by an
