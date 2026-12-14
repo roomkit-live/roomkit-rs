@@ -25,7 +25,7 @@ use super::reach::{Reach, Reached};
 use super::subschemas::Keywords;
 use super::{
     DIALECTS, DRAFT_3, NoKeyword, TOO_DEEP, adapted, bounded, budget, cost, cycle, declarations,
-    is_draft_3, shown, unresolvable, written,
+    is_draft_3, patterns, shown, unresolvable, written,
 };
 
 /// An output schema made ready for the engine, or why it is invalid.
@@ -114,19 +114,24 @@ fn ready(
     if let Some(why) = costly {
         return too_costly(draft, schema, reach, keywords, why);
     }
-    // Where a reference misses: the reference implementation reads one
-    // only where the root's dialect applies it, as written, and a 2019-09
-    // `$recursiveRef` through its resource's root too; the engine fails on
-    // the ones it compiles, and on those the copy it is given makes it
-    // compile as written.
-    let (applied, compiled) = if reach.misses() {
-        (
-            cost::applied(draft, schema, reach),
-            cost::compiled(draft, schema, reach),
-        )
+    // Where a reference misses, or a pattern is written: the reference
+    // implementation reads one only where the root's dialect applies it,
+    // as written, and a 2019-09 `$recursiveRef` through its resource's root
+    // too; the engine fails on the references it compiles, and on those
+    // the copy it is given makes it compile as written.
+    let applied = if reach.misses() || reach.writes_any(&patterns::PATTERNS) {
+        cost::applied(draft, schema, reach)
     } else {
-        (HashSet::new(), HashSet::new())
+        HashSet::new()
     };
+    let compiled = if reach.misses() {
+        cost::compiled(draft, schema, reach)
+    } else {
+        HashSet::new()
+    };
+    if let Err(why) = patterns::check(draft, reach, &applied) {
+        return refused(draft, reach, keywords, why);
+    }
     if let Some(written) = reach.no_schema_among(&applied, keywords.references) {
         let why = format!("a reference names no schema ({})", shown(written));
         return refused(draft, reach, keywords, why);

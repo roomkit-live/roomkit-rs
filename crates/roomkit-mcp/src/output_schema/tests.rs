@@ -345,12 +345,82 @@ fn ref_to_a_dynamic_anchor(b: bool, root: bool, named: Option<&str>) -> Value {
     schema
 }
 
+/// The words of a pattern past the engine's limits, before the pattern.
+const PAST_THE_LIMITS: &str =
+    "Invalid schema for tool count: a pattern is past what the engine compiles ('";
+
 /// The cases the review of the reference implementation's rule replayed
 /// (2026-12-01), which its `_READINGS` leaves out, and the measured cases
 /// the scenarios do not hold (tasks lot7-evidence).
 #[expect(clippy::too_many_lines, reason = "a table of cases")]
 fn review_cases() -> Vec<(&'static str, Value, Value, Option<&'static str>)> {
     vec![
+        // A pattern a reference reaches outside the subschemas, read with
+        // the schema, no result reaching it (RMK-2327): Python's
+        // test_a_pattern_a_reference_reaches_is_read_with_the_schema.
+        (
+            "a-pattern-no-string-a-reference-reaches",
+            json!({"properties": {"n": {"$ref": "#/x-n"}}, "x-n": {"pattern": 5}}),
+            json!({}),
+            Some("Invalid schema for tool count: a pattern is no string (int)"),
+        ),
+        (
+            "an-unbalanced-bracket-a-reference-reaches",
+            json!({"properties": {"n": {"$ref": "#/x-n"}}, "x-n": {"pattern": "["}}),
+            json!({}),
+            Some(
+                "Invalid schema for tool count: a pattern is no ECMA-262 regular expression ('[')",
+            ),
+        ),
+        // A pattern past the engine's limits (RMK-2327): 80,000 alternatives
+        // overflowed the stack and ended the process, 5,000 groups nested
+        // around named groups took a minute to be refused, 64 KiB of
+        // property escapes held 78 MB: Python's
+        // test_a_pattern_past_the_engine_s_limits_invalidates_the_schema.
+        (
+            "alternatives-overflowing-the-stack",
+            json!({"properties": {"s": {"pattern": (["ab"; 80_000].join("|"))}}}),
+            json!({}),
+            Some(PAST_THE_LIMITS),
+        ),
+        (
+            "nested-named-groups-taking-a-minute",
+            json!({"properties": {"s": {"pattern": format!(
+                "{}{}{}",
+                "(".repeat(5_000),
+                "(?<a>x)|".repeat(5_000),
+                ")".repeat(5_000)
+            )}}}),
+            json!({}),
+            Some(PAST_THE_LIMITS),
+        ),
+        (
+            "properties-taking-78-mb",
+            json!({"properties": {"s": {"pattern": "\\p{L}".repeat(13_107)}}}),
+            json!({}),
+            Some(PAST_THE_LIMITS),
+        ),
+        // 33 groups nested, which the engine compiles (it refuses 64).
+        (
+            "groups-nested-past-the-limit",
+            json!({"properties": {"s": {"pattern": format!("{}x{}", "(".repeat(33), ")".repeat(33))}}}),
+            json!({}),
+            Some(PAST_THE_LIMITS),
+        ),
+        // 32 groups nested, 256 | between alternatives, 64 property
+        // escapes: Python's test_a_pattern_at_the_engine_s_limits_is_read.
+        (
+            "a-pattern-at-the-engine-s-limits",
+            json!({"properties": {"s": {"pattern": format!(
+                "{}(?:{}{}){}",
+                "(".repeat(31),
+                "\\p{L}|".repeat(64),
+                ["a"; 193].join("|"),
+                ")".repeat(31)
+            )}}}),
+            json!({"s": "é"}),
+            None,
+        ),
         (
             "draft-7-schema-dependency-applied",
             json!({

@@ -36,6 +36,10 @@ rmcp = { version = "3.12", default-features = false, features = ["client", "tran
 # (killpg, without unsafe code here): its minor version pinned.
 nix = { version = "~0.31", default-features = false, features = ["signal"] }
 fancy-regex = "=0.20.2"
+# The ECMA-262 engine roomkit-mcp reads an output schema's patterns with
+# (RK-21.2-062), as the reference implementation's regress binding does:
+# pinned with it.
+regress = { version = "=0.12.0", default-features = false, features = ["std"] }
 futures-core = { version = "0.3", default-features = false, features = ["std"] }
 jiff = { version = "0.2", default-features = false, features = ["alloc"] }
 # The HTTP client of roomkit-mcp's optional HTTP backend: rustls with its

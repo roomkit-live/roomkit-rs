@@ -782,6 +782,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An MCP output schema's pattern that ECMA-262 refuses invalidates the
+  schema as it is read, as Python reads it: an inline flag (`(?i)a`), a
+  named group written `(?P<n>a)`, `\A`, a possessive quantifier (`a++`) or
+  `\-` outside a class, which the engine read, and one past the limits
+  Python keeps (more than 32 groups nested, 256 `|` or 64 property
+  escapes), where the dialect applies it (RFC §21.2, RMK-2327).
 - An MCP tool's result the model sees no image of, and a failed call's
   words, reach the model whole past 100,000 characters, as Python hands
   them: only a result the model sees an image of is bounded (RFC §21.2,

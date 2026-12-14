@@ -66,6 +66,7 @@ mod cycle;
 mod declarations;
 mod depth;
 mod metered;
+mod patterns;
 mod plan;
 mod reach;
 mod subschemas;

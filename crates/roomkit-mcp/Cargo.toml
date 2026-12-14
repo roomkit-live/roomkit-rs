@@ -38,6 +38,9 @@ rmcp.workspace = true
 # was listed with (RFC §21.2, RK-21.2-062): no default features, so nothing
 # is fetched over the network or from files and no TLS stack comes with it.
 jsonschema.workspace = true
+# Each pattern an output schema applies, read as ECMA-262 with the u flag:
+# the engine's translation reads some ECMA-262 refuses (RK-21.2-062).
+regress.workspace = true
 serde_json.workspace = true
 # Lossless host requests and the Python resource URI contract.
 serde.workspace = true
