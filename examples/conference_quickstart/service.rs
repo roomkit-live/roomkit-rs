@@ -24,6 +24,7 @@ impl Offline {
             ConferenceParticipant::new(id.clone()),
         )
         .await
+        .or_else(ignore_shutdown)
     }
     pub(super) async fn depart(
         &self,
@@ -35,8 +36,17 @@ impl Offline {
             ConferenceParticipant::new(id.clone()),
         )
         .await
+        .or_else(ignore_shutdown)
     }
 }
+// A final service callback may arrive after RoomKit has closed.
+fn ignore_shutdown(error: ChannelError) -> Result<(), ChannelError> {
+    if matches!(error.downcast_ref(), Some(roomkit::RoomKitError::KitClosed)) {
+        return Ok(());
+    }
+    Err(error)
+}
+
 impl ConferenceBackend for Offline {
     fn name(&self) -> &'static str {
         "offline"

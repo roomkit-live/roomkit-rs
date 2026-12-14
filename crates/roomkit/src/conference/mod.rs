@@ -6,7 +6,7 @@ mod access;
 mod backend;
 mod binding;
 mod detach;
-pub(crate) use detach::Teardowns;
+pub(crate) use detach::{Teardowns, reservation_error, reservation_refusal};
 mod info;
 mod metadata;
 mod models;

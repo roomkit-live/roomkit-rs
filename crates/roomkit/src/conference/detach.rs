@@ -3,7 +3,7 @@
 use super::{Attachment, ConferenceChannel, binding::DRAIN};
 use crate::{
     ChannelError, ConversationStore, RoomKitError,
-    model::{ChannelId, RoomId},
+    model::{ChannelId, ErrorRecord, RoomId},
     tasks::{Marks, Unit},
 };
 use std::{
@@ -150,4 +150,31 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
         Ok(())
     }
+}
+
+// A reservation can reject the attach after the lifecycle operation has
+// tentatively written a binding. Preserve the typed refusal across rollback.
+const OCCUPIED: &str = "ConferenceAlreadyAttachedError";
+
+pub(crate) fn reservation_error(error: &ChannelError) -> Option<ErrorRecord> {
+    let RoomKitError::ConferenceAlreadyAttached(room, channel) = error.downcast_ref()? else {
+        return None;
+    };
+    let mut record = ErrorRecord::new(OCCUPIED, error.to_string());
+    record
+        .attributes
+        .insert("room_id".into(), serde_json::json!(room));
+    record
+        .attributes
+        .insert("channel_id".into(), serde_json::json!(channel));
+    Some(record)
+}
+
+pub(crate) fn reservation_refusal(record: &ErrorRecord) -> Option<RoomKitError> {
+    if record.error_type != OCCUPIED {
+        return None;
+    }
+    let room = RoomId::new(record.attributes.get("room_id")?.as_str()?).ok()?;
+    let channel = ChannelId::new(record.attributes.get("channel_id")?.as_str()?).ok()?;
+    Some(RoomKitError::ConferenceAlreadyAttached(room, channel))
 }

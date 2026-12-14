@@ -816,7 +816,8 @@ impl From<LifecycleError> for RoomKitError {
             LifecycleError::Store(error) => store_failure(error),
             LifecycleError::Lock(error) => lock_failure(error),
             LifecycleError::ChannelFailed { channel_id, error } => {
-                Self::Channel { channel_id, error }
+                crate::conference::reservation_refusal(&error)
+                    .unwrap_or(Self::Channel { channel_id, error })
             }
             other => Self::Internal(other.to_string()),
         }

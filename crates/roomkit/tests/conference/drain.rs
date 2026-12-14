@@ -92,10 +92,10 @@ async fn deferred_cleanup_cannot_destroy_a_replacement() {
                 kit.detach_channel(&room, &id, DetachChannelOptions::default())
                     .await
                     .unwrap();
-                let blocked = kit
-                    .attach_channel(&room, &other, AttachChannelOptions::default())
-                    .await
-                    .is_err();
+                let blocked = matches!(
+                    kit.attach_channel(&room, &other, AttachChannelOptions::default()).await,
+                    Err(roomkit::RoomKitError::ConferenceAlreadyAttached(r, c)) if r == room && c == id
+                );
                 let restored = kit
                     .attach_channel(&room, &id, AttachChannelOptions::default())
                     .await
@@ -129,16 +129,26 @@ async fn a_presence_waiting_for_its_lock_cannot_resume_after_shutdown() {
         },
     )
     .await;
-    let held = locks.locked(&m.room).await.unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    let room = m.room.clone();
+    let holder = tokio::spawn(async move {
+        let held = locks.locked(&room).await.unwrap();
+        tx.send(()).unwrap();
+        resume.await.unwrap();
+        held.release().await.unwrap();
+    });
+    rx.await.unwrap();
     let report = m
         .service
-        .report(&m.room, ConferenceParticipant::new(m.alice.clone()), true);
+        .callback(&m.room, ConferenceParticipant::new(m.alice.clone()), true);
     tokio::pin!(report);
     assert!(futures_util::poll!(&mut report).is_pending());
     let begin = tokio::time::Instant::now();
     m.kit.close().await.unwrap();
     assert!(begin.elapsed() >= Duration::from_millis(100));
-    held.release().await.unwrap();
+    release.send(()).unwrap();
+    holder.await.unwrap();
     assert!(matches!(
         report.await.unwrap_err().downcast_ref::<RoomKitError>(),
         Some(RoomKitError::KitClosed)
@@ -167,4 +177,36 @@ async fn a_stalled_notification_cannot_turn_into_a_clean_shutdown() {
         resume.notify_one();
     });
     assert!(m.channel.close().await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mint_cancelled_before_backend_release_allows_a_clean_close() {
+    let m = Meeting::new(true).await;
+    let (result, closed) = tokio::join!(m.mint(), async {
+        m.service.requested.notified().await;
+        m.kit.close().await
+    });
+    closed.unwrap();
+    assert!(matches!(
+        result.unwrap_err().downcast_ref::<roomkit::RoomKitError>(),
+        Some(roomkit::RoomKitError::RoomNotAttached(_))
+    ));
+    assert_eq!(m.service.calls.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_late_arrival_cannot_announce_again_on_a_closed_kit() {
+    let m = Meeting::new(false).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    m.kit
+        .on(JOINED, move |_| {
+            tx.send(()).unwrap();
+            async {}
+        })
+        .unwrap();
+    m.kit.close().await.unwrap();
+    let arrival = ConferenceParticipant::new(m.alice.clone());
+    m.report(&arrival, true).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(m.service.calls.lock().unwrap().len(), 2);
 }

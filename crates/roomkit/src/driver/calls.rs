@@ -1187,7 +1187,8 @@ fn told(answered: Result<(), ChannelError>) -> Outcome {
     match answered {
         Ok(()) => ChannelOutcome::Told.into(),
         Err(error) => Outcome::Failed(
-            crate::text_errors::text_record(&*error)
+            crate::conference::reservation_error(&error)
+                .or_else(|| crate::text_errors::text_record(&*error))
                 .unwrap_or_else(|| crate::raised::record(&*error, "ChannelError")),
         ),
     }

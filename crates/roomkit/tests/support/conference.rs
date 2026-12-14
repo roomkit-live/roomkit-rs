@@ -37,7 +37,25 @@ impl Service {
         }
     }
 
+    // The service can still receive an arrival after its consumer shut down.
+    // Keep the raw callback available for the seal and lock tests.
     pub(crate) async fn report(
+        &self,
+        room: &RoomId,
+        participant: ConferenceParticipant,
+        joined: bool,
+    ) -> Result<(), ChannelError> {
+        match self.callback(room, participant, joined).await {
+            Err(error)
+                if matches!(error.downcast_ref(), Some(roomkit::RoomKitError::KitClosed)) =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    pub(crate) async fn callback(
         &self,
         room: &RoomId,
         participant: ConferenceParticipant,

@@ -57,11 +57,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let (finished, completion) = watch::channel(None);
         let channel = self.clone();
         tokio::spawn(async move {
-            let drained =
-                futures_util::future::join_all(rooms.into_values().map(super::Attachment::drain))
-                    .await;
+            // At the deadline dropping each lifetime cancels the pending mints.
+            // Count only work that outlived the backend's final release barrier.
+            let work: Vec<_> = rooms.values().map(|room| room.work.clone()).collect();
+            futures_util::future::join_all(rooms.into_values().map(super::Attachment::drain)).await;
             let mut outcome = channel.release_service().await;
-            if outcome.is_ok() && drained.contains(&false) {
+            if outcome.is_ok() && work.iter().any(|w| w.receiver_count() > 0) {
                 outcome = Err((
                     "timed out",
                     "conference activity exceeded the shutdown deadline".into(),
