@@ -2,12 +2,14 @@
 //! remain the caller's on a refused join.
 use super::{VoiceBackend, VoiceChannel, VoiceChannelSession, VoiceSession, lock};
 use crate::{
-    ChannelError, ConversationStore, RoomKit,
-    model::{ChannelId, Metadata, ParticipantId, RoomId},
+    ChannelError, ConversationStore, RoomKit, RoomKitError,
+    model::{ChannelBinding, ChannelId, Metadata, ParticipantId, RoomId},
+    recorder::RoomKey,
+    voice::{VoiceConnection, refusal},
 };
 use std::sync::Arc;
 
-/// Session or connection parameters for a classic voice channel.
+/// Session or connection parameters for a classic or realtime voice channel.
 #[derive(Default, Clone)]
 pub struct JoinOptions {
     /// Already connected session. Its transport is already listening.
@@ -18,6 +20,9 @@ pub struct JoinOptions {
     pub metadata: Option<Metadata>,
     /// Transport to use instead of the primary backend.
     pub backend: Option<Arc<dyn VoiceBackend>>,
+    /// Realtime transport handle. A deferred SessionConnection converts to a
+    /// single-use handle shared by clones. Classic voice ignores this field.
+    pub connection: Option<VoiceConnection>,
     /// Organization scope used to find the binding.
     pub organization_id: Option<String>,
 }
@@ -27,6 +32,42 @@ impl std::fmt::Debug for JoinOptions {
             .field("participant_id", &self.participant_id)
             .field("backend", &self.backend.as_ref().map(|b| b.name()))
             .finish_non_exhaustive()
+    }
+}
+
+impl JoinOptions {
+    // Only a call we originated must be disconnected when binding fails.
+    async fn session_or_connect<S: ConversationStore>(
+        &mut self,
+        channel: &VoiceChannel<S>,
+        binding: &ChannelBinding,
+    ) -> Result<(Arc<VoiceSession>, Option<Arc<dyn VoiceBackend>>), ChannelError> {
+        if let Some(session) = self.session.take() {
+            return Ok((session, None));
+        }
+        let backend = self
+            .backend
+            .as_ref()
+            .or_else(|| channel.backend())
+            .ok_or_else(|| {
+                refusal(
+                    "VoiceBackendNotConfiguredError",
+                    "VoiceChannel has no backend configured",
+                )
+            })?;
+        let participant = match self.participant_id.take() {
+            Some(id) => id,
+            None => ParticipantId::new(format!("participant-{}", uuid::Uuid::new_v4().simple()))?,
+        };
+        let session = backend
+            .connect(
+                &binding.room_id,
+                &participant,
+                &binding.channel_id,
+                self.metadata.take(),
+            )
+            .await?;
+        Ok((session, Some(backend.clone())))
     }
 }
 
@@ -57,7 +98,13 @@ impl<S: ConversationStore> RoomKit<S> {
                 },
             )
             .await?;
-        let channel = self.voice_channel(channel_id)?;
+        let registered =
+            self.inner
+                .channel(channel_id)
+                .ok_or_else(|| RoomKitError::ChannelNotRegistered {
+                    channel_id: channel_id.clone(),
+                    message: format!("Channel {channel_id} not registered"),
+                })?;
         let binding = self
             .get_binding(
                 room_id,
@@ -67,30 +114,33 @@ impl<S: ConversationStore> RoomKit<S> {
                 },
             )
             .await?;
-        let mut created = None;
-        let session = if let Some(session) = options.session {
-            session
-        } else {
-            let backend = options
-                .backend
-                .clone()
-                .or_else(|| channel.backend().cloned())
-                .ok_or("voice channel has no backend")?;
-            let pid = match options.participant_id {
-                Some(id) => id,
-                None => {
-                    ParticipantId::new(format!("participant-{}", uuid::Uuid::new_v4().simple()))?
-                }
-            };
-            let session = backend
-                .connect(room_id, &pid, channel_id, options.metadata)
-                .await?;
-            created = Some(backend);
-            session
-        };
+        let channel: &dyn std::any::Any = registered.as_ref();
+        if let Some(classic) = channel.downcast_ref::<VoiceChannel<S>>() {
+            return self
+                .join_classic(classic, &RoomKey::from(&admitted), binding, options)
+                .await;
+        }
+        if let Some(host) = registered.realtime_model_host() {
+            return host.join_voice(room_id, options).await;
+        }
+        Err(RoomKitError::ChannelNotRegistered {
+            channel_id: channel_id.clone(),
+            message: format!("Channel {channel_id} does not support join()"),
+        }
+        .into())
+    }
+
+    async fn join_classic(
+        &self,
+        channel: &VoiceChannel<S>,
+        admitted: &RoomKey,
+        binding: ChannelBinding,
+        mut options: JoinOptions,
+    ) -> Result<Arc<VoiceSession>, ChannelError> {
+        let (session, created) = options.session_or_connect(channel, &binding).await?;
         if let Err(error) = channel.bind_using(
             Arc::clone(&session),
-            room_id,
+            &admitted.id,
             binding,
             options.backend,
             Some(&self.downgrade()),
@@ -103,15 +153,12 @@ impl<S: ConversationStore> RoomKit<S> {
             return Err(error);
         }
         let mut pending = PendingJoin {
-            channel: &channel,
+            channel,
             session: Arc::clone(&session),
             created,
             armed: true,
         };
-        if let Err(error) = pending
-            .listen_and_admit(self, &crate::recorder::RoomKey::from(&admitted))
-            .await
-        {
+        if let Err(error) = pending.listen_and_admit(self, admitted).await {
             pending.release();
             if let Some(backend) = pending.created.take()
                 && let Err(error) = backend.disconnect(&session).await
@@ -126,9 +173,20 @@ impl<S: ConversationStore> RoomKit<S> {
     /// Detach a voice participant and release its transport connection.
     ///
     /// # Errors
-    /// The channel is missing or the transport cannot disconnect.
+    /// The transport cannot disconnect. A missing channel is already detached.
     pub async fn leave(&self, session: &VoiceSession) -> Result<(), ChannelError> {
-        let channel = self.voice_channel(&session.channel_id)?;
+        let Some(registered) = self.inner.channel(&session.channel_id) else {
+            tracing::warn!("leaving a voice session on an unregistered channel");
+            return Ok(());
+        };
+        let channel: &dyn std::any::Any = registered.as_ref();
+        let Some(channel) = channel.downcast_ref::<VoiceChannel<S>>() else {
+            if let Some(host) = registered.realtime_model_host() {
+                return host.leave_voice(session).await;
+            }
+            tracing::warn!("leaving a voice session on a channel without voice support");
+            return Ok(());
+        };
         let Some(input) = channel.bound_input(session) else {
             return Ok(());
         };
@@ -165,7 +223,7 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
     async fn listen_and_admit(
         &self,
         kit: &RoomKit<S>,
-        admitted: &crate::recorder::RoomKey,
+        admitted: &RoomKey,
     ) -> Result<(), ChannelError> {
         if let Some(backend) = &self.created {
             backend.start_listening(&self.session).await?;

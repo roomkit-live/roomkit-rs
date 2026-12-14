@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Join and leave realtime calls through `RoomKit` with a ready or deferred
+  transport. The legacy voice connection helpers delegate to the same API.
 - Configure STT, TTS and a voice backend on `RoomKit`, transcribe a file or
   synthesize a complete audio file without opening a session.
 - Realtime voice sessions accept an audio pipeline for marked replay, live

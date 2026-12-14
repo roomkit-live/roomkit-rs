@@ -2463,6 +2463,13 @@ fn classic_voice_join_defaults() {
     let options = roomkit::voice::JoinOptions::default();
     // roomkit.RoomKit.synthesize(voice) = None
     assert!(roomkit::SynthesizeOptions::default().voice.is_none());
+    let legacy = roomkit::ConnectVoiceOptions::default();
+    // roomkit.RoomKit.connect_voice(metadata) = None
+    assert!(legacy.metadata.is_none());
+    // roomkit.RoomKit.connect_voice(auto_greet) = False
+    assert!(!legacy.auto_greet);
+    // roomkit.RoomKit.join(connection) = None
+    assert!(options.connection.is_none());
     // roomkit.RoomKit.join(session) = None
     assert!(options.session.is_none());
     // roomkit.RoomKit.join(participant_id) = None

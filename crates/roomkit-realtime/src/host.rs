@@ -10,6 +10,39 @@ use roomkit::{
 use std::sync::Arc;
 
 impl RealtimeModelHost for RealtimeVoiceChannel {
+    fn join_voice<'a>(
+        &'a self,
+        room_id: &'a RoomId,
+        options: roomkit::voice::JoinOptions,
+    ) -> VoiceFuture<'a, Arc<VoiceSession>> {
+        Box::pin(async move {
+            let participant = match options.participant_id {
+                Some(id) => id,
+                None => roomkit::model::ParticipantId::new(format!(
+                    "participant-{:08x}",
+                    uuid::Uuid::new_v4().as_fields().0
+                ))?,
+            };
+            self.start_session(
+                room_id.clone(),
+                participant,
+                crate::SessionConnection::from_join(options.connection)?,
+                crate::StartSessionOptions {
+                    metadata: options.metadata.unwrap_or_default(),
+                    organization_id: options.organization_id,
+                },
+            )
+            .await
+        })
+    }
+
+    fn leave_voice<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            self.end_session(session).await;
+            Ok(())
+        })
+    }
+
     fn reserve_voice_tool(
         &self,
         name: &str,

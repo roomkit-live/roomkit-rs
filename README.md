@@ -29,8 +29,12 @@ Python provider or media integration is available in Rust.
 
 Realtime voice sessions (RFC §12.4) exchange PCM, publish transcriptions and
 usage, call tools, and delegate reasoning to a hosted backend or an application.
-Run the offline example to open a session, send a microphone block and receive a
-speaker reply.
+Use `kit.join()` and `kit.leave()` for both classic and realtime voice channels.
+Pass the transport handle in `JoinOptions.connection`. For overlapping handshakes,
+use `Some(SessionConnection::Deferred(Box::pin(handshake)).into())`. Only one
+join can use that future, including across copies of the options.
+The [offline example](examples/realtime_mock.rs) sends a microphone block and
+receives a speaker reply.
 
 ```sh
 cargo run --locked --example realtime_mock

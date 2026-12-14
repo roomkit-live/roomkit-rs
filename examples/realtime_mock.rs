@@ -6,11 +6,10 @@
 use roomkit::{
     AttachChannelOptions, ChannelError, CreateRoomOptions,
     model::{ChannelId, ParticipantId},
-    voice::VoiceSessionState,
+    voice::{JoinOptions, VoiceSessionState},
 };
 use roomkit_realtime::{
     MockRealtimeProvider, MockRealtimeTransport, RealtimeVoiceChannel, RealtimeVoiceChannelOptions,
-    StartSessionOptions,
 };
 use shared::Checks;
 use std::{process::ExitCode, sync::Arc};
@@ -31,12 +30,15 @@ async fn main() -> Result<ExitCode, ChannelError> {
     let room = kit.create_room(CreateRoomOptions::default()).await?;
     kit.attach_channel(&room.id, &id, AttachChannelOptions::default())
         .await?;
-    let session = channel
-        .start_session(
-            room.id,
-            ParticipantId::new("listener")?,
-            Arc::new(()),
-            StartSessionOptions::default(),
+    let session = kit
+        .join(
+            &room.id,
+            &id,
+            JoinOptions {
+                participant_id: Some(ParticipantId::new("listener")?),
+                connection: Some(Arc::new(())),
+                ..Default::default()
+            },
         )
         .await?;
 
@@ -66,7 +68,7 @@ async fn main() -> Result<ExitCode, ChannelError> {
         transport.sent_audio() == [(session.id.clone(), speaker.into())],
     );
 
-    channel.end_session(&session).await;
+    kit.leave(&session).await?;
     checks.expect(
         "the voice session ended",
         session.state() == VoiceSessionState::Ended,

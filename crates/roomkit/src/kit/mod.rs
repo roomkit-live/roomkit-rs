@@ -59,7 +59,7 @@ pub(crate) use message::Publishing;
 mod named_hooks;
 mod options;
 mod voice_ops;
-pub use voice_ops::SynthesizeOptions;
+pub use voice_ops::{ConnectVoiceOptions, SynthesizeOptions};
 mod output;
 mod post;
 mod preparation;

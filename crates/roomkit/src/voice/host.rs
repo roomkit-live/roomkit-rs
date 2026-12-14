@@ -89,6 +89,20 @@ impl Default for WaitIdleOptions {
 
 /// A channel whose live model accepts text in its sessions.
 pub trait RealtimeModelHost: Send + Sync {
+    /// Open a participant session on a realtime voice channel after kit admission.
+    #[doc(hidden)]
+    fn join_voice<'a>(
+        &'a self,
+        _room_id: &'a RoomId,
+        _options: super::JoinOptions,
+    ) -> VoiceFuture<'a, Arc<VoiceSession>> {
+        Box::pin(async { Err("This model host does not support voice sessions".into()) })
+    }
+    /// End only the session owned by this channel.
+    #[doc(hidden)]
+    fn leave_voice<'a>(&'a self, _session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
     /// Reserve a name while its owner installs a room-scoped strategy on all voice channels.
     #[doc(hidden)]
     fn reserve_voice_tool(

@@ -1116,12 +1116,9 @@ reason = "Python's private dataclass fields, the delivery path's own, held priva
 
 [[missing]]
 python = "roomkit.RoomKit"
-members = [
-    "bind_voice_session", "connect_video", "connect_voice", "disconnect_video",
-    "disconnect_voice",
-]
+members = ["connect_video", "disconnect_video"]
 scope = "media"
-reason = "not in 0.x: voice and video"
+reason = "Video session entry points belong to the video port."
 
 [[exception]]
 rust = "roomkit_ai::ToolPolicy::resolve"
@@ -2403,12 +2400,6 @@ rust = "roomkit::voice::VoiceBackend"
 members = ["start_listening", "on_dtmf_received"]
 approved = "2026-12-12"
 reason = "language: the Python channel discovers these optional transport methods at runtime. Rust requires trait methods with no-op defaults."
-
-[[missing]]
-python = "roomkit.RoomKit.join"
-params = ["connection"]
-scope = "media"
-reason = "The realtime transport connection belongs to the realtime session API."
 
 [[exception]]
 rust = "roomkit::voice::VoiceChannelSession"

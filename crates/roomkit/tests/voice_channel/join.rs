@@ -25,7 +25,7 @@ impl VoiceBackend for Calls {
         room: &'a RoomId,
         participant: &'a ParticipantId,
         channel: &'a ChannelId,
-        _: Option<roomkit::model::Metadata>,
+        metadata: Option<roomkit::model::Metadata>,
     ) -> VoiceFuture<'a, Arc<VoiceSession>> {
         Box::pin(async move {
             let session = Arc::new(VoiceSession::new(
@@ -33,7 +33,10 @@ impl VoiceBackend for Calls {
                 room.clone(),
                 participant.clone(),
                 channel.clone(),
-                VoiceSessionOptions::default(),
+                VoiceSessionOptions {
+                    metadata: metadata.unwrap_or_default(),
+                    ..Default::default()
+                },
             ));
             self.ready.lock().unwrap().as_ref().unwrap()(Arc::clone(&session));
             *self.connecting.lock().unwrap() = Some(Arc::clone(&session));
@@ -204,5 +207,110 @@ async fn refusing_an_ended_direct_session_leaves_the_slot_free() -> Result<(), C
     let current = session();
     voice.bind_session(Arc::clone(&current), &room, binding)?;
     voice.unbind_session(&current);
+    Ok(())
+}
+
+// Python: tests/test_voice.py::test_connect_voice_creates_session, test_disconnect_voice,
+// tests/test_session_started.py::test_connect_voice_auto_greet_deprecated.
+#[tokio::test]
+#[allow(
+    deprecated,
+    reason = "the compatibility calls are the subject of this test"
+)]
+async fn compatibility_calls_follow_the_same_binding_and_transport() -> Result<(), ChannelError> {
+    let calls = Arc::new(Calls::default());
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(calls.clone()),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    kit.attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let participant = ParticipantId::new("alice")?;
+    calls.resume.notify_one();
+    let session = kit
+        .connect_voice(
+            &room,
+            &participant,
+            &id,
+            roomkit::ConnectVoiceOptions {
+                auto_greet: true,
+                metadata: Some(roomkit::model::Metadata::from_iter([(
+                    "locale".into(),
+                    json!("fr"),
+                )])),
+            },
+        )
+        .await?;
+    assert_eq!(session.participant_id, participant);
+    assert_eq!(session.metadata.lock().unwrap()["locale"], "fr");
+    assert!(voice.bound_input(&session).is_some());
+    kit.disconnect_voice(&session).await?;
+    tokio::time::timeout(Duration::from_secs(2), calls.disconnected.notified()).await?;
+    assert!(voice.bound_input(&session).is_none());
+
+    let pushed = Arc::new(VoiceSession::new(
+        "incoming".into(),
+        room.clone(),
+        participant,
+        id.clone(),
+        VoiceSessionOptions::default(),
+    ));
+    kit.bind_voice_session(pushed.clone(), &room, &id).await?;
+    assert!(voice.bound_input(&pushed).is_some());
+    kit.leave(&pushed).await?;
+    assert!(voice.bound_input(&pushed).is_none());
+    kit.close().await?;
+    Ok(())
+}
+
+// Python: tests/test_voice.py::test_connect_voice_without_backend_raises,
+// test_disconnect_voice_without_channel_is_noop.
+#[tokio::test]
+#[allow(deprecated, reason = "exercise the compatibility entry point")]
+async fn the_kit_backend_does_not_replace_a_channel_backend() -> Result<(), ChannelError> {
+    let kit = RoomKit::new(roomkit::RoomKitOptions {
+        voice: Some(Arc::new(Calls::default())),
+        ..Default::default()
+    });
+    let id = ChannelId::new("phone")?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    let caller = ParticipantId::new("alice")?;
+    let session = VoiceSession::new(
+        "unknown".into(),
+        room.clone(),
+        caller.clone(),
+        id.clone(),
+        VoiceSessionOptions::default(),
+    );
+    kit.leave(&session).await?;
+    let voice = VoiceChannel::new(id.clone(), VoiceChannelOptions::default())?;
+    kit.register_channel(framework_aware(voice))?;
+    kit.attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let error = kit
+        .connect_voice(&room, &caller, &id, roomkit::ConnectVoiceOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<roomkit::ClassedError>()
+            .unwrap()
+            .class(),
+        "VoiceBackendNotConfiguredError"
+    );
+    kit.close().await?;
     Ok(())
 }

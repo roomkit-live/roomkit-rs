@@ -11,6 +11,8 @@ mod audio_pipeline;
 mod deferred_calls;
 #[path = "session_flows/delegations.rs"]
 mod delegations;
+#[path = "session_flows/kit.rs"]
+mod kit;
 #[path = "session_flows/reference.rs"]
 mod reference;
 use bytes::Bytes;
