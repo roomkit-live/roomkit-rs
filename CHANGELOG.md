@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Manage custom voices through `VoiceLibrary` with separate sample and consent recordings.
 - Discover realtime models and voices, open audio input before a greeting,
   and let realtime providers accept protocol events.
 - Join and leave realtime calls through `RoomKit` with a ready or deferred

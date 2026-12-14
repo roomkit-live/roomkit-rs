@@ -307,3 +307,6 @@ mod batch;
 
 #[path = "voice_channel/kit.rs"]
 mod kit;
+
+#[path = "voice_channel/library.rs"]
+mod library;

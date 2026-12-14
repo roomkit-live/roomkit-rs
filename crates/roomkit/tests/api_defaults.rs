@@ -2515,3 +2515,24 @@ fn room_recording_defaults_match_python() {
             .is_none()
     );
 }
+
+#[test]
+fn custom_voice_defaults() {
+    let made = roomkit::CustomVoice::new(roomkit::voice::VoiceInfo::new("demo"), false);
+    // roomkit.CustomVoice.__init__(expires_at) = None
+    assert!(made.expires_at.is_none());
+    // roomkit.CustomVoice.__init__(sample) = None
+    assert!(made.sample.is_none());
+
+    let design = roomkit::DesignVoiceOptions::default();
+    // roomkit.VoiceLibrary.design_voice(store) = True
+    assert!(design.store);
+    // roomkit.VoiceLibrary.design_voice(name) = None
+    assert!(design.name.is_none());
+
+    let replicate = roomkit::ReplicateVoiceOptions::default();
+    // roomkit.VoiceLibrary.replicate_voice(store) = True
+    assert!(replicate.store);
+    // roomkit.VoiceLibrary.replicate_voice(name) = None
+    assert!(replicate.name.is_none());
+}

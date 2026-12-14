@@ -2290,6 +2290,11 @@ approved = "2026-12-02"
 reason = "language: The common CaptureOptions record carries the format and limits of the mock and the device."
 
 [[exception]]
+rust = "roomkit::voice::VoiceLibraryAudio"
+approved = "2026-12-13"
+reason = "language: each required recording in VoiceLibrary.replicate_voice borrows an AudioContent, WAV bytes or a path."
+
+[[exception]]
 rust = "roomkit::voice::SttAudio"
 approved = "2026-12-03"
 reason = "language: the three audio forms accepted by STTProvider.transcribe are one enum."

@@ -113,9 +113,10 @@ pub mod voice;
 pub use delivery::voice_record::VoiceDeliveryRecord;
 #[doc(inline)]
 pub use voice::{
-    FlushSttOptions, HangUpOptions, InterruptAllOptions, InterruptOptions, PlayOptions,
-    RealtimeModelHost, SendDtmfOptions, SimpleAgcProvider, SimpleAgcProviderOptions,
-    SttLanguageLock, SttLanguageLockOptions, TtsContextConfig, VoiceChannel, VoiceChannelOptions,
+    CustomVoice, DesignVoiceOptions, FlushSttOptions, HangUpOptions, InterruptAllOptions,
+    InterruptOptions, PlayOptions, RealtimeModelHost, ReplicateVoiceOptions, SendDtmfOptions,
+    SimpleAgcProvider, SimpleAgcProviderOptions, SttLanguageLock, SttLanguageLockOptions,
+    TtsContextConfig, VoiceChannel, VoiceChannelOptions, VoiceConsentError, VoiceLibrary,
     WaitPlaybackDoneOptions, get_current_voice_session, hosts_realtime_model,
 };
 

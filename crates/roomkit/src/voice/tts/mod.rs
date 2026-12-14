@@ -16,6 +16,12 @@ mod catalog {
     }
 }
 
+fn provider_name<T: ?Sized>() -> &'static str {
+    let name = std::any::type_name::<T>();
+    let class = name.split('<').next().unwrap_or(name);
+    class.rsplit("::").next().unwrap_or(class)
+}
+
 pub(crate) fn refusal(class: &'static str, message: impl Into<String>) -> ChannelError {
     #[derive(Debug, thiserror::Error)]
     #[error("{0}")]
@@ -26,18 +32,21 @@ pub(crate) fn refusal(class: &'static str, message: impl Into<String>) -> Channe
 mod context;
 mod dialogue;
 mod filter;
+mod library;
 pub use context::{ConversationTurn, TtsContext, TtsContextLevel};
 pub use dialogue::DialogueTurn;
 pub use filter::TtsStreamFilter;
 pub(crate) use filter::spoken;
+pub use library::{
+    CustomVoice, DesignVoiceOptions, ReplicateVoiceOptions, VoiceConsentError, VoiceLibrary,
+    VoiceLibraryAudio,
+};
 
 /// A synthesizer usable independently of a voice channel.
 pub trait TtsProvider: Send + Sync + catalog::Catalog {
     /// Provider name, defaulting to the implementing type.
     fn name(&self) -> &str {
-        let name = std::any::type_name::<Self>();
-        let class = name.split('<').next().unwrap_or(name);
-        class.rsplit("::").next().unwrap_or(class)
+        provider_name::<Self>()
     }
     /// Maximum number of distinct speakers a single scripted exchange can use.
     fn max_dialogue_speakers(&self) -> usize {
