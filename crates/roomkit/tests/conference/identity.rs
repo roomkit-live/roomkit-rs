@@ -1,7 +1,7 @@
 //! Identity belongs to the record made at arrival, before any transcript.
 use super::{Meeting, Service};
 use roomkit::{
-    ConferenceCapability, ConferenceParticipant, RoomKitOptions,
+    Channel, ConferenceCapability, ConferenceParticipant, RoomKitOptions,
     identity::{IdentityFuture, IdentityResolver},
     model::{
         EventType, IdentificationStatus, Identity, IdentityId, IdentityResult, InboundMessage,
@@ -31,7 +31,7 @@ impl IdentityResolver for Directory {
     }
 }
 
-// Python: tests/conference/test_conference_identity.py::test_what_was_claimed_reaches_the_resolver_nested
+// Python: tests/conference/test_conference_identity.py::TestWhoPutTheAddressThere::test_what_was_claimed_reaches_the_resolver_nested
 #[tokio::test]
 async fn test_what_was_claimed_reaches_the_resolver_nested() {
     let directory = Arc::new(Directory::default());
@@ -59,6 +59,10 @@ async fn test_what_was_claimed_reaches_the_resolver_nested() {
     assert_eq!(person.display_name.as_deref(), Some("Bob"));
     assert_eq!(person.external_id.as_deref(), Some("external"));
     arrival.participant_id = m.alice.clone();
+    m.report(&arrival, true).await;
+    let _old = m.kit.unregister_channel(&m.channel.channel_id()).unwrap();
+    m.detach().await;
+    arrival.participant_id = ParticipantId::new("late").unwrap();
     m.report(&arrival, true).await;
     m.kit.close().await.unwrap();
     let calls = directory.0.lock().unwrap();

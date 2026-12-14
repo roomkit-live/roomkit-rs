@@ -18,17 +18,17 @@ struct Script {
     gates: Vec<Option<String>>,
 }
 
-pub(super) struct Tts {
+pub(crate) struct Tts {
     run: std::sync::Weak<Run>,
-    pub(super) calls: Mutex<Vec<String>>,
+    pub(crate) calls: Mutex<Vec<String>>,
     pub(super) voices: Mutex<Vec<Option<String>>>,
     script: Script,
-    pub(super) contexts: Mutex<Vec<Value>>,
+    pub(crate) contexts: Mutex<Vec<Value>>,
     pub(super) released: Mutex<Vec<String>>,
 }
 
 impl Tts {
-    pub(super) fn from_spec(run: &Arc<Run>, spec: Option<&Value>) -> Result<Self, ChannelError> {
+    pub(crate) fn from_spec(run: &Arc<Run>, spec: Option<&Value>) -> Result<Self, ChannelError> {
         Ok(Self {
             run: Arc::downgrade(run),
             calls: Mutex::default(),

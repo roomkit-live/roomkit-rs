@@ -65,7 +65,12 @@ const BREAKER_EVENTS: [&str; 2] = ["circuit_breaker_opened", "circuit_breaker_cl
 
 /// The framework events of a voice session (RFC §8.2, Level 3), recorded
 /// apart, under `media_events`.
-const MEDIA_EVENTS: [&str; 6] = [
+const MEDIA_EVENTS: [&str; 11] = [
+    "conference_started",
+    "conference_ended",
+    "conference_bot_grants_changed",
+    "conference_participant_joined",
+    "conference_participant_left",
     "voice_session_started",
     "voice_session_ended",
     "voice_session_ready",
@@ -179,6 +184,7 @@ pub(crate) struct Run {
     pub(crate) capture: crate::capture::Sources,
     /// The audio focuses the steps build (README, "Scripted audio focus").
     pub(crate) focus: crate::audio_focus::Focuses,
+    pub(crate) has_conference: bool,
     pub(crate) conferences: Mutex<HashMap<ChannelId, crate::conference::Fixture>>,
     pub(crate) room_recordings: crate::room_recording::Fixtures,
     pub(crate) recording_channels: crate::voice_recording::Channels,
@@ -385,6 +391,11 @@ impl Run {
             capture: crate::capture::Sources::default(),
             focus: crate::audio_focus::Focuses::default(),
             voice_channels: Mutex::default(),
+            has_conference: scenario["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|s| s["call"] == "conference.open"),
             conferences: Mutex::default(),
             room_recordings: crate::room_recording::Fixtures::default(),
             recording_channels: Mutex::default(),
@@ -837,6 +848,14 @@ impl Run {
         context: &RoomContext,
     ) {
         if !self.recording.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(e) = payload
+            && let roomkit::model::EventContent::System(s) = &e.content
+            && matches!(s.code.as_deref(), Some("speech_start" | "speech_end"))
+            && let Some(track) = s.data.get("track_id")
+        {
+            self.record_payload_hook(name,trigger,room_id,"conference",json!({"room_id":room_id,"track_id":track,"participant_id":s.data.get("participant_id")}),Some(context));
             return;
         }
         let event = payload.map_or(Value::Null, |payload| {

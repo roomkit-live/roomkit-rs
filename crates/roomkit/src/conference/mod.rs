@@ -1,4 +1,4 @@
-//! Conference admission and presence for human-only meetings (RFC §12.10).
+//! Conference admission, presence and media (RFC §12.10).
 //!
 //! Register the channel with [`crate::framework_aware`] so that it uses the
 //! room's own roster and lock. The service carries media between the clients.
@@ -9,14 +9,28 @@ mod detach;
 pub(crate) use detach::{Teardowns, reservation_error, reservation_refusal};
 mod identity;
 mod info;
+mod lane;
+mod media;
 mod metadata;
 mod models;
+mod playback;
+mod plug;
+pub use playback::{ConferenceBargeIn, ConferenceInterruptionConfig, ConferenceInterruptionScope};
+pub use plug::PlugSttOptions;
 mod presence;
+mod session;
 mod shutdown;
+mod signals;
+mod tracks;
+use crate::voice::{SttProvider, TtsProvider, pipeline::AudioPipelineConfig};
+pub use lane::{ConferenceLane, ConferenceTranscription, UtteranceTiming};
+use media::Media;
 
 pub use access::MintAccessOptions;
 pub use backend::{
-    BackendMintAccessOptions, ConferenceBackend, EnsureRoomOptions, ParticipantCallback,
+    ActiveSpeakerCallback, BackendMintAccessOptions, BotSessionEndedCallback, ConferenceBackend,
+    ConnectionQualityCallback, EnsureRoomOptions, ParticipantCallback, TrackAudioCallback,
+    TrackCallback, TrackVideoCallback,
 };
 pub use models::{
     BotSession, ConferenceAccess, ConferenceCapability, ConferenceGrants, ConferenceParticipant,
@@ -38,13 +52,25 @@ use std::{
 };
 use tokio::sync::{RwLock, watch};
 
-/// Human-only conference settings (RFC §12.10.4).
-#[derive(Clone, Debug)]
+/// Conference settings (RFC §12.10.4).
+#[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Independent admission, disclosure and ownership settings"
 )]
 pub struct ConferenceChannelOptions {
+    /// Permissions and timing for stopping bot speech.
+    pub interruption: Option<ConferenceInterruptionConfig>,
+    /// Transcribe each audio track independently.
+    pub stt: Option<Arc<dyn SttProvider>>,
+    /// Synthesize replies on the bot track.
+    pub tts: Option<Arc<dyn TtsProvider>>,
+    /// Processing stages for each subscribed audio track.
+    pub pipeline: Option<AudioPipelineConfig>,
+    /// Maximum queue length for one input track.
+    pub max_queued_frames: usize,
+    /// Also speak plain text events.
+    pub speak_text_events: bool,
     /// Reserved ID, excluded from admission and participant notifications.
     pub bot_identity: String,
     /// Explicit rights alone do not cause a bot to join.
@@ -57,7 +83,8 @@ pub struct ConferenceChannelOptions {
     pub close_room_on_detach: bool,
     /// Whether the channel owns optional media providers. The backend always closes.
     pub close_providers: bool,
-    /// Replace both backend and standard caller number keys.
+    /// Replace both backend and standard caller number keys. By default backend
+    /// keys precede `phone_number`, `phoneNumber`, `caller_id`, `callerId`, `from_number`.
     pub identity_address_keys: Option<Vec<String>>,
     /// Opt into resolving client-supplied attributes when no assertion matches.
     pub identity_trusts_unasserted_metadata: bool,
@@ -66,6 +93,12 @@ pub struct ConferenceChannelOptions {
 impl Default for ConferenceChannelOptions {
     fn default() -> Self {
         Self {
+            interruption: None,
+            stt: None,
+            tts: None,
+            pipeline: None,
+            max_queued_frames: 100,
+            speak_text_events: false,
             bot_identity: "roomkit".into(),
             bot_grants: None,
             default_grants: None,
@@ -78,7 +111,18 @@ impl Default for ConferenceChannelOptions {
     }
 }
 
+impl fmt::Debug for ConferenceChannelOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConferenceChannelOptions")
+            .field("bot_identity", &self.bot_identity)
+            .field("e2ee", &self.e2ee)
+            .field("max_queued_frames", &self.max_queued_frames)
+            .finish_non_exhaustive()
+    }
+}
+
 struct Attachment {
+    meeting: session::Meeting,
     // Dropping the last sender invalidates every outstanding authorization
     // for this binding, even if the room was reattached under the same ID.
     lifetime: watch::Sender<()>,
@@ -88,8 +132,9 @@ struct Attachment {
     collecting: bool,
 }
 
-#[derive(Default)]
 struct State {
+    leaving: BTreeMap<RoomId, BTreeMap<String, Option<&'static str>>>,
+    media: Media,
     rooms: BTreeMap<RoomId, Attachment>,
     closed: bool,
 }
@@ -100,6 +145,7 @@ struct Inner<S> {
     options: ConferenceChannelOptions,
     kit: OnceLock<WeakRoomKit<S>>,
     state: Mutex<State>,
+    changes: tokio::sync::Mutex<()>,
     shutdown: shutdown::Shutdown,
     // A close cannot release the backend while a room operation is using it.
     operations: Arc<RwLock<()>>,
@@ -129,8 +175,18 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     pub fn new(
         channel_id: ChannelId,
         backend: Arc<dyn ConferenceBackend>,
-        options: ConferenceChannelOptions,
+        mut options: ConferenceChannelOptions,
     ) -> Result<Self, RoomKitError> {
+        if options
+            .interruption
+            .as_ref()
+            .is_some_and(|p| p.strategy == crate::voice::InterruptionStrategy::Semantic)
+        {
+            return Err(RoomKitError::Value(
+                "semantic interruption requires a transcript before speech ends".into(),
+            ));
+        }
+        let media = Media::new(&mut options)?;
         if options.e2ee
             && backend.capabilities() & ConferenceCapability::E2EE == ConferenceCapability::NONE
         {
@@ -143,7 +199,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             backend,
             options,
             kit: OnceLock::new(),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                leaving: BTreeMap::new(),
+                media,
+                rooms: BTreeMap::new(),
+                closed: false,
+            }),
+            changes: tokio::sync::Mutex::new(()),
             shutdown: OnceLock::new(),
             operations: Arc::default(),
         }));
@@ -155,9 +217,21 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .0
             .backend
             .on_participant_left(channel.callback(false));
+        channel.listen();
         Ok(channel)
     }
 
+    fn background(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let held = self.kit().ok().map(|kit| {
+            kit.inner
+                .tasks
+                .track_unabortable(crate::tasks::Kind::Observer)
+        });
+        tokio::spawn(async move {
+            let _held = held;
+            work.await;
+        });
+    }
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -182,18 +256,6 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .get(room)
             .map(|a| a.lifetime.subscribe())
             .ok_or_else(|| RoomKitError::RoomNotAttached(room.clone()))
-    }
-
-    /// Start the bot if media processing needs one (RFC §12.10.4).
-    ///
-    /// # Errors
-    /// An unattached room or a transport-only meeting cannot start a bot.
-    pub async fn ensure_bot(&self, room_id: &RoomId) -> Result<BotSession, RoomKitError> {
-        let _lease = self.0.operations.read().await;
-        self.attachment(room_id)?;
-        Err(RoomKitError::ConferenceCapability(
-            "a transport-only conference has no need for a bot".into(),
-        ))
     }
 }
 
@@ -231,7 +293,21 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
 
     fn update_binding(&self, room: &RoomId, binding: &ChannelBinding) -> Result<(), ChannelError> {
         if let Some(a) = self.state().rooms.get_mut(room) {
-            a.collecting = !binding.muted && binding.access.writes();
+            let collect = !binding.muted && binding.access.writes();
+            if a.collecting == collect {
+                return Ok(());
+            }
+            a.collecting = collect;
+            let lifetime = a.lifetime.subscribe();
+            let room = room.clone();
+            let channel = self.clone();
+            let work = a.work.subscribe();
+            self.background(async move {
+                let _work = work;
+                if channel.reconcile(&room, &lifetime).await.is_err() {
+                    tracing::warn!("conference subscriptions could not be refreshed");
+                }
+            });
         }
         Ok(())
     }
@@ -241,7 +317,7 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
         room: RoomId,
         binding: ChannelBinding,
     ) -> Result<(), ChannelError> {
-        let _lease = self.0.operations.read().await;
+        let lease = self.0.operations.read().await;
         let kit = self.kit()?;
         let previous = kit
             .inner
@@ -269,8 +345,9 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
             return Err(RoomKitError::KitClosed.into());
         }
         state.rooms.insert(
-            room,
+            room.clone(),
             Attachment {
+                meeting: session::Meeting::default(),
                 lifetime: watch::Sender::new(()),
                 work: watch::Sender::new(()),
                 unit: crate::tasks::Unit::new(),
@@ -278,6 +355,9 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
                 collecting: !binding.muted && binding.access.writes(),
             },
         );
+        drop(state);
+        drop(lease);
+        self.probe(&room);
         Ok(())
     }
 
@@ -293,13 +373,14 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
         std::future::ready(Ok(default_inbound_event(self, &message, &context)))
     }
 
-    fn deliver(
+    async fn deliver(
         &self,
-        _event: RoomEvent,
+        event: RoomEvent,
         _binding: ChannelBinding,
         _context: RoomContext,
-    ) -> impl Future<Output = Result<ChannelOutput, ChannelError>> + Send {
-        std::future::ready(Ok(ChannelOutput::empty()))
+    ) -> Result<ChannelOutput, ChannelError> {
+        self.say_event(event).await?;
+        Ok(ChannelOutput::empty())
     }
 
     async fn close(&self) {

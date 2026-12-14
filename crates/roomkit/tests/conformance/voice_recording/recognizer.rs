@@ -100,7 +100,7 @@ impl Words {
     clippy::struct_excessive_bools,
     reason = "independent STT capabilities in the shared scenario format"
 )]
-pub(super) struct Scripted {
+pub(crate) struct Scripted {
     run: Weak<Run>,
     scripts: Mutex<VecDeque<Script>>,
     diarization: bool,
@@ -111,11 +111,12 @@ pub(super) struct Scripted {
     pub(super) can_hold: bool,
     pub(super) frames: tokio::sync::watch::Sender<u64>,
     batches: Arc<Mutex<Vec<Value>>>,
-    pub(super) streams: Arc<Mutex<Vec<Value>>>,
+    pub(crate) closed: std::sync::atomic::AtomicBool,
+    pub(crate) streams: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Scripted {
-    pub(super) fn from_spec(run: &Arc<Run>, spec: &Value) -> Result<Arc<Self>, ChannelError> {
+    pub(crate) fn from_spec(run: &Arc<Run>, spec: &Value) -> Result<Arc<Self>, ChannelError> {
         let config: Config = serde_json::from_value(spec.clone())?;
         Ok(Arc::new(Self {
             run: Arc::downgrade(run),
@@ -130,6 +131,7 @@ impl Scripted {
             language: config.supports_language_override,
             continuous: config.keeps_stream_across_turns,
             frames: tokio::sync::watch::Sender::default(),
+            closed: std::sync::atomic::AtomicBool::new(false),
             batches: Arc::default(),
             streams: Arc::default(),
         }))
@@ -153,6 +155,11 @@ impl Scripted {
 }
 
 impl SttProvider for Scripted {
+    fn close(&self) -> VoiceFuture<'_> {
+        self.closed
+            .store(true, std::sync::atomic::Ordering::Release);
+        Box::pin(async { Ok(()) })
+    }
     fn supports_language_override(&self) -> bool {
         self.language
     }
@@ -173,6 +180,7 @@ impl SttProvider for Scripted {
             speech_end: self.speech_end,
             language: self.language,
             frames: self.frames.clone(),
+            closed: std::sync::atomic::AtomicBool::new(false),
             batches: Arc::clone(&self.batches),
             streams: Arc::clone(&self.streams),
         }))

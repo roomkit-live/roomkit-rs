@@ -39,6 +39,32 @@ impl<S: ConversationStore> RoomKit<S> {
             code: Some(code.clone()),
             data: hook_data,
         };
+        self.conference_hook(room, trigger, content).await?;
+        let environment = self.inner.environment();
+        let event = FrameworkEvent {
+            r#type: code,
+            room_id: Some(room.clone()),
+            channel_id: Some(channel.clone()),
+            event_id: None,
+            timestamp: environment.now(),
+            data,
+        };
+        if let Some(handled) = self
+            .inner
+            .events
+            .emit_in_unit(&self.inner.tasks, event, None, unit)
+        {
+            handled.wait().await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn conference_hook(
+        &self,
+        room: &RoomId,
+        trigger: HookTrigger,
+        content: SystemContent,
+    ) -> Result<(), RoomKitError> {
         let environment = self.inner.environment();
         let mut event = RoomEvent::at(
             environment.new_event_id(),
@@ -59,21 +85,6 @@ impl<S: ConversationStore> RoomKit<S> {
                 .ok_or(RoomKitError::KitClosed)?;
             self.inner.observe_event(trigger, event).await;
             self.check_conference_resources()?;
-        }
-        let event = FrameworkEvent {
-            r#type: code,
-            room_id: Some(room.clone()),
-            channel_id: Some(channel.clone()),
-            event_id: None,
-            timestamp: environment.now(),
-            data,
-        };
-        if let Some(handled) = self
-            .inner
-            .events
-            .emit_in_unit(&self.inner.tasks, event, None, unit)
-        {
-            handled.wait().await;
         }
         Ok(())
     }

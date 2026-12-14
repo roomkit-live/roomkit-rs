@@ -1,7 +1,9 @@
-//! RFC §12.10 service calls for conferences without a media consumer.
+//! Drive an external service through the public conference callbacks.
+mod reports;
 use crate::calls::{Called, Unreadable, field, finish, optional};
 use crate::conference_backend::Service;
 use crate::run::{Run, lock};
+use crate::voice_recording::{RealtimeStages, recognizer::Scripted, synthesis::Tts};
 use roomkit::{
     Channel, ChannelError, ConferenceCapability, ConferenceChannel, ConferenceChannelOptions,
     ConferenceParticipant, RoomKitError,
@@ -17,6 +19,9 @@ pub(crate) struct Fixture {
     channel: ConferenceChannel<crate::Store>,
     backend: Arc<Service>,
     room: RoomId,
+    recognizer: Option<Arc<Scripted>>,
+    stages: Arc<RealtimeStages>,
+    tts: Option<Arc<Tts>>,
 }
 
 pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
@@ -25,10 +30,20 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "channel_id",
             "room_id",
             "stt",
+            "tts",
+            "interruption",
+            "bot_joined_at",
+            "max_queued_frames",
+            "vad",
+            "agc",
+            "denoiser",
+            "close_providers",
+            "speak_text_events",
             "address_keys",
             "identity_address_keys",
             "identity_trusts_unasserted_metadata",
             "occupants",
+            "faults",
             "capabilities",
             "e2ee",
             "bot_grants",
@@ -52,8 +67,36 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "grants",
             "attributes",
         ]),
-        "conference.ensure_bot" => Some(&["channel_id", "room_id"]),
-        "conference.read" => Some(&["channel_id", "calls"]),
+        "conference.fault" => Some(&[
+            "channel_id",
+            "method",
+            "gate",
+            "fail",
+            "ignores_cancel",
+            "after",
+        ]),
+        "conference.read" => Some(&["channel_id", "calls", "stage_calls"]),
+        "conference.publish" => Some(&["channel_id", "participant_id", "kind", "track_id"]),
+        "conference.unpublish" | "conference.mute" | "conference.unmute" | "conference.echo" => {
+            Some(&["channel_id", "track_id"])
+        }
+        "conference.feed" => Some(&[
+            "channel_id",
+            "track_id",
+            "frames",
+            "repeat",
+            "pause_ms",
+            "sample_rate",
+            "channels",
+        ]),
+        "conference.settle" => Some(&["channel_id", "track_ids"]),
+        "conference.active_speaker" => Some(&["channel_id", "participant_id"]),
+        "conference.connection_quality" => Some(&["channel_id", "participant_id", "quality"]),
+        "conference.ensure_bot" | "conference.bot_lost" | "conference.close" => {
+            Some(&["channel_id", "room_id"])
+        }
+        "conference.plug" | "conference.unplug" => Some(&["channel_id", "kind"]),
+        "conference.set_bot_grants" => Some(&["channel_id", "grants"]),
         _ => None,
     }
 }
@@ -73,15 +116,19 @@ pub(crate) fn supports(scenario: &Value) -> bool {
             return false;
         };
         if name == "conference.open" {
-            if step.get("stt") != Some(&Value::Null) {
-                return false;
-            }
             opened = true;
+        }
+        if matches!(name, "conference.plug" | "conference.unplug")
+            && !matches!(step["kind"].as_str(), Some("stt" | "tts"))
+        {
+            return false;
         }
         if step.as_object().is_some_and(|s| {
             s.keys().any(|k| {
-                !matches!(k.as_str(), "call" | "expect" | "organization_id")
-                    && !keys.contains(&k.as_str())
+                !matches!(
+                    k.as_str(),
+                    "call" | "expect" | "organization_id" | "as" | "background"
+                ) && !keys.contains(&k.as_str())
             })
         }) {
             return false;
@@ -90,7 +137,7 @@ pub(crate) fn supports(scenario: &Value) -> bool {
     opened
 }
 
-pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, Unreadable> {
+pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let id: ChannelId = field(spec, "channel_id")?;
     if name == "conference.open" {
         return open(run, spec, id).await;
@@ -99,35 +146,35 @@ pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, 
         .get(&id)
         .cloned()
         .ok_or_else(|| format!("unknown conference {id}"))?;
-    let room = optional(spec, "room_id")?.unwrap_or(fixture.room);
-    let channel = fixture.channel;
-    let service = fixture.backend;
+    let room = optional(spec, "room_id")?.unwrap_or_else(|| fixture.room.clone());
+    let channel = &fixture.channel;
+    let service = &fixture.backend;
     let result = match name {
-        "conference.read" => {
-            let names: Option<Vec<Value>> = optional(spec, "calls")?;
-            let calls: Vec<Value> = lock(&service.calls)
-                .iter()
-                .filter(|c| {
-                    names
-                        .as_ref()
-                        .is_none_or(|names| names.contains(&c["call"]))
-                })
-                .cloned()
-                .collect();
-            let info = channel.info();
-            let bots: Vec<_> = info
-                .get("rooms")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-                .filter(|(_, r)| r["bot_present"] == true)
-                .map(|(room, _)| room)
-                .collect();
-            Ok(json!({"calls":calls,"info":info,"bots":bots}))
+        "conference.fault" => {
+            lock(&service.faults)
+                .push(serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?);
+            Ok(Value::Null)
         }
-        "conference.ensure_bot" => finish(run, name, channel.ensure_bot(&room).await, |bot| {
-            json!(bot.id)
-        }),
+        "conference.read" => Ok(read(&fixture, spec)?),
+        "conference.ensure_bot" => finish(
+            run,
+            name,
+            match channel.ensure_bot(&room).await {
+                Err(e) if !e.is::<RoomKitError>() => {
+                    return Ok(Err(crate::errors::named("backend_failed")));
+                }
+                r => r.map_err(kit_error),
+            },
+            |bot| json!({"id":bot.id,"room_id":bot.room_id,"identity":bot.identity}),
+        ),
+        "conference.close" => finish(run, name, channel.close().await, |()| Value::Null),
+        "conference.set_bot_grants" => {
+            channel.set_bot_grants(field(spec, "grants")?).await;
+            Ok(Value::Null)
+        }
+        "conference.plug" | "conference.unplug" => {
+            return reports::change(run, &fixture, name, spec).await;
+        }
         "conference.mint" => {
             let options = MintAccessOptions {
                 grants: optional(spec, "grants")?,
@@ -145,15 +192,75 @@ pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, 
             )
         }
         "conference.join" | "conference.leave" => {
-            let participant = arrival(&service, &room, spec)?;
+            let participant = arrival(service, &room, spec)?;
             let reported = service
                 .report(&room, participant, name == "conference.join")
                 .await;
             finish(run, name, reported.map_err(kit_error), |()| Value::Null)
         }
-        _ => return Err(format!("unknown conference call {name}")),
+        _ => return reports::notify(run, &fixture, name, spec).await,
     };
     Ok(result)
+}
+
+fn read(fixture: &Fixture, spec: &Value) -> Result<Value, Unreadable> {
+    let service = &fixture.backend;
+    let channel = &fixture.channel;
+    let names: Option<Vec<Value>> = optional(spec, "calls")?;
+    let calls: Vec<Value> = lock(&service.calls)
+        .iter()
+        .filter(|c| {
+            names
+                .as_ref()
+                .is_none_or(|names| names.contains(&c["call"]))
+        })
+        .cloned()
+        .collect();
+    let info = channel.info();
+    let bots: Vec<_> = lock(&service.bots)
+        .iter()
+        .map(|(b, g)| json!({"session":b.id,"room_id":b.room_id,"grants":g}))
+        .collect();
+    let stages = fixture.stages.read(
+        &spec
+            .get("stage_calls")
+            .map_or_else(|| json!({}), |calls| json!({"calls":calls})),
+    )?;
+    let streams = fixture
+        .recognizer
+        .as_ref()
+        .map(|s| lock(&s.streams).clone())
+        .unwrap_or_default();
+    let mut closed = Vec::new();
+    if fixture
+        .recognizer
+        .as_ref()
+        .is_some_and(|s| s.closed.load(std::sync::atomic::Ordering::Acquire))
+    {
+        closed.push("stt");
+    }
+    let utterances: Vec<_> = lock(&service.utterances)
+        .iter()
+        .map(|(id, done)| json!({"session":id,"complete":done}))
+        .collect();
+    let contexts = fixture
+        .tts
+        .as_ref()
+        .map(|t| lock(&t.contexts).clone())
+        .unwrap_or_default();
+    let dropped: std::collections::BTreeMap<_, _> = channel
+        .active_lanes()
+        .into_iter()
+        .map(|(id, lane)| (id, lane.dropped_frames()))
+        .collect();
+    let spoken = fixture
+        .tts
+        .as_ref()
+        .map(|t| lock(&t.calls).clone())
+        .unwrap_or_default();
+    Ok(
+        json!({"calls":calls,"info":info,"bots":bots,"stages":stages,"stt_streams":streams,"synthesized":spoken,"utterances":utterances,"tts_contexts":contexts,"lane_dropped":dropped,"closed":closed}),
+    )
 }
 
 fn arrival(
@@ -189,13 +296,16 @@ fn kit_error(error: ChannelError) -> RoomKitError {
     }
 }
 
-async fn open(run: &Run, spec: &Value, id: ChannelId) -> Result<Called, Unreadable> {
+fn service(run: &Arc<Run>, spec: &Value) -> Result<Service, Unreadable> {
     let mut capabilities = ConferenceCapability::NONE;
     for capability in spec["capabilities"].as_array().into_iter().flatten() {
-        if capability != "e2ee" {
-            return Err(format!("unsupported conference capability {capability}"));
-        }
-        capabilities = capabilities | ConferenceCapability::E2EE;
+        capabilities = capabilities
+            | match capability.as_str() {
+                Some("e2ee") => ConferenceCapability::E2EE,
+                Some("bot_grant_update") => ConferenceCapability::BOT_GRANT_UPDATE,
+                Some("active_speaker") => ConferenceCapability::ACTIVE_SPEAKER,
+                _ => return Err(format!("unsupported conference capability {capability}")),
+            };
     }
     let occupants = optional::<Vec<ParticipantId>>(spec, "occupants")?
         .unwrap_or_default()
@@ -204,8 +314,61 @@ async fn open(run: &Run, spec: &Value, id: ChannelId) -> Result<Called, Unreadab
         .collect();
     let mut service = Service::with_capabilities(capabilities, occupants);
     service.address_keys = optional(spec, "address_keys")?.unwrap_or_default();
+    if let Some(date) = spec["bot_joined_at"].as_str() {
+        service.joined_at = Some(format!("{date}Z").parse().map_err(|_| "invalid bot date")?);
+    }
+    *lock(&service.faults) = optional(spec, "faults")?.unwrap_or_default();
+    let weak = Arc::downgrade(run);
+    service.hold = Some(Arc::new(move |gate| {
+        let run = weak.upgrade().unwrap();
+        Box::pin(async move {
+            run.gates.hold(&gate).await;
+        })
+    }));
+    Ok(service)
+}
+async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unreadable> {
+    let service = service(run, spec)?;
     let backend = Arc::new(service);
+    let recognizer = match spec.get("stt") {
+        Some(Value::Null) => None,
+        s => Some(Scripted::from_spec(run, s.unwrap_or(&json!({}))).map_err(|e| e.to_string())?),
+    };
+    let tts = spec
+        .get("tts")
+        .map(|v| Tts::from_spec(run, Some(v)).map(Arc::new))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let stages = Arc::new(RealtimeStages::default());
+    let pipeline = if ["vad", "agc", "denoiser"]
+        .iter()
+        .any(|k| spec.get(*k).is_some())
+    {
+        let mut sensors = spec.clone();
+        if sensors.get("vad").is_none() {
+            sensors["vad"] = json!([]);
+        }
+        if sensors["vad"].is_null() {
+            sensors.as_object_mut().unwrap().shift_remove("vad");
+        }
+        Some(stages.build(run, &sensors).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let options = ConferenceChannelOptions {
+        pipeline,
+        interruption: spec.get("interruption").map(reports::policy).transpose()?,
+        stt: recognizer
+            .clone()
+            .map(|s| -> Arc<dyn roomkit::voice::SttProvider> { s }),
+        tts: tts
+            .clone()
+            .map(|s| -> Arc<dyn roomkit::voice::TtsProvider> { s }),
+        max_queued_frames: optional(spec, "max_queued_frames")?.unwrap_or(100),
+        close_providers: optional(spec, "close_providers")?.unwrap_or(true),
+        speak_text_events: optional::<Option<bool>>(spec, "speak_text_events")?
+            .unwrap_or(Some(true))
+            .unwrap_or(false),
         identity_address_keys: optional(spec, "identity_address_keys")?,
         identity_trusts_unasserted_metadata: optional(spec, "identity_trusts_unasserted_metadata")?
             .unwrap_or_default(),
@@ -215,7 +378,6 @@ async fn open(run: &Run, spec: &Value, id: ChannelId) -> Result<Called, Unreadab
         bot_identity: optional(spec, "bot_identity")?
             .unwrap_or_else(|| ConferenceChannelOptions::default().bot_identity),
         close_room_on_detach: optional(spec, "close_room_on_detach")?.unwrap_or(false),
-        ..ConferenceChannelOptions::default()
     };
     let room = field(spec, "room_id")?;
     let result = async {
@@ -231,10 +393,25 @@ async fn open(run: &Run, spec: &Value, id: ChannelId) -> Result<Called, Unreadab
                 channel,
                 backend,
                 room,
+                recognizer,
+                stages,
+                tts,
             },
         );
         Ok(())
     }
     .await;
     Ok(finish(run, "conference.open", result, |()| Value::Null))
+}
+impl crate::ai_hooks::Scripted for roomkit::ConferenceTranscription {
+    const MEMBER: &'static str = "conference";
+    fn record(&self) -> Value {
+        json!({"room_id":self.room_id,"track_id":self.track_id,"participant_id":self.participant_id,"text":self.text})
+    }
+    fn patched(mut self, patch: &Value) -> Result<Self, String> {
+        if let Some(text) = patch.get("text") {
+            self.text = serde_json::from_value(text.clone()).map_err(|e| e.to_string())?;
+        }
+        Ok(self)
+    }
 }

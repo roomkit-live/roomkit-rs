@@ -115,6 +115,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return Err(error.into());
         }
         kit.inner.open()?;
+        if self.state().media.needed() {
+            let channel = self.clone();
+            let room = room_id.clone();
+            self.background(async move {
+                channel.try_join(&room, &lifetime).await;
+            });
+        }
         Ok(access)
     }
 }

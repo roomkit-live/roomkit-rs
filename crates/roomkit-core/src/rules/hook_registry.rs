@@ -227,6 +227,22 @@ pub enum HookTrigger {
     OnConferenceParticipantJoined,
     /// A participant disconnected from the conference (RFC §12.10.7).
     OnConferenceParticipantLeft,
+    /// Conference signal for conference track published (RFC §12.10.7).
+    OnConferenceTrackPublished,
+    /// Conference signal for conference track unpublished (RFC §12.10.7).
+    OnConferenceTrackUnpublished,
+    /// Conference signal for conference track muted (RFC §12.10.7).
+    OnConferenceTrackMuted,
+    /// Conference signal for conference track unmuted (RFC §12.10.7).
+    OnConferenceTrackUnmuted,
+    /// Conference signal for active speaker changed (RFC §12.10.7).
+    OnActiveSpeakerChanged,
+    /// Conference signal for connection quality changed (RFC §12.10.7).
+    OnConnectionQualityChanged,
+    /// Conference signal for screen share started (RFC §12.10.7).
+    OnScreenShareStarted,
+    /// Conference signal for screen share stopped (RFC §12.10.7).
+    OnScreenShareStopped,
 }
 
 /// The triggers fired on the turn executor, independent of the room owner's
@@ -310,6 +326,14 @@ impl HookTrigger {
             | Self::OnParticipantLeft
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
+            | Self::OnConferenceTrackPublished
+            | Self::OnConferenceTrackUnpublished
+            | Self::OnConferenceTrackMuted
+            | Self::OnConferenceTrackUnmuted
+            | Self::OnActiveSpeakerChanged
+            | Self::OnConnectionQualityChanged
+            | Self::OnScreenShareStarted
+            | Self::OnScreenShareStopped
             | Self::OnParticipantUpdated
             | Self::OnVerificationCompleted
             | Self::OnVerificationEnded
@@ -380,6 +404,14 @@ impl HookTrigger {
             | Self::OnParticipantLeft
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
+            | Self::OnConferenceTrackPublished
+            | Self::OnConferenceTrackUnpublished
+            | Self::OnConferenceTrackMuted
+            | Self::OnConferenceTrackUnmuted
+            | Self::OnActiveSpeakerChanged
+            | Self::OnConnectionQualityChanged
+            | Self::OnScreenShareStarted
+            | Self::OnScreenShareStopped
             | Self::OnParticipantUpdated
             | Self::OnUserInputRequired
             | Self::OnVerificationCompleted
@@ -482,6 +514,14 @@ impl HookTrigger {
             | Self::OnParticipantLeft
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
+            | Self::OnConferenceTrackPublished
+            | Self::OnConferenceTrackUnpublished
+            | Self::OnConferenceTrackMuted
+            | Self::OnConferenceTrackUnmuted
+            | Self::OnActiveSpeakerChanged
+            | Self::OnConnectionQualityChanged
+            | Self::OnScreenShareStarted
+            | Self::OnScreenShareStopped
             | Self::OnParticipantUpdated
             | Self::OnVerificationCompleted
             | Self::OnVerificationEnded

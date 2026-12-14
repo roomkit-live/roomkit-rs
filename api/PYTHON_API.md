@@ -26,6 +26,14 @@ the mapping and its tests. The check does not generate or update this document.
 | `VoiceChannelOptions::tts_filter`, `TtsStreamFilter` | `VoiceChannel(tts_filter=...)`, `TTSStreamFilter` | A cloneable streaming filter is shared as an `Arc` prototype. Each reply gets its own reset clone. `apply` filters a whole text. |
 | `TtsProvider::list_voices`, `roomkit::voice::filter_voices` | `TTSProvider.list_voices`, `filter_voices` | Pass `None` to omit any of the language, gender or query filters. |
 | `roomkit::voice::SttProvider::transcribe`, `roomkit::voice::SttProvider::transcribe_stream` | `STTProvider.transcribe`, `STTProvider.transcribe_stream` | Pass `None` to use the configured language, as when Python omits `language`. |
+| `roomkit::conference::TrackCallback` | `ConferenceBackend` | A track was published, removed, muted or unmuted. Callback arguments are `RoomId, ConferenceTrack`. |
+| `roomkit::conference::TrackAudioCallback` | `ConferenceBackend` | Input audio from a subscribed track. Callback arguments are `ConferenceTrack, AudioFrame`. |
+| `roomkit::conference::TrackVideoCallback` | `ConferenceBackend` | Input video from a subscribed track. Callback arguments are `ConferenceTrack, VideoFrame`. |
+| `roomkit::conference::ActiveSpeakerCallback` | `ConferenceBackend` | A new dominant speaker. Callback arguments are `RoomId, ParticipantId`. |
+| `roomkit::conference::ConnectionQualityCallback` | `ConferenceBackend` | A connection quality report. Callback arguments are `RoomId, ParticipantId, String`. |
+| `roomkit::conference::BotSessionEndedCallback` | `ConferenceBackend` | Unexpected loss of the bot and the reported reason. Callback arguments are `BotSession, String`. |
+| `roomkit::SessionStartedEvent::bot_session` | `SessionStartedEvent.session` | A conference passes a typed bot connection. Existing voice hooks keep their typed voice session. |
+| `roomkit::conference::ConferenceLane` | `ConferenceChannel.active_lanes` | Read-only track handle for observing queue losses and waiting for processing. |
 | `roomkit::conference::ParticipantCallback` | `ConferenceBackend.on_participant_joined`, `ConferenceBackend.on_participant_left` | A shared asynchronous callback carries a room ID and the participant the service reported. |
 | `roomkit::voice::VoiceLibraryAudio` | `VoiceLibrary.replicate_voice(sample, consent)` | Each required recording can borrow an audio content value, WAV bytes or a file path for the duration of the call. |
 | `roomkit::voice::SttAudio` | `STTProvider.transcribe(audio)` | `Content`, `Chunk` and `Frame` carry the three accepted audio types. |

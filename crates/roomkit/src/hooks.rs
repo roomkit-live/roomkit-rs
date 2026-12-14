@@ -384,6 +384,8 @@ pub struct SessionStartedEvent {
     pub participant_id: String,
     /// Live voice connection, when a voice channel started the session.
     pub session: Option<Arc<crate::voice::VoiceSession>>,
+    /// The conference connection, when the bot joined an external room.
+    pub bot_session: Option<Arc<crate::BotSession>>,
     /// When the session started.
     pub timestamp: Timestamp,
 }
@@ -404,6 +406,7 @@ impl SessionStartedEvent {
             channel_type,
             participant_id: participant_id.into(),
             session: None,
+            bot_session: None,
             timestamp: SystemEnvironment.now(),
         }
     }
@@ -421,6 +424,7 @@ impl SessionStartedEvent {
             channel_type: serde_json::from_value(content.data.get("channel_type")?.clone()).ok()?,
             participant_id: text("participant_id").unwrap_or_default().to_owned(),
             session: None,
+            bot_session: None,
             timestamp: payload.created_at,
         })
     }
@@ -466,8 +470,6 @@ impl HookPayload for RoomEvent {
                     | HookTrigger::BeforeTts
                     | HookTrigger::BeforeBridgeAudio
                     | HookTrigger::AfterTts
-                    | HookTrigger::OnSpeechStart
-                    | HookTrigger::OnSpeechEnd
                     | HookTrigger::OnTurnComplete
                     | HookTrigger::OnTurnIncomplete
                     | HookTrigger::OnDtmf

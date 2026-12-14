@@ -102,26 +102,22 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let (Some(resolver), Some(address)) = (kit.identity_resolver(), self.address(p)) else {
             return Ok(None);
         };
-        let context = {
-            let _lease = kit
-                .inner
-                .tasks
-                .resource_leases
-                .take(|| format!("conference identity in room {room}"))
-                .ok_or(RoomKitError::KitClosed)?;
-            if kit
-                .store()
-                .get_participant(room, &p.participant_id)
-                .await?
-                .is_some()
-            {
-                return Ok(None);
-            }
-            kit.check_conference_resources()?;
-            let context = kit.inner.observed_context(room).await;
-            kit.check_conference_resources()?;
-            context
-        };
+        let context = self
+            .in_room(kit, room, lifetime, async {
+                if kit
+                    .store()
+                    .get_participant(room, &p.participant_id)
+                    .await?
+                    .is_some()
+                {
+                    return Ok(None);
+                }
+                kit.check_conference_resources()?;
+                let recent = kit.inner.config().recent_events().read_by_the_caller();
+                Ok(crate::driver::load_context(kit.store(), room, recent).await?)
+            })
+            .await?
+            .flatten();
         let Some(context) = context else {
             return Ok(None);
         };
@@ -132,9 +128,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         // lock during this lookup. The roster checks the binding again.
         let msg = self.arrival_message(room, p, address);
         let timeout = kit.identity_timeout();
-        match tokio::time::timeout(timeout, resolver.resolve(&msg, &context)).await {
-            Ok(Ok(identity)) => Ok(Some(identity)),
-            Ok(Err(_)) => {
+        let lookup = crate::unwind::unwinding(async { resolver.resolve(&msg, &context).await });
+        match tokio::time::timeout(timeout, lookup).await {
+            Ok(Ok(Ok(identity))) => Ok(Some(identity)),
+            Ok(Err(_) | Ok(Err(_))) => {
                 tracing::warn!("conference identity lookup failed");
                 Ok(None)
             }

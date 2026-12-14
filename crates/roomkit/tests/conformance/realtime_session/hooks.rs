@@ -275,6 +275,10 @@ macro_rules! register {
             HookTrigger::OnRecordingStopped => Some($apply!(turn_hook_handler::<
                 roomkit::voice::RecordingStoppedEvent,
             >($hook, $run))),
+            HookTrigger::OnSpeechStart | HookTrigger::OnSpeechEnd if $run.has_conference => None,
+            HookTrigger::OnTranscription if $run.has_conference => Some($apply!(
+                turn_hook_handler::<roomkit::ConferenceTranscription>($hook, $run)
+            )),
             HookTrigger::OnSpeechStart => Some($apply!(turn_hook_handler::<SpeechBoundary<true>>(
                 $hook, $run
             ))),
@@ -311,6 +315,11 @@ macro_rules! register {
             HookTrigger::OnTtsCancelled => Some($apply!(turn_hook_handler::<
                 roomkit::voice::TtsCancelledEvent,
             >($hook, $run))),
+            HookTrigger::OnBargeIn if $run.has_conference => {
+                Some($apply!(turn_hook_handler::<roomkit::ConferenceBargeIn>(
+                    $hook, $run
+                )))
+            }
             HookTrigger::OnBargeIn => Some($apply!(turn_hook_handler::<BargeInEvent>($hook, $run))),
             HookTrigger::OnPartialTranscription => Some($apply!(turn_hook_handler::<
                 PartialTranscriptionEvent,

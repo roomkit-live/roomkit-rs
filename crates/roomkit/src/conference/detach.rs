@@ -119,7 +119,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let reservation = registry.reserve(room, self.0.id.clone(), attachment.unit);
         if Marks::current().contains(attachment.unit) {
             let channel = self.clone();
-            tokio::spawn(async move {
+            self.background(async move {
                 let _lease = lease;
                 if channel
                     .finish_detach(attachment, reservation)
@@ -139,8 +139,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         attachment: Attachment,
         reservation: Reservation,
     ) -> Result<(), ChannelError> {
+        attachment.meeting.voice.cancel();
+        let bot = attachment.meeting.bot.clone();
+        let unit = attachment.unit;
+        for lane in attachment.meeting.lanes.values() {
+            lane.stop();
+        }
         if !attachment.drain().await {
             tracing::warn!("conference activity exceeded the detach deadline");
+        }
+        if let Some(bot) = bot
+            && self.depart(&bot).await
+        {
+            self.ended(unit, &bot).await;
         }
         if self.0.options.close_room_on_detach {
             let superseded = reservation.pending.superseded.lock().await;

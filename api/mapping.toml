@@ -44,6 +44,7 @@ builtin_payloads = ["roomkit::model::Visibility::Channels"]
 # The Python packages a Rust module's items are looked for in, in order. A
 # module not listed takes its closest listed parent's.
 [rules.packages]
+"roomkit::video" = ["roomkit.video"]
 "roomkit::recorder" = ["roomkit.recorder"]
 "roomkit::sources" = ["roomkit.sources"]
 roomkit = ["roomkit"]
@@ -1040,12 +1041,6 @@ reason = "language: the same connection block under the store module path (appro
 python = "roomkit.HookTrigger"
 members = [
     "BEFORE_BRIDGE_VIDEO",
-    "ON_ACTIVE_SPEAKER_CHANGED",
-    "ON_CONFERENCE_TRACK_MUTED", "ON_CONFERENCE_TRACK_PUBLISHED",
-    "ON_CONFERENCE_TRACK_UNMUTED", "ON_CONFERENCE_TRACK_UNPUBLISHED",
-    "ON_CONNECTION_QUALITY_CHANGED",
-    "ON_SCREEN_SHARE_STARTED",
-    "ON_SCREEN_SHARE_STOPPED",
     "ON_VIDEO_DETECTION", "ON_VIDEO_SESSION_ENDED", "ON_VIDEO_SESSION_STARTED",
     "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED", "ON_VISION_RESULT",
 ]
@@ -2294,6 +2289,46 @@ approved = "2026-12-02"
 reason = "language: The common CaptureOptions record carries the format and limits of the mock and the device."
 
 [[exception]]
+rust = "roomkit::conference::TrackCallback"
+approved = "2026-12-14"
+reason = "language: The conference service registers a reusable typed asynchronous callback for this report."
+
+[[exception]]
+rust = "roomkit::conference::TrackVideoCallback"
+approved = "2026-12-14"
+reason = "language: The conference service registers a reusable typed asynchronous callback for this report."
+
+[[exception]]
+rust = "roomkit::conference::TrackAudioCallback"
+approved = "2026-12-14"
+reason = "language: The conference service registers a reusable typed asynchronous callback for this report."
+
+[[exception]]
+rust = "roomkit::conference::ActiveSpeakerCallback"
+approved = "2026-12-14"
+reason = "language: The conference service registers a reusable typed asynchronous callback for this report."
+
+[[exception]]
+rust = "roomkit::conference::ConnectionQualityCallback"
+approved = "2026-12-14"
+reason = "language: The conference service registers a reusable typed asynchronous callback for this report."
+
+[[exception]]
+rust = "roomkit::conference::BotSessionEndedCallback"
+approved = "2026-12-14"
+reason = "language: The conference service registers a reusable typed asynchronous callback for this report."
+
+[[exception]]
+rust = "roomkit::SessionStartedEvent::bot_session"
+approved = "2026-12-14"
+reason = "language: Keep the existing typed voice session and add the typed bot session to the start event."
+
+[[exception]]
+rust = "roomkit::conference::ConferenceLane"
+approved = "2026-12-14"
+reason = "language: the active lanes map exposes a read-only handle for the lane Python returns from its internal module."
+
+[[exception]]
 rust = "roomkit::conference::ParticipantCallback"
 approved = "2026-12-14"
 reason = "language: the two conference presence callbacks share the asynchronous participant signature from the Python backend."
@@ -2505,18 +2540,12 @@ reason = "language: The trait declares whether to track failures before the firs
 
 [[missing]]
 python = "roomkit.ConferenceChannel.__init__"
-params = ["stt", "tts", "realtime", "pipeline", "interruption", "recording", "recorder", "speak_text_events", "max_queued_frames"]
+params = ["realtime", "recording", "recorder"]
 scope = "media"
 reason = "Media consumers and publishers require the conference bot and its track lanes."
 
 [[missing]]
 python = "roomkit.ConferenceChannel"
-members = ["active_lanes", "get_room_sessions", "inject_text", "may_interrupt", "plug_realtime", "plug_recording", "plug_stt", "plug_tts", "realtime_model_plugged", "set_bot_grants", "unplug_realtime", "unplug_recording", "unplug_stt", "unplug_tts", "wait_idle"]
+members = ["get_room_sessions", "inject_text", "plug_realtime", "plug_recording", "realtime_model_plugged", "unplug_realtime", "unplug_recording", "wait_idle"]
 scope = "media"
 reason = "The human-only conference has no media lanes or bot session to manage."
-
-[[missing]]
-python = "roomkit.ConferenceBackend"
-members = ["join_as_bot", "leave", "mute_track", "on_active_speaker_changed", "on_bot_session_ended", "on_connection_quality", "on_track_audio", "on_track_muted", "on_track_published", "on_track_unmuted", "on_track_unpublished", "on_track_video", "publish_audio", "publish_video", "remove_participant", "stop_playback", "subscribe_track", "unmute_track", "unsubscribe_track", "update_bot_grants"]
-scope = "media"
-reason = "Bot connections, moderation and track handling follow the conference admission and presence contract."

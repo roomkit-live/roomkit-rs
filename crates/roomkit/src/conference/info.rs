@@ -7,19 +7,27 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     pub(super) fn disclosure(&self) -> Metadata {
         let backend = &self.0.backend;
         let options = &self.0.options;
-        let rooms: Metadata = self
-            .state()
+        let state = self.state();
+        let mut rooms: Metadata = state
             .rooms
             .iter()
             .map(|(id, attachment)| (id.to_string(), room_info(attachment)))
             .collect();
+        for (id, sessions) in &state.leaving {
+            let room=rooms.entry(id.to_string()).or_insert_with(||json!({"detaching":true,"collecting":false,"active_lanes":0,"stt_active":false,"recording_active":false,"realtime_active":false}));
+            room["bot_present"] = json!(true);
+            room["leaving_session_ids"] = json!(sessions.keys().collect::<Vec<_>>());
+            room["leave_failed"] = json!(
+                sessions
+                    .iter()
+                    .filter(|(_, v)| v.is_some())
+                    .collect::<std::collections::BTreeMap<_, _>>()
+            );
+        }
         Metadata::from_iter([
             ("backend".into(), json!(backend.name())),
             ("bot_identity".into(), json!(options.bot_identity)),
-            (
-                "bot_hidden".into(),
-                json!(options.bot_grants.is_some_and(|grants| grants.hidden)),
-            ),
+            ("bot_hidden".into(), json!(state.media.grants().hidden)),
             (
                 "bot_grant_update_in_place".into(),
                 json!(
@@ -27,8 +35,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                         != ConferenceCapability::NONE
                 ),
             ),
-            ("stt_configured".into(), json!(false)),
-            ("stt_provider".into(), json!(null)),
+            ("stt_configured".into(), json!(state.media.stt.is_some())),
+            (
+                "stt_provider".into(),
+                json!(state.media.stt.as_ref().map(|p| p.name())),
+            ),
             ("realtime_configured".into(), json!(false)),
             ("realtime_provider".into(), json!(null)),
             ("vision_configured".into(), json!(false)),
@@ -41,12 +52,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
 fn room_info(attachment: &Attachment) -> Value {
     json!({
-        "bot_present": false, "bot_session_id": null, "bot_hidden": null,
+        "bot_present": attachment.meeting.bot.is_some(), "bot_session_id": attachment.meeting.bot.as_ref().map(|b|&b.id), "bot_hidden": attachment.meeting.grants.filter(|_|attachment.meeting.bot.is_some()).map(|g|g.hidden),
         "detaching": false, "leaving_session_ids": [], "leave_failed": {},
         "collecting": attachment.collecting,
-        "active_lanes": 0, "stt_active": false,
+        "active_lanes": attachment.meeting.lanes.len(), "stt_active": attachment.collecting && !attachment.meeting.lanes.is_empty(),
         "realtime_active": false, "realtime_dropped_windows": 0,
         "vision_active": false, "recording_active": false,
-        "recording_dropped_frames": 0, "bot_track_unterminated": false
+        "recording_dropped_frames": 0, "bot_track_unterminated": attachment.meeting.voice.unterminated.load(std::sync::atomic::Ordering::Acquire)
     })
 }

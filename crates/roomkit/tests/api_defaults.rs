@@ -2540,6 +2540,37 @@ fn custom_voice_defaults() {
 #[test]
 fn conference_defaults_match_python() {
     let options = roomkit::ConferenceChannelOptions::default();
+    // roomkit.ConferenceChannel.plug_stt(pipeline) = None
+    assert!(
+        roomkit::conference::PlugSttOptions::default()
+            .pipeline
+            .is_none()
+    );
+    // roomkit.ConferenceChannel.__init__(interruption) = None
+    assert!(options.interruption.is_none());
+    let policy = roomkit::ConferenceInterruptionConfig::default();
+    // roomkit.ConferenceInterruptionConfig.__init__(strategy) = <InterruptionStrategy.IMMEDIATE: 'immediate'>
+    assert_eq!(
+        policy.strategy,
+        roomkit::voice::InterruptionStrategy::Immediate
+    );
+    // roomkit.ConferenceInterruptionConfig.__init__(scope) = <ConferenceInterruptionScope.ANY: 'any'>
+    assert_eq!(policy.scope, roomkit::ConferenceInterruptionScope::Any);
+    // roomkit.ConferenceInterruptionConfig.__init__(allowlist) = <factory>
+    assert_eq!(
+        policy.allowlist,
+        Vec::<roomkit::model::ParticipantId>::new()
+    );
+    // roomkit.ConferenceChannel.__init__(stt) = None
+    assert!(options.stt.is_none());
+    // roomkit.ConferenceChannel.__init__(tts) = None
+    assert!(options.tts.is_none());
+    // roomkit.ConferenceChannel.__init__(pipeline) = None
+    assert!(options.pipeline.is_none());
+    // roomkit.ConferenceChannel.__init__(speak_text_events) = False
+    assert!(!options.speak_text_events);
+    // roomkit.ConferenceChannel.__init__(max_queued_frames) = 100
+    assert_eq!(options.max_queued_frames, 100);
     // roomkit.ConferenceChannel.__init__(identity_address_keys) = None
     assert!(options.identity_address_keys.is_none());
     // roomkit.ConferenceChannel.__init__(identity_trusts_unasserted_metadata) = False
@@ -2581,4 +2612,28 @@ fn conference_defaults_match_python() {
     assert!(access.attributes.is_none());
     // roomkit.ConferenceBackend.mint_access(display_name) = None
     assert!(access.display_name.is_none());
+}
+#[test]
+fn conference_video_frame_defaults_match_python() {
+    let frame = roomkit::video::VideoFrame::new(
+        bytes::Bytes::new(),
+        roomkit::video::VideoFrameOptions::default(),
+    )
+    .unwrap();
+    // roomkit.video.VideoFrame.__init__(codec) = 'h264'
+    assert_eq!(frame.codec, "h264");
+    // roomkit.video.VideoFrame.__init__(width) = 640
+    assert_eq!(frame.width, 640);
+    // roomkit.video.VideoFrame.__init__(height) = 480
+    assert_eq!(frame.height, 480);
+    // roomkit.video.VideoFrame.__init__(timestamp_ms) = None
+    assert!(frame.timestamp_ms.is_none());
+    // roomkit.video.VideoFrame.__init__(keyframe) = False
+    assert!(!frame.keyframe);
+    // roomkit.video.VideoFrame.__init__(sequence) = 0
+    assert_eq!(frame.sequence, 0);
+    // roomkit.video.VideoFrame.__init__(metadata) = <factory>
+    assert!(frame.metadata.is_empty());
+    assert!(frame.is_encoded());
+    assert!(!frame.is_raw());
 }

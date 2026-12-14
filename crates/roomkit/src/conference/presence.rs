@@ -33,6 +33,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
+        if joined && !self.try_join(room, &lifetime).await {
+            return Ok(());
+        }
         let identity = if joined {
             self.identify(&kit, room, &lifetime, &participant).await?
         } else {

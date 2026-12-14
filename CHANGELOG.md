@@ -8,6 +8,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Let a conference bot subscribe to audio tracks, transcribe each participant,
+  speak and accept interruptions. Inspect grants and unfinished departures.
+- Exchange typed audio and video frames with a conference backend.
 - Resolve conference arrivals from caller addresses asserted by the backend.
   Trust client-supplied addresses only when explicitly configured.
 - Admit participants to a human-only conference through an external

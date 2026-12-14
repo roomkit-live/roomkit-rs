@@ -594,13 +594,6 @@ impl<S: ConversationStore> Inner<S> {
         session: Arc<crate::voice::VoiceSession>,
         channel_type: ChannelType,
     ) {
-        let observers = self.observers(HookTrigger::OnSessionStarted, &session.room_id);
-        if observers.is_empty() {
-            return;
-        }
-        let Some(context) = self.observed_context(&session.room_id).await else {
-            return;
-        };
         let mut event = crate::SessionStartedEvent::new(
             session.room_id.clone(),
             session.channel_id.clone(),
@@ -608,6 +601,17 @@ impl<S: ConversationStore> Inner<S> {
             session.participant_id.to_string(),
         );
         event.session = Some(session);
+        self.observe_session_start(event).await;
+    }
+
+    pub(crate) async fn observe_session_start(self: &Arc<Self>, event: crate::SessionStartedEvent) {
+        let observers = self.observers(HookTrigger::OnSessionStarted, &event.room_id);
+        if observers.is_empty() {
+            return;
+        }
+        let Some(context) = self.observed_context(&event.room_id).await else {
+            return;
+        };
         let bodies = self.ordered_observers(observers, event, &context, None);
         within_kit(
             &self.telemetry,
