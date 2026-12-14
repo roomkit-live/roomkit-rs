@@ -1,7 +1,7 @@
 //! What checking a result against an output schema may cost (RFC §21.2,
 //! RMK-2336). A server writes both the schema and the result, and some
-//! schemas make the check exponential: subschemas that each apply the next
-//! twice, a meta-schema that lands back in the schema. So the engine counts
+//! schemas make the check very costly: thousands of branches tried at each
+//! value, a meta-schema that lands back in the schema. So the engine counts
 //! its own work as it checks, in steps, and stops at once past [`BASE`]
 //! steps plus [`PER`] for each value the result holds (its members' and
 //! items' values, not their names), never past [`CAP`]: the reference

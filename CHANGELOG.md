@@ -311,9 +311,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the check counts its own work and fails past 50,000 steps plus 100 per
   value the result holds, never past 5,000,000 (`Invalid schema for tool
   X: checking this result is too costly (more than N validation steps)`),
-  so a server's schema cannot keep it running for seconds, doubling with
-  each level it nests. A subschema applied again to a value is checked, and
-  counted, again, as in Python.
+  so a server's schema cannot keep it running for seconds.
 
 - An output schema whose references two engines would resolve apart fails
   the call, as in Python (RMK-2336; the conformance scenario
@@ -786,7 +784,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - An MCP tool's result the model sees no image of, and a failed call's
   words, reach the model whole past 100,000 characters, as Python hands
-  them: only a result with an image is bounded (RFC §21.2, RMK-1731).
+  them: only a result the model sees an image of is bounded (RFC §21.2,
+  RMK-1731).
 
 - An MCP request, resource read or tool call given up at its deadline, or
   dropped, tells the server with `notifications/cancelled` over stdio and
@@ -796,7 +795,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written, five seconds at most (RFC §21.2, RMK-2210).
 
 - An MCP output schema's check keeps, for the check, the result of a
-  subschema applied to a value: a model closed at each level by an
+  subschema applied to an object or an array: a model closed at each level by an
   `anyOf`, a `oneOf`, an `if` or `unevaluatedItems` is checked however deep
   it nests, as Python checks it, where it was refused as too costly past 10
   to 12 levels (RFC §21.2, RMK-2615).
