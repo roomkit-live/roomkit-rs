@@ -29,6 +29,9 @@ test:
 # lot 2). `test` runs it with every feature, as the workspace builds it.
 test-core:
 	$(CARGO) test --package roomkit-core --locked
+	# Check the SDK in isolation. Other crates and tests can enable features
+	# that an application depending only on roomkit would be missing.
+	$(CARGO) check --package roomkit --lib --locked
 
 doc:
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --workspace --no-deps --all-features --locked
