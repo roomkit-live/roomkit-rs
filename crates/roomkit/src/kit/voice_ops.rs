@@ -7,7 +7,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-/// Optional settings for [RoomKit::synthesize].
+/// Optional settings for [`RoomKit::synthesize`].
 #[derive(Clone, Debug, Default)]
 pub struct SynthesizeOptions {
     /// Voice identifier, or the provider's default.
@@ -15,12 +15,12 @@ pub struct SynthesizeOptions {
 }
 
 impl<S: ConversationStore> RoomKit<S> {
-    /// The recognizer used by [Self::transcribe].
+    /// The recognizer used by [`Self::transcribe`].
     pub fn stt(&self) -> Option<&Arc<dyn SttProvider>> {
         self.inner.stt.as_ref()
     }
 
-    /// The synthesizer used by [Self::synthesize].
+    /// The synthesizer used by [`Self::synthesize`].
     pub fn tts(&self) -> Option<&Arc<dyn TtsProvider>> {
         self.inner.tts.as_ref()
     }
@@ -33,11 +33,13 @@ impl<S: ConversationStore> RoomKit<S> {
     /// Transcribe a file, preserving the recognizer's metadata.
     ///
     /// # Errors
-    /// Returns a configuration error without a recognizer, or the provider's error.
+    /// Refuses work during shutdown. Returns a configuration error without a
+    /// recognizer, or the provider's error.
     pub async fn transcribe(
         &self,
         audio: AudioContent,
     ) -> Result<TranscriptionResult, ChannelError> {
+        self.inner.open()?;
         self.stt()
             .ok_or_else(|| refusal("VoiceNotConfiguredError", "No STT provider configured"))?
             .transcribe(SttAudio::Content(audio), None)
@@ -47,12 +49,14 @@ impl<S: ConversationStore> RoomKit<S> {
     /// Return the complete file produced by the synthesizer (RFC §17.6).
     ///
     /// # Errors
-    /// Returns a configuration error without a synthesizer, or the provider's error.
+    /// Refuses work during shutdown. Returns a configuration error without a
+    /// synthesizer, or the provider's error.
     pub async fn synthesize(
         &self,
         text: &str,
         options: SynthesizeOptions,
     ) -> Result<AudioContent, ChannelError> {
+        self.inner.open()?;
         self.tts()
             .ok_or_else(|| refusal("VoiceNotConfiguredError", "No TTS provider configured"))?
             .synthesize(text, options.voice.as_deref())
@@ -60,7 +64,7 @@ impl<S: ConversationStore> RoomKit<S> {
     }
 }
 
-/// Keywords for the legacy voice connection call.
+/// Keywords for the deprecated voice connection call.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectVoiceOptions {
     /// Transport parameters forwarded to the channel.
@@ -70,10 +74,10 @@ pub struct ConnectVoiceOptions {
 }
 
 impl<S: ConversationStore> RoomKit<S> {
-    /// Originate a voice call through [Self::join].
+    /// Originate a voice call through [`Self::join`].
     ///
     /// # Errors
-    /// Returns the same admission and transport errors as [Self::join].
+    /// Returns the same admission and transport errors as [`Self::join`].
     #[deprecated(note = "use RoomKit::join instead")]
     pub async fn connect_voice(
         &self,
@@ -97,10 +101,10 @@ impl<S: ConversationStore> RoomKit<S> {
         .await
     }
 
-    /// Attach an incoming call through [Self::join].
+    /// Attach an incoming call through [`Self::join`].
     ///
     /// # Errors
-    /// Returns any admission or binding error from [Self::join].
+    /// Returns any admission or binding error from [`Self::join`].
     #[deprecated(note = "use RoomKit::join with a session instead")]
     pub async fn bind_voice_session(
         &self,
@@ -120,10 +124,10 @@ impl<S: ConversationStore> RoomKit<S> {
         Ok(())
     }
 
-    /// Disconnect through [Self::leave].
+    /// Disconnect through [`Self::leave`].
     ///
     /// # Errors
-    /// Returns any transport error from [Self::leave].
+    /// Returns any transport error from [`Self::leave`].
     #[deprecated(note = "use RoomKit::leave instead")]
     pub async fn disconnect_voice(&self, session: &VoiceSession) -> Result<(), ChannelError> {
         self.leave(session).await

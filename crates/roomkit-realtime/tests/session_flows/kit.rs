@@ -55,7 +55,7 @@ async fn kit_checks_scope_and_attachment_before_starting_either_peer() -> Result
     kit.leave(&session).await?;
     kit.leave(&session).await?;
     assert_eq!(session.state(), VoiceSessionState::Ended);
-    assert!(channel.get_room_sessions(&room()).is_empty());
+    assert_eq!(channel.get_room_sessions(&room()).len(), 0);
     for calls in [provider.calls(), transport.calls()] {
         assert_eq!(calls.iter().filter(|c| c.method == "disconnect").count(), 1);
     }
@@ -89,8 +89,8 @@ async fn kit_overlaps_the_handshakes_without_publishing_a_pending_call() -> Resu
         } => {}
         () = tokio::time::sleep(Duration::from_secs(2)) => panic!("model setup did not overlap"),
     }
-    assert!(channel.get_room_sessions(&room).is_empty());
-    assert!(transport.calls().is_empty());
+    assert_eq!(channel.get_room_sessions(&room).len(), 0);
+    assert_eq!(transport.calls(), []);
     ready.send(Arc::new("carrier")).unwrap();
     let session = tokio::time::timeout(Duration::from_secs(2), start).await??;
     assert!(session.participant_id.as_str().starts_with("participant-"));

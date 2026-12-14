@@ -116,13 +116,34 @@ pub(super) async fn wait_for(
         Ok(ended) => ended.clone().unwrap_or_default(),
         Err(_cut) => return Err(RoomKitError::ShutdownCancelled),
     };
+    // Channel panics were logged as they happened. As in Python, propagate
+    // the voice failure first so that it is observable as well.
+    if let Some(error) = failures.voice_failure {
+        return Err(RoomKitError::Runtime(error));
+    }
     if !failures.channels.is_empty() {
         return Err(RoomKitError::ExceptionGroup {
             failures: failures.channels.to_vec(),
         });
     }
-    if let Some(error) = failures.voice_failure {
-        return Err(RoomKitError::Runtime(error));
-    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_logged_channel_panic_does_not_hide_a_voice_failure()
+    -> Result<(), crate::ChannelError> {
+        let channel = ChannelId::new("call")?;
+        let (_, ended) = watch::channel(Some(Ended {
+            channels: Arc::from([(channel, "channel panic".into())]),
+            voice_failure: Some("transport close failed".into()),
+        }));
+        assert!(
+            matches!(wait_for(ended).await, Err(RoomKitError::Runtime(msg)) if msg == "transport close failed")
+        );
+        Ok(())
+    }
 }

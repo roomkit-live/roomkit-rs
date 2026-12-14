@@ -20,7 +20,7 @@ pub struct JoinOptions {
     pub metadata: Option<Metadata>,
     /// Transport to use instead of the primary backend.
     pub backend: Option<Arc<dyn VoiceBackend>>,
-    /// Realtime transport handle. A deferred SessionConnection converts to a
+    /// Realtime transport handle. A deferred `SessionConnection` converts to a
     /// single-use handle shared by clones. Classic voice ignores this field.
     pub connection: Option<VoiceConnection>,
     /// Organization scope used to find the binding.
@@ -57,7 +57,10 @@ impl JoinOptions {
             })?;
         let participant = match self.participant_id.take() {
             Some(id) => id,
-            None => ParticipantId::new(format!("participant-{}", uuid::Uuid::new_v4().simple()))?,
+            None => ParticipantId::new(format!(
+                "participant-{:08x}",
+                uuid::Uuid::new_v4().as_fields().0
+            ))?,
         };
         let session = backend
             .connect(
@@ -67,7 +70,7 @@ impl JoinOptions {
                 self.metadata.take(),
             )
             .await?;
-        Ok((session, Some(backend.clone())))
+        Ok((session, Some(Arc::clone(backend))))
     }
 }
 
@@ -83,13 +86,14 @@ impl<S: ConversationStore> RoomKit<S> {
     /// Join a voice session on a room's registered channel.
     ///
     /// # Errors
-    /// The binding is absent, the bridge is full, or the transport failed.
+    /// The kit is closing, the binding is absent, the bridge is full, or the transport failed.
     pub async fn join(
         &self,
         room_id: &RoomId,
         channel_id: &ChannelId,
         options: JoinOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
+        self.inner.open()?;
         let admitted = self
             .get_room(
                 room_id,
@@ -98,13 +102,10 @@ impl<S: ConversationStore> RoomKit<S> {
                 },
             )
             .await?;
-        let registered =
-            self.inner
-                .channel(channel_id)
-                .ok_or_else(|| RoomKitError::ChannelNotRegistered {
-                    channel_id: channel_id.clone(),
-                    message: format!("Channel {channel_id} not registered"),
-                })?;
+        let registered = self
+            .inner
+            .channel(channel_id)
+            .ok_or_else(|| RoomKitError::channel_not_registered(channel_id.clone()))?;
         let binding = self
             .get_binding(
                 room_id,
@@ -175,6 +176,9 @@ impl<S: ConversationStore> RoomKit<S> {
     /// # Errors
     /// The transport cannot disconnect. A missing channel is already detached.
     pub async fn leave(&self, session: &VoiceSession) -> Result<(), ChannelError> {
+        if self.inner.tasks.is_closing() {
+            return Ok(());
+        }
         let Some(registered) = self.inner.channel(&session.channel_id) else {
             tracing::warn!("leaving a voice session on an unregistered channel");
             return Ok(());

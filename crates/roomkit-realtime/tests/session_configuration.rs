@@ -458,8 +458,8 @@ async fn an_image_keeps_its_session_bytes_and_options_but_no_runtime_mark_copy()
 // Python: tests/test_providers/test_realtime_{models,voices}.py::test_base_available_*_is_empty.
 #[tokio::test]
 async fn realtime_catalogs_are_offline_and_survive_dynamic_dispatch() {
-    assert!(MockRealtimeProvider::available_models().is_empty());
-    assert!(MockRealtimeProvider::available_voices().is_empty());
+    assert_eq!(MockRealtimeProvider::available_models(), []);
+    assert_eq!(MockRealtimeProvider::available_voices(), []);
     assert_eq!(Toolless::available_models()[0].id, "live");
     let provider: Arc<dyn RealtimeVoiceProvider> = Arc::new(Toolless::default());
     assert_eq!(
@@ -475,14 +475,17 @@ async fn explicit_input_start_and_raw_events_never_inject_a_prompt()
     let provider = Arc::new(Toolless::default());
     let channel = RealtimeVoiceChannel::new(
         ChannelId::new("voice")?,
-        provider.clone(),
+        Arc::<Toolless>::clone(&provider),
         Arc::new(MockRealtimeTransport::new()),
         RealtimeVoiceChannelOptions::default(),
     )?;
     let session = start(&channel, Metadata::new()).await?;
     let error = channel.start_audio_stream(&session).await.unwrap_err();
     assert_eq!(error.to_string(), "audio input unavailable");
-    assert_eq!(*provider.opened.lock().unwrap(), [session.id.clone()]);
+    assert_eq!(
+        provider.opened.lock().unwrap().as_slice(),
+        std::slice::from_ref(&session.id)
+    );
     let event = Metadata::from_iter([("type".into(), json!("session.update"))]);
     let error = provider.send_event(&session, event).await.unwrap_err();
     assert_eq!(
@@ -493,7 +496,7 @@ async fn explicit_input_start_and_raw_events_never_inject_a_prompt()
         "NotImplementedError"
     );
     assert_eq!(error.to_string(), "toolless does not support send_event()");
-    assert!(provider.mock.injected_texts().is_empty());
+    assert_eq!(provider.mock.injected_texts(), []);
     channel.close().await;
     Ok(())
 }

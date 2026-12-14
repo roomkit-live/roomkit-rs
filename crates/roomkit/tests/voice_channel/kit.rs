@@ -1,4 +1,4 @@
-//! Python: tests/test_voice.py::TestRoomKitVoiceIntegration.
+//! Python: `tests/test_voice.py::TestRoomKitVoiceIntegration`.
 use super::*;
 use roomkit::{ClassedError, RoomKitOptions, SynthesizeOptions, voice::VoiceBackend};
 
@@ -48,11 +48,11 @@ async fn kit_forwards_the_file_and_voice_without_reencoding() -> Result<(), Chan
     let stt: Arc<dyn SttProvider> = Arc::new(FileSpeech);
     let tts: Arc<dyn TtsProvider> = Arc::new(FileSpeech);
     let transport = Arc::new(MockRealtimeTransport::new());
-    let voice: Arc<dyn VoiceBackend> = transport.clone();
+    let voice: Arc<dyn VoiceBackend> = Arc::<MockRealtimeTransport>::clone(&transport);
     let kit = RoomKit::new(RoomKitOptions {
-        stt: Some(stt.clone()),
-        tts: Some(tts.clone()),
-        voice: Some(voice.clone()),
+        stt: Some(Arc::clone(&stt)),
+        tts: Some(Arc::clone(&tts)),
+        voice: Some(Arc::clone(&voice)),
         ..Default::default()
     });
     assert!(Arc::ptr_eq(kit.stt().unwrap(), &stt));
