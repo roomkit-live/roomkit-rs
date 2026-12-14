@@ -8,7 +8,8 @@ use super::{
 use crate::{ChannelError, model::Metadata};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
+    thread::{self, ThreadId},
 };
 
 /// An event emitted while inspecting a frame.
@@ -78,6 +79,8 @@ pub(super) type Stream = Arc<Mutex<FilterContext>>;
 #[derive(Default, Debug)]
 struct State {
     sessions: HashMap<String, Stream>,
+    resetting: Option<ThreadId>,
+    pending: usize,
     closed: bool,
 }
 
@@ -86,14 +89,24 @@ struct State {
 pub struct VideoPipeline {
     pub(super) config: VideoPipelineConfig,
     state: Mutex<State>,
+    ready: Condvar,
     vision_closed: tokio::sync::Mutex<bool>,
 }
+struct GlobalReset<'a>(&'a VideoPipeline);
+impl Drop for GlobalReset<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.state).resetting = None;
+        self.0.ready.notify_all();
+    }
+}
+
 impl VideoPipeline {
     /// Create an empty set of stream contexts.
     pub fn new(config: VideoPipelineConfig) -> Self {
         Self {
             config,
             state: Mutex::default(),
+            ready: Condvar::new(),
             vision_closed: tokio::sync::Mutex::default(),
         }
     }
@@ -111,9 +124,32 @@ impl VideoPipeline {
         Some(Arc::clone(stream))
     }
 
+    // Admission can proceed during a global reset. Wait before entering the
+    // shared stages, outside both channel and filter locks. A reset callback
+    // feeding its own pipeline cannot wait for itself.
+    pub(super) fn ready(&self, id: &str, stream: &Stream) -> bool {
+        let mut state = lock(&self.state);
+        while let Some(owner) = state.resetting {
+            if owner == thread::current().id() {
+                return false;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        state
+            .sessions
+            .get(id)
+            .is_some_and(|s| Arc::ptr_eq(s, stream))
+    }
+
     /// Decode, resize, transform and filter a frame. A failed decoder drops it.
     pub fn process_inbound(&self, session_id: &str, frame: VideoFrame) -> Option<VideoFrame> {
         let stream = self.stream(session_id)?;
+        if !self.ready(session_id, &stream) {
+            return None;
+        }
         self.process_stream(session_id, frame, &mut lock(&stream))
     }
     // The source owns its context. Never invoke application code under
@@ -189,7 +225,7 @@ impl VideoPipeline {
             return;
         }
         state.sessions.remove(session_id);
-        let last = state.sessions.is_empty();
+        state.pending += 1;
         drop(state);
         if let Some(d) = &self.config.decoder {
             d.reset_session(session_id);
@@ -197,16 +233,26 @@ impl VideoPipeline {
         for f in &self.config.filters {
             f.reset_session(session_id);
         }
-        if last {
-            if let Some(d) = &self.config.decoder {
-                d.reset();
-            }
-            for t in &self.config.transforms {
-                t.reset();
-            }
-            for f in &self.config.filters {
-                f.reset();
-            }
+        let mut state = lock(&self.state);
+        state.pending -= 1;
+        if state.closed
+            || state.pending != 0
+            || state.resetting.is_some()
+            || !state.sessions.is_empty()
+        {
+            return;
+        }
+        state.resetting = Some(thread::current().id());
+        drop(state);
+        let _reset = GlobalReset(self);
+        if let Some(d) = &self.config.decoder {
+            d.reset();
+        }
+        for t in &self.config.transforms {
+            t.reset();
+        }
+        for f in &self.config.filters {
+            f.reset();
         }
     }
     /// Close all synchronous stages, including after a failure.

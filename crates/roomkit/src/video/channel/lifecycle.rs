@@ -1,6 +1,6 @@
 use super::{
-    Arc, Bound, ChannelBinding, ChannelError, ChannelType, RoomId, RoomKitError, VideoChannel,
-    VideoSession, lock, watch,
+    Arc, Bound, ChannelBinding, ChannelError, ChannelType, RoomId, RoomKitError, Source,
+    VideoChannel, VideoSession, lock, watch,
 };
 use crate::{
     recorder::RoomRecordingFeed,
@@ -83,6 +83,7 @@ impl VideoChannel {
         {
             return Err("video session does not match binding".into());
         }
+        let active = self.0.sources.subscribe();
         {
             let mut state = lock(&self.0.state);
             if state.closed {
@@ -96,7 +97,7 @@ impl VideoChannel {
                 .admitting
                 .insert(session.id.clone(), Arc::downgrade(session));
         }
-        let result = self.admit(session, room_id, binding);
+        let result = self.admit(session, room_id, binding, active);
         if result.is_err() {
             if let Some(bridge) = &self.0.bridge {
                 bridge.remove_session(&session.id);
@@ -111,6 +112,7 @@ impl VideoChannel {
         session: &Arc<VideoSession>,
         room_id: &RoomId,
         binding: ChannelBinding,
+        active: watch::Receiver<()>,
     ) -> Result<(), ChannelError> {
         if let Some(bridge) = &self.0.bridge {
             bridge.reserve(Arc::clone(session), room_id, Arc::clone(self.backend()))?;
@@ -150,7 +152,7 @@ impl VideoChannel {
             session: Arc::clone(session),
             binding,
             ready,
-            recording,
+            source: Source::new(self, session.id.clone(), recording, active),
             feed: None,
             last_ms: None,
             analysis: None,
@@ -254,13 +256,10 @@ impl VideoChannel {
         if let Some(feed) = bound.feed.take() {
             feed.close();
         }
-        let result = self.finish_recording(bound.recording.take());
-        self.0.pipeline.reset(&session.id);
         bound.announce::<false>(self.0.wiring.get(), true, true);
-        lock(&self.0.state).admitting.remove(&session.id);
-        result.map(|()| true)
+        Source::release(bound.source).map(|()| true)
     }
-    fn finish_recording(
+    pub(super) fn finish_recording(
         &self,
         handle: Option<super::VideoRecordingHandle>,
     ) -> Result<(), ChannelError> {
@@ -294,12 +293,11 @@ impl VideoChannel {
         if shutdown.complete {
             return Ok(());
         }
-        let (first, sessions) = {
+        let sessions = {
             let mut state = lock(&self.0.state);
-            let first = !state.closed;
             state.closed = true;
             state.ready.clear();
-            (first, std::mem::take(&mut state.sessions))
+            std::mem::take(&mut state.sessions)
         };
         let mut result = Ok(());
         for (_, bound) in sessions {
@@ -307,11 +305,15 @@ impl VideoChannel {
             if let Some(feed) = bound.feed {
                 feed.close();
             }
-            result = result.and(self.finish_recording(bound.recording));
+            result = result.and(Source::release(bound.source));
         }
+        self.0.sources.closed().await;
         let config = &self.0.pipeline.config;
-        if first && let Some(recorder) = &config.recorder {
+        if !shutdown.recorder
+            && let Some(recorder) = &config.recorder
+        {
             result = result.and(recorder.close());
+            shutdown.recorder = true;
         }
         result = result.and(self.0.pipeline.aclose().await);
         if !shutdown.direct_vision

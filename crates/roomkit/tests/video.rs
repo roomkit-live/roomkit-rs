@@ -1,6 +1,8 @@
 //! Standalone pipeline lifecycle and transport ownership (RFC §12.8).
 #[path = "video/callbacks.rs"]
 mod callbacks;
+#[path = "video/overlap.rs"]
+mod overlap;
 use roomkit::{
     ChannelError, RoomKit, RoomKitOptions, VideoChannel, VideoChannelOptions,
     model::{ChannelId, Metadata, ParticipantId, RoomId},

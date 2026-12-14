@@ -1,5 +1,6 @@
 mod frames;
 mod lifecycle;
+mod source;
 use super::{
     BridgeVideoFrameFilter, VideoBackend, VideoBridge, VideoBridgeConfig, VideoPipeline,
     VideoPipelineConfig, VideoReceivedCallback, VideoRecordingHandle, VideoSession, VisionProvider,
@@ -15,6 +16,7 @@ use crate::{
     recorder::{ChannelRecordingConfig, RoomRecordingFeed},
     turns::{ChannelTurnHooks, TurnWiring},
 };
+use source::Source;
 use std::{
     collections::HashMap,
     fmt,
@@ -61,7 +63,7 @@ struct Bound {
     binding: ChannelBinding,
     ready: bool,
     prior: Option<tokio::sync::oneshot::Receiver<()>>,
-    recording: Option<VideoRecordingHandle>,
+    source: Arc<Source>,
     feed: Option<Arc<RoomRecordingFeed>>,
     last_ms: Option<f64>,
     analysis: Option<VisionResult>,
@@ -78,6 +80,7 @@ struct State {
 }
 #[derive(Default)]
 struct Shutdown {
+    recorder: bool,
     direct_vision: bool,
     complete: bool,
 }
@@ -92,6 +95,7 @@ struct Inner {
     epoch: OnceLock<Instant>,
     runtime: OnceLock<tokio::runtime::Handle>,
     shutdown: tokio::sync::Mutex<Shutdown>,
+    sources: watch::Sender<()>,
 }
 /// Standalone bidirectional video channel. Register it directly on the kit.
 #[derive(Clone)]
@@ -123,6 +127,7 @@ impl VideoChannel {
             epoch: OnceLock::new(),
             runtime: OnceLock::new(),
             shutdown: tokio::sync::Mutex::default(),
+            sources: watch::Sender::new(()),
         }));
         let receiver = Arc::downgrade(&channel.0);
         channel

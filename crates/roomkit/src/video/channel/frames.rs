@@ -28,7 +28,7 @@ impl VideoChannel {
             * 1000.
     }
     pub(super) fn receive(&self, session: Arc<VideoSession>, frame: VideoFrame) {
-        let (stream, life) = {
+        let (stream, life, source) = {
             let state = lock(&self.0.state);
             let Some(bound) = state
                 .sessions
@@ -37,8 +37,15 @@ impl VideoChannel {
             else {
                 return;
             };
-            (Arc::clone(&bound.stream), bound.lifetime.subscribe())
+            (
+                Arc::clone(&bound.stream),
+                bound.lifetime.subscribe(),
+                Arc::clone(&bound.source),
+            )
         };
+        if !self.0.pipeline.ready(&session.id, &stream) {
+            return;
+        }
         let (frame, events) = {
             let mut ctx = lock(&stream);
             if life.has_changed().is_err() {
@@ -50,7 +57,7 @@ impl VideoChannel {
             };
             (processed, std::mem::take(&mut ctx.events))
         };
-        let (recording, feed, taps, hooks, sample) = {
+        let (feed, taps, hooks, sample) = {
             let mut state = lock(&self.0.state);
             let Some(bound) = state
                 .sessions
@@ -66,13 +73,7 @@ impl VideoChannel {
                     self.0.options.vision_interval_ms,
                 );
             let hooks = bound.hooks.clone();
-            (
-                bound.recording.clone(),
-                bound.feed.clone(),
-                state.taps.clone(),
-                hooks,
-                sample,
-            )
+            (bound.feed.clone(), state.taps.clone(), hooks, sample)
         };
         for event in events {
             if let (Some(mut data), Some(hooks)) = (event.data, hooks.as_ref()) {
@@ -80,8 +81,9 @@ impl VideoChannel {
                 hooks.observe(&data, || {});
             }
         }
-        if let (Some(recorder), Some(handle)) = (&self.0.pipeline.config.recorder, recording)
-            && let Err(error) = recorder.tap_frame(&handle, &frame)
+        if let (Some(recorder), Some(handle)) =
+            (&self.0.pipeline.config.recorder, &source.recording)
+            && let Err(error) = recorder.tap_frame(handle, &frame)
         {
             tracing::warn!(%error,"video capture failed");
         }
