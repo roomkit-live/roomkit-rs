@@ -226,6 +226,7 @@ pub(crate) struct Inner<S> {
     pub(crate) turn_wiring: RwLock<crate::turns::TurnWiring>,
     config: RwLock<Arc<KitConfig>>,
     channels: RwLock<HashMap<ChannelId, Arc<dyn DynChannel>>>,
+    pub(crate) conference_teardowns: Arc<crate::conference::Teardowns>,
     /// The ids of the channels registered, in their registration order.
     channel_order: RwLock<Vec<ChannelId>>,
     /// The handlers of the hooks, by the payload their trigger hands them.
@@ -462,6 +463,7 @@ impl<S: ConversationStore> RoomKit<S> {
             turn_wiring: RwLock::new(crate::turns::TurnWiring::for_kit(Weak::clone(kit))),
             config: RwLock::new(Arc::new(config)),
             channels: RwLock::new(HashMap::new()),
+            conference_teardowns: Arc::default(),
             channel_order: RwLock::new(Vec::new()),
             declared_verbs: crate::turns::declared::DeclaredVerbs::default(),
             hooks: RwLock::new(HashMap::new()),

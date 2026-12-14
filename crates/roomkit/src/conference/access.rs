@@ -37,6 +37,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
         let kit = self.kit()?;
         if options.organization_id.is_some() {
+            let _read = kit
+                .inner
+                .tasks
+                .resource_leases
+                .take(|| format!("conference organization in room {room_id}"))
+                .ok_or(RoomKitError::KitClosed)?;
             kit.get_room(
                 room_id,
                 GetRoomOptions {
@@ -44,6 +50,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 },
             )
             .await?;
+            kit.check_conference_resources()?;
         }
         let mut lifetime = self.attachment(room_id)?;
         if participant_id.as_str() == self.0.options.bot_identity {
@@ -70,14 +77,20 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         };
         let access = {
             let _lease = self.0.operations.read().await;
-            let _request = self.mint_lease(room_id, &lifetime)?;
+            let (unit, _request) = self.activity(room_id, &lifetime)?;
+            let mint = crate::tasks::Marks::current().with(unit).scoped(async {
+                self.0
+                    .backend
+                    .mint_access(room_id, participant_id, grants, request)
+                    .await
+            });
             tokio::select! {
                 biased;
                 _ = lifetime.changed() => {
                     tracing::warn!("conference access cancelled, check for a credential at the backend");
                     return Err(RoomKitError::RoomNotAttached(room_id.clone()).into());
                 }
-                result = self.0.backend.mint_access(room_id, participant_id, grants, request) => result?,
+                result = mint => result?,
             }
         };
         // A ban may have landed while the backend was issuing the credential.

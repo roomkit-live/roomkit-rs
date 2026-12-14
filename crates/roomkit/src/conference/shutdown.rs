@@ -7,7 +7,7 @@ use std::{sync::OnceLock, time::Duration};
 use tokio::sync::watch;
 
 const SETTLE: Duration = Duration::from_millis(500);
-type Outcome = Result<(), &'static str>;
+type Outcome = Result<(), (&'static str, String)>;
 pub(super) type Shutdown = OnceLock<watch::Receiver<Option<Outcome>>>;
 
 impl<S: ConversationStore> ConferenceChannel<S> {
@@ -26,24 +26,26 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .wait_for(Option::is_some)
             .await
             .ok()
-            .and_then(|outcome| *outcome);
-        result.unwrap_or(Err("failed")).map_err(|status| {
-            let step = "closing the conference backend";
-            let issue = Metadata::from_iter([
-                ("component".into(), json!("backend")),
-                ("operation".into(), json!("close")),
-                ("step".into(), json!(step)),
-                ("status".into(), json!(status)),
-                ("detail".into(), json!("")),
-            ]);
-            RoomKitError::ConferenceClose {
-                message: format!(
-                    "Conference channel {} did not close cleanly while {step} [{status}]",
-                    self.0.id
-                ),
-                issues: vec![issue],
-            }
-        })
+            .and_then(|outcome| outcome.clone());
+        result
+            .unwrap_or_else(|| Err(("failed", "shutdown task terminated".into())))
+            .map_err(|(status, detail)| {
+                let step = "closing the conference backend";
+                let issue = Metadata::from_iter([
+                    ("component".into(), json!("backend")),
+                    ("operation".into(), json!("close")),
+                    ("step".into(), json!(step)),
+                    ("status".into(), json!(status)),
+                    ("detail".into(), json!(detail)),
+                ]);
+                RoomKitError::ConferenceClose {
+                    message: format!(
+                        "Conference channel {} did not close cleanly while {step} [{status}]",
+                        self.0.id
+                    ),
+                    issues: vec![issue],
+                }
+            })
     }
 
     fn start_shutdown(&self) -> watch::Receiver<Option<Outcome>> {
@@ -55,8 +57,16 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let (finished, completion) = watch::channel(None);
         let channel = self.clone();
         tokio::spawn(async move {
-            futures_util::future::join_all(rooms.into_values().map(super::Attachment::drain)).await;
-            let outcome = channel.release_service().await;
+            let drained =
+                futures_util::future::join_all(rooms.into_values().map(super::Attachment::drain))
+                    .await;
+            let mut outcome = channel.release_service().await;
+            if outcome.is_ok() && drained.contains(&false) {
+                outcome = Err((
+                    "timed out",
+                    "conference activity exceeded the shutdown deadline".into(),
+                ));
+            }
             finished.send_replace(Some(outcome));
         });
         completion
@@ -72,11 +82,18 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let channel = self.clone();
             tokio::spawn(async move {
                 drop(channel.0.operations.write().await);
-                if let Err(status) = channel.close_backend().await {
-                    tracing::warn!(status, "deferred conference backend shutdown failed");
+                if let Err((status, detail)) = channel.close_backend().await {
+                    tracing::warn!(
+                        status,
+                        detail,
+                        "deferred conference backend shutdown failed"
+                    );
                 }
             });
-            return Err("retained");
+            return Err((
+                "retained",
+                "waiting for conference operations to finish".into(),
+            ));
         }
         self.close_backend().await
     }
@@ -84,7 +101,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     async fn close_backend(&self) -> Outcome {
         tokio::time::timeout(DRAIN, self.0.backend.close())
             .await
-            .map_err(|_| "timed out")?
-            .map_err(|_| "failed")
+            .map_err(|_| {
+                (
+                    "timed out",
+                    format!("backend did not close within {} seconds", DRAIN.as_secs()),
+                )
+            })?
+            .map_err(|error| {
+                // An arbitrary provider error may contain a credential or a URL.
+                let detail = error.downcast_ref::<std::io::Error>().map_or_else(
+                    || "backend refused shutdown".to_owned(),
+                    |io| format!("backend I/O failure: {}", io.kind()),
+                );
+                ("failed", detail)
+            })
     }
 }

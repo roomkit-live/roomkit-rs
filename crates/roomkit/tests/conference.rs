@@ -2,6 +2,8 @@
 #![expect(clippy::unwrap_used, reason = "a test fails on a broken fixture")]
 #[path = "support/conference.rs"]
 mod backend;
+#[path = "conference/drain.rs"]
+mod drain;
 #[path = "conference/presence.rs"]
 mod presence;
 #[path = "conference/teardown.rs"]
@@ -56,8 +58,12 @@ impl Meeting {
     }
 
     async fn with_service(service: Service) -> Self {
+        Self::with_options(service, RoomKitOptions::default()).await
+    }
+
+    async fn with_options(service: Service, options: RoomKitOptions) -> Self {
         let service = Arc::new(service);
-        let kit = RoomKit::new(RoomKitOptions::default());
+        let kit = RoomKit::new(options);
         let channel = ConferenceChannel::new(
             ChannelId::new("conference").unwrap(),
             Arc::<Service>::clone(&service),

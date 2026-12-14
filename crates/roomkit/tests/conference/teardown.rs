@@ -112,11 +112,18 @@ async fn a_backend_close_failure_is_replayed_to_the_kit() {
     service.fail_close = true;
     let m = Meeting::with_service(service).await;
     for _ in 0..2 {
-        assert!(matches!(
-            m.channel.close().await,
-            Err(RoomKitError::ConferenceClose {issues, ..})
-                if issues.first().is_some_and(|issue|issue.get("status")==Some(&serde_json::json!("failed")))
-        ));
+        let error = m.channel.close().await.unwrap_err();
+        assert!(!format!("{error:?}").contains("private-token"));
+        let RoomKitError::ConferenceClose { issues, .. } = error else {
+            unreachable!("expected the shared shutdown report");
+        };
+        assert_eq!(issues.first().unwrap()["status"], "failed");
+        assert!(
+            issues.first().unwrap()["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("backend I/O failure")
+        );
     }
     assert!(
         matches!(m.kit.close().await,Err(RoomKitError::ExceptionGroup{failures}) if failures.len()==1)

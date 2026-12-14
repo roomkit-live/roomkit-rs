@@ -1,5 +1,5 @@
 //! Conference presence belongs to observers and does not enter conversation history.
-use crate::{ConversationStore, RoomKit, events::FrameworkEvent};
+use crate::{ConversationStore, RoomKit, RoomKitError, events::FrameworkEvent, tasks::Unit};
 use roomkit_core::{
     model::{
         ChannelId, ChannelType, EventContent, EventSource, EventStatus, EventType, Metadata,
@@ -10,13 +10,21 @@ use roomkit_core::{
 use serde_json::json;
 
 impl<S: ConversationStore> RoomKit<S> {
+    pub(crate) fn check_conference_resources(&self) -> Result<(), RoomKitError> {
+        if self.inner.tasks.resource_leases.is_sealed() {
+            return Err(RoomKitError::KitClosed);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn announce_conference_presence(
         &self,
         room: &RoomId,
         channel: &ChannelId,
         id: &ParticipantId,
         joined: bool,
-    ) {
+        unit: Unit,
+    ) -> Result<(), RoomKitError> {
         let (trigger, action) = if joined {
             (HookTrigger::OnConferenceParticipantJoined, "joined")
         } else {
@@ -42,7 +50,16 @@ impl<S: ConversationStore> RoomKit<S> {
         );
         event.status = EventStatus::Delivered;
         event.visibility = Visibility::Internal;
-        self.inner.observe_event(trigger, event).await;
+        {
+            let _read = self
+                .inner
+                .tasks
+                .resource_leases
+                .take(|| format!("conference observers in room {room}"))
+                .ok_or(RoomKitError::KitClosed)?;
+            self.inner.observe_event(trigger, event).await;
+            self.check_conference_resources()?;
+        }
         let event = FrameworkEvent {
             r#type: code,
             room_id: Some(room.clone()),
@@ -51,8 +68,13 @@ impl<S: ConversationStore> RoomKit<S> {
             timestamp: environment.now(),
             data,
         };
-        if let Some(handled) = self.inner.events.emit(&self.inner.tasks, event) {
+        if let Some(handled) = self
+            .inner
+            .events
+            .emit_in_unit(&self.inner.tasks, event, None, unit)
+        {
             handled.wait().await;
         }
+        Ok(())
     }
 }

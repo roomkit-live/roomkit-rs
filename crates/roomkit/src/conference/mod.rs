@@ -5,6 +5,8 @@
 mod access;
 mod backend;
 mod binding;
+mod detach;
+pub(crate) use detach::Teardowns;
 mod info;
 mod metadata;
 mod models;
@@ -69,7 +71,8 @@ struct Attachment {
     // Dropping the last sender invalidates every outstanding authorization
     // for this binding, even if the room was reattached under the same ID.
     lifetime: watch::Sender<()>,
-    mints: watch::Sender<()>,
+    work: watch::Sender<()>,
+    unit: crate::tasks::Unit,
     attached_at: crate::model::Timestamp,
     collecting: bool,
 }
@@ -88,7 +91,7 @@ struct Inner<S> {
     state: Mutex<State>,
     shutdown: shutdown::Shutdown,
     // A close cannot release the backend while a room operation is using it.
-    operations: RwLock<()>,
+    operations: Arc<RwLock<()>>,
 }
 
 /// A bidirectional audio transport with external media routing (RFC §12.10.4).
@@ -131,7 +134,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             kit: OnceLock::new(),
             state: Mutex::default(),
             shutdown: OnceLock::new(),
-            operations: RwLock::new(()),
+            operations: Arc::default(),
         }));
         channel
             .0
@@ -228,7 +231,12 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
         binding: ChannelBinding,
     ) -> Result<(), ChannelError> {
         let _lease = self.0.operations.read().await;
-        self.kit()?;
+        let kit = self.kit()?;
+        let previous = kit
+            .inner
+            .conference_teardowns
+            .before_attach(&room, &self.0.id)
+            .await?;
         if self.state().closed {
             return Err(RoomKitError::KitClosed.into());
         }
@@ -242,6 +250,9 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
                 },
             )
             .await?;
+        if let Some(mut superseded) = previous {
+            *superseded = true;
+        }
         let mut state = self.state();
         if state.closed {
             return Err(RoomKitError::KitClosed.into());
@@ -250,7 +261,8 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
             room,
             Attachment {
                 lifetime: watch::Sender::new(()),
-                mints: watch::Sender::new(()),
+                work: watch::Sender::new(()),
+                unit: crate::tasks::Unit::new(),
                 attached_at: binding.attached_at,
                 collecting: !binding.muted && binding.access.writes(),
             },
@@ -259,16 +271,7 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
     }
 
     async fn on_room_detached(&self, room: RoomId) -> Result<(), ChannelError> {
-        let _lease = self.0.operations.read().await;
-        let attached = self.state().rooms.remove(&room);
-        let Some(attachment) = attached else {
-            return Ok(());
-        };
-        attachment.drain().await;
-        if self.0.options.close_room_on_detach {
-            self.0.backend.close_room(&room).await?;
-        }
-        Ok(())
+        self.detach(room).await
     }
 
     fn handle_inbound(

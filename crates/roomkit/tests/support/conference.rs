@@ -126,7 +126,11 @@ impl ConferenceBackend for Service {
                 self.resume.notified().await;
             }
             if self.fail_close {
-                return Err("backend could not close".into());
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "private-token",
+                )
+                .into());
             }
             Ok(())
         })

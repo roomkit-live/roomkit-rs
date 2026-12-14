@@ -29,10 +29,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         if participant.participant_id.as_str() == self.0.options.bot_identity {
             return Ok(());
         }
+        let kit = self.kit()?;
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
-        let kit = self.kit()?;
         let recorded = self
             .in_room(
                 &kit,
@@ -41,9 +41,17 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 self.record(&kit, room, &participant, joined),
             )
             .await?;
-        if recorded.is_some() && lifetime.has_changed().is_ok() {
-            kit.announce_conference_presence(room, &self.0.id, &participant.participant_id, joined)
-                .await;
+        if recorded.is_some()
+            && let Ok((unit, _announcement)) = self.activity(room, &lifetime)
+        {
+            kit.announce_conference_presence(
+                room,
+                &self.0.id,
+                &participant.participant_id,
+                joined,
+                unit,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -56,7 +64,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         joined: bool,
     ) -> Result<(), RoomKitError> {
         let id = &participant.participant_id;
-        if let Some(mut existing) = kit.store().get_participant(room, id).await? {
+        let member = kit.store().get_participant(room, id).await?;
+        kit.check_conference_resources()?;
+        if let Some(mut existing) = member {
             let before = existing.clone();
             if joined {
                 self.refresh(&mut existing, participant);
