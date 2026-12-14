@@ -145,3 +145,24 @@ async fn only_human_presence_in_an_attached_room_notifies_observers() {
             .all(|e| e.data.get("participant_id") == Some(&json!("bob")))
     );
 }
+// Python: tests/conference/test_conference_metadata.py::TestWhatTheRecordKeeps::test_discarding_the_last_claim_drops_its_previous_assertion
+#[tokio::test]
+async fn test_discarding_the_last_claim_drops_its_previous_assertion() {
+    let m = Meeting::new(false).await;
+    let mut member = m.member(&m.alice).await;
+    member.metadata.insert("case".into(), json!("42"));
+    m.kit.store().update_participant(member).await.unwrap();
+    let mut arrival = ConferenceParticipant::new(m.alice.clone());
+    arrival.asserted_metadata = Some(serde_json::from_value(json!({"role":"guest"})).unwrap());
+    m.report(&arrival, true).await;
+    assert!(m.member(&m.alice).await.metadata.contains_key("conference"));
+    arrival.asserted_metadata = None;
+    arrival
+        .metadata
+        .insert("role".into(), json!("x".repeat(1025)));
+    m.report(&arrival, true).await;
+    assert_eq!(
+        json!(m.member(&m.alice).await.metadata),
+        json!({"case":"42"})
+    );
+}

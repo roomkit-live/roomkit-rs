@@ -4,6 +4,8 @@
 mod backend;
 #[path = "conference/presence.rs"]
 mod presence;
+#[path = "conference/teardown.rs"]
+mod teardown;
 use backend::Service;
 use roomkit::{
     AttachChannelOptions, Channel, ChannelError, ConferenceAccess, ConferenceCapability,
@@ -50,6 +52,10 @@ impl Meeting {
     async fn new(paused: bool) -> Self {
         let mut service = Service::with_capabilities(ConferenceCapability::E2EE, vec![]);
         service.paused = paused;
+        Self::with_service(service).await
+    }
+
+    async fn with_service(service: Service) -> Self {
         let service = Arc::new(service);
         let kit = RoomKit::new(RoomKitOptions::default());
         let channel = ConferenceChannel::new(
@@ -235,7 +241,7 @@ async fn a_ban_while_the_service_is_issuing_access_withholds_the_credential() {
     assert_eq!(m.service.calls.lock().unwrap().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn detach_then_reattach_cannot_revive_a_pending_mint() {
     let m = Meeting::new(true).await;
     let (result, ()) = tokio::join!(m.mint(), async {
@@ -254,8 +260,8 @@ async fn detach_then_reattach_cannot_revive_a_pending_mint() {
         result.unwrap_err().downcast_ref::<RoomKitError>(),
         Some(RoomKitError::RoomNotAttached(_))
     ));
-    m.channel.close().await;
-    m.channel.close().await;
+    m.channel.close().await.unwrap();
+    m.channel.close().await.unwrap();
     let calls = m.service.calls.lock().unwrap();
     let names: Vec<_> = calls
         .iter()

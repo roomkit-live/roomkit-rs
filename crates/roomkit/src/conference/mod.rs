@@ -4,10 +4,12 @@
 //! room's own roster and lock. The service carries media between the clients.
 mod access;
 mod backend;
+mod binding;
 mod info;
 mod metadata;
 mod models;
 mod presence;
+mod shutdown;
 
 pub use access::MintAccessOptions;
 pub use backend::{
@@ -67,6 +69,8 @@ struct Attachment {
     // Dropping the last sender invalidates every outstanding authorization
     // for this binding, even if the room was reattached under the same ID.
     lifetime: watch::Sender<()>,
+    mints: watch::Sender<()>,
+    attached_at: crate::model::Timestamp,
     collecting: bool,
 }
 
@@ -82,6 +86,7 @@ struct Inner<S> {
     options: ConferenceChannelOptions,
     kit: OnceLock<WeakRoomKit<S>>,
     state: Mutex<State>,
+    shutdown: shutdown::Shutdown,
     // A close cannot release the backend while a room operation is using it.
     operations: RwLock<()>,
 }
@@ -125,6 +130,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             options,
             kit: OnceLock::new(),
             state: Mutex::default(),
+            shutdown: OnceLock::new(),
             operations: RwLock::new(()),
         }));
         channel
@@ -244,6 +250,8 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
             room,
             Attachment {
                 lifetime: watch::Sender::new(()),
+                mints: watch::Sender::new(()),
+                attached_at: binding.attached_at,
                 collecting: !binding.muted && binding.access.writes(),
             },
         );
@@ -252,8 +260,12 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
 
     async fn on_room_detached(&self, room: RoomId) -> Result<(), ChannelError> {
         let _lease = self.0.operations.read().await;
-        let attached = self.state().rooms.remove(&room).is_some();
-        if attached && self.0.options.close_room_on_detach {
+        let attached = self.state().rooms.remove(&room);
+        let Some(attachment) = attached else {
+            return Ok(());
+        };
+        attachment.drain().await;
+        if self.0.options.close_room_on_detach {
             self.0.backend.close_room(&room).await?;
         }
         Ok(())
@@ -277,17 +289,12 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
     }
 
     async fn close(&self) {
-        {
-            let mut state = self.state();
-            if state.closed {
-                return;
-            }
-            state.closed = true;
-            state.rooms.clear();
+        if let Err(error) = Self::close(self).await {
+            tracing::warn!(%error, "conference shutdown failed");
         }
-        let _exclusive = self.0.operations.write().await;
-        if let Err(error) = self.0.backend.close().await {
-            tracing::warn!(%error, "closing conference backend failed");
-        }
+    }
+
+    async fn close_for_kit(&self) -> Result<(), ChannelError> {
+        Self::close(self).await.map_err(Into::into)
     }
 }

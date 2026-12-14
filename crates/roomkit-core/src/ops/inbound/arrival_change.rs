@@ -241,7 +241,9 @@ fn attach_automatically(
     binding: &ChannelBinding,
     mut context: Box<RoomContext>,
 ) -> Decision<Recorded> {
-    if !attachment::may_attach_automatically(&context, &binding.channel_id) {
+    if !attachment::may_attach_automatically(&context, &binding.channel_id)
+        || attachment::other_conference(&context, binding).is_some()
+    {
         return Decision::unwritten(Recorded::Kept(context));
     }
     context.bindings.push(binding.clone());

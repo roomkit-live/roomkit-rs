@@ -629,6 +629,7 @@ fn variant_of(error: &RoomKitError) -> (&'static str, Metadata) {
         RoomKitError::VerificationRefused { .. } => "VerificationRefused",
         RoomKitError::ConferenceAlreadyAttached(..) => "ConferenceAlreadyAttached",
         RoomKitError::ConferenceCapability(_) => "ConferenceCapability",
+        RoomKitError::ConferenceClose { .. } => "ConferenceClose",
         RoomKitError::RoomNotAttached(_) => "RoomNotAttached",
         RoomKitError::ParticipantNotAdmitted(_) => "ParticipantNotAdmitted",
         RoomKitError::Type(_) => "Type",

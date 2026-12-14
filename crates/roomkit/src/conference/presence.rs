@@ -33,17 +33,15 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return Ok(());
         };
         let kit = self.kit()?;
-        let held = kit.inner.locks.lock(room).await?;
-        let recorded = if lifetime.has_changed().is_ok() {
-            self.record(&kit, room, &participant, joined).await
-        } else {
-            Ok(())
-        };
-        if let Err(error) = held.release().await {
-            tracing::warn!(%error, "releasing conference roster lock failed");
-        }
-        recorded?;
-        if lifetime.has_changed().is_ok() {
+        let recorded = self
+            .in_room(
+                &kit,
+                room,
+                &lifetime,
+                self.record(&kit, room, &participant, joined),
+            )
+            .await?;
+        if recorded.is_some() && lifetime.has_changed().is_ok() {
             kit.announce_conference_presence(room, &self.0.id, &participant.participant_id, joined)
                 .await;
         }

@@ -758,6 +758,15 @@ pub trait Channel: Send + Sync + 'static {
         async {}
     }
 
+    /// Let a fallible shutdown participate in the kit's failure report.
+    #[doc(hidden)]
+    fn close_for_kit(&self) -> impl Future<Output = Result<(), ChannelError>> + Send {
+        async {
+            self.close().await;
+            Ok(())
+        }
+    }
+
     /// The handler the channel's tools that ask a person keep their
     /// requests in, which the kit hands its `ON_USER_INPUT_REQUIRED` hooks
     /// when it registers the channel, for the requests made outside its
@@ -977,6 +986,7 @@ pub(crate) trait DynChannel: Send + Sync + std::any::Any {
     fn restore_room_state(&self, room_id: &RoomId, state: Metadata) -> Result<(), ChannelError>;
 
     fn close(&self) -> BoxFuture<'_, ()>;
+    fn close_for_kit(&self) -> BoxFuture<'_, Result<(), ChannelError>>;
 
     fn channel_publication(&self) -> Option<crate::channel_publication::ChannelPublication>;
     fn external_tool_bridge(&self) -> Option<crate::external_tools::ExternalToolBridge>;
@@ -1185,6 +1195,10 @@ impl<C: Channel> DynChannel for C {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(Channel::close(self))
+    }
+
+    fn close_for_kit(&self) -> BoxFuture<'_, Result<(), ChannelError>> {
+        Box::pin(Channel::close_for_kit(self))
     }
 
     fn channel_publication(&self) -> Option<crate::channel_publication::ChannelPublication> {

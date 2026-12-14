@@ -250,14 +250,10 @@ impl SectionChange for AttachChange {
     ) -> Result<Decision<Attached>, LifecycleError> {
         let binding = &self.0;
         // Check the roster of bindings under the same room lock as the write.
-        if binding.channel_type == crate::model::ChannelType::CONFERENCE
-            && let Some(other) = context.bindings.iter().find(|other| {
-                other.channel_type == binding.channel_type && other.channel_id != binding.channel_id
-            })
-        {
+        if let Some(other) = attachment::other_conference(&context, binding) {
             return Err(LifecycleError::ConferenceAlreadyAttached(
                 binding.room_id.clone(),
-                other.channel_id.clone(),
+                other.clone(),
             ));
         }
         // Once the room is read, as the Python implementation refuses it

@@ -751,9 +751,9 @@ impl<S> Inner<S> {
 
     /// Closes each channel registered now, in the order of their ids, one
     /// after the other (RFC §6.1 `close`), once: a second call waits for the
-    /// first one's end. A channel whose close panics is logged and noted,
+    /// first one's end. A channel whose close fails is logged and noted,
     /// and the channels after it close all the same (RFC §12.10.4); the
-    /// channels whose close failed, each with what its panic said.
+    /// channels whose close failed, each with its error or panic message.
     pub(crate) async fn close_channels(&self) -> shutdown::ChannelFailures {
         let closed = self.channels_closed.get_or_init(|| async {
             let mut channels: Vec<(ChannelId, Arc<dyn DynChannel>)> = read(&self.channels)
@@ -765,9 +765,13 @@ impl<S> Inner<S> {
             for (channel_id, channel) in channels {
                 // The call itself within the catch: a close that panics
                 // before it returns its future is caught too.
-                let closing = async { channel.close().await };
-                if let Err(panic) = unwind::unwinding(closing).await {
-                    let message = unwind::message(&*panic);
+                let closing = async { channel.close_for_kit().await };
+                let failure = match unwind::unwinding(closing).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(panic) => Some(unwind::message(&*panic)),
+                };
+                if let Some(message) = failure {
                     tracing::error!(
                         target: "roomkit::kit",
                         channel_id = %channel_id,

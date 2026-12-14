@@ -108,6 +108,23 @@ pub fn revoked(room: &Room, channel: &ChannelId) -> bool {
     revocations(room).iter().any(|item| names(item, channel))
 }
 
+/// A room maps to one conference, regardless of how a binding is added.
+pub(crate) fn other_conference<'a>(
+    context: &'a RoomContext,
+    binding: &crate::model::ChannelBinding,
+) -> Option<&'a ChannelId> {
+    if binding.channel_type != crate::model::ChannelType::CONFERENCE {
+        return None;
+    }
+    context
+        .bindings
+        .iter()
+        .find(|other| {
+            other.channel_type == binding.channel_type && other.channel_id != binding.channel_id
+        })
+        .map(|other| &other.channel_id)
+}
+
 /// Whether the framework may attach `channel` to the room on its own, for a
 /// message arriving on it (RFC §10.1 step 2): never once the channel was
 /// detached from the room, never over a binding the room has (RFC §7.5 rule

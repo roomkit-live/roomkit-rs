@@ -16,6 +16,9 @@ pub(crate) struct Service {
     pub(crate) occupants: Vec<ConferenceParticipant>,
     pub(crate) calls: Mutex<Vec<Value>>,
     pub(crate) paused: bool,
+    pub(crate) stop: Option<Notify>,
+    pub(crate) room_stop: Option<Notify>,
+    pub(crate) fail_close: bool,
     pub(crate) requested: Notify,
     pub(crate) resume: Notify,
     join: OnceLock<ParticipantCallback>,
@@ -71,6 +74,10 @@ impl ConferenceBackend for Service {
     fn close_room<'a>(&'a self, room: &'a RoomId) -> BoxFuture<'a, Result<(), ChannelError>> {
         Box::pin(async move {
             self.record(json!({"call":"close_room","room_id":room}));
+            if let Some(stop) = &self.room_stop {
+                stop.notify_one();
+                self.resume.notified().await;
+            }
             Ok(())
         })
     }
@@ -114,6 +121,13 @@ impl ConferenceBackend for Service {
     fn close(&self) -> BoxFuture<'_, Result<(), ChannelError>> {
         Box::pin(async move {
             self.record(json!({"call":"close"}));
+            if let Some(stop) = &self.stop {
+                stop.notify_one();
+                self.resume.notified().await;
+            }
+            if self.fail_close {
+                return Err("backend could not close".into());
+            }
             Ok(())
         })
     }

@@ -1,0 +1,85 @@
+//! Scope roster work to a live local registration and a stored binding.
+use super::{Attachment, ConferenceChannel};
+use crate::{ConversationStore, RoomKit, RoomKitError, context::Section, model::RoomId};
+use std::{any::Any, sync::Arc, time::Duration};
+use tokio::sync::watch;
+
+pub(super) const DRAIN: Duration = Duration::from_secs(5);
+
+impl Attachment {
+    // A mint releases its lease before trying to reacquire the room lock.
+    // Detach already owns that lock. At the deadline, dropping the lifetime
+    // sender cancels any request that the backend has not answered.
+    pub(super) async fn drain(self) {
+        if tokio::time::timeout(DRAIN, self.mints.closed())
+            .await
+            .is_err()
+        {
+            tracing::warn!("conference access requests exceeded the drain deadline");
+        }
+    }
+}
+
+impl<S: ConversationStore> ConferenceChannel<S> {
+    pub(super) async fn in_room<T>(
+        &self,
+        kit: &RoomKit<S>,
+        room: &RoomId,
+        lifetime: &watch::Receiver<()>,
+        work: impl Future<Output = Result<T, RoomKitError>>,
+    ) -> Result<Option<T>, RoomKitError> {
+        let section = Section::enter(&kit.inner.locks, room).await?;
+        let result = section
+            .scope(async {
+                let _lease = self.0.operations.read().await;
+                if !self.bound(kit, room, lifetime).await? {
+                    return Ok(None);
+                }
+                work.await.map(Some)
+            })
+            .await;
+        section.release().await?;
+        result
+    }
+
+    async fn bound(
+        &self,
+        kit: &RoomKit<S>,
+        room: &RoomId,
+        lifetime: &watch::Receiver<()>,
+    ) -> Result<bool, RoomKitError> {
+        if lifetime.has_changed().is_err() {
+            return Ok(false);
+        }
+        let Some(stored) = kit.store().get_binding(room, &self.0.id).await? else {
+            return Ok(false);
+        };
+        let Some(registered) = kit.inner.channel(&self.0.id) else {
+            return Ok(false);
+        };
+        let channel: &dyn Any = registered.as_ref();
+        if !channel
+            .downcast_ref::<Self>()
+            .is_some_and(|current| Arc::ptr_eq(&current.0, &self.0))
+        {
+            return Ok(false);
+        }
+        Ok(self.state().rooms.get(room).is_some_and(|entry| {
+            entry.attached_at == stored.attached_at
+                && lifetime.same_channel(&entry.lifetime.subscribe())
+        }))
+    }
+
+    pub(super) fn mint_lease(
+        &self,
+        room: &RoomId,
+        lifetime: &watch::Receiver<()>,
+    ) -> Result<watch::Receiver<()>, RoomKitError> {
+        self.state()
+            .rooms
+            .get(room)
+            .filter(|entry| lifetime.same_channel(&entry.lifetime.subscribe()))
+            .map(|entry| entry.mints.subscribe())
+            .ok_or_else(|| RoomKitError::RoomNotAttached(room.clone()))
+    }
+}

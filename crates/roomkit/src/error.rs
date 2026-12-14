@@ -134,6 +134,14 @@ pub enum RoomKitError {
     /// The backend or conference configuration lacks a required feature.
     #[error("{0}")]
     ConferenceCapability(String),
+    /// Shutdown did not release all conference resources.
+    #[error("{message}")]
+    ConferenceClose {
+        /// The terminal shutdown report.
+        message: String,
+        /// Each unfinished or failed step, including component, operation and status.
+        issues: Vec<roomkit_core::model::Metadata>,
+    },
     /// The conference is no longer attached to this room.
     #[error("conference is not attached to room {0}")]
     RoomNotAttached(RoomId),
@@ -223,12 +231,11 @@ pub enum RoomKitError {
     #[error("the call was cancelled before it ended")]
     Cancelled,
     /// Python's `ExceptionGroup` of [`RoomKit::close`](crate::RoomKit::close):
-    /// every channel closed but these, whose close panicked, each with what
-    /// its panic said; the rest of the shutdown ran to its end (RFC
+    /// every channel closed but these, with each failure's message; the rest of the shutdown ran to its end (RFC
     /// §12.10.4), and every close is answered so.
     #[error("{} channel(s) failed to close; the rest of the shutdown ran to completion", failures.len())]
     ExceptionGroup {
-        /// Each channel that failed to close, and what its panic said.
+        /// Each channel that failed to close, and its error or panic message.
         failures: Vec<(ChannelId, String)>,
     },
     /// The kit is closing or closed ([`RoomKit::close`](crate::RoomKit::close),
@@ -445,6 +452,7 @@ impl RoomKitError {
             | Self::ChannelAlreadyRegistered(_)
             | Self::ConferenceAlreadyAttached(..)
             | Self::ConferenceCapability(_)
+            | Self::ConferenceClose { .. }
             | Self::RoomNotAttached(_)
             | Self::ParticipantNotAdmitted(_)
             | Self::ParticipantNotFound { .. }

@@ -68,7 +68,12 @@ pub(super) fn merge(metadata: &mut Metadata, arrival: &ConferenceParticipant) {
     unasserted.retain(|name, _| !asserted.contains_key(name));
     let asserted = bounded(asserted);
     let unasserted = bounded(unasserted);
-    if !(asserted.is_empty() && unasserted.is_empty()) {
+    if asserted.is_empty() && unasserted.is_empty() {
+        // An oversized replacement may still revoke the last assertion.
+        if !arrival.metadata.is_empty() || trusted.is_some_and(|bag| !bag.is_empty()) {
+            metadata.shift_remove("conference");
+        }
+    } else {
         metadata.insert(
             "conference".into(),
             json!({"asserted":asserted,"unasserted":unasserted}),

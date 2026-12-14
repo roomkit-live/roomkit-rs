@@ -97,7 +97,7 @@ impl<S: ConversationStore> RoomKit<S> {
     /// # Errors
     ///
     /// Every caller, the first included, receives how the shutdown ended:
-    /// [`RoomKitError::ExceptionGroup`] when a channel's close panicked,
+    /// [`RoomKitError::ExceptionGroup`] when a channel's close failed,
     /// the channels after it closed all the same and the rest of the
     /// shutdown run to its end, as the Python implementation's `close`
     /// raises its `ExceptionGroup`; [`RoomKitError::Runtime`] if the standalone

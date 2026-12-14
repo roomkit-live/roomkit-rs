@@ -7,7 +7,6 @@ use crate::{
     model::{Participant, ParticipantId, ParticipantStatus, RoomId},
 };
 use std::collections::BTreeMap;
-use tokio::sync::watch;
 
 /// Options for one human participant's conference credential.
 #[derive(Clone, Debug, Default)]
@@ -52,7 +51,15 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 RoomKitError::Value("the conference bot identity is reserved".into()).into(),
             );
         }
-        let participant = admitted(&kit, room_id, participant_id).await?;
+        let participant = self
+            .in_room(
+                &kit,
+                room_id,
+                &lifetime,
+                admitted(&kit, room_id, participant_id),
+            )
+            .await?
+            .ok_or_else(|| RoomKitError::RoomNotAttached(room_id.clone()))?;
         let grants = options
             .grants
             .or(self.0.options.default_grants)
@@ -63,6 +70,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         };
         let access = {
             let _lease = self.0.operations.read().await;
+            let _request = self.mint_lease(room_id, &lifetime)?;
             tokio::select! {
                 biased;
                 _ = lifetime.changed() => {
@@ -74,12 +82,26 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         };
         // A ban may have landed while the backend was issuing the credential.
         // Keep the remote operation outside the lock that serializes bans.
-        if let Err(error) = recheck(&kit, room_id, participant_id, &lifetime).await {
+        let check = self
+            .in_room(
+                &kit,
+                room_id,
+                &lifetime,
+                admitted(&kit, room_id, participant_id),
+            )
+            .await;
+        if let Err(error) = hand_over(
+            check,
+            room_id,
+            participant_id,
+            lifetime.has_changed().is_ok(),
+        ) {
             tracing::warn!(
                 "conference access withheld, a credential may need revocation at the backend"
             );
             return Err(error.into());
         }
+        kit.inner.open()?;
         Ok(access)
     }
 }
@@ -108,25 +130,19 @@ async fn admitted<S: ConversationStore>(
     Ok(participant)
 }
 
-async fn recheck<S: ConversationStore>(
-    kit: &RoomKit<S>,
+fn hand_over(
+    check: Result<Option<Participant>, RoomKitError>,
     room: &RoomId,
     id: &ParticipantId,
-    lifetime: &watch::Receiver<()>,
+    attached: bool,
 ) -> Result<(), RoomKitError> {
-    let held = kit.inner.locks.lock(room).await?;
-    let standing = admitted(kit, room, id).await;
-    if let Err(error) = held.release().await {
-        tracing::warn!(%error, "releasing conference admission lock failed");
-    }
-    kit.inner.open()?;
-    if lifetime.has_changed().is_err() {
-        return Err(RoomKitError::RoomNotAttached(room.clone()));
-    }
-    match standing {
+    match check {
+        _ if !attached => Err(RoomKitError::RoomNotAttached(room.clone())),
+        Ok(None) => Err(RoomKitError::RoomNotAttached(room.clone())),
+        Ok(Some(_)) => Ok(()),
         Err(RoomKitError::ParticipantNotFound { .. }) => {
             Err(RoomKitError::ParticipantNotAdmitted(id.clone()))
         }
-        result => result.map(|_| ()),
+        Err(error) => Err(error),
     }
 }

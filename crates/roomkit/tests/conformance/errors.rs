@@ -134,6 +134,7 @@ pub(crate) fn error_of(error: &RoomKitError) -> Option<Value> {
         RoomKitError::ChannelNotRegistered { .. } => named("channel_not_registered"),
         RoomKitError::ChannelNotFound { .. } => named("channel_not_bound"),
         RoomKitError::ConferenceCapability(_) => named("capability_missing"),
+        RoomKitError::ConferenceClose { .. } => named("conference_close_failed"),
         RoomKitError::ConferenceAlreadyAttached(..) => named("conference_already_attached"),
         RoomKitError::ParticipantNotAdmitted(_) => named("participant_not_admitted"),
         RoomKitError::RoomNotAttached(_) => named("room_not_attached"),
