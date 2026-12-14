@@ -257,9 +257,17 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             {
                 playing.heard.get_or_insert_with(Instant::now);
             }
+            self.record_bot(bot, &chunk);
             last = Some(chunk);
         };
-        if let Some(mut boundary) = last.filter(|c| !c.is_final) {
+        if let Some(mut boundary) = last.filter(|c| !c.is_final)
+            && self
+                .state()
+                .rooms
+                .get(&bot.room_id)
+                .and_then(|a| a.meeting.bot.as_ref())
+                .is_some_and(|b| std::ptr::eq(b.as_ref(), bot))
+        {
             boundary.is_final = true;
             boundary.data = bytes::Bytes::new();
             boundary.timestamp_ms = None;

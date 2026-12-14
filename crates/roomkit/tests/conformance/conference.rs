@@ -1,4 +1,5 @@
 //! Drive an external service through the public conference callbacks.
+pub(crate) mod record;
 mod reports;
 use crate::calls::{Called, Unreadable, field, finish, optional};
 use crate::conference_backend::Service;
@@ -22,6 +23,7 @@ pub(crate) struct Fixture {
     recognizer: Option<Arc<Scripted>>,
     stages: Arc<RealtimeStages>,
     tts: Option<Arc<Tts>>,
+    recorder: Option<Arc<record::Recorder>>,
 }
 
 pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
@@ -43,6 +45,8 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "identity_address_keys",
             "identity_trusts_unasserted_metadata",
             "occupants",
+            "recording",
+            "recorder",
             "faults",
             "capabilities",
             "e2ee",
@@ -95,7 +99,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         "conference.ensure_bot" | "conference.bot_lost" | "conference.close" => {
             Some(&["channel_id", "room_id"])
         }
-        "conference.plug" | "conference.unplug" => Some(&["channel_id", "kind"]),
+        "conference.plug" | "conference.unplug" => Some(&["channel_id", "kind", "recorder"]),
         "conference.set_bot_grants" => Some(&["channel_id", "grants"]),
         _ => None,
     }
@@ -119,7 +123,7 @@ pub(crate) fn supports(scenario: &Value) -> bool {
             opened = true;
         }
         if matches!(name, "conference.plug" | "conference.unplug")
-            && !matches!(step["kind"].as_str(), Some("stt" | "tts"))
+            && !matches!(step["kind"].as_str(), Some("stt" | "tts" | "recording"))
         {
             return false;
         }
@@ -355,7 +359,19 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
     } else {
         None
     };
+    let recording = spec.get("recording").map(record::config).transpose()?;
+    let recorder = if spec["recorder"].is_string()
+        || (recording.is_some() && spec.get("recorder").is_none())
+    {
+        Some(record::Recorder::new(run, &spec["recording"]))
+    } else {
+        None
+    };
     let options = ConferenceChannelOptions {
+        recording,
+        recorder: recorder
+            .clone()
+            .map(|r| -> Arc<dyn roomkit::recorder::MediaRecorder> { r }),
         pipeline,
         interruption: spec.get("interruption").map(reports::policy).transpose()?,
         stt: recognizer
@@ -396,6 +412,7 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
                 recognizer,
                 stages,
                 tts,
+                recorder,
             },
         );
         Ok(())

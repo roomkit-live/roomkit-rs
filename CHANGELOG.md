@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Record subscribed conference tracks and bot audio separately. Drain pending
+  writes on departure and report incomplete recordings.
 - Let a conference bot subscribe to audio tracks, transcribe each participant,
   speak and accept interruptions. Inspect grants and unfinished departures.
 - Exchange typed audio and video frames with a conference backend.

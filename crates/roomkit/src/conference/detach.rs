@@ -136,7 +136,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     async fn finish_detach(
         &self,
-        attachment: Attachment,
+        mut attachment: Attachment,
         reservation: Reservation,
     ) -> Result<(), ChannelError> {
         attachment.meeting.voice.cancel();
@@ -145,6 +145,17 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         for lane in attachment.meeting.lanes.values() {
             lane.stop();
         }
+        futures_util::future::join_all(
+            attachment
+                .meeting
+                .lanes
+                .values()
+                .map(|lane| lane.finished()),
+        )
+        .await;
+        std::mem::take(&mut attachment.meeting.captures)
+            .finish(self)
+            .await;
         if !attachment.drain().await {
             tracing::warn!("conference activity exceeded the detach deadline");
         }

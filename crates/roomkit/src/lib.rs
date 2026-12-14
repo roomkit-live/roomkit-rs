@@ -115,8 +115,9 @@ mod unwind;
 pub use conference::{
     BotSession, ConferenceAccess, ConferenceBackend, ConferenceBargeIn, ConferenceCapability,
     ConferenceChannel, ConferenceChannelOptions, ConferenceGrants, ConferenceInterruptionConfig,
-    ConferenceInterruptionScope, ConferenceParticipant, ConferenceTrack, ConferenceTranscription,
-    TrackKind, UtteranceTiming,
+    ConferenceInterruptionScope, ConferenceParticipant, ConferenceRecordingConfig,
+    ConferenceRecordingStarted, ConferenceRecordingStopped, ConferenceTrack,
+    ConferenceTranscription, TrackKind, UtteranceTiming,
 };
 pub mod voice;
 pub use delivery::voice_record::VoiceDeliveryRecord;

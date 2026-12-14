@@ -540,3 +540,12 @@ impl TurnTap {
             .clone()
     }
 }
+
+/// Wait for the selected conference recording queues to drain.
+#[doc(hidden)]
+pub async fn drain_conference_recordings<S: ConversationStore>(
+    channel: &crate::ConferenceChannel<S>,
+    ids: Option<&[String]>,
+) {
+    channel.drain_recordings(ids).await;
+}

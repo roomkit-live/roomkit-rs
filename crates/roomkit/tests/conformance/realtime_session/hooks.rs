@@ -269,6 +269,16 @@ macro_rules! register {
         };
         use roomkit_realtime::{RealtimeDelegationEvent, RealtimeTranscriptionEvent};
         match $trigger {
+            HookTrigger::OnRecordingStarted if $run.has_conference => {
+                Some($apply!(turn_hook_handler::<
+                    roomkit::ConferenceRecordingStarted,
+                >($hook, $run)))
+            }
+            HookTrigger::OnRecordingStopped if $run.has_conference => {
+                Some($apply!(turn_hook_handler::<
+                    roomkit::ConferenceRecordingStopped,
+                >($hook, $run)))
+            }
             HookTrigger::OnRecordingStarted => Some($apply!(turn_hook_handler::<
                 roomkit::voice::RecordingStartedEvent,
             >($hook, $run))),

@@ -320,6 +320,7 @@ pub(crate) async fn run_with(
     for kit in run.open_kits() {
         kit.close().await.unwrap();
     }
+    collect_conference_close(&run, &mut observed);
     if run.store().faults().owned_by("integrator") {
         // Its owner closes a store the kit left open.
         run.store().close_owned().await;
@@ -335,6 +336,17 @@ pub(crate) async fn run_with(
 /// Closes the agents' MCP servers, then reads what they were sent and
 /// what the fixture processes reported, once each ended (README,
 /// `mcp_calls`, `mcp_listings`, `processes`).
+fn collect_conference_close(run: &Run, observed: &mut Observed) {
+    if run.has_conference {
+        // The Python fixture retains hook reports through the final kit close.
+        let mut tail = lock(&run.observed);
+        observed.hook_order.append(&mut tail.hook_order);
+        for (name, mut calls) in std::mem::take(&mut tail.hooks) {
+            observed.hooks.entry(name).or_default().append(&mut calls);
+        }
+    }
+}
+
 async fn close_fixtures(run: &Run, observed: &mut Observed) {
     run.mcp.close().await;
     observed.mcp_calls = run.mcp.calls();

@@ -49,6 +49,7 @@ pub(crate) struct Service {
     pub(crate) stop: Option<Notify>,
     pub(crate) room_stop: Option<Notify>,
     pub(crate) fail_close: bool,
+    pub(crate) catch_up: bool,
     pub(crate) requested: Notify,
     pub(crate) resume: Notify,
     pub(crate) utterances: Mutex<Vec<(String, bool)>>,
@@ -294,6 +295,17 @@ impl ConferenceBackend for Service {
                 bot.joined_at = joined_at;
             }
             self.enter(json!({"call":"join_as_bot","room_id":room,"identity":identity,"grants":grants,"session":bot.id})).await?;
+            if self.catch_up {
+                let guest = ConferenceParticipant::new(ParticipantId::new("guest")?);
+                self.report(room, guest.clone(), true).await?;
+                let track = ConferenceTrack::new(
+                    "mic".into(),
+                    room.clone(),
+                    guest.participant_id,
+                    roomkit::TrackKind::Audio,
+                );
+                self.track_published.get().unwrap()(room.clone(), track).await?;
+            }
             self.bots.lock().unwrap().push((bot.clone(), grants));
             Ok(bot)
         })

@@ -7,7 +7,18 @@ use std::{sync::OnceLock, time::Duration};
 use tokio::sync::watch;
 
 const SETTLE: Duration = Duration::from_millis(500);
-type Outcome = Result<(), (&'static str, String)>;
+type Outcome = Vec<Metadata>;
+type BackendResult = Result<(), (&'static str, String)>;
+
+fn issue(component: &str, operation: &str, status: &str, detail: &str) -> Metadata {
+    Metadata::from_iter([
+        ("component".into(), json!(component)),
+        ("operation".into(), json!(operation)),
+        ("status".into(), json!(status)),
+        ("detail".into(), json!(detail)),
+        ("step".into(), json!(format!("{operation} {component}"))),
+    ])
+}
 pub(super) type Shutdown = OnceLock<watch::Receiver<Option<Outcome>>>;
 
 impl<S: ConversationStore> ConferenceChannel<S> {
@@ -27,33 +38,23 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .await
             .ok()
             .and_then(|outcome| outcome.clone());
-        result
-            .unwrap_or_else(|| Err(("failed", "shutdown task terminated".into())))
-            .map_err(|(status, detail)| {
-                let leave = detail == "conference bot departure not confirmed";
-                let step = if leave {
-                    "leaving the conference"
-                } else {
-                    "closing the conference backend"
-                };
-                let issue = Metadata::from_iter([
-                    ("component".into(), json!("backend")),
-                    (
-                        "operation".into(),
-                        json!(if leave { "leave" } else { "close" }),
-                    ),
-                    ("step".into(), json!(step)),
-                    ("status".into(), json!(status)),
-                    ("detail".into(), json!(detail)),
-                ]);
-                RoomKitError::ConferenceClose {
-                    message: format!(
-                        "Conference channel {} did not close cleanly while {step} [{status}]",
-                        self.0.id
-                    ),
-                    issues: vec![issue],
-                }
-            })
+        let issues = result.unwrap_or_else(|| {
+            vec![issue(
+                "channel",
+                "close",
+                "failed",
+                "shutdown task terminated",
+            )]
+        });
+        if issues.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "Conference channel {} did not close cleanly ({} issues)",
+            self.0.id,
+            issues.len()
+        );
+        Err(RoomKitError::ConferenceClose { message, issues })
     }
 
     fn start_shutdown(&self) -> watch::Receiver<Option<Outcome>> {
@@ -72,44 +73,62 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 rooms.into_values().map(|a| channel.close_meeting(a)),
             )
             .await;
-            let spent = drains.contains(&false) || !channel.state().leaving.is_empty();
+            let spent = drains.iter().any(|(ok, _)| !*ok) || !channel.state().leaving.is_empty();
             let mut outcome = channel.release_service(spent).await;
-            if outcome.is_ok()
-                && let Some(status) = channel
-                    .state()
-                    .leaving
-                    .values()
-                    .flat_map(|sessions| sessions.values().flatten())
-                    .next()
-                    .copied()
-            {
-                outcome = Err((status, "conference bot departure not confirmed".into()));
+            for (room, sessions) in &channel.state().leaving {
+                for (id, status) in sessions {
+                    let mut entry = issue(
+                        "backend",
+                        "leave",
+                        status.unwrap_or("retained"),
+                        "bot departure not confirmed",
+                    );
+                    entry.insert("session_id".into(), json!(id));
+                    entry.insert("room_id".into(), json!(room));
+                    outcome.push(entry);
+                }
             }
-            if outcome.is_ok() && work.iter().any(|w| w.receiver_count() > 0) {
-                outcome = Err((
+            if work.iter().any(|w| w.receiver_count() > 0) {
+                outcome.push(issue(
+                    "channel",
+                    "drain",
                     "timed out",
-                    "conference activity exceeded the shutdown deadline".into(),
+                    "conference activity exceeded the shutdown deadline",
                 ));
+            }
+            let records = channel.state().media.recording.take();
+            if let Some(rec) = records {
+                let recorded = drains.iter().all(|(_, ok)| *ok);
+                if !rec.release(&channel, recorded).await || !recorded {
+                    outcome.push(issue(
+                        "recorder",
+                        "close",
+                        "failed",
+                        "conference recording did not finish",
+                    ));
+                }
             }
             finished.send_replace(Some(outcome));
         });
         completion
     }
 
-    async fn close_meeting(&self, a: super::Attachment) -> bool {
+    async fn close_meeting(&self, mut a: super::Attachment) -> (bool, bool) {
         a.meeting.voice.cancel();
         for lane in a.meeting.lanes.values() {
             lane.stop();
         }
+        futures_util::future::join_all(a.meeting.lanes.values().map(|lane| lane.finished())).await;
         let bot = a.meeting.bot.clone();
         let unit = a.unit;
-        let drained = a.drain().await;
+        let captures = std::mem::take(&mut a.meeting.captures);
+        let (drained, recorded) = tokio::join!(a.drain(), captures.finish(self));
         if let Some(bot) = bot
             && self.depart(&bot).await
         {
             self.ended(unit, &bot).await;
         }
-        drained
+        (drained, recorded)
     }
     async fn release_service(&self, spent: bool) -> Outcome {
         // Stop new work before waiting for roster writes and backend calls
@@ -121,23 +140,22 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let channel = self.clone();
             tokio::spawn(async move {
                 drop(channel.0.operations.write().await);
-                if let Err((status, detail)) = channel.close_backend(false).await {
-                    tracing::warn!(
-                        status,
-                        detail,
-                        "deferred conference backend shutdown failed"
-                    );
+                if !channel.close_backend(false).await.is_empty() {
+                    tracing::warn!("deferred conference shutdown failed");
                 }
             });
-            return Err((
+            return vec![issue(
+                "backend",
+                "close",
                 "retained",
-                "waiting for conference operations to finish".into(),
-            ));
+                "waiting for conference operations to finish",
+            )];
         }
         self.close_backend(spent).await
     }
 
     async fn close_backend(&self, spent: bool) -> Outcome {
+        let mut issues = Vec::new();
         let (pipeline, stt, tts) = {
             let mut state = self.state();
             (
@@ -153,14 +171,30 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             if let Some(stt) = stt
                 && !matches!(tokio::time::timeout(DRAIN, stt.close()).await, Ok(Ok(())))
             {
-                tracing::warn!("conference STT close failed");
+                issues.push(issue(
+                    "stt",
+                    "close",
+                    "failed",
+                    "provider failed to close within budget",
+                ));
             }
             if let Some(tts) = tts
                 && !matches!(tokio::time::timeout(DRAIN, tts.close()).await, Ok(Ok(())))
             {
-                tracing::warn!("conference TTS close failed");
+                issues.push(issue(
+                    "tts",
+                    "close",
+                    "failed",
+                    "provider failed to close within budget",
+                ));
             }
         }
+        if let Err((status, detail)) = self.disconnect_service(spent).await {
+            issues.push(issue("backend", "close", status, &detail));
+        }
+        issues
+    }
+    async fn disconnect_service(&self, spent: bool) -> BackendResult {
         let backend = std::sync::Arc::clone(&self.0.backend);
         let mut close = Box::pin(async move { backend.close().await });
         let budget = if spent { SETTLE } else { DRAIN };

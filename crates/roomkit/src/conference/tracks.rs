@@ -64,8 +64,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     }
 
     pub(super) fn audio(&self, track: &ConferenceTrack, frame: AudioFrame) {
-        let state = self.state();
-        let Some(a) = state.rooms.get(&track.room_id) else {
+        let mut state = self.state();
+        let recordings = state.media.recording.clone();
+        let Some(a) = state.rooms.get_mut(&track.room_id) else {
             return;
         };
         if a.collecting
@@ -73,15 +74,21 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 .tracks
                 .get(&track.id)
                 .is_some_and(|t| t.participant_id == track.participant_id)
-            && let Some(lane) = a.meeting.lanes.get(&track.id)
         {
-            lane.submit(frame);
+            if let Some(rec) = recordings {
+                a.meeting
+                    .captures
+                    .feed(self, &rec, a.unit, track, super::recording::input(&frame));
+            }
+            if let Some(lane) = a.meeting.lanes.get(&track.id) {
+                lane.submit(frame);
+            }
         }
     }
 
     pub(super) async fn release(&self, room: &RoomId, id: &str) {
         let _lease = self.0.operations.read().await;
-        let (lane, bot) = {
+        let (lane, bot, writer) = {
             let mut state = self.state();
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
@@ -90,10 +97,18 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             if a.meeting.tracks.remove(id).is_none() {
                 return;
             }
-            (a.meeting.lanes.remove(id), a.meeting.bot.clone())
+            (
+                a.meeting.lanes.remove(id),
+                a.meeting.bot.clone(),
+                a.meeting.captures.writers.remove(id),
+            )
         };
         if let Some(lane) = lane {
             lane.stop();
+            lane.finished().await;
+        }
+        if let Some(writer) = writer {
+            writer.finish(self).await;
         }
         if let Some(bot) = bot
             && self.0.backend.unsubscribe_track(&bot, id).await.is_err()
@@ -122,6 +137,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return Ok(());
         };
         if !collect {
+            self.finish_captures(room).await;
             for id in ids {
                 self.release(room, &id).await;
             }
@@ -166,6 +182,9 @@ impl<S: ConversationStore> Pending<'_, S> {
     }
     fn accept(&self, bot: &Arc<super::BotSession>) -> bool {
         let mut state = self.channel.state();
+        if !state.media.listens() {
+            return false;
+        }
         let pipeline = state.media.pipeline.clone();
         let Some(a) = state.rooms.get_mut(&self.track.room_id).filter(|a| {
             self.owns(a) && a.meeting.bot.as_ref().is_some_and(|b| Arc::ptr_eq(b, bot))

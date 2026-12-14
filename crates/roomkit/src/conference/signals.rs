@@ -80,8 +80,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }));
         let weak = Arc::downgrade(&self.0);
         service.on_track_audio(Arc::new(move |track, frame| {
-            if let Some(inner) = weak.upgrade() {
-                Self(inner).audio(&track, frame);
+            if let Some(ch) = weak.upgrade().map(Self)
+                && let Ok(kit) = ch.kit()
+                && ch.registered(&kit)
+            {
+                ch.audio(&track, frame);
             }
             Box::pin(async { Ok(()) })
         }));
@@ -111,6 +114,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
+        if !self.bound(&self.kit()?, room, &lifetime).await? {
+            return Ok(());
+        }
         let (unit, _work) = self.activity(room, &lifetime)?;
         if let Some(bag) = data.as_object_mut() {
             bag.insert("channel_id".to_owned(), json!(self.0.id));
@@ -152,6 +158,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
+        if !self.bound(&self.kit()?, room, &lifetime).await? {
+            return Ok(());
+        }
         let id = &track.id;
         let publisher = &track.participant_id;
         if matches!(signal, Signal::Unpublished) {
@@ -194,7 +203,17 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .await?;
         }
         if let Some(token) = token {
-            self.subscribe(track, token, &lifetime).await?;
+            if self.joining(room) {
+                // The initial publication can be part of the join handshake.
+                let channel = self.clone();
+                self.background(async move {
+                    if channel.subscribe(track, token, &lifetime).await.is_err() {
+                        tracing::warn!("conference catch-up subscription failed");
+                    }
+                });
+            } else {
+                self.subscribe(track, token, &lifetime).await?;
+            }
         }
         Ok(())
     }

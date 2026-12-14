@@ -17,6 +17,21 @@ pub(super) async fn change(
 ) -> Result<Called, Unreadable> {
     let ch = &fixture.channel;
     let result = match (name, spec["kind"].as_str()) {
+        ("conference.plug", Some("recording")) => {
+            let recorder = if spec["recorder"].is_null() {
+                None
+            } else {
+                crate::room_recording::bindings(run, spec)?
+                    .pop()
+                    .map(|r| r.recorder)
+            };
+            ch.plug_recording(roomkit::ConferenceRecordingConfig::default(), recorder)
+                .await
+        }
+        ("conference.unplug", Some("recording")) => {
+            ch.unplug_recording().await;
+            Ok(())
+        }
         ("conference.plug", Some("stt")) => {
             ch.plug_stt(
                 Scripted::from_spec(run, &json!({})).map_err(|e| e.to_string())?,
@@ -116,6 +131,7 @@ pub(super) async fn notify(
         "conference.feed" => feed(fixture, spec).await,
         "conference.settle" => {
             let names: Option<Vec<String>> = optional(spec, "track_ids")?;
+            roomkit::testing::drain_conference_recordings(&fixture.channel, names.as_deref()).await;
             for (id, lane) in fixture.channel.active_lanes() {
                 if names.as_ref().is_none_or(|v| v.contains(&id)) {
                     lane.drain().await;

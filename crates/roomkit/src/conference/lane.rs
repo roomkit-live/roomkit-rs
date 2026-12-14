@@ -48,7 +48,7 @@ impl TurnPayload for ConferenceTranscription {
     const TRIGGER: HookTrigger = HookTrigger::OnTranscription;
 }
 
-fn now() -> f64 {
+pub(super) fn now() -> f64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     ORIGIN.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
@@ -156,6 +156,9 @@ impl ConferenceLane {
     pub async fn drain(&self) {
         let mut idle = self.queue.idle.subscribe();
         drop(idle.wait_for(|v| *v).await);
+    }
+    pub(super) async fn finished(&self) {
+        self.stop.closed().await;
     }
     pub(super) fn stop(&self) {
         self.stop.send_replace(true);

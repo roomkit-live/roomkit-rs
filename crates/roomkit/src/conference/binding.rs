@@ -47,7 +47,24 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         result
     }
 
-    async fn bound(
+    pub(super) fn registered(&self, kit: &RoomKit<S>) -> bool {
+        let Some(registered) = kit.inner.channel(&self.0.id) else {
+            return false;
+        };
+        let channel: &dyn Any = registered.as_ref();
+        channel
+            .downcast_ref::<Self>()
+            .is_some_and(|current| Arc::ptr_eq(&current.0, &self.0))
+    }
+
+    pub(super) fn joining(&self, room: &RoomId) -> bool {
+        self.state()
+            .rooms
+            .get(room)
+            .is_some_and(|a| a.meeting.bot.is_none() && a.meeting.gate.try_lock().is_err())
+    }
+
+    pub(super) async fn bound(
         &self,
         kit: &RoomKit<S>,
         room: &RoomId,
@@ -59,14 +76,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Some(stored) = kit.store().get_binding(room, &self.0.id).await? else {
             return Ok(false);
         };
-        let Some(registered) = kit.inner.channel(&self.0.id) else {
-            return Ok(false);
-        };
-        let channel: &dyn Any = registered.as_ref();
-        if !channel
-            .downcast_ref::<Self>()
-            .is_some_and(|current| Arc::ptr_eq(&current.0, &self.0))
-        {
+        if !self.registered(kit) {
             return Ok(false);
         }
         Ok(self.state().rooms.get(room).is_some_and(|entry| {

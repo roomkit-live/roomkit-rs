@@ -116,11 +116,13 @@ impl AudioPipeline {
 
 /// Closing the pipeline releases its owner. A provider already stopping a handle
 /// keeps its own owner until its synchronous stop call returns.
-pub(super) struct Provider(pub(super) Arc<dyn AudioRecorder>);
+pub(super) struct Provider(pub(super) Arc<dyn AudioRecorder>, pub(super) bool);
 
 impl Drop for Provider {
     fn drop(&mut self) {
-        self.0.close();
+        if self.1 {
+            self.0.close();
+        }
     }
 }
 

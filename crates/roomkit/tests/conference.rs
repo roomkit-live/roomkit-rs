@@ -6,6 +6,8 @@ mod backend;
 mod drain;
 #[path = "conference/identity.rs"]
 mod identity;
+#[path = "conference/media.rs"]
+mod media;
 #[path = "conference/presence.rs"]
 mod presence;
 #[path = "conference/teardown.rs"]
@@ -64,11 +66,9 @@ impl Meeting {
     }
 
     async fn with_options(service: Service, options: RoomKitOptions) -> Self {
-        let service = Arc::new(service);
-        let kit = RoomKit::new(options);
-        let channel = ConferenceChannel::new(
-            ChannelId::new("conference").unwrap(),
-            Arc::<Service>::clone(&service),
+        Self::configured(
+            service,
+            options,
             ConferenceChannelOptions {
                 e2ee: true,
                 close_room_on_detach: true,
@@ -76,6 +76,20 @@ impl Meeting {
                 default_grants: Some(ConferenceGrants::observer()),
                 ..ConferenceChannelOptions::default()
             },
+        )
+        .await
+    }
+    async fn configured(
+        service: Service,
+        options: RoomKitOptions,
+        config: ConferenceChannelOptions,
+    ) -> Self {
+        let service = Arc::new(service);
+        let kit = RoomKit::new(options);
+        let channel = ConferenceChannel::new(
+            ChannelId::new("conference").unwrap(),
+            Arc::<Service>::clone(&service),
+            config,
         )
         .unwrap();
         kit.register_channel(framework_aware(channel.clone()))

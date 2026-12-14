@@ -2540,12 +2540,12 @@ reason = "language: The trait declares whether to track failures before the firs
 
 [[missing]]
 python = "roomkit.ConferenceChannel.__init__"
-params = ["realtime", "recording", "recorder"]
+params = ["realtime"]
 scope = "media"
 reason = "Media consumers and publishers require the conference bot and its track lanes."
 
 [[missing]]
 python = "roomkit.ConferenceChannel"
-members = ["get_room_sessions", "inject_text", "plug_realtime", "plug_recording", "realtime_model_plugged", "unplug_realtime", "unplug_recording", "wait_idle"]
+members = ["get_room_sessions", "inject_text", "plug_realtime", "realtime_model_plugged", "unplug_realtime", "wait_idle"]
 scope = "media"
-reason = "The human-only conference has no media lanes or bot session to manage."
+reason = "The shared realtime model session is the remaining conference consumer."

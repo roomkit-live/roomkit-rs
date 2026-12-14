@@ -24,6 +24,50 @@ enum Change {
 }
 
 impl<S: ConversationStore> ConferenceChannel<S> {
+    /// Start recording new frames from existing and future tracks.
+    ///
+    /// # Errors
+    /// Refuse encrypted media, a missing recorder or replacing an active recorder.
+    pub async fn plug_recording(
+        &self,
+        recording: super::ConferenceRecordingConfig,
+        recorder: Option<Arc<dyn crate::recorder::MediaRecorder>>,
+    ) -> Result<(), RoomKitError> {
+        let _change = self.0.changes.lock().await;
+        {
+            let mut state = self.state();
+            if state.closed || state.media.recording.is_some() {
+                return Err(RoomKitError::Value(
+                    "conference recording unavailable or already enabled".into(),
+                ));
+            }
+            state.media.recording =
+                super::recording::Recordings::new(Some(recording), recorder, self.0.options.e2ee)?;
+        }
+        self.refresh_rooms(Change::Plug).await;
+        Ok(())
+    }
+    /// Finalize recordings without interrupting other media consumers.
+    pub async fn unplug_recording(&self) {
+        let _change = self.0.changes.lock().await;
+        let (records, rooms) = {
+            let mut state = self.state();
+            let Some(records) = state.media.recording.take() else {
+                return;
+            };
+            let rooms: Vec<_> = state
+                .rooms
+                .values_mut()
+                .map(|a| std::mem::take(&mut a.meeting.captures))
+                .collect();
+            (records, rooms)
+        };
+        futures_util::future::join_all(rooms.into_iter().map(|c| c.finish(self))).await;
+        self.refresh_rooms(Change::Unplug).await;
+        if !records.release(self, true).await {
+            tracing::warn!("conference recording release failed");
+        }
+    }
     /// Set explicit grants, or derive them from the current consumers.
     pub async fn set_bot_grants(&self, grants: Option<ConferenceGrants>) {
         let _change = self.0.changes.lock().await;
@@ -46,7 +90,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 "unplug the current STT provider first".into(),
             ));
         }
-        let capture = Media::capture(stt.as_ref(), self.0.options.e2ee, options.pipeline)?;
+        let capture = Media::capture(
+            stt.as_ref(),
+            self.0.options.e2ee,
+            options.pipeline,
+            self.0.options.close_providers,
+        )?;
         {
             let mut state = self.state();
             if state.closed {
@@ -84,18 +133,22 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     /// Stop transcription and release its pipeline.
     pub async fn unplug_stt(&self) {
         let _change = self.0.changes.lock().await;
-        let (stt, pipeline) = {
+        let (stt, pipeline, lanes) = {
             let mut state = self.state();
             let Some(stt) = state.media.stt.take() else {
                 return;
             };
-            for a in state.rooms.values_mut() {
-                for lane in std::mem::take(&mut a.meeting.lanes).into_values() {
-                    lane.stop();
-                }
-            }
-            (stt, state.media.pipeline.take())
+            let lanes: Vec<_> = state
+                .rooms
+                .values_mut()
+                .flat_map(|a| std::mem::take(&mut a.meeting.lanes).into_values())
+                .collect();
+            (stt, state.media.pipeline.take(), lanes)
         };
+        for lane in &lanes {
+            lane.stop();
+        }
+        futures_util::future::join_all(lanes.iter().map(|lane| lane.finished())).await;
         self.refresh_rooms(Change::Unplug).await;
         if let Some(pipe) = pipeline {
             pipe.close();
@@ -166,6 +219,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     }
 
     async fn release_all(&self, room: &RoomId) {
+        if let Some(a) = self.state().rooms.get_mut(room) {
+            a.meeting.pending.clear();
+        }
         let tracks = self
             .state()
             .rooms
@@ -179,6 +235,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     async fn retire(&self, room: &RoomId) {
         self.release_all(room).await;
+        self.finish_captures(room).await;
         let Some((unit, bot)) = self
             .state()
             .rooms

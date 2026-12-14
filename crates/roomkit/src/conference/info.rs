@@ -11,7 +11,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let mut rooms: Metadata = state
             .rooms
             .iter()
-            .map(|(id, attachment)| (id.to_string(), room_info(attachment)))
+            .map(|(id, attachment)| {
+                (
+                    id.to_string(),
+                    room_info(attachment, state.media.recording.is_some()),
+                )
+            })
             .collect();
         for (id, sessions) in &state.leaving {
             let room=rooms.entry(id.to_string()).or_insert_with(||json!({"detaching":true,"collecting":false,"active_lanes":0,"stt_active":false,"recording_active":false,"realtime_active":false}));
@@ -43,21 +48,24 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             ("realtime_configured".into(), json!(false)),
             ("realtime_provider".into(), json!(null)),
             ("vision_configured".into(), json!(false)),
-            ("recording_configured".into(), json!(false)),
+            (
+                "recording_configured".into(),
+                json!(state.media.recording.is_some()),
+            ),
             ("e2ee".into(), json!(options.e2ee)),
             ("rooms".into(), rooms.into()),
         ])
     }
 }
 
-fn room_info(attachment: &Attachment) -> Value {
+fn room_info(attachment: &Attachment, recording: bool) -> Value {
     json!({
         "bot_present": attachment.meeting.bot.is_some(), "bot_session_id": attachment.meeting.bot.as_ref().map(|b|&b.id), "bot_hidden": attachment.meeting.grants.filter(|_|attachment.meeting.bot.is_some()).map(|g|g.hidden),
         "detaching": false, "leaving_session_ids": [], "leave_failed": {},
         "collecting": attachment.collecting,
         "active_lanes": attachment.meeting.lanes.len(), "stt_active": attachment.collecting && !attachment.meeting.lanes.is_empty(),
         "realtime_active": false, "realtime_dropped_windows": 0,
-        "vision_active": false, "recording_active": false,
-        "recording_dropped_frames": 0, "bot_track_unterminated": attachment.meeting.voice.unterminated.load(std::sync::atomic::Ordering::Acquire)
+        "vision_active": false, "recording_active": recording && attachment.collecting && attachment.meeting.bot.is_some() && !attachment.meeting.tracks.is_empty(),
+        "recording_dropped_frames":attachment.meeting.captures.dropped.load(std::sync::atomic::Ordering::Relaxed), "bot_track_unterminated": attachment.meeting.voice.unterminated.load(std::sync::atomic::Ordering::Acquire)
     })
 }

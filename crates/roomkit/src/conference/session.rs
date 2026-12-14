@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, watch};
 
 #[derive(Default)]
 pub(super) struct Meeting {
+    pub captures: super::recording::Captures,
     pub voice: Arc<super::playback::Playback>,
     pub gate: Arc<Mutex<()>>,
     pub bot: Option<Arc<BotSession>>,
@@ -61,6 +62,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         lifetime: &watch::Receiver<()>,
     ) -> Result<Arc<BotSession>, crate::ChannelError> {
         let gone = || RoomKitError::RoomNotAttached(room.clone());
+        if !self.bound(&self.kit()?, room, lifetime).await? {
+            return Err(gone().into());
+        }
         let gate = self
             .state()
             .rooms
@@ -114,6 +118,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let identity = &self.0.options.bot_identity;
         let bot = Arc::new(self.0.backend.join_as_bot(room, identity, grants).await?);
         if bot.identity == *identity
+            && self
+                .0
+                .kit
+                .get()
+                .and_then(crate::WeakRoomKit::upgrade)
+                .is_some_and(|kit| self.registered(&kit))
             && bot.room_id == *room
             && let Some(a) = self
                 .state()
@@ -197,8 +207,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .inner
             .events
             .emit_in_unit(&kit.inner.tasks, event, None, unit)
+            && tokio::time::timeout(super::binding::DRAIN, handled.wait())
+                .await
+                .is_err()
         {
-            handled.wait().await;
+            tracing::warn!("conference event handler exceeded deadline");
         }
     }
 
@@ -250,7 +263,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     pub(super) async fn lost(&self, bot: BotSession) {
         let room = &bot.room_id;
-        let (unit, mut lifetime, lanes) = {
+        let (unit, mut lifetime, lanes, captures) = {
             let mut state = self.state();
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
@@ -259,6 +272,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 return;
             }
             a.meeting.voice.cancel();
+            a.meeting.voice = Arc::default();
             a.meeting.bot = None;
             a.meeting.pending.clear();
             a.meeting.tracks.clear();
@@ -266,9 +280,14 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 a.unit,
                 a.lifetime.subscribe(),
                 std::mem::take(&mut a.meeting.lanes),
+                std::mem::take(&mut a.meeting.captures),
             )
         };
-        drop(lanes);
+        for lane in lanes.values() {
+            lane.stop();
+        }
+        futures_util::future::join_all(lanes.values().map(|lane| lane.finished())).await;
+        captures.finish(self).await;
         self.ended(unit, &bot).await;
         let channel = self.clone();
         self.background(async move {

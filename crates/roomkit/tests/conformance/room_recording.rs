@@ -116,8 +116,8 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         "recording.start" => &["room_id", "recorder", "recorders"],
         "recording.track" => &["room_id", "track_id"],
         "recording.feed" => &["room_id", "track_id", "data"],
-        "recording.read" => &["recorder"],
-        "recording.calls" => &["recorder", "calls"],
+        "recording.read" => &["recorder", "channel_id"],
+        "recording.calls" => &["recorder", "calls", "channel_id"],
         "recording.list" | "recording.stop" => &["room_id"],
         _ => return None,
     })
@@ -144,6 +144,10 @@ fn observed(run: &Run, spec: &Value, read: bool) -> Result<Value, Unreadable> {
 }
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     if matches!(name, "recording.calls" | "recording.read") {
+        if spec.get("channel_id").is_some() {
+            return crate::conference::record::observed(run, spec, name == "recording.read")
+                .map(Ok);
+        }
         return observed(run, spec, name == "recording.read").map(Ok);
     }
     let kit = run.kit_of(spec)?;

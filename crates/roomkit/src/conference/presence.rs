@@ -33,7 +33,11 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
-        if joined && !self.try_join(room, &lifetime).await {
+        if !self.bound(&kit, room, &lifetime).await? {
+            return Ok(());
+        }
+        // The service may await its initial roster callbacks inside join_as_bot.
+        if joined && !self.joining(room) && !self.try_join(room, &lifetime).await {
             return Ok(());
         }
         let identity = if joined {

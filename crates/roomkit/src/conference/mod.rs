@@ -18,6 +18,10 @@ mod plug;
 pub use playback::{ConferenceBargeIn, ConferenceInterruptionConfig, ConferenceInterruptionScope};
 pub use plug::PlugSttOptions;
 mod presence;
+mod recording;
+pub use recording::{
+    ConferenceRecordingConfig, ConferenceRecordingStarted, ConferenceRecordingStopped,
+};
 mod session;
 mod shutdown;
 mod signals;
@@ -67,6 +71,10 @@ pub struct ConferenceChannelOptions {
     pub tts: Option<Arc<dyn TtsProvider>>,
     /// Processing stages for each subscribed audio track.
     pub pipeline: Option<AudioPipelineConfig>,
+    /// Recording settings for all audio publications.
+    pub recording: Option<ConferenceRecordingConfig>,
+    /// One shared provider, with a separate handle per track.
+    pub recorder: Option<Arc<dyn crate::recorder::MediaRecorder>>,
     /// Maximum queue length for one input track.
     pub max_queued_frames: usize,
     /// Also speak plain text events.
@@ -96,6 +104,8 @@ impl Default for ConferenceChannelOptions {
             interruption: None,
             stt: None,
             tts: None,
+            recording: None,
+            recorder: None,
             pipeline: None,
             max_queued_frames: 100,
             speak_text_events: false,

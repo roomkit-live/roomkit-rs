@@ -2561,6 +2561,10 @@ fn conference_defaults_match_python() {
         policy.allowlist,
         Vec::<roomkit::model::ParticipantId>::new()
     );
+    // roomkit.ConferenceChannel.__init__(recording) = None
+    assert!(options.recording.is_none());
+    // roomkit.ConferenceChannel.__init__(recorder) = None
+    assert!(options.recorder.is_none());
     // roomkit.ConferenceChannel.__init__(stt) = None
     assert!(options.stt.is_none());
     // roomkit.ConferenceChannel.__init__(tts) = None
@@ -2636,4 +2640,30 @@ fn conference_video_frame_defaults_match_python() {
     assert!(frame.metadata.is_empty());
     assert!(frame.is_encoded());
     assert!(!frame.is_raw());
+}
+#[test]
+fn conference_recording_defaults_match_python() {
+    let event = roomkit::ConferenceRecordingStarted::new(
+        roomkit::model::RoomId::new("r").unwrap(),
+        "mic".into(),
+        roomkit::model::ParticipantId::new("alice").unwrap(),
+        "rec".into(),
+        "audio".into(),
+        Some(16000),
+    );
+    // roomkit.ConferenceRecordingStarted.__init__(channels) = None
+    assert!(event.channels.is_none());
+    // roomkit.ConferenceRecordingStarted.__init__(codec) = ''
+    assert_eq!(event.codec, "");
+    let options = roomkit::ConferenceRecordingConfig::default();
+    // roomkit.ConferenceRecordingConfig.__init__(storage) = 'local'
+    assert_eq!(options.storage, "local");
+    // roomkit.ConferenceRecordingConfig.__init__(format) = 'wav'
+    assert_eq!(options.format, "wav");
+    // roomkit.ConferenceRecordingConfig.__init__(metadata) = <factory>
+    assert!(options.metadata.is_empty());
+    // roomkit.ConferenceRecordingConfig.__init__(encryption) = None
+    assert!(options.encryption.is_none());
+    // roomkit.ConferenceRecordingConfig.__init__(storage_encrypted_at_rest) = False
+    assert!(!options.storage_encrypted_at_rest);
 }

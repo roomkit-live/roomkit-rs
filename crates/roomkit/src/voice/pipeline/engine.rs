@@ -50,6 +50,7 @@ type DtmfCallback = dyn Fn(&VoiceSession, &super::DtmfEvent) + Send + Sync;
 /// Process decoded audio independently of a voice channel's PCM16 transport.
 /// A standalone output stream retains its filter history until its session ends.
 pub struct AudioPipeline {
+    owns_providers: bool,
     dtmf_callbacks: std::sync::Mutex<Vec<Arc<DtmfCallback>>>,
     processed_listeners: Arc<callbacks::ProcessedListeners>,
     speech_listeners: Arc<callbacks::SpeechListeners>,
@@ -70,7 +71,15 @@ impl AudioPipeline {
     /// # Errors
     /// The gain configuration or the diagnostic WAV directory is invalid.
     pub fn new(
+        config: AudioPipelineConfig,
+        options: AudioPipelineOptions,
+    ) -> Result<Self, ChannelError> {
+        Self::with_ownership(config, true, options)
+    }
+
+    pub(crate) fn with_ownership(
         mut config: AudioPipelineConfig,
+        owns_providers: bool,
         options: AudioPipelineOptions,
     ) -> Result<Self, ChannelError> {
         if let Some(taps) = &config.debug_taps {
@@ -97,13 +106,14 @@ impl AudioPipeline {
             options.backend_feeds_aec_reference,
         );
         Ok(Self {
+            owns_providers,
             echo,
             recordings: recordings::OpenRecordings::default(),
             recording_provider: std::sync::Mutex::new(
                 config
                     .recorder
                     .clone()
-                    .map(|p| Arc::new(recording::Provider(p))),
+                    .map(|p| Arc::new(recording::Provider(p, owns_providers))),
             ),
             config,
             options,
@@ -476,6 +486,9 @@ impl AudioPipeline {
             return;
         }
         self.recordings.report_invalidated();
+        if !self.owns_providers {
+            return;
+        }
         if let Some(route) = &self.echo {
             route.close();
         }
