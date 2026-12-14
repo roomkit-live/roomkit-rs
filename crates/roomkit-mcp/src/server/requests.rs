@@ -97,8 +97,13 @@ pub(crate) struct Cancellations {
 }
 
 impl Cancellations {
-    /// Waits for the cancellations left to be written.
+    /// Waits for the cancellations left to be written, [`CANCELLATION_WAIT`]
+    /// at most: a write whose task never runs holds nothing up past it.
     pub(super) async fn written(&self) {
+        let _all = tokio::time::timeout(CANCELLATION_WAIT, self.all_written()).await;
+    }
+
+    async fn all_written(&self) {
         loop {
             let written = self.written.notified();
             if self.pending.load(Ordering::Acquire) == 0 {
@@ -210,5 +215,23 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(1), cancellations.written()).await
         });
         assert!(written.is_ok());
+    }
+
+    /// A cancellation whose task never runs holds the connection's next
+    /// request, and its close, [`CANCELLATION_WAIT`] at most.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancellation_never_run_holds_nothing_up_past_its_bound() {
+        let cancellations = Arc::new(Cancellations::default());
+        let idle = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        cancellations.spawn(idle.handle(), std::future::pending());
+        let started = tokio::time::Instant::now();
+        let written = tokio::time::timeout(Duration::from_secs(60), cancellations.written()).await;
+        assert_eq!(
+            (written.is_ok(), started.elapsed()),
+            (true, CANCELLATION_WAIT)
+        );
+        idle.shutdown_background();
     }
 }

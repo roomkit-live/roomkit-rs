@@ -318,8 +318,10 @@ impl McpToolProvider {
     }
 
     /// Closes the server, Python's `__aexit__`: a command's process stops,
-    /// within a grace of two seconds, as Python's SDK gives it. A provider
-    /// never connected, or closed already, has nothing to close.
+    /// within a grace of two seconds, as Python's SDK gives it, once the
+    /// cancellations of the requests given up are written, five seconds at
+    /// most (RFC §21.2). A provider never connected, or closed already, has
+    /// nothing to close.
     pub async fn close(&self) {
         let server = self.inner.server.read().await.as_ref().cloned();
         if let Some(server) = server {
