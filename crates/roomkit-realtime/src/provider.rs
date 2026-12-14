@@ -2,8 +2,8 @@
 
 use bytes::Bytes;
 use roomkit::model::Metadata;
-use roomkit::voice::{VoiceFuture, VoiceSession};
-use roomkit_ai::ToolResultPart;
+use roomkit::voice::{VoiceFuture, VoiceInfo, VoiceSession};
+use roomkit_ai::{ModelInfo, ToolResultPart};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -155,8 +155,44 @@ impl Default for InjectTextOptions {
 /// An observer of provider errors, receiving the session, the code and the message.
 pub type RealtimeErrorCallback = Arc<dyn Fn(Arc<VoiceSession>, String, String) + Send + Sync>;
 
+mod catalog {
+    use super::{RealtimeVoiceProvider, VoiceInfo};
+
+    // Recover the concrete type's offline catalog through a provider trait object.
+    pub trait Catalog {
+        fn curated_realtime_voices(&self) -> Vec<VoiceInfo>;
+    }
+
+    impl<T: RealtimeVoiceProvider> Catalog for T {
+        fn curated_realtime_voices(&self) -> Vec<VoiceInfo> {
+            T::available_voices()
+        }
+    }
+}
+
 /// A speech-to-speech model connection (RFC §12.4). Each session is independent.
-pub trait RealtimeVoiceProvider: Send + Sync + 'static {
+pub trait RealtimeVoiceProvider: Send + Sync + catalog::Catalog + 'static {
+    /// Models known offline, without a connection or credentials.
+    fn available_models() -> Vec<ModelInfo>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// Voices known offline, identified by the ids accepted at connection.
+    fn available_voices() -> Vec<VoiceInfo>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
+    /// Live voices when supported, otherwise the provider's offline catalog.
+    fn list_voices(&self) -> VoiceFuture<'_, Vec<VoiceInfo>> {
+        Box::pin(async move { Ok(self.curated_realtime_voices()) })
+    }
+
     /// Name reported to the framework.
     fn name(&self) -> &str;
     /// Model identifier if available, otherwise the provider name.
@@ -207,6 +243,19 @@ pub trait RealtimeVoiceProvider: Send + Sync + 'static {
     ) -> VoiceFuture<'a>;
     /// Send one block of input audio.
     fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a>;
+    /// Send a raw JSON object on the provider's protocol, if supported.
+    fn send_event<'a>(&'a self, _session: &'a VoiceSession, _event: Metadata) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            Err(roomkit::ClassedError::new(
+                "NotImplementedError",
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    format!("{} does not support send_event()", self.name()),
+                ),
+            )
+            .into())
+        })
+    }
     /// Prime the upstream audio path before an outbound greeting, when needed.
     fn start_audio_stream<'a>(&'a self, _session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async { Ok(()) })

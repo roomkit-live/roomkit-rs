@@ -36,6 +36,14 @@ fn upstream(
 }
 
 impl RealtimeVoiceChannel {
+    /// Open the provider's audio input before the caller speaks.
+    ///
+    /// # Errors
+    /// Returns the provider's error if the input could not be opened.
+    pub async fn start_audio_stream(&self, session: &VoiceSession) -> Result<(), ChannelError> {
+        self.0.provider.start_audio_stream(session).await
+    }
+
     /// Add an image and its optional prompt to the provider's conversation.
     ///
     /// # Errors
@@ -110,7 +118,7 @@ impl RealtimeVoiceChannel {
             }));
         };
         if options.start_audio_stream {
-            self.0.provider.start_audio_stream(session).await?;
+            self.start_audio_stream(session).await?;
         }
         let wiring = lock(&self.0.wiring).clone();
         let upstream = upstream(options, wiring.as_ref(), depth);

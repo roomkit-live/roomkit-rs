@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Discover realtime models and voices, open audio input before a greeting,
+  and let realtime providers accept protocol events.
 - Join and leave realtime calls through `RoomKit` with a ready or deferred
   transport. The legacy voice connection helpers delegate to the same API.
 - Configure STT, TTS and a voice backend on `RoomKit`, transcribe a file or

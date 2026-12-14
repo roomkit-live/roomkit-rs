@@ -83,6 +83,7 @@ async fn start_notification_failure_rolls_back_live_session() {
 
 #[derive(Default)]
 struct Toolless {
+    opened: Mutex<Vec<String>>,
     profiles: Mutex<Vec<(bool, u32, u32)>>,
     mock: MockRealtimeProvider,
     declarations: Mutex<Vec<Option<Vec<Value>>>>,
@@ -90,6 +91,21 @@ struct Toolless {
 }
 
 impl RealtimeVoiceProvider for Toolless {
+    fn available_voices() -> Vec<roomkit::voice::VoiceInfo> {
+        vec![roomkit::voice::VoiceInfo::new("speaker")]
+    }
+
+    fn available_models() -> Vec<roomkit_ai::ModelInfo> {
+        vec![roomkit_ai::ModelInfo::new("live")]
+    }
+
+    fn start_audio_stream<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            self.opened.lock().unwrap().push(session.id.clone());
+            Err("audio input unavailable".into())
+        })
+    }
+
     fn name(&self) -> &'static str {
         "toolless"
     }
@@ -437,4 +453,47 @@ async fn an_image_keeps_its_session_bytes_and_options_but_no_runtime_mark_copy()
         "empty image"
     );
     channel.close().await;
+}
+
+// Python: tests/test_providers/test_realtime_{models,voices}.py::test_base_available_*_is_empty.
+#[tokio::test]
+async fn realtime_catalogs_are_offline_and_survive_dynamic_dispatch() {
+    assert!(MockRealtimeProvider::available_models().is_empty());
+    assert!(MockRealtimeProvider::available_voices().is_empty());
+    assert_eq!(Toolless::available_models()[0].id, "live");
+    let provider: Arc<dyn RealtimeVoiceProvider> = Arc::new(Toolless::default());
+    assert_eq!(
+        provider.list_voices().await.unwrap(),
+        Toolless::available_voices()
+    );
+}
+
+// Python: RealtimeVoiceChannel.start_audio_stream and RealtimeVoiceProvider.send_event.
+#[tokio::test]
+async fn explicit_input_start_and_raw_events_never_inject_a_prompt()
+-> Result<(), roomkit::ChannelError> {
+    let provider = Arc::new(Toolless::default());
+    let channel = RealtimeVoiceChannel::new(
+        ChannelId::new("voice")?,
+        provider.clone(),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeVoiceChannelOptions::default(),
+    )?;
+    let session = start(&channel, Metadata::new()).await?;
+    let error = channel.start_audio_stream(&session).await.unwrap_err();
+    assert_eq!(error.to_string(), "audio input unavailable");
+    assert_eq!(*provider.opened.lock().unwrap(), [session.id.clone()]);
+    let event = Metadata::from_iter([("type".into(), json!("session.update"))]);
+    let error = provider.send_event(&session, event).await.unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<roomkit::ClassedError>()
+            .unwrap()
+            .class(),
+        "NotImplementedError"
+    );
+    assert_eq!(error.to_string(), "toolless does not support send_event()");
+    assert!(provider.mock.injected_texts().is_empty());
+    channel.close().await;
+    Ok(())
 }
