@@ -769,8 +769,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- Voice calls refuse new work as soon as kit shutdown starts. Leaving a
-  session during shutdown lets the kit disconnect it once.
+- Once kit shutdown starts, new voice calls are refused and `leave()` lets
+  the kit handle teardown.
 - Give background results their own discussion turn and recover pending posts on uninstall, keyed for replay (RMK-2193).
 
 - Keep speaker names outside quotes when compacting a turn, including after a memory summary (RMK-1229).
