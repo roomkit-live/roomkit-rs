@@ -125,17 +125,12 @@ impl<'a> json::Node<'a, Metered> for Instance<'a> {
         Cow::Borrowed(self.0)
     }
 
+    /// The value's address in the result, which outlives the check: the
+    /// engine keeps under it, for the check, the result of a subschema
+    /// applied to an object or an array, and applies it once however many
+    /// schemas reach it there (RMK-2615).
     fn identity(&self) -> Option<NodeIdentity> {
         Some(NodeIdentity::new(std::ptr::from_ref(self.0) as usize))
-    }
-
-    /// None: the engine keeps no result of a subschema applied to a value,
-    /// and applies it again, spending its steps again, each time a schema
-    /// applies it, as the reference implementation's engine does. A schema
-    /// applying a subschema twice at each level of a result costs 2^n for n
-    /// levels in both, and its check stops past the budget in both.
-    fn container_identity(&self) -> Option<NodeIdentity> {
-        None
     }
 }
 

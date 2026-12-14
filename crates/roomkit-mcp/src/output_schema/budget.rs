@@ -32,10 +32,12 @@
 //! `unevaluatedItems`), which reads the value's members and applies each
 //! branch it visits.
 //! The engine resolves every reference, a dynamic one included, as it
-//! builds: a check walks no dynamic scope. It keeps no result of a
-//! subschema applied to a value: one applied again works again, spending
-//! its steps again ([`super::metered`]). Only the first error's text is
-//! written, once.
+//! builds: a check walks no dynamic scope. It keeps, for the check, the
+//! result of a subschema applied to an object or an array: one applied to
+//! it again costs no steps, so that a model closed at each level by an
+//! `anyOf`, a `oneOf`, an `if` or `unevaluatedItems` costs a check once per
+//! level, not twice ([`super::metered`], RMK-2615). Only the first error's
+//! text is written, once.
 //!
 //! The check stops by unwinding its thread's stack from the step past the
 //! budget ([`within`]), which the check catches; the build of a crate using

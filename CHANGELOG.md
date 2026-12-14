@@ -794,6 +794,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connection's next request waits for that cancellation to be written
   (RFC §21.2, RMK-2210).
 
+- An MCP output schema's check keeps, for the check, the result of a
+  subschema applied to a value: a model closed at each level by an
+  `anyOf`, a `oneOf`, an `if` or `unevaluatedItems` is checked however deep
+  it nests, as Python checks it, where it was refused as too costly past 10
+  to 12 levels (RFC §21.2, RMK-2615).
+
 - Once kit shutdown starts, new voice calls are refused and `leave()` lets
   the kit handle teardown.
 - Give background results their own discussion turn and recover pending posts on uninstall, keyed for replay (RMK-2193).

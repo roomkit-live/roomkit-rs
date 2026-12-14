@@ -35,19 +35,15 @@ fn diamonds(levels: usize, key: &str) -> Value {
     Value::Object(defs)
 }
 
-/// A member applying its own subschema twice, once through an anchor, and
-/// a result nesting it `depth` deep: a check doubling at each level, in
-/// every engine (the scenario's `recursion_twice_per_member`).
-fn twice_per_member(depth: usize) -> (Value, Value) {
-    let schema = json!({
-        "$defs": {
-            "d": {"patternProperties": {"^x": {"allOf": [{"$ref": "#/$defs/d"}, {"$ref": "#twice"}]}}},
-            "a": {"$anchor": "twice", "$ref": "#/$defs/d"},
-        },
-        "$ref": "#/$defs/d",
-    });
-    let result = (0..depth).fold(json!({}), |inner, _| json!({"x": inner}));
-    (schema, result)
+/// An `anyOf` of `branches` constants no value is, then the integers, and
+/// a result of `values` integers: each value tries every branch, a check
+/// past its budget in every engine when wide enough (the scenario's
+/// `branches_tried_at_each_value`).
+fn wide(branches: i64, values: usize) -> (Value, Value) {
+    let mut tried: Vec<Value> = (1..=branches).map(|k| json!({"const": -k})).collect();
+    tried.push(json!({"type": "integer"}));
+    let schema = json!({"properties": {"items": {"items": {"anyOf": tried}}}});
+    (schema, json!({"items": (0..values).collect::<Vec<_>>()}))
 }
 
 /// Objects nested `depth` deep, each under `b`: a pointer's segments.
@@ -428,11 +424,11 @@ fn the_budget_is_50_000_steps_plus_100_per_value_up_to_5_000_000() {
 
 #[test]
 fn a_check_past_its_budget_names_it() {
-    let (schema, result) = twice_per_member(24);
+    let (schema, result) = wide(2_000, 200);
     let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&result));
     assert_eq!(
         checked.unwrap_err(),
-        format!("{TOO_COSTLY} (more than 52500 validation steps)")
+        format!("{TOO_COSTLY} (more than 70200 validation steps)")
     );
 }
 
@@ -565,19 +561,73 @@ fn an_ordinary_large_result_passes() {
 
 #[test]
 fn a_check_s_budget_ends_with_it() {
-    let (schema, deep) = twice_per_member(24);
+    let (schema, many) = wide(2_000, 200);
     let schema = Arc::new(OutputSchema::new(schema));
-    let past = schema.check_now("count", Some(&deep));
+    let past = schema.check_now("count", Some(&many));
     assert!(past.unwrap_err().starts_with(TOO_COSTLY));
     // The next check has a budget of its own; outside a check, the
     // validator counts nothing.
-    let (small, shallow) = twice_per_member(8);
+    let (small, few) = wide(2, 3);
     let small = Arc::new(OutputSchema::new(small));
-    assert_eq!(small.check_now("count", Some(&shallow)), Ok(()));
+    assert_eq!(small.check_now("count", Some(&few)), Ok(()));
     let Some(Ok(validator)) = small.validator.get() else {
         panic!("built");
     };
     assert!(validator.is_valid(Instance(&json!({}))));
+}
+
+/// A model closed at each level by an `anyOf`, a `oneOf` or an `if`
+/// reaching its base is checked however deep it nests: the closing applies
+/// the base again where the keyword applied it, which the engine keeps
+/// (RMK-2615); a member the deepest level does not hold still fails.
+// Python: tests/tools/test_mcp_check_verdicts.py::test_a_closed_model_is_checked_however_deep_it_nests
+#[test]
+fn a_closed_model_is_checked_however_deep_it_nests() {
+    let base = json!({"$ref": "#/$defs/base"});
+    let other = json!({"$ref": "#/$defs/base", "properties": {"other": true}});
+    let chain = |depth, last| (0..depth).fold(last, |inner, _| json!({"child": inner}));
+    for node in [
+        json!({"anyOf": [{"type": "string"}, base]}),
+        json!({"anyOf": [base, other]}),
+        json!({"oneOf": [{"type": "string"}, base]}),
+        json!({"if": base, "else": false}),
+    ] {
+        let mut closed = node.clone();
+        closed["unevaluatedProperties"] = json!(false);
+        let schema = Arc::new(OutputSchema::new(json!({
+            "$defs": {
+                "node": closed,
+                "base": {"type": "object", "properties": {"child": {"$ref": "#/$defs/node"}}},
+            },
+            "$ref": "#/$defs/node",
+        })));
+        let deep = schema.check_now("count", Some(&chain(20, json!({}))));
+        let broken = schema.check_now("count", Some(&chain(5, json!({"extra": 1}))));
+        assert_eq!(deep, Ok(()), "{node}");
+        assert!(broken.unwrap_err().starts_with(BROKEN), "{node}");
+    }
+}
+
+/// Lists closed at each level by `unevaluatedItems` beside an `allOf` of
+/// their `prefixItems` are checked however deep they nest (RMK-2615).
+// Python: tests/tools/test_mcp_check_verdicts.py::test_closed_lists_are_checked_however_deep_they_nest
+#[test]
+fn closed_lists_are_checked_however_deep_they_nest() {
+    let schema = Arc::new(OutputSchema::new(json!({
+        "$defs": {
+            "list": {"allOf": [{"$ref": "#/$defs/pair"}], "unevaluatedItems": false},
+            "pair": {"type": "array", "prefixItems": [{"$ref": "#/$defs/list"}]},
+        },
+        "properties": {"list": {"$ref": "#/$defs/list"}},
+    })));
+    let (nested, broken) = (0..20)
+        .fold((json!([]), json!([[], "extra"])), |(nested, broken), _| {
+            (json!([nested]), json!([broken]))
+        });
+    let deep = schema.check_now("count", Some(&json!({"list": nested})));
+    let refused = schema.check_now("count", Some(&json!({"list": broken})));
+    assert_eq!(deep, Ok(()));
+    assert!(refused.unwrap_err().starts_with(BROKEN));
 }
 
 #[test]
