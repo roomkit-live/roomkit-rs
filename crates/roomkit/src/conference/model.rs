@@ -122,11 +122,14 @@ impl ModelRoom {
             return Some(live);
         }
         let host = channel.model()?;
+        // A binding lookup can fail before the bot is available. Keep the
+        // old session until a new one replaces it so a retry can still end
+        // the previous utterance. Playback consumes its final marker once.
         let retired = self
             .live
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .clone();
         let connect = async {
             let bot = channel.ensure_bot(room).await?;
             if let Some(old) = retired {

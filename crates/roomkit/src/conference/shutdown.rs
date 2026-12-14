@@ -69,10 +69,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             // At the deadline dropping each lifetime cancels the pending mints.
             // Count only work that outlived the backend's final release barrier.
             let work: Vec<_> = rooms.values().map(|room| room.work.clone()).collect();
-            let drains = futures_util::future::join_all(
+            // Give all arrivals and departures one shared budget. A roster
+            // write still in the store then belongs to the kit's final unwind.
+            // It must never keep the bot in the meeting.
+            let meetings = futures_util::future::join_all(
                 rooms.into_values().map(|a| channel.close_meeting(a)),
-            )
-            .await;
+            );
+            let (drains, roster) = tokio::join!(
+                meetings,
+                tokio::time::timeout(DRAIN, channel.0.roster.closed()),
+            );
+            if roster.is_err() {
+                tracing::warn!("conference roster work exceeded its close budget");
+            }
             let spent = drains.iter().any(|(ok, _, _)| !*ok) || !channel.state().leaving.is_empty();
             let mut outcome = channel.release_service(spent).await;
             if drains.iter().any(|(_, _, ok)| !*ok) {
@@ -173,6 +182,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 state.media.tts.take(),
             )
         };
+        // Unplug removes the live host before it drains. A concurrent close
+        // still owns the outcome, including cancellation of the unplug task.
+        let retiring = self.state().retiring_model.take();
+        if let Some(done) = retiring
+            && !matches!(tokio::time::timeout(DRAIN, done).await, Ok(Ok(true)))
+        {
+            issues.push(issue(
+                "realtime",
+                "close",
+                "failed",
+                "conference model unplug did not finish cleanly",
+            ));
+        }
         let model = self.state().media.model.take();
         if let Some(host) = model
             && !matches!(

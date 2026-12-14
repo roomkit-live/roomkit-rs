@@ -257,3 +257,21 @@ async fn unplugging_the_recognizer_discards_its_pending_result_on_a_shared_lane(
     let differences = crate::harness::run(&scenario).await;
     assert!(differences.is_empty(), "{differences:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_channel_close_observes_the_unplugged_models_failure() {
+    let scenario = json!({
+        "setup":{"rooms":[{"id":"r1"}]},
+        "steps":[
+            {"call":"conference.open","channel_id":"conf","room_id":"r1","tools":{},"realtime":{"test_close":"blocked"}},
+            {"call":"conference.unplug","channel_id":"conf","kind":"realtime","background":true,"as":"unplug"},
+            {"wait_for":"closing"},
+            {"call":"conference.close","channel_id":"conf","expect":{"error":"conference_close_failed"}},
+            {"open":"closing"},
+            {"await":"unplug"},
+            {"call":"close","expect":{"error":"channel_close_failed"}}
+        ]
+    });
+    let differences = crate::harness::run(&scenario).await;
+    assert!(differences.is_empty(), "{differences:?}");
+}

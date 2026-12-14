@@ -154,6 +154,7 @@ struct Attachment {
 struct State {
     leaving: BTreeMap<RoomId, BTreeMap<String, Option<&'static str>>>,
     media: Media,
+    retiring_model: Option<tokio::sync::oneshot::Receiver<bool>>,
     rooms: BTreeMap<RoomId, Attachment>,
     closed: bool,
 }
@@ -166,6 +167,7 @@ struct Inner<S> {
     state: Mutex<State>,
     changes: tokio::sync::Mutex<()>,
     shutdown: shutdown::Shutdown,
+    roster: watch::Sender<()>,
     // A close cannot release the backend while a room operation is using it.
     operations: Arc<RwLock<()>>,
 }
@@ -222,11 +224,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             state: Mutex::new(State {
                 leaving: BTreeMap::new(),
                 media,
+                retiring_model: None,
                 rooms: BTreeMap::new(),
                 closed: false,
             }),
             changes: tokio::sync::Mutex::new(()),
             shutdown: OnceLock::new(),
+            roster: watch::Sender::new(()),
             operations: Arc::default(),
         }));
         if let Some(config) = realtime {

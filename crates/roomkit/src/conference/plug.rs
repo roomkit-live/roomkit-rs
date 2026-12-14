@@ -255,11 +255,16 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     pub async fn unplug_realtime(&self) {
         let _change = self.0.changes.lock().await;
         let lease = self.0.operations.read().await;
+        let (finished, completion) = tokio::sync::oneshot::channel();
         let (host, rooms, (pipe, lanes)) = {
             let mut state = self.state();
+            if state.closed {
+                return;
+            }
             let Some(host) = state.media.model.take() else {
                 return;
             };
+            state.retiring_model = Some(completion);
             let rooms: Vec<_> = state
                 .rooms
                 .values_mut()
@@ -274,6 +279,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 .collect();
             (host, rooms, Self::unused_capture(&mut state))
         };
+        let mut clean = true;
         for (room, voice, bot, _work) in rooms {
             voice.stop(self.0.backend.as_ref()).await;
             if let Some(bot) = bot {
@@ -281,7 +287,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                     .end_model(self.0.backend.as_ref(), &bot, host.output_rate())
                     .await;
             }
-            room.stop().await;
+            clean &= room.stop().await;
         }
         drop(lease);
         for lane in &lanes {
@@ -297,6 +303,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             Ok(Ok(()))
         ) {
             tracing::warn!("conference model shutdown failed");
+            clean = false;
+        }
+        let _ = finished.send(clean);
+        let mut state = self.state();
+        if !state.closed {
+            state.retiring_model = None;
         }
     }
     async fn refresh_rooms(&self, change: Change) {

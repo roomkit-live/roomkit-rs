@@ -316,6 +316,12 @@ impl RealtimeVoiceProvider for Provider {
     }
     fn close(&self) -> VoiceFuture<'_> {
         Box::pin(async {
+            if self.config["test_close"] == "blocked"
+                && let Some(run) = self.run.upgrade()
+            {
+                run.gates.hold("closing").await;
+                return Err("provider refused shutdown".into());
+            }
             if self.config["test_close"] == "fail" {
                 return Err("provider failed to close".into());
             }

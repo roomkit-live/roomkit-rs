@@ -30,6 +30,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return Ok(());
         }
         let kit = self.kit()?;
+        let roster = self.0.roster.subscribe();
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
@@ -53,6 +54,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 self.record(&kit, room, &participant, joined, identity),
             )
             .await?;
+        drop(roster);
         if recorded.is_some()
             && let Ok((unit, _announcement)) = self.activity(room, &lifetime)
         {

@@ -144,6 +144,9 @@ async fn a_presence_waiting_for_its_lock_cannot_resume_after_shutdown() {
         .callback(&m.room, ConferenceParticipant::new(m.alice.clone()), true);
     tokio::pin!(report);
     assert!(futures_util::poll!(&mut report).is_pending());
+    // Python: tests/conference/test_conference_races.py::TestARosterWriteOutlivingTheChannel
+    let wait = Duration::from_millis(100);
+    assert!(tokio::time::timeout(wait, m.channel.close()).await.is_err());
     let begin = tokio::time::Instant::now();
     m.kit.close().await.unwrap();
     assert!(begin.elapsed() >= Duration::from_millis(100));
