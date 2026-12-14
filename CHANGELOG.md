@@ -301,10 +301,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   again of those that gather in their turn, 1,000 plus 10 per subschema read:
   six levels of `{"allOf": [{"$ref": …}], "unevaluatedProperties": false}`
   above an object of a few properties pass, seven do not (RMK-2599).
-  roomkit-rs builds jsonschema from the roomkit-live fork, through
-  `[patch.crates-io]`, until upstream releases its compiler fix
-  (Stranger6667/jsonschema#2084): an application building `roomkit-mcp` adds
-  the same entry, or such a schema builds in time quadratic in its compiles.
+  roomkit-rs builds on jsonschema 0.66, which carries the compiler fix
+  (Stranger6667/jsonschema#2084): no `[patch.crates-io]` entry is needed
+  (RMK-2591). Its engine checks a chain of references each applying the
+  next twice to one value once per level, where Python's runs past its
+  budget.
 
 - A result too costly to check fails the call, as in Python (RMK-2336):
   the check counts its own work and fails past 50,000 steps plus 100 per

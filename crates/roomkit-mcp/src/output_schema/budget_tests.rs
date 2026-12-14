@@ -35,6 +35,21 @@ fn diamonds(levels: usize, key: &str) -> Value {
     Value::Object(defs)
 }
 
+/// A member applying its own subschema twice, once through an anchor, and
+/// a result nesting it `depth` deep: a check doubling at each level, in
+/// every engine (the scenario's `recursion_twice_per_member`).
+fn twice_per_member(depth: usize) -> (Value, Value) {
+    let schema = json!({
+        "$defs": {
+            "d": {"patternProperties": {"^x": {"allOf": [{"$ref": "#/$defs/d"}, {"$ref": "#twice"}]}}},
+            "a": {"$anchor": "twice", "$ref": "#/$defs/d"},
+        },
+        "$ref": "#/$defs/d",
+    });
+    let result = (0..depth).fold(json!({}), |inner, _| json!({"x": inner}));
+    (schema, result)
+}
+
 /// Objects nested `depth` deep, each under `b`: a pointer's segments.
 fn nested_defs(depth: usize) -> Value {
     (0..depth).fold(json!({}), |inner, _| json!({"b": inner}))
@@ -413,18 +428,18 @@ fn the_budget_is_50_000_steps_plus_100_per_value_up_to_5_000_000() {
 
 #[test]
 fn a_check_past_its_budget_names_it() {
-    let schema = json!({"$defs": diamonds(14, "$defs"), "$ref": "#/$defs/l0"});
-    let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&json!({"a": [1]})));
+    let (schema, result) = twice_per_member(24);
+    let checked = Arc::new(OutputSchema::new(schema)).check_now("count", Some(&result));
     assert_eq!(
         checked.unwrap_err(),
-        format!("{TOO_COSTLY} (more than 50300 validation steps)")
+        format!("{TOO_COSTLY} (more than 52500 validation steps)")
     );
 }
 
 /// The attack shapes this engine checks within a small budget, where the
 /// reference implementation's engine runs past it: kept or failed as
 /// invalid, never too costly.
-const FAST_HERE: [&str; 12] = [
+const FAST_HERE: [&str; 14] = [
     // Work Python's engine does at each item, this one does once, as it
     // builds: references resolved, dynamic ones included; patterns compiled.
     "a-pointer-followed-segment-by-segment-at-each-item",
@@ -443,6 +458,11 @@ const FAST_HERE: [&str; 12] = [
     "a-nested-draft-07-dependencies",
     // `uniqueItems` hashes each item once.
     "unique-items-compared-pair-by-pair",
+    // References applying the next one twice to the same value, under
+    // `unevaluatedProperties` or in `prefixItems`: applied once each since
+    // jsonschema 0.65.
+    "a-nested-2020-12-gatherer",
+    "a-nested-2020-12-prefix-items",
 ];
 
 #[test]
@@ -545,17 +565,15 @@ fn an_ordinary_large_result_passes() {
 
 #[test]
 fn a_check_s_budget_ends_with_it() {
-    let schema = Arc::new(OutputSchema::new(
-        json!({"$defs": diamonds(20, "$defs"), "$ref": "#/$defs/l0"}),
-    ));
-    let past = schema.check_now("count", Some(&json!({})));
+    let (schema, deep) = twice_per_member(24);
+    let schema = Arc::new(OutputSchema::new(schema));
+    let past = schema.check_now("count", Some(&deep));
     assert!(past.unwrap_err().starts_with(TOO_COSTLY));
     // The next check has a budget of its own; outside a check, the
     // validator counts nothing.
-    let small = Arc::new(OutputSchema::new(
-        json!({"$defs": diamonds(10, "$defs"), "$ref": "#/$defs/l0"}),
-    ));
-    assert_eq!(small.check_now("count", Some(&json!({}))), Ok(()));
+    let (small, shallow) = twice_per_member(8);
+    let small = Arc::new(OutputSchema::new(small));
+    assert_eq!(small.check_now("count", Some(&shallow)), Ok(()));
     let Some(Ok(validator)) = small.validator.get() else {
         panic!("built");
     };
