@@ -4,6 +4,8 @@
 mod backend;
 #[path = "conference/drain.rs"]
 mod drain;
+#[path = "conference/identity.rs"]
+mod identity;
 #[path = "conference/presence.rs"]
 mod presence;
 #[path = "conference/teardown.rs"]

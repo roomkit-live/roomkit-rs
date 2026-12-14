@@ -25,6 +25,9 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "channel_id",
             "room_id",
             "stt",
+            "address_keys",
+            "identity_address_keys",
+            "identity_trusts_unasserted_metadata",
             "occupants",
             "capabilities",
             "e2ee",
@@ -33,9 +36,15 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "default_grants",
             "close_room_on_detach",
         ]),
-        "conference.join" | "conference.leave" => {
-            Some(&["channel_id", "room_id", "participant_id"])
-        }
+        "conference.join" | "conference.leave" => Some(&[
+            "channel_id",
+            "room_id",
+            "participant_id",
+            "metadata",
+            "client_metadata",
+            "display_name",
+            "asserts_provenance",
+        ]),
         "conference.mint" => Some(&[
             "channel_id",
             "room_id",
@@ -136,7 +145,7 @@ pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, 
             )
         }
         "conference.join" | "conference.leave" => {
-            let participant = ConferenceParticipant::new(field(spec, "participant_id")?);
+            let participant = arrival(&service, &room, spec)?;
             let reported = service
                 .report(&room, participant, name == "conference.join")
                 .await;
@@ -145,6 +154,32 @@ pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, 
         _ => return Err(format!("unknown conference call {name}")),
     };
     Ok(result)
+}
+
+fn arrival(
+    service: &Service,
+    room: &RoomId,
+    spec: &Value,
+) -> Result<ConferenceParticipant, Unreadable> {
+    use roomkit::model::Metadata;
+    let mut p = ConferenceParticipant::new(field(spec, "participant_id")?);
+    p.display_name = optional(spec, "display_name")?;
+    if let Some(minted) = lock(&service.calls).iter().rev().find(|c| {
+        c["call"] == "mint_access"
+            && c["room_id"] == json!(room)
+            && c["participant_id"] == json!(p.participant_id)
+            && c["attributes"].is_object()
+    }) {
+        p.metadata = field(minted, "attributes")?;
+    }
+    p.metadata
+        .extend(optional::<Metadata>(spec, "client_metadata")?.unwrap_or_default());
+    let asserted = optional::<Metadata>(spec, "metadata")?.unwrap_or_default();
+    p.metadata.extend(asserted.clone());
+    if optional(spec, "asserts_provenance")?.unwrap_or(true) {
+        p.asserted_metadata = Some(asserted);
+    }
+    Ok(p)
 }
 
 fn kit_error(error: ChannelError) -> RoomKitError {
@@ -167,8 +202,13 @@ async fn open(run: &Run, spec: &Value, id: ChannelId) -> Result<Called, Unreadab
         .into_iter()
         .map(ConferenceParticipant::new)
         .collect();
-    let backend = Arc::new(Service::with_capabilities(capabilities, occupants));
+    let mut service = Service::with_capabilities(capabilities, occupants);
+    service.address_keys = optional(spec, "address_keys")?.unwrap_or_default();
+    let backend = Arc::new(service);
     let options = ConferenceChannelOptions {
+        identity_address_keys: optional(spec, "identity_address_keys")?,
+        identity_trusts_unasserted_metadata: optional(spec, "identity_trusts_unasserted_metadata")?
+            .unwrap_or_default(),
         e2ee: optional(spec, "e2ee")?.unwrap_or(false),
         bot_grants: optional(spec, "bot_grants")?,
         default_grants: optional(spec, "default_grants")?,

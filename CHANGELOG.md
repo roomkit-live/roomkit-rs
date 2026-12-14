@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Resolve conference arrivals from caller addresses asserted by the backend.
+  Trust client-supplied addresses only when explicitly configured.
 - Admit participants to a human-only conference through an external
   `ConferenceBackend` and observe arrivals and departures on the room roster.
 

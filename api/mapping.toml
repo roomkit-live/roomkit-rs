@@ -2505,12 +2505,6 @@ reason = "language: The trait declares whether to track failures before the firs
 
 [[missing]]
 python = "roomkit.ConferenceChannel.__init__"
-params = ["identity_address_keys", "identity_trusts_unasserted_metadata"]
-scope = "media"
-reason = "Caller identity resolution on conference arrival follows the roster port."
-
-[[missing]]
-python = "roomkit.ConferenceChannel.__init__"
 params = ["stt", "tts", "realtime", "pipeline", "interruption", "recording", "recorder", "speak_text_events", "max_queued_frames"]
 scope = "media"
 reason = "Media consumers and publishers require the conference bot and its track lanes."

@@ -33,12 +33,17 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
+        let identity = if joined {
+            self.identify(&kit, room, &lifetime, &participant).await?
+        } else {
+            None
+        };
         let recorded = self
             .in_room(
                 &kit,
                 room,
                 &lifetime,
-                self.record(&kit, room, &participant, joined),
+                self.record(&kit, room, &participant, joined, identity),
             )
             .await?;
         if recorded.is_some()
@@ -62,6 +67,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         room: &RoomId,
         participant: &ConferenceParticipant,
         joined: bool,
+        identity: Option<crate::model::IdentityResult>,
     ) -> Result<(), RoomKitError> {
         let id = &participant.participant_id;
         let member = kit.store().get_participant(room, id).await?;
@@ -91,6 +97,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             new.identification = IdentificationStatus::Unknown;
             new.external_id = Some(id.to_string());
             self.refresh(&mut new, participant);
+            if let Some(identity) = identity {
+                super::identity::apply(&mut new, identity);
+            }
             kit.store().add_participant(new).await?;
         }
         Ok(())

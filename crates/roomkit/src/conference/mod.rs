@@ -7,6 +7,7 @@ mod backend;
 mod binding;
 mod detach;
 pub(crate) use detach::{Teardowns, reservation_error, reservation_refusal};
+mod identity;
 mod info;
 mod metadata;
 mod models;
@@ -39,6 +40,10 @@ use tokio::sync::{RwLock, watch};
 
 /// Human-only conference settings (RFC §12.10.4).
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent admission, disclosure and ownership settings"
+)]
 pub struct ConferenceChannelOptions {
     /// Reserved ID, excluded from admission and participant notifications.
     pub bot_identity: String,
@@ -52,6 +57,10 @@ pub struct ConferenceChannelOptions {
     pub close_room_on_detach: bool,
     /// Whether the channel owns optional media providers. The backend always closes.
     pub close_providers: bool,
+    /// Replace both backend and standard caller number keys.
+    pub identity_address_keys: Option<Vec<String>>,
+    /// Opt into resolving client-supplied attributes when no assertion matches.
+    pub identity_trusts_unasserted_metadata: bool,
 }
 
 impl Default for ConferenceChannelOptions {
@@ -63,6 +72,8 @@ impl Default for ConferenceChannelOptions {
             e2ee: false,
             close_room_on_detach: false,
             close_providers: true,
+            identity_address_keys: None,
+            identity_trusts_unasserted_metadata: false,
         }
     }
 }

@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 pub(crate) struct Service {
     pub(crate) capabilities: ConferenceCapability,
+    pub(crate) address_keys: Vec<String>,
     pub(crate) occupants: Vec<ConferenceParticipant>,
     pub(crate) calls: Mutex<Vec<Value>>,
     pub(crate) paused: bool,
@@ -73,6 +74,9 @@ impl Service {
 impl ConferenceBackend for Service {
     fn name(&self) -> &'static str {
         "test"
+    }
+    fn address_keys(&self) -> &[String] {
+        &self.address_keys
     }
     fn capabilities(&self) -> ConferenceCapability {
         self.capabilities

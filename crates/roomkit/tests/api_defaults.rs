@@ -2540,6 +2540,10 @@ fn custom_voice_defaults() {
 #[test]
 fn conference_defaults_match_python() {
     let options = roomkit::ConferenceChannelOptions::default();
+    // roomkit.ConferenceChannel.__init__(identity_address_keys) = None
+    assert!(options.identity_address_keys.is_none());
+    // roomkit.ConferenceChannel.__init__(identity_trusts_unasserted_metadata) = False
+    assert!(!options.identity_trusts_unasserted_metadata);
     // roomkit.ConferenceChannel.__init__(bot_identity) = 'roomkit'
     assert_eq!(options.bot_identity, "roomkit");
     // roomkit.ConferenceChannel.__init__(bot_grants) = None
