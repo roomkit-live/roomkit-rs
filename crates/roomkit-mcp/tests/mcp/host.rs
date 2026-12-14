@@ -144,6 +144,49 @@ async fn test_a_resource_is_read_as_the_server_returns_it() {
     provider.close().await;
 }
 
+/// A request given up at its deadline tells the server over stdio too,
+/// the reason its caller's, as Python's SDK does on every transport: a host
+/// request and a resource read alike, each cancellation naming its request
+/// and reaching the server before the next request (RMK-2210).
+// Conformance: mcp-host/requests-given-up-are-cancelled (Streamable HTTP),
+// mcp-construction/from-url-sse-requests-given-up-are-cancelled (legacy SSE).
+#[tokio::test]
+async fn a_request_given_up_tells_the_server_over_stdio() {
+    let provider = fake("host").discover(false).connect().await.unwrap();
+    let bound = Duration::from_millis(40);
+    let held = provider
+        .request("host/hold", None, RequestOptions { timeout: bound })
+        .await;
+    let read = provider
+        .read_resource("resource://hold", ReadResourceOptions { timeout: bound })
+        .await;
+    let state = provider
+        .request("host/state", None, RequestOptions::default())
+        .await
+        .unwrap();
+    let reasons: Vec<&Value> = state["cancelled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|params| &params["reason"])
+        .collect();
+    assert_eq!(
+        (
+            matches!(held, Err(McpError::CallTimeout { .. })),
+            matches!(read, Err(McpError::CallTimeout { .. })),
+            reasons,
+            state["held"].clone(),
+        ),
+        (
+            true,
+            true,
+            vec![&json!("caller cancelled"), &json!("caller cancelled")],
+            json!(2)
+        )
+    );
+    provider.close().await;
+}
+
 #[tokio::test]
 async fn a_timed_out_request_does_not_capture_a_late_response() {
     let provider = fake("host").discover(false).connect().await.unwrap();

@@ -21,6 +21,9 @@ struct State {
     discovery: bool,
     tool_call: bool,
     requests: Vec<Value>,
+    /// Each JSON-RPC message posted over Streamable HTTP, as sent,
+    /// notifications included.
+    posted: Vec<Value>,
     problems: Vec<String>,
     /// The arguments each listed tool mirrors into a header (2026-07-28).
     mirrored: modern::Mirrored,
@@ -54,6 +57,7 @@ impl Peer {
             discovery: false,
             tool_call: false,
             requests: vec![],
+            posted: vec![],
             problems: vec![],
             mirrored: modern::Mirrored::default(),
             client_extensions: None,
@@ -100,9 +104,11 @@ impl Peer {
         legacy::observed(&self.state.lock().unwrap(), spec)
     }
 
-    /// A legacy peer's messages posted, as sent, notifications included.
+    /// The messages posted, as sent, notifications included: a
+    /// notification is seen there only.
     pub(super) fn posted(&self) -> Option<Value> {
-        legacy::posted(&self.state.lock().unwrap())
+        let state = self.state.lock().unwrap();
+        legacy::posted(&state).or_else(|| Some(Value::Array(state.posted.clone())))
     }
 
     /// The extensions the client declared in its capabilities, `{}` when it
@@ -330,6 +336,7 @@ async fn exchange(mut socket: TcpStream, shared: &Arc<Mutex<State>>) -> Result<(
     }
     let modern = {
         let mut state = shared.lock().unwrap();
+        state.posted.push(message.clone());
         let modern = state.modern();
         if modern {
             let State {
@@ -443,6 +450,7 @@ mod tests {
             discovery: false,
             tool_call: false,
             requests: vec![],
+            posted: vec![],
             problems: vec![],
             mirrored: modern::Mirrored::default(),
             client_extensions: None,

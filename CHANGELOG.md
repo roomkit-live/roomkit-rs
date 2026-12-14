@@ -788,6 +788,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   words, reach the model whole past 100,000 characters, as Python hands
   them: only a result with an image is bounded (RFC §21.2, RMK-1731).
 
+- An MCP request, resource read or tool call given up at its deadline, or
+  dropped, tells the server with `notifications/cancelled` over stdio and
+  Streamable HTTP too, with Python's reason `caller cancelled`; the
+  connection's next request waits for that cancellation to be written
+  (RFC §21.2, RMK-2210).
+
 - Once kit shutdown starts, new voice calls are refused and `leave()` lets
   the kit handle teardown.
 - Give background results their own discussion turn and recover pending posts on uninstall, keyed for replay (RMK-2193).

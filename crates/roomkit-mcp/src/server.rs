@@ -72,6 +72,9 @@ struct Inner {
     #[cfg(feature = "http")]
     legacy: Option<crate::http::legacy::Queue>,
     peer: Peer<RoleClient>,
+    /// The cancellations of the requests its callers gave up on, which its
+    /// next request waits to see written.
+    cancellations: Arc<requests::Cancellations>,
     /// The listing held, which a tool source's read takes again when stale.
     tools: RwLock<Arc<Listed>>,
     /// When the listing held is stale (RFC §21.2).
@@ -169,6 +172,7 @@ impl McpServer {
                 #[cfg(feature = "http")]
                 legacy: None,
                 peer: service.peer().clone(),
+                cancellations: Arc::default(),
                 tools: RwLock::new(Arc::new(tools)),
                 freshness,
                 tasks: Tasks::new(),
@@ -208,6 +212,7 @@ impl McpServer {
                 program: opened.program,
                 legacy,
                 peer: service.peer().clone(),
+                cancellations: Arc::default(),
                 tools: RwLock::new(Arc::new(tools)),
                 freshness,
                 tasks: Tasks::new(),
