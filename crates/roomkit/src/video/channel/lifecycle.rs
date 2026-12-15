@@ -244,11 +244,16 @@ impl VideoChannel {
     }
     /// Remove this session only. Stale callbacks cannot release a replacement.
     pub fn unbind_session(&self, session: &VideoSession) {
-        if let Err(error) = self.remove(session) {
+        if let Err(error) = self.remove(session, false) {
             tracing::warn!(%error,"video recorder failed to stop");
         }
     }
-    fn remove(&self, session: &VideoSession) -> Result<bool, ChannelError> {
+    pub(crate) fn release_call(&self, session: &VideoSession) {
+        if let Err(error) = self.remove(session, true) {
+            tracing::warn!(%error, "call video failed to stop");
+        }
+    }
+    fn remove(&self, session: &VideoSession, release_call: bool) -> Result<bool, ChannelError> {
         let mut bound = {
             let mut state = lock(&self.0.state);
             if let Some(pending) = state
@@ -275,10 +280,18 @@ impl VideoChannel {
             state
                 .admitting
                 .insert(session.id.clone(), std::sync::Weak::new());
-            state
+            let bound = state
                 .sessions
                 .remove(&session.id)
-                .ok_or("unbound video session")?
+                .ok_or("unbound video session")?;
+            // An incoming call can be retried after voice admission failed.
+            // Only an explicit transport end invalidates its readiness.
+            if release_call && !bound.attached && bound.ready {
+                state
+                    .ready
+                    .insert(session.id.clone(), Arc::downgrade(&bound.session));
+            }
+            bound
         };
         if let Some(bridge) = &self.0.bridge {
             bridge.remove_session(&session.id);
@@ -309,7 +322,7 @@ impl VideoChannel {
         session: &VideoSession,
         _room_id: &RoomId,
     ) -> Result<(), ChannelError> {
-        match self.remove(session) {
+        match self.remove(session, false) {
             Ok(false) => return Ok(()),
             Err(error) => tracing::warn!(%error,"video recorder failed to stop"),
             Ok(true) => {}

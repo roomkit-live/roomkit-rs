@@ -54,6 +54,9 @@ impl Room {
     }
     async fn join(&self, who: &str, video: bool) -> Result<Arc<VoiceSession>, ChannelError> {
         let call = self.backend.incoming(&self.id, who, video)?;
+        self.admit(call).await
+    }
+    async fn admit(&self, call: Arc<VoiceSession>) -> Result<Arc<VoiceSession>, ChannelError> {
         self.kit
             .join(
                 &self.id,
@@ -88,10 +91,29 @@ async fn a_call_the_audio_bridge_refuses_leaves_its_video_bridge_seat_free()
     .await?;
     let _alice = r.join("alice", true).await?;
     let bob = r.join("bob", false).await?;
-    let err = r.join("carol", true).await.unwrap_err();
+    let (tx, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    r.kit.hook(
+        roomkit::HookTrigger::OnVideoSessionStarted,
+        move |event: roomkit::video::VideoSessionEvent<true>, _| {
+            if event.participant_id.as_str() == "carol" {
+                drop(tx.send(event.participant_id));
+            }
+            async {}
+        },
+        roomkit::HookOptions {
+            execution: roomkit::HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
+    let carol = r.backend.incoming(&r.id, "carol", true)?;
+    let err = r.admit(Arc::clone(&carol)).await.unwrap_err();
     assert!(err.to_string().contains("max bridge participants"), "{err}");
     r.kit.leave(&bob).await?;
-    let _dave = r.join("dave", true).await?;
+    roomkit::testing::idle(&r.kit).await;
+    assert!(starts.try_recv().is_err());
+    r.admit(carol).await?;
+    roomkit::testing::idle(&r.kit).await;
+    assert_eq!(starts.try_recv()?.as_str(), "carol");
     r.kit.close().await?;
     Ok(())
 }
@@ -209,5 +231,90 @@ async fn video_frames_delivered_to_taps_and_vision_are_scoped_to_the_call()
     assert!(r.channel.bound_input(&replacement).is_some());
     r.kit.close().await?;
     assert_eq!(vision.0.load(Relaxed), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retired_voice_session_cannot_claim_a_replacement_track() -> Result<(), ChannelError> {
+    let r = Room::open(AudioVideoChannelOptions::default()).await?;
+    let old = r.join("alice", true).await?;
+    r.kit.leave(&old).await?;
+    let current = r.backend.incoming(&r.id, "alice", true)?;
+    assert!(r.admit(old).await.is_err());
+    r.admit(current).await?;
+    r.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_start_hook_keeps_the_voice_identity_for_session_greetings() -> Result<(), ChannelError>
+{
+    let r = Room::open(AudioVideoChannelOptions::default()).await?;
+    let (tx, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    r.kit.hook(
+        roomkit::HookTrigger::OnSessionStarted,
+        move |event: roomkit::SessionStartedEvent, _| {
+            drop(tx.send(event.channel_type));
+            async {}
+        },
+        roomkit::HookOptions {
+            execution: roomkit::HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
+    let call = r.join("alice", true).await?;
+    r.kit.leave(&call).await?;
+    roomkit::testing::idle(&r.kit).await;
+    assert_eq!(starts.try_recv()?, ChannelType::VOICE);
+    r.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn hanging_up_through_video_releases_voice_even_without_a_remote_callback()
+-> Result<(), ChannelError> {
+    let r = Room::open(AudioVideoChannelOptions::default()).await?;
+    let alice = r.join("alice", true).await?;
+    let video = r
+        .backend
+        .tracks
+        .get_session("alice")
+        .ok_or("missing video")?;
+    r.backend.tracks.disconnect(&video).await?;
+    assert!(r.channel.bound_input(&alice).is_none());
+    r.kit.leave(&alice).await?;
+    assert_eq!(r.backend.disconnects.load(Relaxed), 1);
+    r.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_combined_channel_reports_a_video_shutdown_failure() -> Result<(), ChannelError> {
+    struct Fails;
+    impl VideoTransformProvider for Fails {
+        fn name(&self) -> &'static str {
+            "failed release"
+        }
+        fn transform(&self, frame: &VideoFrame) -> Result<VideoFrame, ChannelError> {
+            Ok(frame.clone())
+        }
+        fn close(&self) -> Result<(), ChannelError> {
+            Err("video release failed".into())
+        }
+    }
+    let r = Room::open(AudioVideoChannelOptions {
+        video_pipeline: Some(VideoPipelineConfig {
+            transforms: vec![Arc::new(Fails)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    let error = r.channel.close_for_kit().await.unwrap_err();
+    assert!(
+        error.to_string().contains("video release failed"),
+        "{error}"
+    );
+    r.kit.close().await?;
     Ok(())
 }

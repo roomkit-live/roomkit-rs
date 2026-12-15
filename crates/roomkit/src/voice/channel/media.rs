@@ -189,7 +189,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
             let bound = lock(&channel.state)
                 .sessions
                 .get(&session.id)
-                .filter(|b| std::ptr::eq(b.session.as_ref(), session) && !*b.stopped.borrow())
+                .filter(|b| {
+                    std::ptr::eq(b.session.as_ref(), session)
+                        && b.admitted()
+                        && !*b.stopped.borrow()
+                })
                 .cloned()
                 .ok_or("listener left")?;
             super::output::bridged(&bound, &frame)

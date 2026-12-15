@@ -102,6 +102,12 @@ impl<S: ConversationStore> AudioVideoChannel<S> {
         let facet = backend.video();
         voice.backend = Some(backend);
         let channel = VoiceChannel::new(channel_id.clone(), voice)?;
+        let weak = Arc::downgrade(&channel.0);
+        facet.on_call_hangup(Arc::new(move |session| {
+            if let Some(inner) = weak.upgrade() {
+                VoiceChannel(inner).unbind_session(session);
+            }
+        }));
         let video = VideoChannel::build(channel_id, facet, video_options, true);
         channel
             .0
@@ -212,6 +218,9 @@ impl<S: ConversationStore> Channel for AudioVideoChannel<S> {
     async fn close(&self) {
         self.0.close().await;
     }
+    async fn close_for_kit(&self) -> Result<(), ChannelError> {
+        self.0.shutdown().await
+    }
 }
 
 pub(super) struct Track {
@@ -228,7 +237,7 @@ impl Track {
         let Some(channel) = video else {
             return Ok(None);
         };
-        let Some(session) = channel.backend().get_session(&call.id) else {
+        let Some(session) = channel.backend().for_call(call)? else {
             return Ok(None);
         };
         if session.id != call.id || session.participant_id != call.participant_id {
@@ -247,7 +256,7 @@ impl Track {
     pub(super) fn stop(&self) {
         // A delayed voice worker may drop its handle after an explicit unbind.
         if !self.stopped.swap(true, Ordering::Relaxed) {
-            self.channel.unbind_session(&self.session);
+            self.channel.release_call(&self.session);
         }
     }
     pub(super) async fn record<S: ConversationStore>(

@@ -279,6 +279,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if bound.is_some_and(|b| !std::ptr::eq(b.session.as_ref(), session)) {
             return Err("voice session id belongs to a different connection".into());
         }
+        if bound.is_some_and(|b| !b.admitted()) {
+            return Err("voice session is awaiting admission".into());
+        }
         Ok(bound.cloned())
     }
 }

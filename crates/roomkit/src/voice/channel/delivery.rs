@@ -241,7 +241,9 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
         Ok(ChannelOutput::empty())
     }
     async fn close(&self) {
-        self.shutdown().await;
+        if let Err(error) = self.shutdown().await {
+            tracing::warn!(%error, "closing call video");
+        }
     }
 }
 
@@ -281,6 +283,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             return Vec::new();
         }
         self.sessions(&event.room_id)
+            .into_iter()
+            .filter(|b| b.admitted())
+            .collect()
     }
 }
 

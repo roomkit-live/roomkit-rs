@@ -246,3 +246,50 @@ async fn a_combined_call_records_both_tracks_and_releases_them_together() -> Res
     assert!(rec.tracks.lock().unwrap().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_pending_video_track_cannot_expose_audio_to_a_refused_call() -> Result<(), ChannelError> {
+    use roomkit::{AudioVideoChannel, AudioVideoChannelOptions};
+    let (release, wait) = std::sync::mpsc::channel();
+    let recorder = Arc::new(Recorder {
+        refuse_video_after: Some(Mutex::new(wait)),
+        ..Default::default()
+    });
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("call")?;
+    let backend = calls::Calls::new(None);
+    let channel = AudioVideoChannel::new(
+        id.clone(),
+        Arc::<calls::Calls>::clone(&backend),
+        AudioVideoChannelOptions::default(),
+    )?;
+    kit.register_channel(framework_aware(channel.clone()))?;
+    let room = start(&kit, &recorder).await?;
+    kit.attach_channel(&room, &id, AttachChannelOptions::default())
+        .await?;
+    let alice = backend.incoming(&room, "alice", true)?;
+    let mut join = std::pin::pin!(kit.join(
+        &room,
+        &id,
+        JoinOptions {
+            session: Some(Arc::clone(&alice)),
+            ..Default::default()
+        }
+    ));
+    tokio::select! {
+        result = &mut join => return Err(format!("admission ended too early: {result:?}").into()),
+        () = recorder.wrote.notified() => {}
+    }
+    let play = channel.play(&alice, wav(300), PlayOptions::default()).await;
+    let input = channel.bound_input(&alice).ok_or("missing reservation")?;
+    input
+        .feed_audio(AudioChunk::new(42_i16.to_le_bytes().repeat(160).into()))
+        .await?;
+    release.send(())?;
+    assert!(join.await.is_err());
+    assert!(play.is_err());
+    assert!(channel.bound_input(&alice).is_none());
+    kit.close().await?;
+    assert!(recorder.data.lock().unwrap().is_empty());
+    Ok(())
+}

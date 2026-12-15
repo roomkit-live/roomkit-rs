@@ -290,6 +290,7 @@ struct Stages {
 }
 
 struct Bound {
+    admitted: std::sync::atomic::AtomicBool,
     channel_type: crate::model::ChannelType,
     video: OnceLock<av::Track>,
     room_audio: OnceLock<crate::recorder::SessionAudio>,
@@ -367,9 +368,13 @@ impl Bound {
             && lock(&self.playing).waiting_for_audio(id, &self.unheard)
     }
 
+    fn admitted(&self) -> bool {
+        self.admitted.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn accepts_microphone(&self) -> bool {
         let binding = lock(&self.binding);
-        !binding.muted && binding.access.writes()
+        self.admitted() && !binding.muted && binding.access.writes()
     }
 
     fn input_open(&self) -> bool {
@@ -727,6 +732,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self.0.kit.get();
         let room_id = &session.room_id;
         Arc::new(Bound {
+            admitted: std::sync::atomic::AtomicBool::new(self.0.video.get().is_none()),
             channel_type: crate::Channel::channel_type(self),
             video: OnceLock::new(),
             room_audio: OnceLock::new(),
@@ -848,6 +854,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(kit) = kit {
             self.when_ready(kit, bound)?;
         }
+        // A combined call reserves both bridge seats before its recorder
+        // accepts either track. Only admitted calls can send or receive media.
+        bound
+            .admitted
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(video) = bound.video.get() {
             video.activate();
         }
@@ -956,11 +967,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .collect()
     }
 
-    async fn shutdown(&self) {
+    async fn shutdown(&self) -> Result<(), ChannelError> {
         let (sessions, unsubscribe) = {
             let mut state = lock(&self.0.state);
             if state.closed {
-                return;
+                return Ok(());
             }
             state.closed = true;
             (
@@ -1002,12 +1013,12 @@ impl<S: ConversationStore> VoiceChannel<S> {
             output.close().await;
         }
         self.close_audio_pipeline().await;
-        if let Some(video) = self.0.video.get()
-            && let Err(error) = video.close().await
-        {
-            tracing::warn!(%error, "closing call video");
-        }
+        let result = match self.0.video.get() {
+            Some(video) => video.close().await,
+            None => Ok(()),
+        };
         self.close_transports().await;
+        result
     }
 
     async fn close_audio_pipeline(&self) {

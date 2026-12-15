@@ -19,8 +19,11 @@ pub trait AudioVideoBackend: VoiceBackend {
     fn video(&self) -> Arc<dyn VideoBackend>;
 }
 
+type Hangup = Arc<dyn Fn(&VoiceSession) + Send + Sync>;
+
 #[derive(Default)]
 struct State {
+    hangup: Option<Hangup>,
     tracks: HashMap<String, Track>,
     received: Option<VideoReceivedCallback>,
     taps: Vec<VideoReceivedCallback>,
@@ -109,17 +112,22 @@ impl CallVideoBackend {
     }
     /// End only the given call's track. Repeated and obsolete signals are ignored.
     pub fn ended(&self, session: &Arc<VideoSession>) {
-        let callbacks = {
+        self.end_track(session);
+    }
+    fn end_track(&self, session: &VideoSession) {
+        let (callbacks, session) = {
             let mut state = lock(&self.state);
             if !state.current(session) {
                 return;
             }
-            state.tracks.remove(&session.id);
+            let Some(track) = state.tracks.remove(&session.id) else {
+                return;
+            };
             session.state.send_replace(VideoSessionState::Ended);
-            state.ended.clone()
+            (state.ended.clone(), track.session)
         };
         for f in callbacks {
-            f(Arc::clone(session));
+            f(Arc::clone(&session));
         }
     }
     /// Submit an inbound frame to the channel and transport taps.
@@ -134,6 +142,31 @@ impl CallVideoBackend {
         for f in callback.iter().chain(&taps) {
             f(Arc::clone(session), frame.clone());
         }
+    }
+}
+impl dyn VideoBackend {
+    pub(crate) fn on_call_hangup(&self, callback: Hangup) {
+        if let Some(facet) = (self as &dyn std::any::Any).downcast_ref::<CallVideoBackend>() {
+            lock(&facet.state).hangup = Some(callback);
+        }
+    }
+
+    /// Resolve a track and check the shared call identity under the same lock.
+    pub(crate) fn for_call(
+        &self,
+        call: &VoiceSession,
+    ) -> Result<Option<Arc<VideoSession>>, crate::ChannelError> {
+        let Some(facet) = (self as &dyn std::any::Any).downcast_ref::<CallVideoBackend>() else {
+            return Ok(self.get_session(&call.id));
+        };
+        let state = lock(&facet.state);
+        let Some(track) = state.tracks.get(&call.id) else {
+            return Ok(None);
+        };
+        if !std::ptr::eq(track.call.as_ptr(), call) {
+            return Err("video belongs to another voice session".into());
+        }
+        Ok(Some(Arc::clone(&track.session)))
     }
 }
 impl State {
@@ -180,6 +213,12 @@ impl VideoBackend for CallVideoBackend {
             };
             if let (Some(owner), Some(call)) = (self.owner.upgrade(), call) {
                 owner.disconnect(&call).await?;
+                // A local hangup need not trigger the remote disconnect callback.
+                let hangup = lock(&self.state).hangup.clone();
+                if let Some(hangup) = hangup {
+                    hangup(&call);
+                }
+                self.end_track(session);
             }
             Ok(())
         })

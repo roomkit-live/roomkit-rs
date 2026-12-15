@@ -138,19 +138,26 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let (Some(kit), Some(hooks)) = (kit.upgrade(), bound.hooks.as_ref()) else {
             return Err("voice channel closed during admission".into());
         };
-        {
-            let mut state = lock(&bound.readiness);
-            if *bound.stopped.borrow() || bound.session.state() == VoiceSessionState::Ended {
-                return Err("voice session closed during admission".into());
-            }
-            *state = Readiness::Starting;
-        }
         let by_state = bound.backend.as_ref().is_some_and(|owner| {
             lock(&self.0.state)
                 .ready_on_activation
                 .iter()
                 .any(|b| b.ptr_eq(&Arc::downgrade(owner)))
         });
+        let ready = {
+            let mut state = lock(&bound.readiness);
+            if *bound.stopped.borrow() || bound.session.state() == VoiceSessionState::Ended {
+                return Err("voice session closed during admission".into());
+            }
+            // Reserve an already-live start before leave can claim the end.
+            let ready = path_ready(bound, by_state);
+            *state = if ready {
+                Readiness::Announcing
+            } else {
+                Readiness::Starting
+            };
+            ready
+        };
         let bound = Arc::clone(bound);
         hooks.spawn(Box::pin(async move {
             let session = &bound.session;
@@ -162,6 +169,10 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     super::super::wiring::session_data(session),
                 )
                 .await;
+            if ready {
+                announce(&kit.inner, &bound).await;
+                return;
+            }
             bound.notified(Readiness::Listening);
             if by_state && session.state() != VoiceSessionState::Active {
                 wait_for_active(kit.downgrade(), &bound);
@@ -245,16 +256,22 @@ fn claim_ready(bound: &Bound, by_state: bool) -> bool {
     {
         return false;
     }
-    if !by_state
-        && let Some(owner) = &bound.backend
-        && !lock(&bound.session.ready_transport)
-            .as_ref()
-            .is_some_and(|b| b.ptr_eq(&Arc::downgrade(owner)))
-    {
+    if !path_ready(bound, by_state) {
         return false;
     }
     *state = Readiness::Announcing;
     true
+}
+
+fn path_ready(bound: &Bound, by_state: bool) -> bool {
+    if by_state {
+        return bound.session.state() == VoiceSessionState::Active;
+    }
+    bound.backend.as_ref().is_some_and(|owner| {
+        lock(&bound.session.ready_transport)
+            .as_ref()
+            .is_some_and(|b| b.ptr_eq(&Arc::downgrade(owner)))
+    })
 }
 
 async fn announce<S: ConversationStore>(inner: &Arc<crate::kit::Inner<S>>, bound: &Bound) {
@@ -264,7 +281,8 @@ async fn announce<S: ConversationStore>(inner: &Arc<crate::kit::Inner<S>>, bound
     wiring
         .voice_event("voice_session_ready", &session, data.clone())
         .await;
-    let kind = bound.channel_type.clone();
+    // Greetings target this voice session, including on combined calls.
+    let kind = crate::model::ChannelType::VOICE;
     inner.observe_voice_start(Arc::clone(&session), kind).await;
     wiring.voice_event("session_started", &session, data).await;
     bound.notified(Readiness::Announced);

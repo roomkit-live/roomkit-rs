@@ -33,7 +33,7 @@ impl std::fmt::Debug for VideoOutput {
 }
 
 /// The video side of a transport (RFC §12.8.3).
-pub trait VideoBackend: Send + Sync + 'static {
+pub trait VideoBackend: Any + Send + Sync {
     /// Transport name for diagnostics.
     fn name(&self) -> &str;
     /// Originate a session. Push-only transports can leave this unsupported.

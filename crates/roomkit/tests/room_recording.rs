@@ -19,6 +19,7 @@ use std::sync::{
 struct Recorder {
     fail_stop: bool,
     refuse_track: bool,
+    refuse_video_after: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
     stopped: AtomicUsize,
     closed: AtomicUsize,
     write_thread: Mutex<Option<std::thread::ThreadId>>,
@@ -49,6 +50,16 @@ impl MediaRecorder for Recorder {
         _: &MediaRecordingHandle,
         t: &RecordingTrack,
     ) -> Result<(), ChannelError> {
+        if t.kind == "video"
+            && let Some(resume) = &self.refuse_video_after
+        {
+            self.wrote.notify_one();
+            resume
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(5))?;
+            return Err("video refused".into());
+        }
         if self.refuse_track {
             return Err("track refused".into());
         }

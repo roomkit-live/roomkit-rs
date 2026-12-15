@@ -34,7 +34,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 }) else {
                     return Ok(());
                 };
-                if !bound.input_open() {
+                if !bound.admitted() || !bound.input_open() {
                     return Ok(());
                 }
                 let mut chunk = AudioChunk::new(bytes);
