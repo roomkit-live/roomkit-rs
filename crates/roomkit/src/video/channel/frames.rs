@@ -194,7 +194,7 @@ impl VideoChannel {
                 faces: result.faces,
                 elapsed_ms,
             };
-            let result = hooks.decide(event).await;
+            let result = hooks.run(event).await;
             if result.blocked.is_none() && life.has_changed().is_ok() {
                 let mut accepted = result.payload;
                 accepted.session = session;

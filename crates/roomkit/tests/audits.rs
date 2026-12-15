@@ -376,8 +376,6 @@ fn summary_duration_formatting() {
 }
 
 // Python: tests/orchestration/test_session_audit.py::test_attach_registers_hooks
-// (ON_SESSION_STARTED: the speech, interruption and vision triggers come
-// with the voice channels)
 #[tokio::test]
 async fn attach_registers_hooks() {
     let dir = Dir::new();
@@ -388,10 +386,15 @@ async fn attach_registers_hooks() {
     let on = |trigger| HasHooksOptions {
         trigger: Some(trigger),
     };
-    assert!(
-        kit.hook_engine()
-            .has_hooks(on(HookTrigger::OnSessionStarted))
-    );
+    assert!(Arc::clone(&auditor).attach(&kit).is_err());
+    for trigger in [
+        HookTrigger::OnSessionStarted,
+        HookTrigger::OnTranscription,
+        HookTrigger::OnBargeIn,
+        HookTrigger::OnVisionResult,
+    ] {
+        assert!(kit.hook_engine().has_hooks(on(trigger)));
+    }
     kit.close().await.unwrap();
 }
 
@@ -417,4 +420,32 @@ fn local_time(ts: &str) -> String {
         .to_zoned(jiff::tz::TimeZone::system())
         .strftime("%H:%M:%S")
         .to_string()
+}
+
+#[tokio::test]
+async fn a_conflicting_vision_hook_rolls_back_only_the_new_audit_hooks() {
+    let dir = Dir::new();
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let auditor = Arc::new(JsonlSessionAuditor::new(dir.join("s.jsonl")).unwrap());
+    let name = format!("session_audit_vision_{:x}", Arc::as_ptr(&auditor).addr());
+    kit.hook(
+        HookTrigger::OnVisionResult,
+        |_: roomkit::video::VisionEvent, _| async {},
+        roomkit::HookOptions {
+            name,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(auditor.attach(&kit).is_err());
+    let has = |trigger| {
+        kit.hook_engine().has_hooks(HasHooksOptions {
+            trigger: Some(trigger),
+        })
+    };
+    assert!(has(HookTrigger::OnVisionResult));
+    assert!(!has(HookTrigger::OnSessionStarted));
+    assert!(!has(HookTrigger::OnBargeIn));
+    assert!(!has(HookTrigger::OnTranscription));
+    kit.close().await.unwrap();
 }

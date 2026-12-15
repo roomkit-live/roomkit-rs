@@ -93,7 +93,8 @@ pub trait SessionAuditor: Send + Sync + 'static {
     /// Registers on `kit` the hooks recording its conversation's events:
     /// Python's `attach(kit)`. `ON_SESSION_STARTED` records each session
     /// the kit starts, its channel and participant in the metadata; the
-    /// final transcriptions record the speaker and their words.
+    /// final transcriptions record the speaker and their words. The auditor
+    /// keeps up to 500 characters of each nonempty vision description.
     /// A tool call is recorded through [`tool_auditor`](Self::tool_auditor).
     ///
     /// # Errors
@@ -106,67 +107,94 @@ pub trait SessionAuditor: Send + Sync + 'static {
     where
         Self: Sized,
     {
-        let name = format!("session_audit_session_{:x}", Arc::as_ptr(&self).addr());
-        let speech_name = format!(
-            "session_audit_transcription_{:x}",
-            Arc::as_ptr(&self).addr()
-        );
-        let speech = Arc::clone(&self);
-        kit.hook(
+        let mut installed = Vec::new();
+        observe(
+            kit,
+            &self,
+            &mut installed,
             HookTrigger::OnTranscription,
-            move |event: RealtimeTranscriptionEvent, _context: RoomContext| {
-                if let Some(entry) = speech_entry(event) {
-                    speech.record(entry);
-                }
-                async {}
-            },
-            HookOptions {
-                execution: HookExecution::Async,
-                name: speech_name.clone(),
-                ..HookOptions::default()
-            },
+            "transcription",
+            speech_entry,
         )?;
-        let barge_name = format!("session_audit_barge_{:x}", Arc::as_ptr(&self).addr());
-        let barge = Arc::clone(&self);
-        kit.hook(
+        observe(
+            kit,
+            &self,
+            &mut installed,
             HookTrigger::OnBargeIn,
-            move |_: crate::voice::BargeInEvent, _context: RoomContext| {
-                barge.record(SessionAuditEntry {
+            "barge",
+            |_: crate::voice::BargeInEvent| {
+                Some(SessionAuditEntry {
                     role: Some("user".to_owned()),
                     ..SessionAuditEntry::new(
                         SystemEnvironment.now().to_iso_offset(),
                         "barge_in",
                         "User interrupted",
                     )
-                });
-                async {}
+                })
             },
-            HookOptions {
-                execution: HookExecution::Async,
-                name: barge_name.clone(),
-                ..HookOptions::default()
-            },
-        )
-        .inspect_err(|_| {
-            kit.hook_engine().remove_global_hook(&speech_name);
-        })?;
-        kit.hook(
+        )?;
+        observe(
+            kit,
+            &self,
+            &mut installed,
             HookTrigger::OnSessionStarted,
-            move |session: SessionStartedEvent, _context: RoomContext| {
-                self.record(session_entry(&session));
-                async {}
-            },
-            HookOptions {
-                execution: HookExecution::Async,
-                name,
-                ..HookOptions::default()
-            },
+            "session",
+            |session| Some(session_entry(&session)),
+        )?;
+        observe(
+            kit,
+            &self,
+            &mut installed,
+            HookTrigger::OnVisionResult,
+            "vision",
+            |event: crate::video::VisionEvent| vision_entry(&event.description),
         )
-        .inspect_err(|_| {
-            kit.hook_engine().remove_global_hook(&barge_name);
-            kit.hook_engine().remove_global_hook(&speech_name);
-        })
     }
+}
+
+fn observe<P: crate::HookPayload>(
+    kit: &RoomKit<impl ConversationStore>,
+    auditor: &Arc<impl SessionAuditor>,
+    installed: &mut Vec<String>,
+    trigger: HookTrigger,
+    kind: &str,
+    entry: fn(P) -> Option<SessionAuditEntry>,
+) -> Result<(), RoomKitError> {
+    let name = format!("session_audit_{kind}_{:x}", Arc::as_ptr(auditor).addr());
+    let auditor = Arc::clone(auditor);
+    kit.hook(
+        trigger,
+        move |event: P, _context: RoomContext| {
+            if let Some(entry) = entry(event) {
+                auditor.record(entry);
+            }
+            async {}
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            name: name.clone(),
+            ..HookOptions::default()
+        },
+    )
+    .inspect_err(|_| {
+        // Roll back only registrations made by this attach attempt.
+        for previous in installed.iter().rev() {
+            kit.hook_engine().remove_global_hook(previous);
+        }
+    })?;
+    installed.push(name);
+    Ok(())
+}
+
+fn vision_entry(description: &str) -> Option<SessionAuditEntry> {
+    (!description.is_empty()).then(|| SessionAuditEntry {
+        role: Some("system".to_owned()),
+        ..SessionAuditEntry::new(
+            SystemEnvironment.now().to_iso_offset(),
+            "vision",
+            description.chars().take(500).collect::<String>(),
+        )
+    })
 }
 
 /// An auditor writing each entry to a JSONL file and keeping it in memory:
@@ -331,4 +359,19 @@ fn speech_entry(event: RealtimeTranscriptionEvent) -> Option<SessionAuditEntry> 
             event.text,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vision_entry;
+
+    #[test]
+    fn vision_skips_empty_descriptions_and_counts_characters() -> Result<(), &'static str> {
+        assert!(vision_entry("").is_none());
+        let entry = vision_entry(&"é".repeat(501)).ok_or("missing vision entry")?;
+        assert_eq!(entry.content, "é".repeat(500));
+        assert_eq!(entry.role.as_deref(), Some("system"));
+        assert_eq!(entry.duration_ms, None);
+        Ok(())
+    }
 }
