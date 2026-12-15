@@ -38,6 +38,10 @@ workspace = true
 # The RFC's Appendix B flows.
 
 [[example]]
+name = "audio_video"
+path = "audio_video.rs"
+
+[[example]]
 name = "video_pipeline"
 path = "video_pipeline.rs"
 
