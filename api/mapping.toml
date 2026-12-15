@@ -2610,3 +2610,40 @@ rust = "roomkit::video::VisionProvider::analyze_frame"
 params = ["prompt","response_schema"]
 approved = "2026-12-14"
 reason = "language: None selects the default prompt or unstructured output."
+
+# Combined calls reuse the voice channel and its options (RFC §12.8.3).
+[[exception]]
+python = "roomkit.AudioVideoChannel.__init__"
+params = ["stt", "tts", "pipeline", "recording"]
+approved = "2026-12-14"
+reason = "language: voice_kwargs is a VoiceChannelOptions value. The two tracks share one recording policy."
+
+[[missing]]
+python = "roomkit.AudioVideoChannel.__init__"
+params = ["avatar", "avatar_encoder"]
+scope = "media"
+reason = "Avatar generation and its encoder belong to the separate avatar pipeline in §12.8.8."
+
+[[exception]]
+python = "roomkit.AudioVideoChannel.bind_session"
+params = ["backend"]
+approved = "2026-12-14"
+reason = "language: the inherited bind_session_with_backend selects an explicit transport."
+
+[[exception]]
+rust = "roomkit::AudioVideoChannel"
+members = ["bind_session_with_backend"]
+approved = "2026-12-14"
+reason = "language: the inherited method supplies Python's optional backend argument."
+
+[[exception]]
+rust = "roomkit::AudioVideoChannel::say"
+params = ["voice"]
+approved = "2026-12-14"
+reason = "language: the inherited say takes None to select the configured voice."
+
+[[exception]]
+rust = "roomkit::video::CallVideoBackend"
+members = ["with_output", "add", "ready", "ended", "deliver"]
+approved = "2026-12-14"
+reason = "language: provider crates compose the call backend. These methods replace Python's protected callbacks and output override."
