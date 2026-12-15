@@ -509,7 +509,9 @@ def read_item(doc: Path, crate: str, kind: str, name: str, href: str) -> dict:
             inherited, extra, types = _members(block, where)
             if not inherited or extra or types or any(not m["receiver"] for m in inherited):
                 raise SurfaceError(f"{where}: invalid methods in {section}")
-            methods.extend(inherited)
+            # Inherent methods and closer deref targets shadow more distant ones.
+            visible = {method["name"] for method in methods}
+            methods.extend(method for method in inherited if method["name"] not in visible)
     item.update(methods=methods, constants=constants, impls=_impls(sections, where))
     if kind == "struct":
         item["fields"] = _fields(sections, decl, where)

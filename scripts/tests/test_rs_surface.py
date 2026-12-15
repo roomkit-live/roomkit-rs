@@ -239,6 +239,8 @@ class FailsClosed(unittest.TestCase):
             '<h2 id="deref-methods-Memory" class="section-header">Methods from Deref</h2>'
             '<section id="method.read" class="method"><h4 class="code-header">'
             'pub fn read(&amp;self) -&gt; bool</h4></section>'
+            '<section id="method.attach-1" class="method"><h4 class="code-header">'
+            'pub fn attach(&amp;self, ignored: u32)</h4></section>'
             '<h2 id="trait-implementations" class="section-header">',
         )
         kit = _by_path(surface.read_crate(self.doc, "fixture"))["fixture::Kit"]
