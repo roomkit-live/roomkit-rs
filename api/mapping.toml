@@ -2612,12 +2612,6 @@ params = ["stt", "tts", "pipeline", "recording"]
 approved = "2026-12-14"
 reason = "language: voice_kwargs is a VoiceChannelOptions value. The two tracks share one recording policy."
 
-[[missing]]
-python = "roomkit.AudioVideoChannel.__init__"
-params = ["avatar", "avatar_encoder"]
-scope = "media"
-reason = "Avatar generation and its encoder belong to the separate avatar pipeline in §12.8.8."
-
 [[exception]]
 python = "roomkit.AudioVideoChannel.bind_session"
 params = ["backend"]
@@ -2641,3 +2635,27 @@ rust = "roomkit::video::CallVideoBackend"
 members = ["with_output", "add", "ready", "ended", "deliver"]
 approved = "2026-12-14"
 reason = "language: provider crates compose the call backend. These methods replace Python's protected callbacks and output override."
+
+[[exception]]
+rust = "roomkit_realtime::MockRealtimeAudioVideoProvider"
+members = ["calls", "sent_audio", "injected_texts", "tool_results", "tool_parts", "delegation_outputs"]
+approved = "2026-12-15"
+reason = "language: synchronized accessors return observations held in Python mock instance attributes."
+
+[[exception]]
+rust = "roomkit_realtime::MockRealtimeAudioVideoProvider::simulate_tool_call"
+params = ["arguments"]
+approved = "2026-12-15"
+reason = "None supplies the empty argument mapping the Python mock uses when arguments are omitted."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeAudioVideoChannel"
+members = ["set_tool_handler"]
+approved = "2026-12-15"
+reason = "language: the setter for Python's tool_handler property, as on the AI channel."
+
+[[exception]]
+rust = "roomkit::video::MockAvatarProvider"
+members = ["feed_count", "total_audio_bytes", "flush_count", "idle_count"]
+approved = "2026-12-15"
+reason = "language: synchronized accessors read the Python test avatar's instance counters."

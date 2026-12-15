@@ -2,7 +2,7 @@
 use super::{Inner, lock};
 use roomkit::{
     TurnPayload,
-    model::{ChannelType, Metadata},
+    model::Metadata,
     voice::{RecordingStartedEvent, RecordingStoppedEvent, VoiceFuture, VoiceSession},
 };
 use std::sync::Arc;
@@ -54,7 +54,7 @@ impl Inner {
         event: T,
     ) -> Option<VoiceFuture<'static>> {
         let wiring = lock(&self.wiring).clone()?;
-        let hooks = wiring.channel_hooks(&session.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+        let hooks = wiring.channel_hooks(&session.room_id, &self.id, &self.channel_type());
         let room = session.realtime.get().and_then(|b| b.room.clone());
         let mut data = Metadata::from_iter([
             ("id".into(), id.into()),

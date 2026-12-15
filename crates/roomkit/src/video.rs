@@ -1,4 +1,6 @@
 //! Video sessions, transport and frame processing (RFC §12.8).
+mod avatar;
+pub use avatar::*;
 mod backend;
 mod call;
 pub use call::{AudioVideoBackend, CallVideoBackend};
@@ -10,7 +12,9 @@ mod bridge;
 mod channel;
 pub use bridge::*;
 pub(crate) use channel::Cameras;
-pub use channel::{VideoChannel, VideoChannelOptions};
+pub use channel::{
+    SetupRealtimeVisionOptions, VideoChannel, VideoChannelOptions, setup_realtime_vision,
+};
 mod events;
 pub use events::*;
 mod models;

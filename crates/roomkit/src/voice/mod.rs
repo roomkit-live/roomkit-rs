@@ -1,5 +1,14 @@
 //! Voice sessions and the audio transport shared by voice channels (RFC §12.2).
 
+pub(crate) fn is_realtime_voice(kind: &crate::model::ChannelType) -> bool {
+    use crate::model::ChannelType;
+    [
+        ChannelType::REALTIME_VOICE,
+        ChannelType::REALTIME_AUDIO_VIDEO,
+    ]
+    .contains(kind)
+}
+
 mod aec;
 pub use aec::AecProvider;
 mod audio;

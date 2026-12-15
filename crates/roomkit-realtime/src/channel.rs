@@ -168,6 +168,7 @@ pub(crate) struct Sessions {
 }
 
 pub(crate) struct Inner {
+    pub(crate) video: Option<crate::av::Video>,
     pub(crate) conference: Option<crate::conference::Settings>,
     pub(crate) server_instructions: roomkit_ai::ServerInstructions,
     pub(crate) human: Option<crate::human::HumanTools>,
@@ -210,7 +211,7 @@ impl RealtimeVoiceChannel {
         transport: Arc<dyn VoiceBackend>,
         options: RealtimeVoiceChannelOptions,
     ) -> Result<Self, ChannelError> {
-        Self::build(channel_id, provider, transport, options, None)
+        Self::build(channel_id, provider, transport, options, None, None)
     }
     pub(crate) fn build(
         channel_id: ChannelId,
@@ -218,6 +219,7 @@ impl RealtimeVoiceChannel {
         transport: Arc<dyn VoiceBackend>,
         options: RealtimeVoiceChannelOptions,
         conference: Option<crate::conference::Settings>,
+        video: Option<crate::av::Video>,
     ) -> Result<Self, ChannelError> {
         crate::tools::validate_defaults(&channel_id, options.tools.as_deref())?;
         crate::tools::validate_bounds(&options)?;
@@ -259,6 +261,7 @@ impl RealtimeVoiceChannel {
         }
         let inner = Arc::new(Inner {
             conference,
+            video,
             server_instructions: instructions,
             human,
             audio: crate::flows::Processing::configured(&options, transport.as_ref())?,
@@ -457,14 +460,19 @@ impl Channel for RealtimeVoiceChannel {
         self.0.id.clone()
     }
     fn channel_type(&self) -> ChannelType {
-        ChannelType::REALTIME_VOICE
+        self.0.channel_type()
     }
     fn category(&self) -> ChannelCategory {
         ChannelCategory::Transport
     }
     fn capabilities(&self) -> ChannelCapabilities {
+        let mut media_types = BTreeSet::from([ChannelMediaType::Audio, ChannelMediaType::Text]);
+        if self.0.video.is_some() {
+            media_types.insert(ChannelMediaType::Video);
+        }
         ChannelCapabilities {
-            media_types: BTreeSet::from([ChannelMediaType::Audio, ChannelMediaType::Text]),
+            media_types,
+            supports_video: self.0.video.is_some(),
             supports_audio: true,
             custom: Metadata::from_iter([
                 ("realtime".into(), json!(true)),
@@ -472,6 +480,14 @@ impl Channel for RealtimeVoiceChannel {
             ]),
             ..Default::default()
         }
+    }
+    fn info(&self) -> Metadata {
+        let Some(video) = &self.0.video else {
+            return Metadata::new();
+        };
+        let mut info = video.channel.info();
+        info.shift_remove("backend");
+        info
     }
     fn update_binding(
         &self,
@@ -483,12 +499,18 @@ impl Channel for RealtimeVoiceChannel {
                 entry.flows.update_binding(binding);
             }
         }
+        if let Some(video) = &self.0.video {
+            video.channel.update_binding(room_id, binding)?;
+        }
         Ok(())
     }
     fn provider_name(&self) -> Option<String> {
         Some(self.0.provider.name().to_owned())
     }
     fn set_turn_wiring(&self, wiring: TurnWiring) {
+        if let Some(video) = &self.0.video {
+            video.channel.set_turn_wiring(wiring.clone());
+        }
         *lock(&self.0.wiring) = Some(wiring);
     }
     fn turn_wiring(&self) -> Option<TurnWiring> {

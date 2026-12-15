@@ -126,6 +126,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "participants",
             "video",
             "video_later",
+            "avatar",
             "tts",
         ],
         "voice.hang_up" => &["channel_id", "participant_id", "within"],
@@ -191,7 +192,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         | "voice.leave"
         | "voice.clear_stt_buffer" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
-        "voice.settle" => &["channel_id"],
+        "av.read" | "voice.settle" => &["channel_id"],
         _ => return None,
     })
 }

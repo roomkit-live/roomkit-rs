@@ -20,14 +20,28 @@ pub(super) struct View {
 }
 
 fn note(event: &VisionEvent) -> String {
-    let mut lines = vec![format!("Description: {}", event.description)];
-    if !event.labels.is_empty() {
-        lines.push(format!("Objects detected: {}", event.labels.join(", ")));
+    vision_note(
+        LEAD,
+        &event.description,
+        &event.labels,
+        event.text.as_deref(),
+    )
+}
+
+pub(super) fn vision_note(
+    lead: &str,
+    description: &str,
+    labels: &[String],
+    text: Option<&str>,
+) -> String {
+    let mut lines = vec![format!("Description: {description}")];
+    if !labels.is_empty() {
+        lines.push(format!("Objects detected: {}", labels.join(", ")));
     }
-    if let Some(text) = event.text.as_deref().filter(|v| !v.is_empty()) {
+    if let Some(text) = text.filter(|v| !v.is_empty()) {
         lines.push(format!("Text visible: {text}"));
     }
-    format!("{LEAD}\n{}", fence("vision", &lines.join("\n")))
+    format!("{lead}\n{}", fence("vision", &lines.join("\n")))
 }
 
 impl super::State {

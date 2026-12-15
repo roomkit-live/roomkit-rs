@@ -2,7 +2,7 @@
 use super::VoiceSession;
 use crate::model::{ChannelId, ParticipantId};
 
-use crate::model::{ChannelType, EventSource, Metadata, RoomEvent, RoomId, TextContent};
+use crate::model::{EventSource, Metadata, RoomEvent, RoomId, TextContent};
 use crate::store::ConversationStore;
 use crate::turns::{EmitOptions, TurnWiring};
 use crate::{HookTrigger, RoomKitError};
@@ -354,11 +354,7 @@ pub(crate) async fn admit<S: ConversationStore>(
 }
 
 fn source(session: &VoiceSession, provider: &str) -> EventSource {
-    let channel_type = if session.realtime.get().is_some_and(|b| b.conference) {
-        ChannelType::CONFERENCE
-    } else {
-        ChannelType::REALTIME_VOICE
-    };
+    let channel_type = session.realtime_channel_type();
     let mut source = EventSource::new(session.channel_id.clone(), channel_type);
     source.participant_id = Some(session.participant_id.clone());
     source.provider = Some(provider.to_owned());

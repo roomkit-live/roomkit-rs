@@ -1,5 +1,6 @@
 mod frames;
 mod lifecycle;
+mod realtime;
 mod source;
 mod view;
 use super::{
@@ -17,6 +18,7 @@ use crate::{
     recorder::{ChannelRecordingConfig, RoomRecordingFeed},
     turns::{ChannelTurnHooks, TurnWiring},
 };
+pub use realtime::{SetupRealtimeVisionOptions, setup_realtime_vision};
 use source::Source;
 use std::{
     collections::HashMap,

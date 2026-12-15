@@ -15,6 +15,7 @@ tokio::task_local! {
 }
 
 pub(crate) struct Entry {
+    pub(crate) video: std::sync::OnceLock<Arc<roomkit::video::VideoSession>>,
     pub(crate) room_audio: std::sync::OnceLock<roomkit::recorder::SessionAudio>,
     pub(crate) agent: std::sync::Mutex<Option<Arc<roomkit_ai::VoiceAgent>>>,
     pub(crate) session: Arc<VoiceSession>,
@@ -42,6 +43,7 @@ impl Entry {
             .upgrade()
             .and_then(|inner| lock(&inner.wiring).clone());
         Arc::new(Self {
+            video: std::sync::OnceLock::new(),
             room_audio: std::sync::OnceLock::new(),
             agent: std::sync::Mutex::default(),
             session,
@@ -194,6 +196,13 @@ impl Inner {
             .await?;
         self.follow(entry);
         self.release_signals(entry).await?;
+        if let Some(video) = &self.video {
+            let _connection = entry.connection.lock().await;
+            if !entry.live() {
+                return Err("voice session ended during connection".into());
+            }
+            video.start(entry)?;
+        }
         Ok(())
     }
 
@@ -295,6 +304,9 @@ impl Inner {
         // Ending excludes new operations. Join an existing handshake or reconfiguration,
         // then let the provider's closing callbacks reenter this channel.
         drop(entry.connection.lock().await);
+        if let (Some(video), Some(track)) = (&self.video, entry.video.get()) {
+            video.end(track);
+        }
         if let Some(audio) = &self.audio {
             audio.engine.on_session_ended(&entry.session);
         }
@@ -382,6 +394,11 @@ impl Inner {
             && let Err(error) = backend.close().await
         {
             tracing::warn!(%error, "reasoning backend close failed");
+        }
+        if let Some(video) = &self.video
+            && let Err(error) = video.channel.close().await
+        {
+            tracing::warn!(%error,"video cleanup failed");
         }
         if self.conference.as_ref().is_none_or(|c| c.close_provider)
             && let Err(error) = self.provider.close().await

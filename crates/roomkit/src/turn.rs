@@ -1769,8 +1769,8 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
         let kit = self.upgrade();
         Box::pin(async move {
             if let Some(kit) = kit {
-                kit.observe_voice_start(session, ChannelType::REALTIME_VOICE)
-                    .await;
+                let channel_type = session.realtime_channel_type();
+                kit.observe_voice_start(session, channel_type).await;
             }
         })
     }

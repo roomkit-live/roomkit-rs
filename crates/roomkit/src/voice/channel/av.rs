@@ -1,6 +1,6 @@
 //! Voice owns a combined call. Its video is reserved before audio admission
 //! and becomes visible only after both paths have been admitted.
-use super::{VoiceChannel, VoiceChannelOptions, VoiceSession};
+use super::{VoiceChannel, VoiceChannelOptions, VoiceSession, avatar};
 use crate::{
     Channel, ChannelError, ConversationStore, DeliveryStream, FrameworkAwareChannel, InMemoryStore,
     RoomKitError, WeakRoomKit,
@@ -33,6 +33,10 @@ pub struct AudioVideoChannelOptions {
     pub vision: Option<Arc<dyn VisionProvider>>,
     /// Minimum time between analyses of a participant's frames.
     pub vision_interval_ms: u32,
+    /// Generate speech-synchronized video. An asynchronous instance serves one call only.
+    pub avatar: Option<Arc<dyn crate::video::AvatarProvider>>,
+    /// Encode generated frames for the negotiated video track.
+    pub avatar_encoder: Option<Arc<dyn crate::video::VideoEncoderProvider>>,
     /// Optional relay among video participants of the room.
     pub video_bridge: Option<VideoBridgeConfig>,
 }
@@ -43,6 +47,8 @@ impl Default for AudioVideoChannelOptions {
             video_pipeline: None,
             vision: None,
             vision_interval_ms: 2000,
+            avatar: None,
+            avatar_encoder: None,
             video_bridge: None,
         }
     }
@@ -102,6 +108,14 @@ impl<S: ConversationStore> AudioVideoChannel<S> {
         let facet = backend.video();
         voice.backend = Some(backend);
         let channel = VoiceChannel::new(channel_id.clone(), voice)?;
+        if let Some(provider) = options.avatar {
+            drop(
+                channel
+                    .0
+                    .avatar
+                    .set(avatar::Avatar::new(provider, options.avatar_encoder)),
+            );
+        }
         let weak = Arc::downgrade(&channel.0);
         facet.on_call_hangup(Arc::new(move |session| {
             if let Some(inner) = weak.upgrade() {
@@ -163,7 +177,10 @@ impl<S: ConversationStore> Channel for AudioVideoChannel<S> {
             ("streaming".into(), json!(voice.streaming)),
             ("pipeline".into(), json!(voice.pipeline.is_some())),
             ("batch_mode".into(), json!(voice.batch_mode)),
-            ("avatar".into(), serde_json::Value::Null),
+            (
+                "avatar".into(),
+                json!(self.0.0.avatar.get().map(|a| a.name())),
+            ),
         ]);
         info
     }
@@ -231,6 +248,7 @@ pub(super) struct Track {
     channel: VideoChannel,
     session: Arc<VideoSession>,
     stopped: AtomicBool,
+    tap: std::sync::OnceLock<avatar::Tap>,
 }
 impl Track {
     pub(super) fn reserve(
@@ -251,15 +269,35 @@ impl Track {
         Ok(Some(Self {
             channel: channel.clone(),
             stopped: AtomicBool::new(false),
+            tap: std::sync::OnceLock::new(),
             session,
         }))
     }
-    pub(super) fn activate(&self) {
+    pub(super) fn feed(&self, chunk: &crate::voice::AudioChunk) {
+        if let Some(tap) = self.tap.get() {
+            tap.feed(chunk);
+        }
+    }
+    pub(super) fn activate(&self, avatar: Option<&Arc<avatar::Avatar>>) {
+        if let Some(avatar) = avatar
+            && let Some(tap) = avatar.bind(self.channel.backend(), &self.session)
+        {
+            drop(self.tap.set(tap));
+            if self.stopped.load(Ordering::Acquire) {
+                self.stop_tap();
+            }
+        }
         self.channel.activate_call(&self.session);
+    }
+    fn stop_tap(&self) {
+        if let Some(tap) = self.tap.get() {
+            tap.stop();
+        }
     }
     pub(super) fn stop(&self) {
         // A delayed voice worker may drop its handle after an explicit unbind.
-        if !self.stopped.swap(true, Ordering::Relaxed) {
+        if !self.stopped.swap(true, Ordering::AcqRel) {
+            self.stop_tap();
             self.channel.release_call(&self.session);
         }
     }

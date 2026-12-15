@@ -54,7 +54,7 @@ impl<S: ConversationStore> RoomKit<S> {
         let mut holds = Vec::new();
         let mut entries = Vec::new();
         for (id, channel) in &channels {
-            if *channel.channel_type() != roomkit_core::model::ChannelType::REALTIME_VOICE {
+            if !crate::voice::is_realtime_voice(channel.channel_type()) {
                 continue;
             }
             let Some(host) = channel.realtime_model_host() else {

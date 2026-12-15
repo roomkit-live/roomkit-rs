@@ -71,8 +71,14 @@ impl VoiceBackend for Calls {
     fn name(&self) -> &'static str {
         "phone"
     }
-    fn send_audio<'a>(&'a self, _: &'a VoiceSession, _: VoiceAudio<'a>) -> VoiceFuture<'a> {
-        Box::pin(async { Ok(()) })
+    fn send_audio<'a>(&'a self, _: &'a VoiceSession, audio: VoiceAudio<'a>) -> VoiceFuture<'a> {
+        use futures_util::TryStreamExt;
+        Box::pin(async move {
+            if let VoiceAudio::Stream(mut chunks) = audio {
+                while chunks.try_next().await?.is_some() {}
+            }
+            Ok(())
+        })
     }
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {

@@ -166,6 +166,7 @@ fn session_ending(spec: &Value) -> Result<roomkit::voice::SessionEnding, Unreada
 
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
+        "realtime.vision" => &["channel_id", "room_id", "context_prefix"],
         "realtime.start" => &[
             "channel_id",
             "room_id",
@@ -283,6 +284,7 @@ impl Fixture {
         run: &Arc<Run>,
         process: Option<&str>,
         skills: Option<roomkit_ai::SkillRegistry>,
+        audio_video: bool,
     ) -> Result<Arc<Self>, crate::agents::Unbuilt> {
         let provider = scripted_provider(config, run);
         let tools = tools::Scripts::new(config, run)?;
@@ -323,44 +325,54 @@ impl Fixture {
             .map(|spec| stages.build(run, spec))
             .transpose()
             .map_err(|e| e.to_string())?;
-        let channel = RealtimeVoiceChannel::new(
-            id,
-            Arc::<Provider>::clone(&provider),
-            Arc::<RecordingTransport>::clone(&transport),
-            RealtimeVoiceChannelOptions {
-                recording: recording(config)?,
-                pipeline,
-                server_instructions: crate::agents::server_instructions(config)?,
-                human_input_handler: config
-                    .get("human_input")
-                    .map(crate::agents::human_input)
-                    .transpose()?,
-                reasoning_backend: backend,
-                reasoning_timeout_s: std::time::Duration::from_millis(
-                    optional(config, "reasoning_timeout_ms")?.unwrap_or(120_000),
-                ),
-                tool_result_max_length: optional(config, "tool_result_max_length")?
-                    .unwrap_or(16384),
-                voice: optional(config, "voice")?,
-                tools: Some(declarations),
-                tool_policy: optional(config, "tool_policy")?,
-                skills: skills.map(Arc::new),
-                script_executor: executor,
-                skill_delivery_mode: mode,
-                tool_search: optional(config, "tool_search")?,
-                tool_search_threshold: optional(config, "tool_search_threshold")?.unwrap_or(20),
-                tool_search_pinned: optional(config, "tool_search_pinned")?.unwrap_or_default(),
-                tool_recovery: optional(config, "tool_recovery")?.unwrap_or(true),
-                mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
-                session_ending: config
-                    .get("session_ending")
-                    .map(session_ending)
-                    .transpose()?,
-                tool_handler: handler,
-                system_prompt: optional(config, "system_prompt")?,
-                ..tools::options_with_timeouts(config)?
-            },
-        )
+        let options = RealtimeVoiceChannelOptions {
+            recording: recording(config)?,
+            pipeline,
+            server_instructions: crate::agents::server_instructions(config)?,
+            human_input_handler: config
+                .get("human_input")
+                .map(crate::agents::human_input)
+                .transpose()?,
+            reasoning_backend: backend,
+            reasoning_timeout_s: std::time::Duration::from_millis(
+                optional(config, "reasoning_timeout_ms")?.unwrap_or(120_000),
+            ),
+            tool_result_max_length: optional(config, "tool_result_max_length")?.unwrap_or(16384),
+            voice: optional(config, "voice")?,
+            tools: Some(declarations),
+            tool_policy: optional(config, "tool_policy")?,
+            skills: skills.map(Arc::new),
+            script_executor: executor,
+            skill_delivery_mode: mode,
+            tool_search: optional(config, "tool_search")?,
+            tool_search_threshold: optional(config, "tool_search_threshold")?.unwrap_or(20),
+            tool_search_pinned: optional(config, "tool_search_pinned")?.unwrap_or_default(),
+            tool_recovery: optional(config, "tool_recovery")?.unwrap_or(true),
+            mute_on_tool_call: optional(config, "mute_on_tool_call")?.unwrap_or(false),
+            session_ending: config
+                .get("session_ending")
+                .map(session_ending)
+                .transpose()?,
+            tool_handler: handler,
+            system_prompt: optional(config, "system_prompt")?,
+            ..tools::options_with_timeouts(config)?
+        };
+        let backend = Arc::<RecordingTransport>::clone(&transport);
+        let engine = Arc::<Provider>::clone(&provider);
+        let channel = if audio_video {
+            roomkit_realtime::RealtimeAudioVideoChannel::new(
+                id,
+                engine,
+                backend,
+                roomkit_realtime::RealtimeAudioVideoChannelOptions {
+                    kwargs: options,
+                    ..Default::default()
+                },
+            )
+            .map(|av| (*av).clone())
+        } else {
+            RealtimeVoiceChannel::new(id, engine, backend, options)
+        }
         .map_err(|error| crate::agents::Unbuilt::Refused(error.to_string()))?;
         Ok(Arc::new(Self {
             channel,
@@ -517,6 +529,34 @@ impl Fixture {
     }
 }
 
+fn configure_vision(run: &Run, spec: &Value) -> Result<Called, Unreadable> {
+    let mut options = roomkit::video::SetupRealtimeVisionOptions::default();
+    if let Some(prefix) = optional(spec, "context_prefix")? {
+        options.context_prefix = prefix;
+    }
+    roomkit::video::setup_realtime_vision(
+        run.kit(),
+        field(spec, "room_id")?,
+        field(spec, "channel_id")?,
+        options,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Ok(Value::Null))
+}
+
+fn configure(fixture: &Fixture, spec: &Value) -> Result<Called, Unreadable> {
+    let result = fixture
+        .channel
+        .configure(roomkit_realtime::ConfigureOptions {
+            system_prompt: optional(spec, "system_prompt")?,
+            voice: optional(spec, "voice")?,
+            tools: fixture.tools.selected(spec)?,
+        });
+    Ok(result
+        .map(|()| Value::Null)
+        .map_err(|_| named("invalid_argument")))
+}
+
 pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let id: String = field(spec, "channel_id")?;
     let fixture = lock(&run.voice_channels)
@@ -524,20 +564,10 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         .cloned()
         .ok_or_else(|| format!("no scripted realtime channel {id}"))?;
     match name {
+        "realtime.vision" => return configure_vision(run, spec),
         "realtime.start" => return fixture.start(run, spec).await,
         "realtime.read" => return Ok(Ok(fixture.read(&fixture.stages.read(spec)?))),
-        "realtime.configure" => {
-            let result = fixture
-                .channel
-                .configure(roomkit_realtime::ConfigureOptions {
-                    system_prompt: optional(spec, "system_prompt")?,
-                    voice: optional(spec, "voice")?,
-                    tools: fixture.tools.selected(spec)?,
-                });
-            return Ok(result
-                .map(|()| Value::Null)
-                .map_err(|_| named("invalid_argument")));
-        }
+        "realtime.configure" => return configure(&fixture, spec),
         _ => {}
     }
     if io::arguments(name).is_some() {

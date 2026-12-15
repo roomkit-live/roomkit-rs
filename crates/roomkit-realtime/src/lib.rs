@@ -1,4 +1,9 @@
 //! Realtime speech-to-speech channels and provider contracts (RFC §12.4).
+mod av;
+pub use av::{
+    RealtimeAudioVideoChannel, RealtimeAudioVideoChannelOptions, RealtimeAudioVideoProvider,
+    RealtimeVideoCallback,
+};
 mod reasoning;
 pub use reasoning::*;
 mod callbacks;
@@ -38,7 +43,8 @@ pub use tools::ConfigureOptions;
 
 pub use channel::{RealtimeVoiceChannel, RealtimeVoiceChannelOptions, StartSessionOptions};
 pub use mock::{
-    MockCall, MockRealtimeProvider, MockRealtimeProviderOptions, MockRealtimeTransport,
+    MockCall, MockRealtimeAudioVideoProvider, MockRealtimeAudioVideoProviderOptions,
+    MockRealtimeProvider, MockRealtimeProviderOptions, MockRealtimeTransport,
     SimulateDelegationOptions, SimulateTranscriptionOptions, SimulateUsageOptions,
 };
 pub use provider::{

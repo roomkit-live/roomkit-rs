@@ -3,6 +3,8 @@ mod notifications;
 pub use notifications::{
     SimulateDelegationOptions, SimulateTranscriptionOptions, SimulateUsageOptions,
 };
+mod av;
+pub use av::{MockRealtimeAudioVideoProvider, MockRealtimeAudioVideoProviderOptions};
 mod provider;
 mod transport;
 pub use provider::{MockRealtimeProvider, MockRealtimeProviderOptions};

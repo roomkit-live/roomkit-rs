@@ -119,7 +119,7 @@ impl BackendTools {
         };
         let mut event = roomkit::ToolCallEvent::new(
             inner.id.clone(),
-            roomkit::model::ChannelType::REALTIME_VOICE,
+            inner.channel_type(),
             self.call_id(id),
             name,
             arguments,

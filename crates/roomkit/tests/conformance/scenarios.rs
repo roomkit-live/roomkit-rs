@@ -107,6 +107,7 @@ const PROVIDED_FEATURES: &[&str] = &[
     "transport_provider",
     "call_recovery",
     "realtime",
+    "video",
 ];
 
 const NO_EXECUTOR: &str = "§10.6.7: this pass has no turn executor beside the kit";
@@ -213,7 +214,6 @@ fn missing_features(scenario: &Value) -> Vec<&str> {
         .filter_map(Value::as_str)
         .filter(|name| {
             !(PROVIDED_FEATURES.contains(name)
-                || (*name == "video" && crate::video::supports(scenario))
                 || (*name == "conference" && crate::conference::supports(scenario)))
         })
         .collect()

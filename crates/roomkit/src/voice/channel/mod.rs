@@ -1,5 +1,6 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
 pub(crate) mod av;
+mod avatar;
 mod batch;
 mod capture;
 mod delivery;
@@ -223,6 +224,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct VoiceChannel<S: ConversationStore = InMemoryStore>(Arc<Inner<S>>);
 
 struct Inner<S: ConversationStore> {
+    avatar: OnceLock<Arc<avatar::Avatar>>,
     video: OnceLock<crate::VideoChannel>,
     media: Arc<media::Media>,
     voices: Mutex<HashMap<String, String>>,
@@ -507,6 +509,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             media: Arc::new(media::Media::new(options.bridge.clone())),
             voices: Mutex::new(std::mem::take(&mut options.voice_map)),
             options,
+            avatar: OnceLock::new(),
             video: OnceLock::new(),
             kit: OnceLock::new(),
             recording_reports: recording::Reports::default(),
@@ -875,7 +878,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             bound.publish();
         }
         if let Some(video) = bound.video.get() {
-            video.activate();
+            video.activate(self.0.avatar.get());
         }
         self.schedule_end(bound, None);
         self.start_recording(bound, kit);
@@ -1028,6 +1031,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             output.close().await;
         }
         self.close_audio_pipeline().await;
+        if let Some(avatar) = self.0.avatar.get() {
+            avatar.close().await;
+        }
         let result = match self.0.video.get() {
             Some(video) => video.close().await,
             None => Ok(()),

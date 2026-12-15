@@ -91,7 +91,7 @@ impl Inner {
             .realtime
             .set(roomkit::voice::RealtimeBinding {
                 room: admitted.cloned(),
-                conference: self.conference.is_some(),
+                channel_type: self.channel_type(),
                 server_vad: config.server_vad,
                 input_sample_rate: config.input_sample_rate,
                 output_sample_rate: config.output_sample_rate,

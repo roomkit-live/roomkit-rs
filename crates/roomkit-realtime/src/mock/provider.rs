@@ -89,10 +89,21 @@ impl MockRealtimeProvider {
     }
 }
 
-impl RealtimeVoiceProvider for MockRealtimeProvider {
-    fn name(&self) -> &'static str {
-        "MockRealtimeProvider"
+// Both mock providers have the same voice behavior and observations.
+macro_rules! voice_provider {
+    ($($method:item)*) => {
+        impl RealtimeVoiceProvider for MockRealtimeProvider {
+            fn name(&self) -> &'static str { "MockRealtimeProvider" }
+            $($method)*
+        }
+        impl RealtimeVoiceProvider for super::MockRealtimeAudioVideoProvider {
+            fn name(&self) -> &'static str { "MockRealtimeAudioVideoProvider" }
+            $($method)*
+        }
     }
+}
+
+voice_provider! {
     fn model_name(&self) -> &str {
         self.model
             .as_deref()

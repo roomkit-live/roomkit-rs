@@ -43,7 +43,7 @@ pub struct VoiceSessionOptions {
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct RealtimeBinding {
-    pub conference: bool,
+    pub channel_type: crate::model::ChannelType,
     pub room: Option<crate::recorder::RoomKey>,
     pub server_vad: bool,
     pub input_sample_rate: u32,
@@ -101,6 +101,14 @@ impl PartialEq for VoiceSession {
 }
 
 impl VoiceSession {
+    pub(crate) fn realtime_channel_type(&self) -> crate::model::ChannelType {
+        self.realtime
+            .get()
+            .map_or(crate::model::ChannelType::REALTIME_VOICE, |b| {
+                b.channel_type.clone()
+            })
+    }
+
     /// Create a connecting session (RFC §12.2).
     pub fn new(
         id: String,

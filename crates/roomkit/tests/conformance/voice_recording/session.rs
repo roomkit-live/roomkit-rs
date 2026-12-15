@@ -214,6 +214,9 @@ impl Fixture {
             self.settle(run).await?;
             return Ok(Value::Null);
         }
+        if name == "av.read" {
+            return self.read_video().await;
+        }
         if name == "voice.add_backend" {
             return self.add_transport(spec);
         }

@@ -4,7 +4,6 @@ use super::{Entry, Inner, RealtimeVoiceChannelOptions, lock};
 use bytes::Bytes;
 use roomkit::{
     ChannelError,
-    model::ChannelType,
     voice::{
         AudioFrame, AudioFrameOptions, SpeakerChangeEvent, VadAudioLevelEvent, VadSilenceEvent,
         VoiceBackend, VoiceSession,
@@ -165,7 +164,7 @@ impl Inner {
         let Some(wiring) = lock(&self.wiring).clone() else {
             return;
         };
-        let hooks = wiring.channel_hooks(&session.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+        let hooks = wiring.channel_hooks(&session.room_id, &self.id, &self.channel_type());
         if hooks.has_turn_hooks::<T>() {
             hooks.observe_and_wait(&event).await;
         }

@@ -138,6 +138,8 @@ struct Camera {
     closed: AtomicUsize,
     source: OnceLock<Arc<VideoSession>>,
     sent: AtomicUsize,
+    frames: std::sync::Mutex<Vec<(String, VideoFrame)>>,
+    delivered: tokio::sync::Notify,
 }
 impl VideoBackend for Camera {
     fn name(&self) -> &'static str {
@@ -171,8 +173,13 @@ impl VideoBackend for Camera {
         self.closed.fetch_add(1, Relaxed);
         Box::pin(async { Ok(()) })
     }
-    fn send_video_sync(self: Arc<Self>, _: Arc<VideoSession>, _: VideoFrame) {
+    fn send_video_sync(self: Arc<Self>, session: Arc<VideoSession>, frame: VideoFrame) {
         self.sent.fetch_add(1, Relaxed);
+        self.frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((session.id.clone(), frame));
+        self.delivered.notify_one();
     }
     fn send_video<'a>(&'a self, _: &'a VideoSession, _: VideoOutput) -> VideoFuture<'a> {
         Box::pin(async { Err("unexpected output".into()) })

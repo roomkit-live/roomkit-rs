@@ -928,7 +928,7 @@ pub(crate) fn register_channel_with_skills(
     let declared = Declared::of(channel);
     // An Agent the kit holds live: one held by its declaration is no Agent
     // (README, `agent.build_identity_block`).
-    if channel.get("agent").is_some() && !declared.0 {
+    if channel.get("agent").is_some() && !declared.declaration_only {
         crate::run::lock(&run.identity_blocks)
             .insert(id.to_string(), agents::identity_block(channel)?);
     }
@@ -1017,7 +1017,7 @@ fn register_agent(
     };
     let declared = Declared::of(channel);
     crate::run::lock(&run.models).extend(models);
-    let direct = (!declared.0).then(|| agents::direct_prompt::channel(&agent));
+    let direct = (!declared.declaration_only).then(|| agents::direct_prompt::channel(&agent));
     let read = crate::channel_provider::of_agent(&agent);
     let host_tools = crate::extra_tools::reader(&agent);
     let steerer = crate::below_kit::steerer(&agent);
@@ -1080,14 +1080,19 @@ fn register_scripted(
 /// what that declaration says of the owner's tools when the setup names it
 /// (README, `declared`, `takes_owner_tools`).
 #[derive(Clone, Copy)]
-struct Declared(bool, Option<bool>);
+struct Declared {
+    declaration_only: bool,
+    takes_owner_tools: Option<bool>,
+    audio_video: bool,
+}
 
 impl Declared {
     fn of(channel: &Value) -> Self {
-        Self(
-            channel["declared"] == true,
-            channel["takes_owner_tools"].as_bool(),
-        )
+        Self {
+            declaration_only: channel["declared"] == true,
+            takes_owner_tools: channel["takes_owner_tools"].as_bool(),
+            audio_video: channel["type"] == "realtime_audio_video",
+        }
     }
 }
 
@@ -1095,14 +1100,14 @@ impl Declared {
 /// so the remote workers share its model and see its declared capabilities.
 fn register_built(
     kit: &crate::Kit,
-    Declared(declared, takes_owner_tools): Declared,
+    declared: Declared,
     channel: impl roomkit::Channel,
 ) -> Result<(), RoomKitError> {
-    if !declared {
+    if !declared.declaration_only {
         return kit.register_channel(channel);
     }
     let mut declaration = channel.declaration();
-    if let Some(takes) = takes_owner_tools {
+    if let Some(takes) = declared.takes_owner_tools {
         declaration.takes_owner_tools = takes;
     }
     kit.register_channel(declaration)
@@ -1118,12 +1123,18 @@ fn register_realtime(
     config: &Value,
     skills: Option<roomkit_ai::SkillRegistry>,
 ) -> Result<Result<(), RoomKitError>, Unreadable> {
-    let fixture =
-        match crate::realtime_session::Fixture::new(id.clone(), config, run, process, skills) {
-            Ok(fixture) => fixture,
-            Err(agents::Unbuilt::Refused(why)) => return Ok(Err(RoomKitError::Value(why))),
-            Err(agents::Unbuilt::Unreadable(error)) => return Err(error),
-        };
+    let fixture = match crate::realtime_session::Fixture::new(
+        id.clone(),
+        config,
+        run,
+        process,
+        skills,
+        declared.audio_video,
+    ) {
+        Ok(fixture) => fixture,
+        Err(agents::Unbuilt::Refused(why)) => return Ok(Err(RoomKitError::Value(why))),
+        Err(agents::Unbuilt::Unreadable(error)) => return Err(error),
+    };
     let registration = register_built(kit, declared, fixture.channel.clone());
     if registration.is_ok() {
         crate::run::lock(&run.voice_channels)

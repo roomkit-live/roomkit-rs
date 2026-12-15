@@ -4,7 +4,7 @@ use crate::{RealtimeTranscriptionEvent, TranscriptionRole};
 use bytes::Bytes;
 use roomkit::{
     ChannelError,
-    model::{ChannelType, Metadata},
+    model::Metadata,
     voice::{AudioLevelEvent, BargeInEvent, PartialTranscriptionEvent, SpeechBoundary},
 };
 use roomkit_core::ops::{Environment, SystemEnvironment};
@@ -141,7 +141,7 @@ impl Inner {
         let s = &entry.session;
         let wiring = lock(&self.wiring).clone();
         if let Some(wiring) = wiring {
-            let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+            let hooks = wiring.channel_hooks(&s.room_id, &self.id, &self.channel_type());
             if let Some(interrupted_text) = interrupted {
                 hooks
                     .observe_and_wait(&BargeInEvent {
@@ -210,7 +210,7 @@ impl Inner {
             return Ok(());
         };
         let s = &entry.session;
-        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &self.channel_type());
         let mut event = RealtimeTranscriptionEvent::new(Arc::clone(s), text, role, true);
         event.was_barge_in =
             role == TranscriptionRole::User && lock(&entry.flows.playback).take_barge_in();
@@ -249,7 +249,7 @@ impl Inner {
     ) -> Result<(), ChannelError> {
         let super::Words { text, role, .. } = words;
         let s = &entry.session;
-        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &self.channel_type());
         self.message(
             entry,
             json!({"type":"transcription","text":text,"role":role,"is_final":false}),
@@ -279,7 +279,7 @@ impl Inner {
             return;
         };
         let s = &entry.session;
-        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &ChannelType::REALTIME_VOICE);
+        let hooks = wiring.channel_hooks(&s.room_id, &self.id, &self.channel_type());
         let listen = if output {
             hooks.has_turn_hooks::<AudioLevelEvent<false>>()
         } else {

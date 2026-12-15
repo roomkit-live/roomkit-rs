@@ -135,6 +135,7 @@ impl ConferenceModel for ConferenceRealtimeConfig {
             transport,
             options,
             Some(settings),
+            None,
         )?;
         Ok(Arc::new(channel))
     }

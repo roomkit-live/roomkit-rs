@@ -76,6 +76,9 @@ impl Media {
                 Err(error) => tracing::warn!(%error,"skipping non-PCM playback on room track"),
             }
         }
+        if let Some(track) = bound.video.get() {
+            track.feed(chunk);
+        }
         let taps = lock(&self.outbound).clone();
         for tap in taps {
             tap(session, &chunk.data, chunk.sample_rate);

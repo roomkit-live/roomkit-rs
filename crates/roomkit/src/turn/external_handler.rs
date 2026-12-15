@@ -252,7 +252,7 @@ impl Notification {
         // observers their first poll, as Python's loop runs a task it created
         // before the close goes on, while leaving their completion to the kit.
         let starts =
-            (event.channel_type == ChannelType::REALTIME_VOICE).then(crate::StartOrder::default);
+            crate::voice::is_realtime_voice(&event.channel_type).then(crate::StartOrder::default);
         self.spawn_observers(event, starts.as_ref());
         if let Some(starts) = starts {
             starts.in_turn(async {}).await;

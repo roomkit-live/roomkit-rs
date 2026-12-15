@@ -81,6 +81,18 @@ cancelling a start releases both. The channel closes its transport when
 errors through the kit's existing event and hook mechanisms. Audio stays between
 the provider and the transport, outside the core's operation driver.
 
+`RealtimeAudioVideoChannel` uses the same voice session and options. A provider
+opts into `RealtimeAudioVideoProvider` and sends frames with the original
+session. The channel routes those frames through the video pipeline and
+retires the track before disconnecting the provider. `setup_realtime_vision`
+sends changed descriptions as silent context to live sessions of one room.
+
+On a combined `AudioVideoChannel`, avatar generation runs outside audio
+delivery. Each negotiated video track has its own clock. A synchronous
+avatar returns the frames for each call directly. Since an asynchronous
+callback carries no session, its provider instance belongs to the first
+video call even after hangup. Use a fresh instance for another call.
+
 An optional `RealtimeVoiceChannelOptions::pipeline` shares one audio engine
 across the channel, with separate capture, playback and recorder state per
 session. A transport can subscribe to an `AudioCaptureSource` at a mark

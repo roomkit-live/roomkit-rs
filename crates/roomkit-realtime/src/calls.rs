@@ -7,7 +7,7 @@ mod handler;
 use crate::{RealtimeToolArguments, channel::Inner, lifecycle::Entry, mock::lock};
 use roomkit::{
     ChannelError,
-    model::{ChannelType, Metadata, ToolCallOutcome},
+    model::{Metadata, ToolCallOutcome},
     turns::TurnWiring,
     voice::VoiceSessionState,
 };
@@ -245,11 +245,7 @@ impl Inner {
     ) -> Result<(), ChannelError> {
         let mut event = roomkit::ToolCallEvent::new(
             self.id.clone(),
-            if self.conference.is_some() {
-                ChannelType::CONFERENCE
-            } else {
-                ChannelType::REALTIME_VOICE
-            },
+            self.channel_type(),
             call.id,
             call.name,
             call.arguments,

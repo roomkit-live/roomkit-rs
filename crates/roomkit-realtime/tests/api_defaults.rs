@@ -5,6 +5,7 @@ use roomkit_realtime::*;
 fn simulated_delegation_defaults_to_integrator() {
     let options = SimulateDelegationOptions::default();
     // roomkit.voice.realtime.MockRealtimeProvider.simulate_delegation(target) = 'integrator'
+    // roomkit.voice.realtime.MockRealtimeAudioVideoProvider.simulate_delegation(target) = 'integrator'
     assert_eq!(options.target, DelegationTarget::Integrator);
 }
 
@@ -30,12 +31,16 @@ fn model_host_injection_and_idle_defaults_match_python() {
 fn session_inject_text_options_match_python() {
     let defaults = SessionInjectTextOptions::default();
     // roomkit.RealtimeVoiceChannel.inject_text(role) = 'user'
+    // roomkit.RealtimeAudioVideoChannel.inject_text(role) = 'user'
     assert_eq!(defaults.role, "user");
     // roomkit.RealtimeVoiceChannel.inject_text(silent) = False
+    // roomkit.RealtimeAudioVideoChannel.inject_text(silent) = False
     assert!(!defaults.silent);
     // roomkit.RealtimeVoiceChannel.inject_text(start_audio_stream) = False
+    // roomkit.RealtimeAudioVideoChannel.inject_text(start_audio_stream) = False
     assert!(!defaults.start_audio_stream);
     // roomkit.RealtimeVoiceChannel.inject_text(chain_depth) = 0
+    // roomkit.RealtimeAudioVideoChannel.inject_text(chain_depth) = 0
     assert_eq!(defaults.chain_depth, 0);
 }
 
@@ -48,6 +53,7 @@ fn session_ending_defaults_match_python() {
             .is_none()
     );
     // roomkit.RealtimeVoiceChannel.hang_up(within) = 5.0
+    // roomkit.RealtimeAudioVideoChannel.hang_up(within) = 5.0
     assert_eq!(
         HangUpOptions::default().within,
         std::time::Duration::from_secs(5)
@@ -137,14 +143,19 @@ fn realtime_voice_channel_options_matches_python() {
 fn reconfigure_session_options_matches_python() {
     let defaults = ReconfigureSessionOptions::default();
     // roomkit.RealtimeVoiceChannel.reconfigure_session(provider_config) = None
+    // roomkit.RealtimeAudioVideoChannel.reconfigure_session(provider_config) = None
     assert!(defaults.provider_config.is_none());
     // roomkit.RealtimeVoiceChannel.reconfigure_session(system_prompt) = None
+    // roomkit.RealtimeAudioVideoChannel.reconfigure_session(system_prompt) = None
     assert!(defaults.system_prompt.is_none());
     // roomkit.RealtimeVoiceChannel.reconfigure_session(temperature) = None
+    // roomkit.RealtimeAudioVideoChannel.reconfigure_session(temperature) = None
     assert!(defaults.temperature.is_none());
     // roomkit.RealtimeVoiceChannel.reconfigure_session(tools) = None
+    // roomkit.RealtimeAudioVideoChannel.reconfigure_session(tools) = None
     assert!(defaults.tools.is_none());
     // roomkit.RealtimeVoiceChannel.reconfigure_session(voice) = None
+    // roomkit.RealtimeAudioVideoChannel.reconfigure_session(voice) = None
     assert!(defaults.voice.is_none());
 }
 
@@ -152,8 +163,10 @@ fn reconfigure_session_options_matches_python() {
 fn start_session_options_matches_python() {
     let defaults = StartSessionOptions::default();
     // roomkit.RealtimeVoiceChannel.start_session(metadata) = None
+    // roomkit.RealtimeAudioVideoChannel.start_session(metadata) = None
     assert!(defaults.metadata.is_empty());
     // roomkit.RealtimeVoiceChannel.start_session(organization_id) = None
+    // roomkit.RealtimeAudioVideoChannel.start_session(organization_id) = None
     assert!(defaults.organization_id.is_none());
 }
 
@@ -217,15 +230,20 @@ fn inject_text_options_match_python() {
 fn realtime_flow_defaults_match_python() {
     let idle = WaitIdleOptions::default();
     // roomkit.RealtimeVoiceChannel.wait_idle(timeout) = 15.0
+    // roomkit.RealtimeAudioVideoChannel.wait_idle(timeout) = 15.0
     assert_eq!(idle.timeout, std::time::Duration::from_secs(15));
     // roomkit.RealtimeVoiceChannel.wait_idle(session_ids) = None
+    // roomkit.RealtimeAudioVideoChannel.wait_idle(session_ids) = None
     assert!(idle.session_ids.is_none());
     let transcription = SimulateTranscriptionOptions::default();
     // roomkit.voice.realtime.MockRealtimeProvider.simulate_transcription(role) = 'assistant'
+    // roomkit.voice.realtime.MockRealtimeAudioVideoProvider.simulate_transcription(role) = 'assistant'
     assert_eq!(transcription.role, TranscriptionRole::Assistant);
     // roomkit.voice.realtime.MockRealtimeProvider.simulate_transcription(is_final) = True
+    // roomkit.voice.realtime.MockRealtimeAudioVideoProvider.simulate_transcription(is_final) = True
     assert!(transcription.is_final);
     // roomkit.voice.realtime.MockRealtimeProvider.simulate_usage(details) = None
+    // roomkit.voice.realtime.MockRealtimeAudioVideoProvider.simulate_usage(details) = None
     assert!(SimulateUsageOptions::default().details.is_none());
     let partial = roomkit::voice::PartialTranscriptionEventOptions::default();
     // roomkit.voice.PartialTranscriptionEvent.__init__(role) = 'user'
@@ -240,10 +258,13 @@ fn realtime_flow_defaults_match_python() {
 fn configure_options_match_python() {
     let defaults = ConfigureOptions::default();
     // roomkit.RealtimeVoiceChannel.configure(system_prompt) = None
+    // roomkit.RealtimeAudioVideoChannel.configure(system_prompt) = None
     assert!(defaults.system_prompt.is_none());
     // roomkit.RealtimeVoiceChannel.configure(voice) = None
+    // roomkit.RealtimeAudioVideoChannel.configure(voice) = None
     assert!(defaults.voice.is_none());
     // roomkit.RealtimeVoiceChannel.configure(tools) = None
+    // roomkit.RealtimeAudioVideoChannel.configure(tools) = None
     assert!(defaults.tools.is_none());
 }
 
@@ -316,12 +337,15 @@ fn setup_realtime_delegation_defaults_as_python() {
 fn image_injection_defaults_match_python() {
     let defaults = InjectImageOptions::default();
     // roomkit.RealtimeVoiceChannel.inject_image(mime_type) = 'image/png'
+    // roomkit.RealtimeAudioVideoChannel.inject_image(mime_type) = 'image/png'
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(mime_type) = 'image/png'
     assert_eq!(defaults.mime_type, "image/png");
     // roomkit.RealtimeVoiceChannel.inject_image(prompt) = ''
+    // roomkit.RealtimeAudioVideoChannel.inject_image(prompt) = ''
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(prompt) = ''
     assert_eq!(defaults.prompt, "");
     // roomkit.RealtimeVoiceChannel.inject_image(silent) = False
+    // roomkit.RealtimeAudioVideoChannel.inject_image(silent) = False
     // roomkit.voice.realtime.RealtimeVoiceProvider.inject_image(silent) = False
     assert!(!defaults.silent);
 }
@@ -385,6 +409,23 @@ fn conference_model_defaults() {
     assert!(
         config
             .tool_bound("ask", ConferenceToolBoundOptions { waits: true })
+            .is_none()
+    );
+}
+
+#[test]
+fn realtime_audio_video_defaults() {
+    let options = RealtimeAudioVideoChannelOptions::default();
+    // roomkit.RealtimeAudioVideoChannel.__init__(video_pipeline) = None
+    assert!(options.video_pipeline.is_none());
+    // roomkit.RealtimeAudioVideoChannel.__init__(vision) = None
+    assert!(options.vision.is_none());
+    // roomkit.RealtimeAudioVideoChannel.__init__(vision_interval_ms) = 2000
+    assert_eq!(options.vision_interval_ms, 2000);
+    // roomkit.voice.realtime.MockRealtimeAudioVideoProvider.__init__(model) = None
+    assert!(
+        MockRealtimeAudioVideoProviderOptions::default()
+            .model
             .is_none()
     );
 }

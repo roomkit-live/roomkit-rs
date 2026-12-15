@@ -56,7 +56,7 @@ impl Inner {
             && let Some(human) = self.human.as_ref().filter(|h| h.serves(name))
         {
             return (
-                Some(human.tool_handler(self.conference.is_some())),
+                Some(human.tool_handler(self.channel_type())),
                 bound.flatten(),
             );
         }

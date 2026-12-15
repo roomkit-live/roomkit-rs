@@ -1,4 +1,5 @@
 //! The same scripted voice transport can negotiate video for selected calls.
+mod avatar;
 use super::*;
 use roomkit::{
     AudioVideoChannel, AudioVideoChannelOptions,
@@ -12,6 +13,7 @@ use std::collections::HashSet;
 
 pub(super) struct Video {
     sessions: Arc<CallVideoBackend>,
+    observation: Arc<avatar::Observation>,
     negotiated: HashSet<String>,
     later: HashSet<String>,
 }
@@ -45,8 +47,13 @@ pub(super) fn register(
         return Ok(channel);
     }
     let owner: Arc<dyn VoiceBackend> = Arc::<Transport>::clone(transport);
+    let observation = Arc::new(avatar::Observation::new(spec)?);
     let registry = Video {
-        sessions: Arc::new(CallVideoBackend::new(Arc::downgrade(&owner))),
+        sessions: Arc::new(
+            CallVideoBackend::new(Arc::downgrade(&owner))
+                .with_output(Arc::<avatar::Observation>::clone(&observation)),
+        ),
+        observation: Arc::clone(&observation),
         negotiated: field(spec, "video")?,
         later: optional(spec, "video_later")?.unwrap_or_default(),
     };
@@ -60,6 +67,8 @@ pub(super) fn register(
         Arc::<Transport>::clone(transport),
         AudioVideoChannelOptions {
             voice_kwargs: options,
+            avatar: observation.provider(),
+            avatar_encoder: Some(Arc::new(avatar::Encoder)),
             ..Default::default()
         },
     )?;

@@ -4,7 +4,7 @@ mod relay;
 use super::{Entry, Inner, Signal, lock};
 use crate::{DelegationTarget, RealtimeDelegationEvent};
 pub(crate) use ledger::Ledger;
-use roomkit::{model::ChannelType, turns::TurnWiring, voice::VoiceSessionState};
+use roomkit::{turns::TurnWiring, voice::VoiceSessionState};
 use std::sync::{Arc, atomic::Ordering};
 
 impl Inner {
@@ -49,15 +49,7 @@ impl Inner {
         let Some(wiring) = lock(&self.wiring).clone() else {
             return;
         };
-        let hooks = wiring.channel_hooks(
-            &entry.session.room_id,
-            &self.id,
-            &if self.conference.is_some() {
-                ChannelType::CONFERENCE
-            } else {
-                ChannelType::REALTIME_VOICE
-            },
-        );
+        let hooks = wiring.channel_hooks(&entry.session.room_id, &self.id, &self.channel_type());
         let event = RealtimeDelegationEvent::new(Arc::clone(&entry.session), id, target);
         // Observers inherit the depth at receipt and run outside the provider's receive loop.
         TurnWiring::within_voice_transcript(depth, async {

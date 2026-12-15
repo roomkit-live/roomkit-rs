@@ -1,4 +1,6 @@
 //! Exercise incoming calls through both sides of an injected backend.
+#[path = "call/avatar.rs"]
+mod avatar;
 use super::{Analysis, Camera, frame};
 use roomkit::{
     AttachChannelOptions, AudioVideoChannel, AudioVideoChannelOptions, Channel, ChannelError,

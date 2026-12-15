@@ -19,6 +19,7 @@ pub(super) fn validate(config: &Value, path: &str, found: &mut Vec<String>) {
                         "reconnect",
                         "result",
                         "returns_parts",
+                        "delegate",
                         "declines",
                         "fails",
                         "returns_context",

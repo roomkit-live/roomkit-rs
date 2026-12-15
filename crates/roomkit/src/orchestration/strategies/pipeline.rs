@@ -79,9 +79,9 @@ impl Pipeline {
             ));
         }
         if let Some(id) = &self.options.voice_channel_id
-            && kit.get_channel(id).is_some_and(|ch| {
-                *ch.channel_type() == roomkit_core::model::ChannelType::REALTIME_VOICE
-            })
+            && kit
+                .get_channel(id)
+                .is_some_and(|ch| crate::voice::is_realtime_voice(ch.channel_type()))
         {
             return Err(RoomKitError::Value(format!(
                 "voice_channel_id='{id}' is a realtime voice channel, whose sessions are wired for every room at once: wire it with ConversationPipeline.install(kit, agents, voice_channel_id=...)"

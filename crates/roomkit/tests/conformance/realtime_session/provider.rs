@@ -81,6 +81,7 @@ impl Provider {
     }
 }
 
+impl roomkit_realtime::RealtimeAudioVideoProvider for Provider {}
 impl RealtimeVoiceProvider for Provider {
     fn supports_integrator_delegation(&self) -> bool {
         self.mock.supports_integrator_delegation()

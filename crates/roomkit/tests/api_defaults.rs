@@ -2704,6 +2704,10 @@ fn standalone_video_defaults() {
 #[test]
 fn audio_video_defaults() {
     let options = roomkit::AudioVideoChannelOptions::default();
+    // roomkit.AudioVideoChannel.__init__(avatar) = None
+    assert!(options.avatar.is_none());
+    // roomkit.AudioVideoChannel.__init__(avatar_encoder) = None
+    assert!(options.avatar_encoder.is_none());
     // roomkit.AudioVideoChannel.__init__(video_bridge) = None
     assert!(options.video_bridge.is_none());
     // roomkit.AudioVideoChannel.__init__(video_pipeline) = None
@@ -2733,4 +2737,32 @@ fn audio_video_defaults() {
     assert!(roomkit::PlayOptions::default().text.is_none());
     // roomkit.AudioVideoChannel.send_dtmf(duration_ms) = 160
     assert_eq!(roomkit::SendDtmfOptions::default().duration_ms, 160);
+}
+
+#[test]
+fn avatar_and_realtime_vision_defaults() {
+    use roomkit::video::{AvatarStartOptions, FeedAudioOptions, SetupRealtimeVisionOptions};
+    let start = AvatarStartOptions::default();
+    // roomkit.video.AvatarProvider.start(width) = 512
+    assert_eq!(start.width, 512);
+    // roomkit.video.AvatarProvider.start(height) = 512
+    assert_eq!(start.height, 512);
+    // roomkit.video.AvatarProvider.feed_audio(sample_rate) = 16000
+    assert_eq!(FeedAudioOptions::default().sample_rate, 16000);
+    // roomkit.video.setup_realtime_vision(context_prefix) = 'You can see the screen. Current view:'
+    assert_eq!(
+        SetupRealtimeVisionOptions::default().context_prefix,
+        "You can see the screen. Current view:"
+    );
+}
+
+#[test]
+fn mock_avatar_defaults() {
+    let options = roomkit::video::MockAvatarProviderOptions::default();
+    // roomkit.video.MockAvatarProvider.__init__(fps) = 30
+    assert_eq!(options.fps, 30);
+    // roomkit.video.MockAvatarProvider.__init__(color) = (0, 200, 0)
+    assert_eq!(options.color, (0, 200, 0));
+    // roomkit.video.MockAvatarProvider.__init__(idle_color) = (128, 128, 128)
+    assert_eq!(options.idle_color, Some((128, 128, 128)));
 }
