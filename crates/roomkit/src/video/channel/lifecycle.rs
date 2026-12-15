@@ -11,6 +11,12 @@ use serde_json::json;
 use tokio::sync::oneshot;
 
 impl Bound {
+    // A realtime video track can already accept frames during the voice
+    // start hook. Both notifications still belong after voice startup.
+    fn announce_on_ready(&self, combined: bool) -> bool {
+        combined || self.binding.channel_type == crate::model::ChannelType::REALTIME_AUDIO_VIDEO
+    }
+
     fn announce<const START: bool>(
         &mut self,
         wiring: Option<&TurnWiring>,
@@ -163,7 +169,7 @@ impl VideoChannel {
             lifetime: watch::Sender::new(()),
             prior: None,
         };
-        if bound.attached {
+        if bound.attached && (ready || !bound.announce_on_ready(self.0.combined)) {
             bound.announce::<true>(wiring, true, ready);
         }
         state.sessions.insert(session.id.clone(), bound);
@@ -206,7 +212,8 @@ impl VideoChannel {
             if Arc::ptr_eq(&bound.session, session) && !bound.ready {
                 bound.ready = true;
                 if bound.attached {
-                    bound.announce::<true>(self.0.wiring.get(), self.0.combined, true);
+                    let event = bound.announce_on_ready(self.0.combined);
+                    bound.announce::<true>(self.0.wiring.get(), event, true);
                 }
             }
         } else {
@@ -301,7 +308,7 @@ impl VideoChannel {
         if let Some(feed) = bound.feed.take() {
             feed.close();
         }
-        if bound.attached && (!self.0.combined || bound.ready) {
+        if bound.attached && (bound.ready || !bound.announce_on_ready(self.0.combined)) {
             bound.announce::<false>(self.0.wiring.get(), true, true);
         }
         Source::release(bound.source).map(|()| true)

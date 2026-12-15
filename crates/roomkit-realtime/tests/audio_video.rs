@@ -273,6 +273,14 @@ async fn a_start_hook_can_already_receive_provider_video() -> Result<(), Channel
         drop(tx.send(session.id.clone()));
     }));
     kit.register_channel(av.clone())?;
+    let (events, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    for name in ["session_started", "video_session_started"] {
+        let events = events.clone();
+        kit.on(name, move |_| {
+            let _ = events.send(name);
+            async {}
+        })?;
+    }
     let frame = VideoFrame::new(vec![1].into(), VideoFrameOptions::default())?;
     kit.hook(
         HookTrigger::OnSessionStarted,
@@ -282,6 +290,7 @@ async fn a_start_hook_can_already_receive_provider_video() -> Result<(), Channel
             async move {
                 if let Some(session) = event.session {
                     provider.simulate_video(&session, frame).await;
+                    tokio::task::yield_now().await;
                 }
             }
         },
@@ -305,6 +314,12 @@ async fn a_start_hook_can_already_receive_provider_video() -> Result<(), Channel
         tokio::time::timeout(Duration::from_secs(3), rx.recv()).await?,
         Some(call.id.clone())
     );
+    for name in ["session_started", "video_session_started"] {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), starts.recv()).await?,
+            Some(name)
+        );
+    }
     kit.close().await?;
     Ok(())
 }

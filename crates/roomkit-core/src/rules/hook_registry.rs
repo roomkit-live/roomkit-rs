@@ -231,10 +231,6 @@ pub enum HookTrigger {
     OnVideoSessionStarted,
     /// A video session ended.
     OnVideoSessionEnded,
-    /// Reserved for track addition (planned in §9.2, not emitted yet).
-    OnVideoTrackAdded,
-    /// Reserved for track removal (planned in §9.2, not emitted yet).
-    OnVideoTrackRemoved,
     /// A frame filter reported a detection.
     OnVideoDetection,
     /// A participant arrived in the conference (RFC §12.10.7).
@@ -257,6 +253,10 @@ pub enum HookTrigger {
     OnScreenShareStarted,
     /// Conference signal for screen share stopped (RFC §12.10.7).
     OnScreenShareStopped,
+    /// Reserved for track addition (planned in §9.2, not emitted yet).
+    OnVideoTrackAdded,
+    /// Reserved for track removal (planned in §9.2, not emitted yet).
+    OnVideoTrackRemoved,
 }
 
 /// The triggers fired on the turn executor, independent of the room owner's
