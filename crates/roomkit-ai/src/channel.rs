@@ -1315,16 +1315,11 @@ impl<P: AiProvider> AiChannel<P> {
         let policy = self.turn_policy(role)?;
         // An empty one lifts the channel's prompt for the room (RFC
         // Appendix A.9), the turn then sending none.
-        // Up to RoomKit 0.95 a persisted prompt could contain camera text.
-        // Only its original base is an instruction (RFC §12.8.7).
-        let prompt = match binding.metadata.get("_base_system_prompt") {
-            Some(base) => base.as_str().filter(|s| !s.is_empty()),
-            None => binding
-                .metadata
-                .get("system_prompt")
-                .and_then(Value::as_str),
-        };
-        let set = prompt.or_else(|| configured.and_then(|turn| turn.system_prompt.as_deref()));
+        let set = binding
+            .metadata
+            .get("system_prompt")
+            .and_then(Value::as_str)
+            .or_else(|| configured.and_then(|turn| turn.system_prompt.as_deref()));
         let own = match set {
             Some(set) => Some(set.to_owned()).filter(|set| !set.is_empty()),
             None => self.system_prompt(),
@@ -1997,6 +1992,7 @@ impl<P: AiProvider> AiChannel<P> {
         record: TurnRecord,
         (role, added_notes, thinking): (Option<&str>, Vec<String>, bool),
     ) -> Result<(Loop, Vec<roomkit_core::rules::transcript::Message>), ChannelError> {
+        let binding = without_former_vision(binding);
         let (mut looped, context, settings) = self
             .prepare_loop(&event, &binding, context, record, role, None)
             .await?;
@@ -2195,10 +2191,7 @@ async fn vision_note(
     wiring: Option<&roomkit::turns::TurnWiring>,
     context: &RoomContext,
 ) -> Option<String> {
-    let Some(host) = turn.filter(|host| host.open()) else {
-        return wiring?.env.room_vision(context);
-    };
-    match host.room_vision().await {
+    match roomkit::turns::TurnWiring::read_room_vision(turn, wiring, context).await {
         Ok(note) => note,
         Err(error) => {
             tracing::warn!(%error, "could not read the room's view for the turn");
@@ -2456,6 +2449,19 @@ impl<P> fmt::Debug for AiChannel<P> {
             .field("tool_call_intents", &self.intents.on)
             .finish_non_exhaustive()
     }
+}
+
+/// Restore a persisted binding's own instructions before resolving turn
+/// configuration. A camera description is never an instruction (RFC §12.8.7).
+fn without_former_vision(mut binding: ChannelBinding) -> ChannelBinding {
+    if let Some(base) = binding.metadata.remove("_base_system_prompt") {
+        let prompt = match base {
+            Value::String(text) if !text.is_empty() => Value::String(text),
+            _ => Value::Null,
+        };
+        binding.metadata.insert("system_prompt".into(), prompt);
+    }
+    binding
 }
 
 /// The binding metadata key of an instruction a strategy gives one turn of

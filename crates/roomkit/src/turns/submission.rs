@@ -200,12 +200,7 @@ impl Turns {
         let turn_id: Arc<str> = Arc::from(format!("turn-{}", Uuid::new_v4().simple()));
         let running = self.admit_here(&turn_id, &**kit, binding)?;
         let observers = self.observers();
-        let facts = owner::Facts::of(
-            binding,
-            &input.event,
-            &input.context.room,
-            kit.cameras(&input.context),
-        );
+        let facts = owner::Facts::of(&**kit, binding, &input);
         let author = turn_author(&input.event, &input.context);
         let Prepared {
             carried,
@@ -286,12 +281,7 @@ impl Turns {
         if self.is_closed() || *closing.borrow() {
             return Err(closed().into());
         }
-        let mut facts = owner::Facts::of(
-            binding,
-            &input.event,
-            &input.context.room,
-            kit.cameras(&input.context),
-        );
+        let mut facts = owner::Facts::of(&**kit, binding, &input);
         let author = turn_author(&input.event, &input.context);
         let turn_id: Arc<str> = Arc::from(format!("turn-{}", Uuid::new_v4().simple()));
         let observers = self.observers();

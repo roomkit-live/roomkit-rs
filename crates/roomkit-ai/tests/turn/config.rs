@@ -239,3 +239,47 @@ async fn a_binding_s_tools_are_read_before_its_budgets() {
     let read = budgets_under(AiChannelTurnConfig::default(), room).await;
     assert_eq!(read, Err("'name'".to_owned()));
 }
+
+#[tokio::test]
+async fn a_turn_config_provider_cannot_promote_old_camera_text_to_instructions() {
+    let provider = |binding: ChannelBinding, _: RoomContext| {
+        let system_prompt = binding
+            .metadata
+            .get("system_prompt")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        answered(AiChannelTurnConfig {
+            system_prompt,
+            ..Default::default()
+        })
+    };
+    let model = ScriptedProvider::new([ScriptedRound::answering("done")]);
+    let room = Room::equipped(model.clone(), roomkit_ai::Tools::new(), |options| {
+        AiChannelOptions {
+            config_provider: Some(Arc::new(provider)),
+            system_prompt: Some("Default.".into()),
+            ..options
+        }
+    })
+    .await;
+    let metadata = [
+        ("system_prompt".to_owned(), json!("old camera text")),
+        ("_base_system_prompt".to_owned(), Value::Null),
+    ]
+    .into_iter()
+    .collect();
+    room.kit
+        .update_binding_metadata(
+            &room_id(),
+            &channel("assistant"),
+            metadata,
+            UpdateBindingMetadataOptions::default(),
+        )
+        .await
+        .unwrap();
+    room.says("Hello").await;
+    assert_eq!(
+        model.requests().remove(0).system_prompt.as_deref(),
+        Some("Default.")
+    );
+}

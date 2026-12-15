@@ -55,15 +55,26 @@ impl TurnWiring {
     + Send
     + Sync
     + use<> {
-        let env = Arc::clone(&self.env);
+        let wiring = self.clone();
         move |context| {
-            let env = Arc::clone(&env);
+            let wiring = wiring.clone();
             Box::pin(async move {
-                match crate::current_turn_host().filter(crate::TurnHost::open) {
-                    Some(host) => host.room_vision().await,
-                    None => Ok(env.room_vision(&context)),
-                }
+                Self::read_room_vision(crate::current_turn_host().as_ref(), Some(&wiring), &context)
+                    .await
             })
+        }
+    }
+
+    /// Resolve a channel's explicit turn without copying its room context.
+    #[doc(hidden)]
+    pub async fn read_room_vision(
+        turn: Option<&crate::TurnHost>,
+        wiring: Option<&Self>,
+        context: &RoomContext,
+    ) -> Result<Option<String>, RoomKitError> {
+        match turn.filter(|host| host.open()) {
+            Some(host) => host.room_vision().await,
+            None => Ok(wiring.and_then(|w| w.env.room_vision(context))),
         }
     }
 

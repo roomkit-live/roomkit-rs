@@ -27,8 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use roomkit_core::model::{
-    ChannelBinding, ChannelId, ChannelType, Metadata, Room, RoomEvent, RoomId, Timestamp,
-    ToolCallContent,
+    ChannelBinding, ChannelId, ChannelType, Metadata, Room, RoomId, Timestamp, ToolCallContent,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -68,14 +67,15 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    pub(crate) fn of(
+    pub(super) fn of(
+        kit: &dyn TurnKit,
         binding: &ChannelBinding,
-        event: &RoomEvent,
-        room: &Room,
-        cameras: crate::video::Cameras,
+        input: &super::submission::Input,
     ) -> Self {
+        let event = &input.event;
+        let room = &input.context.room;
         Self {
-            cameras,
+            cameras: kit.cameras(&input.context),
             client: None,
             room_id: event.room_id.clone(),
             room: Arc::new(room.clone()),
