@@ -175,7 +175,7 @@ pub(super) async fn record<S: ConversationStore>(
     });
     let ms = heard.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let hooks = kit.inner.wiring().channel_hooks(
-        &session.room_id,
+        session.routing_room(),
         &session.channel_id,
         &bound.channel_type,
     );
@@ -201,7 +201,7 @@ pub(super) async fn record<S: ConversationStore>(
         && answer.is_some()
         && let Some(note) = playback.cut_note(session, &bound.channel_type, heard)
     {
-        kit.commit_event(&session.room_id, note, CommitEventOptions::default())
+        kit.commit_event(session.routing_room(), note, CommitEventOptions::default())
             .await?;
     }
     Ok(())
@@ -234,7 +234,7 @@ async fn mark_unheard<S: ConversationStore>(
         metadata.insert("cancelled".into(), true.into());
         metadata.insert("cancellation_reason".into(), crate::SUPERSEDED.into());
         kit.update_event(
-            &session.room_id,
+            session.routing_room(),
             &answer.id,
             UpdateEventOptions {
                 metadata: Some(metadata),
@@ -289,7 +289,7 @@ fn interruption_note(
     total: Option<Duration>,
 ) -> RoomEvent {
     let mut event = RoomEvent::new(
-        session.room_id.clone(),
+        session.routing_room().clone(),
         EventSource::new(session.channel_id.clone(), kind.clone()),
         TextContent::new(words),
     );

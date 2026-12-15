@@ -122,7 +122,7 @@ async fn processed<S: ConversationStore>(
         && let Some(kit) = kit.upgrade()
     {
         let hooks = kit.inner.wiring().channel_hooks(
-            &bound.session.room_id,
+            bound.session.routing_room(),
             &bound.session.channel_id,
             &bound.channel_type,
         );

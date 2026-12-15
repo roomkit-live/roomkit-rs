@@ -38,11 +38,11 @@ pub struct VideoSessionOptions {
 pub struct VideoSession {
     /// Unique while the transport is live.
     pub id: String,
-    /// Room to which the connection belongs.
+    /// Transport room when the connection opened. The admitted room can differ.
     pub room_id: RoomId,
     /// Source participant.
     pub participant_id: ParticipantId,
-    /// Video transport.
+    /// Transport channel. A call track keeps its voice channel ID.
     pub channel_id: ChannelId,
     /// Current state, updated by the backend.
     pub state: tokio::sync::watch::Sender<VideoSessionState>,

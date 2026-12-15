@@ -97,7 +97,7 @@ impl TurnWiring {
         from: Option<&RoomEvent>,
     ) {
         let mut event = RoomEvent::new(
-            session.room_id.clone(),
+            session.routing_room().clone(),
             source(session, provider),
             TextContent::new(text),
         );
@@ -154,7 +154,7 @@ impl TurnWiring {
             ("role".into(), json!("assistant")),
         ]);
         self.kit
-            .send_event(session.room_id.clone(), event)
+            .send_event(session.routing_room().clone(), event)
             .await
             .map(|_| ())
     }
@@ -193,7 +193,7 @@ impl TurnWiring {
             ),
         ]);
         self.kit
-            .send_event(session.room_id.clone(), event)
+            .send_event(session.routing_room().clone(), event)
             .await
             .map(|_| ())
     }
@@ -205,7 +205,10 @@ impl TurnWiring {
         session: &VoiceSession,
     ) -> Result<Option<&'static str>, RoomKitError> {
         self.kit
-            .voice_participant_role(session.room_id.clone(), session.participant_id.clone())
+            .voice_participant_role(
+                session.routing_room().clone(),
+                session.participant_id.clone(),
+            )
             .await
     }
 
@@ -265,7 +268,7 @@ impl TurnWiring {
 
     pub(super) async fn voice_event(&self, kind: &str, session: &VoiceSession, data: Metadata) {
         let options = EmitOptions {
-            room_id: Some(session.room_id.clone()),
+            room_id: Some(session.routing_room().clone()),
             channel_id: (kind != "session_started").then(|| session.channel_id.clone()),
             data: Some(data),
             ..Default::default()
@@ -298,7 +301,7 @@ impl TurnWiring {
         message: String,
     ) {
         let mut event = RoomEvent::new(
-            session.room_id.clone(),
+            session.routing_room().clone(),
             source(session, provider),
             TextContent::new(&message),
         );

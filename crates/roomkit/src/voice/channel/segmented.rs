@@ -422,10 +422,10 @@ async fn observation<S: ConversationStore>(kit: &WeakRoomKit<S>, bound: &Bound, 
         return;
     };
     let s = &bound.session;
-    let hooks = kit
-        .inner
-        .wiring()
-        .channel_hooks(&s.room_id, &s.channel_id, &bound.channel_type);
+    let hooks =
+        kit.inner
+            .wiring()
+            .channel_hooks(s.routing_room(), &s.channel_id, &bound.channel_type);
     match e.r#type {
         VadEventType::AudioLevel if hooks.has_turn_hooks::<VadAudioLevelEvent>() => {
             hooks

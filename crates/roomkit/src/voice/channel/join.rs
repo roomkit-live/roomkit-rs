@@ -70,6 +70,13 @@ impl JoinOptions {
                 self.metadata.take(),
             )
             .await?;
+        // Only an incoming connection can predate the application's choice of room.
+        if session.room_id != binding.room_id {
+            if let Err(error) = backend.disconnect(&session).await {
+                tracing::warn!(%error, "closing refused voice connection");
+            }
+            return Err("voice backend connected to a different room".into());
+        }
         Ok((session, Some(Arc::clone(backend))))
     }
 }
@@ -241,7 +248,7 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             .ok_or("voice session closed before admission")?;
         crate::voice::admit(
             Arc::clone(&kit.inner),
-            &self.session.room_id,
+            &admitted.id,
             &self.session.participant_id,
             &self.session.channel_id,
             None,

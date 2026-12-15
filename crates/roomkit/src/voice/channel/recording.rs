@@ -79,7 +79,7 @@ impl Recording {
         let event = RecordingStartedEvent {
             session: Some(Arc::clone(session)),
             id: handle.id.clone(),
-            room_id: session.room_id.to_string(),
+            room_id: session.routing_room().to_string(),
             timestamp: SystemEnvironment.now(),
         };
         let (reported, started) = oneshot::channel();
@@ -228,7 +228,7 @@ pub(super) async fn announce_stop(
     let mut data = event_data(&result.id, &session.id);
     data.insert("duration_seconds".into(), result.duration_seconds.into());
     let event = RecordingStoppedEvent {
-        room_id: session.room_id.to_string(),
+        room_id: session.routing_room().to_string(),
         session: Some(session),
         id: result.id,
         urls: result.urls,

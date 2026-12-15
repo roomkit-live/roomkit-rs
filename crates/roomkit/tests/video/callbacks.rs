@@ -13,7 +13,7 @@ use roomkit::{
 };
 
 #[derive(Debug, Default)]
-struct Capture(OnceLock<(RecordingTrack, Option<f64>)>);
+pub(super) struct Capture(pub(super) OnceLock<(RecordingTrack, Option<f64>)>);
 
 impl MediaRecorder for Capture {
     fn name(&self) -> &'static str {

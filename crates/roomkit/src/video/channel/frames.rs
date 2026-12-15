@@ -131,7 +131,7 @@ impl VideoChannel {
         let event = BridgeVideoEvent {
             session: Arc::clone(session),
             frame: frame.clone(),
-            room_id: session.room_id.to_string(),
+            room_id: hooks.parts().1.to_string(),
             timestamp: SystemEnvironment.now(),
         };
         let source = Arc::clone(session);
@@ -182,7 +182,8 @@ impl VideoChannel {
             if result.description.is_empty() {
                 // Invalidate descriptions still waiting on hooks or publication.
                 bound.view_epoch = epoch.wrapping_add(1);
-                state.forget_view(&session);
+                let room = bound.binding.room_id.clone();
+                state.forget_view(&room, &session);
             }
             (result, hooks, stream, epoch)
         };
@@ -210,16 +211,22 @@ impl VideoChannel {
                 let mut accepted = result.payload;
                 accepted.session = session;
                 accepted.elapsed_ms = elapsed_ms;
-                publish(wiring, &accepted).await;
-                self.publish_view(&accepted, &life, epoch);
+                let (_, room, channel, _) = hooks.parts();
+                publish(wiring, room, channel, &accepted).await;
+                self.publish_view(room, &accepted, &life, epoch);
             }
         }
     }
 }
-async fn publish(wiring: &TurnWiring, event: &VisionEvent) {
+async fn publish(
+    wiring: &TurnWiring,
+    room: &super::RoomId,
+    channel: &super::ChannelId,
+    event: &VisionEvent,
+) {
     let data = [
         ("session_id".into(), json!(event.session.id)),
-        ("channel_id".into(), json!(event.session.channel_id)),
+        ("channel_id".into(), json!(channel)),
         ("description".into(), json!(event.description)),
         ("labels".into(), json!(event.labels)),
         ("confidence".into(), json!(event.confidence)),
@@ -228,7 +235,7 @@ async fn publish(wiring: &TurnWiring, event: &VisionEvent) {
         ("elapsed_ms".into(), json!(event.elapsed_ms)),
     ];
     let options = EmitOptions {
-        room_id: Some(event.session.room_id.clone()),
+        room_id: Some(room.clone()),
         data: Some(crate::model::Metadata::from_iter(data)),
         ..Default::default()
     };

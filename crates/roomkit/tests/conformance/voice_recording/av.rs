@@ -32,20 +32,10 @@ impl AudioVideoBackend for Transport {
         )
     }
 }
-pub(super) fn register(
-    run: &Run,
-    id: ChannelId,
+fn enable_video(
     transport: &Arc<Transport>,
-    mut options: VoiceChannelOptions,
     spec: &Value,
-) -> Result<VoiceChannel<crate::Store>, ChannelError> {
-    let kit = run.kit();
-    if spec["call"] != "av.open" {
-        let channel = VoiceChannel::new(id, options)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        kit.register_channel(framework_aware(channel.clone()))?;
-        return Ok(channel);
-    }
+) -> Result<Arc<avatar::Observation>, ChannelError> {
     let owner: Arc<dyn VoiceBackend> = Arc::<Transport>::clone(transport);
     let observation = Arc::new(avatar::Observation::new(spec)?);
     let registry = Video {
@@ -61,6 +51,24 @@ pub(super) fn register(
         .video
         .set(registry)
         .map_err(|_| "video already configured")?;
+    Ok(observation)
+}
+
+pub(super) fn register(
+    run: &Run,
+    id: ChannelId,
+    transport: &Arc<Transport>,
+    mut options: VoiceChannelOptions,
+    spec: &Value,
+) -> Result<VoiceChannel<crate::Store>, ChannelError> {
+    let kit = run.kit();
+    if spec["call"] != "av.open" {
+        let channel = VoiceChannel::new(id, options)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        kit.register_channel(framework_aware(channel.clone()))?;
+        return Ok(channel);
+    }
+    let observation = enable_video(transport, spec)?;
     options.backend = None;
     let channel = AudioVideoChannel::new(
         id,
@@ -75,6 +83,77 @@ pub(super) fn register(
     kit.register_channel(framework_aware(channel.clone()))?;
     Ok((*channel).clone())
 }
+pub(super) async fn incoming_video(run: &Arc<Run>, spec: &Value) -> Result<Value, ChannelError> {
+    use roomkit::{
+        VideoChannel, VideoChannelOptions,
+        video::{VideoFrame, VideoFrameOptions, VideoJoinOptions},
+        voice::{JoinOptions, VoiceSessionState},
+    };
+    let kit = run.kit();
+    let phone: ChannelId = field(spec, "voice_channel_id")?;
+    let camera: ChannelId = field(spec, "channel_id")?;
+    let room = field(spec, "room_id")?;
+    let who: ParticipantId = field(spec, "participant_id")?;
+    let transport = transport::new(Arc::downgrade(run), spec)?;
+    enable_video(&transport, &json!({"video":[who],"participants":[who]}))?;
+    let phone_channel = VoiceChannel::<crate::Store>::new(
+        phone.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::<Transport>::clone(&transport)),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(phone_channel))?;
+    let channel = VideoChannel::new(
+        camera.clone(),
+        transport.video(),
+        VideoChannelOptions::default(),
+    );
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&frames);
+    channel.add_media_tap(Arc::new(move |_, frame| {
+        lock(&seen).push(STANDARD.encode(frame.data));
+    }));
+    kit.register_channel(channel)?;
+    for id in [&phone, &camera] {
+        kit.attach_channel(&room, id, AttachChannelOptions::default())
+            .await?;
+    }
+    let call = transport
+        .connect(&field(spec, "origin_room_id")?, &who, &phone, None)
+        .await?;
+    kit.join(
+        &room,
+        &phone,
+        JoinOptions {
+            session: Some(Arc::clone(&call)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let video = &transport.video.get().ok_or("missing video")?.sessions;
+    let track = video.get_session(&call.id).ok_or("missing track")?;
+    kit.join(
+        &room,
+        &camera,
+        VideoJoinOptions {
+            session: Some(Arc::clone(&track)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    video.deliver(
+        &track,
+        &VideoFrame::new(b"live".as_slice().into(), VideoFrameOptions::default())?,
+    );
+    kit.leave(&track).await?;
+    video.deliver(
+        &track,
+        &VideoFrame::new(b"after".as_slice().into(), VideoFrameOptions::default())?,
+    );
+    Ok(json!({"frames": *lock(&frames), "call_ended":call.state() == VoiceSessionState::Ended}))
+}
+
 impl Transport {
     pub(super) fn start_video(&self, call: &Arc<VoiceSession>) -> Result<(), ChannelError> {
         let Some(video) = self.video.get() else {

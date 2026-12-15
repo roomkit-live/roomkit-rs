@@ -59,12 +59,14 @@ impl TurnWiring {
         rate: u32,
         admitted: Option<&super::RoomKey>,
     ) -> Result<Option<SessionAudio>, RoomKitError> {
-        let Some(tracks) = self.kit.recording_room(&session.room_id)? else {
+        // A pushed call can be recorded before its start hook publishes the binding.
+        let room_id = admitted.map_or_else(|| session.routing_room(), |key| &key.id);
+        let Some(tracks) = self.kit.recording_room(room_id)? else {
             return Ok(None);
         };
-        let room = self.kit.room(session.room_id.clone()).await?;
+        let room = self.kit.room(room_id.clone()).await?;
         if Some(&tracks.key) != admitted || !room.is_some_and(|r| tracks.key.matches(&r)) {
-            return Err(RoomKitError::RoomNotFound(session.room_id.clone()));
+            return Err(RoomKitError::RoomNotFound(room_id.clone()));
         }
         let track = RecordingTrack {
             id: format!("audio:{}", session.id),

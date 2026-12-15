@@ -55,8 +55,9 @@ pub struct RealtimeBinding {
 pub struct VoiceSession {
     /// Session identifier.
     pub id: String,
-    /// The session's room.
+    /// Room at connection time. An incoming call may be admitted elsewhere.
     pub room_id: RoomId,
+    admitted_room: std::sync::OnceLock<RoomId>,
     /// The participant on the connection.
     pub participant_id: ParticipantId,
     /// The channel hosting the session.
@@ -101,6 +102,23 @@ impl PartialEq for VoiceSession {
 }
 
 impl VoiceSession {
+    // Keep the original transport handle. Once published, late callbacks
+    // and recording notifications must still address the same room.
+    pub(crate) fn routing_room(&self) -> &RoomId {
+        self.admitted_room.get().unwrap_or(&self.room_id)
+    }
+
+    pub(super) fn accepts_room(&self, room: &RoomId) -> bool {
+        self.admitted_room.get().is_none_or(|id| id == room)
+    }
+
+    pub(super) fn admit_room(&self, room: &RoomId) -> Result<(), crate::ChannelError> {
+        if self.admitted_room.get_or_init(|| room.clone()) != room {
+            return Err("voice session already admitted in another room".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn realtime_channel_type(&self) -> crate::model::ChannelType {
         self.realtime
             .get()
@@ -120,6 +138,7 @@ impl VoiceSession {
         Self {
             id,
             room_id,
+            admitted_room: std::sync::OnceLock::new(),
             participant_id,
             channel_id,
             created_at: options

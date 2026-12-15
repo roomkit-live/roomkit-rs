@@ -95,6 +95,7 @@ impl VoiceChannelOptions {
     pub(super) fn capture_span<S: ConversationStore>(
         &self,
         session: &VoiceSession,
+        room: &crate::model::RoomId,
         kit: Option<&WeakRoomKit<S>>,
     ) -> Option<OpenSpan> {
         let provider = self.pipeline.as_ref()?.telemetry.as_ref()?;
@@ -120,7 +121,7 @@ impl VoiceChannelOptions {
             "voice.session",
             StartSpanOptions {
                 session_id: Some(session.id.clone()),
-                room_id: Some(session.room_id.to_string()),
+                room_id: Some(room.to_string()),
                 channel_id: Some(session.channel_id.to_string()),
                 attributes,
                 ..StartSpanOptions::default()

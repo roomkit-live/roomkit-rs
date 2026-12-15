@@ -14,7 +14,7 @@ impl<S: ConversationStore> RoomKit<S> {
         channel_type: Option<ChannelType>,
         organization_id: Option<String>,
     ) -> Result<bool, RoomKitError> {
-        if room_id != &session.room_id {
+        if room_id != session.routing_room() {
             return Err(RoomKitError::Value(
                 "The greeting session belongs to a different room".into(),
             ));

@@ -66,10 +66,10 @@ pub(super) fn request<S: ConversationStore>(
         return;
     };
     let s = &bound.session;
-    let hooks = kit
-        .inner
-        .wiring()
-        .channel_hooks(&s.room_id, &s.channel_id, &bound.channel_type);
+    let hooks =
+        kit.inner
+            .wiring()
+            .channel_hooks(s.routing_room(), &s.channel_id, &bound.channel_type);
     let pending = Pending::begin(bound);
     let bound = Arc::clone(bound);
     let work = hooks.clone();
@@ -133,13 +133,13 @@ pub(super) async fn report_replacement<S: ConversationStore>(
     {
         let session = &event.session;
         if let Some(note) = note {
-            kit.commit_event(&session.room_id, note, CommitEventOptions::default())
+            kit.commit_event(session.routing_room(), note, CommitEventOptions::default())
                 .await?;
         }
-        let hooks = kit
-            .inner
-            .wiring()
-            .channel_hooks(&session.room_id, &session.channel_id, &kind);
+        let hooks =
+            kit.inner
+                .wiring()
+                .channel_hooks(session.routing_room(), &session.channel_id, &kind);
         hooks.observe_after_context(&event).await;
     }
     Ok(())
@@ -187,14 +187,14 @@ async fn finish<S: ConversationStore>(
     cut.drained().await;
     if let Some(note) = note
         && let Err(error) = kit
-            .commit_event(&session.room_id, note, CommitEventOptions::default())
+            .commit_event(session.routing_room(), note, CommitEventOptions::default())
             .await
     {
         tracing::warn!(session = %session.id, %error, "could not record interrupted speech");
     }
     drop(pending);
     let hooks = kit.inner.wiring().channel_hooks(
-        &session.room_id,
+        session.routing_room(),
         &session.channel_id,
         &bound.channel_type,
     );

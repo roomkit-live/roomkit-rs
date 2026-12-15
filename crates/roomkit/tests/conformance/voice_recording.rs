@@ -120,6 +120,13 @@ const OPEN: &[&str] = &[
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
         "voice.open" => OPEN,
+        "av.incoming_video" => &[
+            "channel_id",
+            "room_id",
+            "voice_channel_id",
+            "origin_room_id",
+            "participant_id",
+        ],
         "av.open" => &[
             "channel_id",
             "room_id",
@@ -422,6 +429,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         "voice.aec_lifecycle" => lifecycle::run(spec),
         "voice.process_inbound" => capture::process(spec).await,
         "voice.process_outbound" => format::process(spec),
+        "av.incoming_video" => av::incoming_video(run, spec).await,
         "voice.open" | "av.open" => open(run, spec).await.map(|()| Value::Null),
         _ => {
             let id: String = field(spec, "channel_id")?;

@@ -56,26 +56,32 @@ impl super::State {
         })
     }
 
-    pub(super) fn forget_view(&mut self, session: &VideoSession) {
+    pub(super) fn forget_view(&mut self, room: &RoomId, session: &VideoSession) {
         if self
             .views
-            .get(&session.room_id)
+            .get(room)
             .is_some_and(|v| v.session == session.id)
         {
-            self.views.remove(&session.room_id);
+            self.views.remove(room);
         }
     }
 }
 
 impl VideoChannel {
-    pub(super) fn publish_view(&self, event: &VisionEvent, life: &watch::Receiver<()>, epoch: u64) {
+    pub(super) fn publish_view(
+        &self,
+        room: &RoomId,
+        event: &VisionEvent,
+        life: &watch::Receiver<()>,
+        epoch: u64,
+    ) {
         let note = Arc::from(note(event));
         let mut state = lock(&self.0.state);
         let session = &event.session;
         // A subscriber may have cleared the view or replaced the session.
         if state.current_view(session, life, epoch) {
             state.views.insert(
-                session.room_id.clone(),
+                room.clone(),
                 View {
                     session: session.id.clone(),
                     order: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),

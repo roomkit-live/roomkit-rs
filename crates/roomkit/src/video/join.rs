@@ -1,7 +1,7 @@
 //! One kit entry point. The options determine the type of the returned session.
 use super::{VideoChannel, VideoSession};
 use crate::{
-    ChannelError, ConversationStore, RoomKit, RoomKitError,
+    Channel, ChannelError, ConversationStore, RoomKit, RoomKitError,
     model::{ChannelId, Metadata, ParticipantId, RoomId},
     recorder::RecordingTrack,
     voice::{JoinOptions, VoiceSession},
@@ -188,9 +188,9 @@ impl Admission {
         let session = &self.session;
         crate::voice::admit(
             Arc::clone(&kit.inner),
-            &session.room_id,
+            &admitted.id,
             &session.participant_id,
-            &session.channel_id,
+            &self.channel.channel_id(),
             scope.clone(),
         )
         .await?;
@@ -230,8 +230,15 @@ impl Session for VideoSession {
         if kit.inner.tasks.is_closing() {
             return Ok(());
         }
-        if let Ok(channel) = kit.video_channel(&self.channel_id) {
-            channel.disconnect_session(self, &self.room_id).await?;
+        // A call track names its voice transport. Only the channel holding
+        // this exact session may release it, even when IDs have been reused.
+        for registered in kit.list_channels() {
+            if registered.channel_type() == &crate::model::ChannelType::VIDEO
+                && let Ok(channel) = kit.video_channel(registered.channel_id())
+                && let Some(room) = channel.bound_room(self)
+            {
+                return channel.disconnect_session(self, &room).await;
+            }
         }
         Ok(())
     }
@@ -249,13 +256,13 @@ impl VideoChannel {
             let track = RecordingTrack {
                 id: format!("video:{}", session.id),
                 kind: "video".into(),
-                channel_id: session.channel_id.to_string(),
+                channel_id: self.channel_id().to_string(),
                 participant_id: Some(session.participant_id.to_string()),
                 ..Default::default()
             };
-            if let Some(tracks) = kit.inner.wiring().kit.recording_room(&session.room_id)? {
+            if let Some(tracks) = kit.inner.wiring().kit.recording_room(&admitted.id)? {
                 if tracks.key != *admitted {
-                    return Err(RoomKitError::RoomNotFound(session.room_id.clone()).into());
+                    return Err(RoomKitError::RoomNotFound(admitted.id.clone()).into());
                 }
                 tracks.add(scope, track).await?
             } else {

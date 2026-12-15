@@ -93,7 +93,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let bound = self.speech_binding(session)?;
         let hooks = self.0.kit.get().and_then(WeakRoomKit::upgrade).map(|kit| {
             kit.inner.wiring().channel_hooks(
-                &session.room_id,
+                session.routing_room(),
                 &session.channel_id,
                 &crate::Channel::channel_type(self),
             )

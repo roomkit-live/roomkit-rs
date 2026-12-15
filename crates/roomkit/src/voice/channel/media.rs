@@ -57,7 +57,7 @@ impl Media {
                 .unwrap_or_else(|| session.participant_id.as_str())
                 .to_owned()
         };
-        for (peer, backend) in bridge.get_bridged_sessions(&session.room_id) {
+        for (peer, backend) in bridge.get_bridged_sessions(session.routing_room()) {
             if peer.id != session.id
                 && let Err(error) = backend
                     .send_transcription(&peer, text, Some(&speaker))
@@ -105,7 +105,7 @@ impl Media {
             Arc::clone(&bound.session),
             frame.clone(),
             BridgeAudioEventOptions {
-                room_id: bound.session.room_id.to_string(),
+                room_id: bound.session.routing_room().to_string(),
                 ..Default::default()
             },
         );

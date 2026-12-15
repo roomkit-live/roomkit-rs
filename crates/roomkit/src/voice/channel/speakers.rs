@@ -102,7 +102,10 @@ impl Attribution {
         event: &mut TranscriptionEvent,
     ) -> Result<(), crate::ChannelError> {
         if let Some(id) = self.epoch.and(event.participant_id.as_deref()) {
-            let people = kit.store().list_participants(&session.room_id).await?;
+            let people = kit
+                .store()
+                .list_participants(session.routing_room())
+                .await?;
             if roomkit_core::rules::named_on(&people, id, session.channel_id.as_str()).is_none() {
                 tracing::warn!("transcription hook named a participant outside the voice channel");
                 event.participant_id = None;

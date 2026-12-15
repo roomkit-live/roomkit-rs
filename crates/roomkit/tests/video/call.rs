@@ -249,6 +249,48 @@ async fn a_retired_voice_session_cannot_claim_a_replacement_track() -> Result<()
 }
 
 #[tokio::test]
+async fn an_incoming_call_announces_both_paths_in_the_admitted_room() -> Result<(), ChannelError> {
+    let r = Room::open(AudioVideoChannelOptions {
+        voice_kwargs: VoiceChannelOptions {
+            bridge: Some(AudioBridgeConfig::default()),
+            ..Default::default()
+        },
+        video_bridge: Some(VideoBridgeConfig::default()),
+        ..Default::default()
+    })
+    .await?;
+    let (tx, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    r.kit.hook(
+        roomkit::HookTrigger::OnSessionStarted,
+        move |event: roomkit::SessionStartedEvent, _| {
+            drop(tx.send(event));
+            async {}
+        },
+        roomkit::HookOptions {
+            execution: roomkit::HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
+    let (video_tx, mut videos) = tokio::sync::mpsc::unbounded_channel();
+    r.kit.on("video_session_started", move |event| {
+        drop(video_tx.send(event.room_id));
+        async {}
+    })?;
+    let lobby = RoomId::new("lobby")?;
+    let incoming = r.backend.incoming(&lobby, "alice", true)?;
+    let call = r.admit(Arc::clone(&incoming)).await?;
+    roomkit::testing::idle(&r.kit).await;
+    let event = starts.try_recv()?;
+    assert_eq!(event.room_id, r.id);
+    assert!(Arc::ptr_eq(&event.session.ok_or("no session")?, &incoming));
+    assert_eq!(videos.try_recv()?.as_ref(), Some(&r.id));
+    assert_eq!(call.room_id, lobby);
+    r.kit.leave(&call).await?;
+    r.kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_start_hook_keeps_the_voice_identity_for_session_greetings() -> Result<(), ChannelError>
 {
     let r = Room::open(AudioVideoChannelOptions::default()).await?;

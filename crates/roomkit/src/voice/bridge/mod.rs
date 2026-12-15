@@ -162,6 +162,9 @@ impl AudioBridge {
         room_id: &RoomId,
         backend: Arc<dyn VoiceBackend>,
     ) -> Result<(), ChannelError> {
+        if session.routing_room() != room_id {
+            return Err("bridge session belongs to another room".into());
+        }
         self.reserve(session, room_id, backend, Arc::new(AtomicBool::new(true)))
     }
     pub(super) fn reserve(
@@ -171,9 +174,6 @@ impl AudioBridge {
         backend: Arc<dyn VoiceBackend>,
         admitted: Arc<AtomicBool>,
     ) -> Result<(), ChannelError> {
-        if session.room_id != *room_id {
-            return Err("bridge session belongs to another room".into());
-        }
         let rate = {
             let meta = lock(&session.metadata);
             meta.get("output_sample_rate")
@@ -278,7 +278,7 @@ impl AudioBridge {
         {
             let mut state = lock(&self.0.state);
             let clock = Arc::clone(&state.clock);
-            let Some(room) = state.rooms.get_mut(&session.room_id) else {
+            let Some(room) = state.rooms.get_mut(session.routing_room()) else {
                 return;
             };
             if room
@@ -319,7 +319,7 @@ impl AudioBridge {
                 && room.members.len() > 1
                 && room.timer.is_none()
             {
-                self.start(&session.room_id, room, clock);
+                self.start(session.routing_room(), room, clock);
             }
         }
         for (target, frame) in jobs {

@@ -265,7 +265,7 @@ impl Track {
         if session.id != call.id || session.participant_id != call.participant_id {
             return Err("video session does not match the voice call".into());
         }
-        channel.bind_session(&session, &call.room_id, binding.clone())?;
+        channel.bind_session(&session, &binding.room_id, binding.clone())?;
         Ok(Some(Self {
             channel: channel.clone(),
             stopped: AtomicBool::new(false),

@@ -1,4 +1,6 @@
 //! Standalone pipeline lifecycle and transport ownership (RFC §12.8).
+#[path = "video/admission.rs"]
+mod admission;
 #[path = "video/call.rs"]
 mod call;
 #[path = "video/callbacks.rs"]
@@ -147,6 +149,7 @@ async fn decoder_drops_transform_preserves_and_cleanup_continues() -> Result<(),
 #[derive(Default)]
 struct Camera {
     input: OnceLock<VideoReceivedCallback>,
+    ready: OnceLock<VideoSessionReadyCallback>,
     disconnected: AtomicUsize,
     ended: OnceLock<roomkit::video::VideoDisconnectCallback>,
     closed: AtomicUsize,
@@ -179,7 +182,9 @@ impl VideoBackend for Camera {
     fn on_video_received(&self, cb: VideoReceivedCallback) {
         drop(self.input.set(cb));
     }
-    fn on_session_ready(&self, _: VideoSessionReadyCallback) {}
+    fn on_session_ready(&self, cb: VideoSessionReadyCallback) {
+        drop(self.ready.set(cb));
+    }
     fn on_client_disconnected(&self, cb: roomkit::video::VideoDisconnectCallback) {
         drop(self.ended.set(cb));
     }

@@ -296,6 +296,7 @@ struct Stages {
 }
 
 struct Bound {
+    room_id: RoomId,
     admitted: Arc<AtomicBool>,
     channel_type: crate::model::ChannelType,
     video: OnceLock<av::Track>,
@@ -378,8 +379,10 @@ impl Bound {
         self.admitted.load(Ordering::Acquire)
     }
 
-    fn publish(&self) {
+    fn publish(&self) -> Result<(), ChannelError> {
+        self.session.admit_room(&self.room_id)?;
         self.admitted.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn accepts_microphone(&self) -> bool {
@@ -568,7 +571,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if session.state() == super::VoiceSessionState::Ended {
             return Err("cannot bind an ended voice session".into());
         }
-        if session.room_id != *room_id
+        if !session.accepts_room(room_id)
             || binding.room_id != *room_id
             || binding.channel_id != self.0.id
             || session.channel_id != self.0.id
@@ -693,7 +696,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .or_else(|| joining.filter(|_| options.recording.as_ref().is_none_or(|c| c.audio)));
         // Reserve capacity immediately, but keep both media and transcripts private
         // until the recorder has accepted both tracks of a combined call.
-        let admitted = Arc::new(AtomicBool::new(self.0.video.get().is_none()));
+        let admitted = Arc::new(AtomicBool::new(
+            self.0.video.get().is_none() && session.routing_room() == room_id,
+        ));
         if let (Some(bridge), Some(backend)) = (&self.0.media.bridge, &options.backend) {
             bridge.reserve(
                 Arc::clone(session),
@@ -751,8 +756,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let speech_taps = capture.speech_taps().cloned();
         let native_taps = options.native_aec_taps(options.backend.as_deref());
         let kit = self.0.kit.get();
-        let room_id = &session.room_id;
+        let room_id = &binding.room_id;
         Arc::new(Bound {
+            room_id: room_id.clone(),
             admitted,
             channel_type: crate::Channel::channel_type(self),
             video: OnceLock::new(),
@@ -788,7 +794,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 .map(session::FrameLimit::new),
             dsp: self.0.dsp.clone(),
             metrics: capture.metrics.clone(),
-            session_span: Mutex::new(self.0.options.capture_span(&session, kit)),
+            session_span: Mutex::new(self.0.options.capture_span(&session, room_id, kit)),
             unheard: self.unheard(kit, recognizer, vad.is_some()),
             native_report: monitor,
             batch: self.0.options.batch_mode.then(Mutex::default),
@@ -875,7 +881,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(kit) = kit {
             self.when_ready(kit, bound)?;
         } else {
-            bound.publish();
+            bound.publish()?;
         }
         if let Some(video) = bound.video.get() {
             video.activate(self.0.avatar.get());
@@ -893,7 +899,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             return;
         };
         let hooks = kit.inner.wiring().channel_hooks(
-            &bound.session.room_id,
+            &bound.room_id,
             &self.0.id,
             &crate::Channel::channel_type(self),
         );
@@ -952,7 +958,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             && let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade)
         {
             let hooks = kit.inner.wiring().channel_hooks(
-                &bound.session.room_id,
+                &bound.room_id,
                 &self.0.id,
                 &crate::Channel::channel_type(self),
             );
@@ -980,7 +986,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         lock(&self.0.state)
             .sessions
             .values()
-            .filter(|b| &b.session.room_id == room)
+            .filter(|b| &b.room_id == room)
             .cloned()
             .collect()
     }

@@ -82,12 +82,9 @@ impl VideoChannel {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             drop(self.0.runtime.set(runtime));
         }
-        if session.room_id != *room_id
-            || session.channel_id != self.0.id
-            || binding.room_id != *room_id
-            || binding.channel_id != self.0.id
-        {
-            return Err("video session does not match binding".into());
+        // The transport may have answered the call before the app chose a room.
+        if binding.room_id != *room_id || binding.channel_id != self.0.id {
+            return Err("video binding does not match this channel and room".into());
         }
         let active = self.0.sources.subscribe();
         {
@@ -283,7 +280,7 @@ impl VideoChannel {
                 .sessions
                 .remove(&session.id)
                 .ok_or("unbound video session")?;
-            state.forget_view(session);
+            state.forget_view(&bound.binding.room_id, session);
             // An incoming call can be retried after voice admission failed.
             // Only an explicit transport end invalidates its readiness.
             if release_call && !bound.attached && bound.ready {
@@ -314,6 +311,14 @@ impl VideoChannel {
         }
         Ok(())
     }
+    pub(crate) fn bound_room(&self, session: &VideoSession) -> Option<RoomId> {
+        lock(&self.0.state)
+            .sessions
+            .get(&session.id)
+            .filter(|b| std::ptr::eq(b.session.as_ref(), session))
+            .map(|b| b.binding.room_id.clone())
+    }
+
     /// Unbind and close the connection.
     ///
     /// # Errors

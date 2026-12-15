@@ -85,7 +85,7 @@ impl Activity {
             || self
                 .clock
                 .as_ref()
-                .is_some_and(|clock| clock.voice_room_works(&bound.session.room_id))
+                .is_some_and(|clock| clock.voice_room_works(bound.session.routing_room()))
     }
     async fn goodbye(&self, bound: &Bound, within: Duration) -> SessionEndReason {
         let start = self.now();
