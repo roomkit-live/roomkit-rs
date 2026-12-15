@@ -114,7 +114,7 @@ pub(super) async fn incoming_video(run: &Arc<Run>, spec: &Value) -> Result<Value
     channel.add_media_tap(Arc::new(move |_, frame| {
         lock(&seen).push(STANDARD.encode(frame.data));
     }));
-    kit.register_channel(channel)?;
+    kit.register_channel(channel.clone())?;
     for id in [&phone, &camera] {
         kit.attach_channel(&room, id, AttachChannelOptions::default())
             .await?;
@@ -153,7 +153,8 @@ pub(super) async fn incoming_video(run: &Arc<Run>, spec: &Value) -> Result<Value
     );
     let ended = call.state() == VoiceSessionState::Ended
         && video.get_session(&call.id).is_none()
-        && phone_channel.bound_input(&call).is_none();
+        && phone_channel.bound_input(&call).is_none()
+        && channel.resolve_trace_room(Some(&call.id)).is_none();
     Ok(json!({"frames": *lock(&frames), "call_ended": ended}))
 }
 
