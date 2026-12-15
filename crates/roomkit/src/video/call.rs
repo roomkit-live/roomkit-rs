@@ -145,8 +145,13 @@ impl CallVideoBackend {
     }
 }
 impl dyn VideoBackend {
+    fn call_facet(&self) -> Option<&CallVideoBackend> {
+        let backend: &dyn std::any::Any = self;
+        backend.downcast_ref()
+    }
+
     pub(crate) fn on_call_hangup(&self, callback: Hangup) {
-        if let Some(facet) = (self as &dyn std::any::Any).downcast_ref::<CallVideoBackend>() {
+        if let Some(facet) = self.call_facet() {
             lock(&facet.state).hangup = Some(callback);
         }
     }
@@ -156,7 +161,7 @@ impl dyn VideoBackend {
         &self,
         call: &VoiceSession,
     ) -> Result<Option<Arc<VideoSession>>, crate::ChannelError> {
-        let Some(facet) = (self as &dyn std::any::Any).downcast_ref::<CallVideoBackend>() else {
+        let Some(facet) = self.call_facet() else {
             return Ok(self.get_session(&call.id));
         };
         let state = lock(&facet.state);
