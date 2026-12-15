@@ -311,7 +311,15 @@ class Comparison:
         each comes from. A Python subclass lists its base's members as its
         own; a Rust type provides them through the trait."""
         bases, methods = [], {}
-        for implemented in item.get("impls", []):
+        implemented_traits = list(item.get("impls", []))
+        if item["kind"] == "trait":
+            # A direct supertrait contributes the same API as an explicit impl.
+            # Read only simple bounds on a non-generic trait. Generic parameters
+            # and where clauses may refer to entirely unrelated traits.
+            bounds = re.match(r"pub trait \w+: ([\w +']+) *\{", item.get("decl", ""))
+            if bounds:
+                implemented_traits.extend(name.strip() for name in bounds[1].split("+"))
+        for implemented in implemented_traits:
             trait = self.surface.named("trait", re.split(r"[<\s]", implemented, maxsplit=1)[0], item["path"])
             if trait is None:
                 continue

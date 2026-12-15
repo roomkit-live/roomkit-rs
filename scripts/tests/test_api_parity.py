@@ -474,6 +474,19 @@ class Members(unittest.TestCase):
             [("python", "roomkit.visibility_allows(target_binding)"), ("rust", "roomkit::visibility_allows(binding)")],
         )
 
+    def test_a_supertrait_covers_only_matching_inherited_signatures(self) -> None:
+        base = {
+            "path": "roomkit::Transport", "kind": "trait", "methods": [], "constants": [],
+            "impls": [], "provided": [], "types": [],
+            "required": [surface_reader.parse_fn("fn close(&self)")],
+        }
+        derived = dict(base, path="roomkit::Call", required=[], decl="pub trait Call: Transport { }")
+        report = run([base, derived], {
+            "roomkit.Transport": {"close": ["def"]},
+            "roomkit.Call": {"close": ["def"], "answer": ["def"]},
+        })
+        self.assertEqual(found(report), [("python", "roomkit.Call.answer")])
+
     def test_a_subclass_s_inherited_members_are_compared_on_the_trait(self) -> None:
         trait = {
             "path": "roomkit::ConversationStore",

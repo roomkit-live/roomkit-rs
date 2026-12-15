@@ -244,7 +244,7 @@ def _sections(body: str, where: str) -> dict[str, str]:
     found = {}
     for index, head in enumerate(heads):
         name = head.group(1)
-        if name not in SECTIONS:
+        if name not in SECTIONS and not name.startswith("deref-methods-"):
             raise SurfaceError(f"{where}: a section it does not know: {name}")
         end = heads[index + 1].start() if index + 1 < len(heads) else len(body)
         found[name] = body[head.end() : end]
@@ -504,6 +504,12 @@ def read_item(doc: Path, crate: str, kind: str, name: str, href: str) -> dict:
         item.update(_declared(kind, decl, item["decl"], where))
         return item
     methods, constants, _ = _members(sections.get("implementations", ""), where)
+    for section, block in sections.items():
+        if section.startswith("deref-methods-"):
+            inherited, extra, types = _members(block, where)
+            if not inherited or extra or types or any(not m["receiver"] for m in inherited):
+                raise SurfaceError(f"{where}: invalid methods in {section}")
+            methods.extend(inherited)
     item.update(methods=methods, constants=constants, impls=_impls(sections, where))
     if kind == "struct":
         item["fields"] = _fields(sections, decl, where)

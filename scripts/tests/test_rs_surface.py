@@ -232,6 +232,18 @@ class FailsClosed(unittest.TestCase):
         self._edit("fn.helper.html", '<pre class="rust item-decl">', '<pre class="rust">')
         self._refused("fn.helper.html", "declaration")
 
+    def test_inherited_methods_reach_the_same_surface_as_direct_methods(self) -> None:
+        self._edit(
+            "struct.Kit.html",
+            '<h2 id="trait-implementations" class="section-header">',
+            '<h2 id="deref-methods-Memory" class="section-header">Methods from Deref</h2>'
+            '<section id="method.read" class="method"><h4 class="code-header">'
+            'pub fn read(&amp;self) -&gt; bool</h4></section>'
+            '<h2 id="trait-implementations" class="section-header">',
+        )
+        kit = _by_path(surface.read_crate(self.doc, "fixture"))["fixture::Kit"]
+        self.assertEqual(_names(kit["methods"]), ["new", "attach", "hook", "store", "read"])
+
     def test_a_section_it_does_not_know(self) -> None:
         self._edit(
             "struct.Kit.html",
