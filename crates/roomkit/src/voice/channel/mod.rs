@@ -1,4 +1,5 @@
 //! A room transport that recognizes speech and speaks room replies (RFC §12.2).
+pub(crate) mod av;
 mod batch;
 mod capture;
 mod delivery;
@@ -219,6 +220,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct VoiceChannel<S: ConversationStore = InMemoryStore>(Arc<Inner<S>>);
 
 struct Inner<S: ConversationStore> {
+    video: OnceLock<crate::VideoChannel>,
     media: Arc<media::Media>,
     voices: Mutex<HashMap<String, String>>,
     output: Option<Arc<output::Output>>,
@@ -288,6 +290,8 @@ struct Stages {
 }
 
 struct Bound {
+    channel_type: crate::model::ChannelType,
+    video: OnceLock<av::Track>,
     room_audio: OnceLock<crate::recorder::SessionAudio>,
     readiness: Mutex<signals::Readiness>,
     bridge_converter: Mutex<Option<super::pipeline::pcm_stream::PcmStream>>,
@@ -490,6 +494,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             media: Arc::new(media::Media::new(options.bridge.clone())),
             voices: Mutex::new(std::mem::take(&mut options.voice_map)),
             options,
+            video: OnceLock::new(),
             kit: OnceLock::new(),
             recording_reports: recording::Reports::default(),
             state: Mutex::new(State {
@@ -595,6 +600,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
         self.check_binding(&session, room_id, &binding)?;
         let mut options = self.0.options.clone();
         options.backend = backend.or_else(|| self.backend_for(&session));
+        let track = av::Track::reserve(
+            self.0.video.get().filter(|_| {
+                self.backend()
+                    .zip(options.backend.as_ref())
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            }),
+            &session,
+            &binding,
+        )?;
         let mut state = lock(&self.0.state);
         state.check_can_bind(&session.id)?;
         let (audio, rx) = mpsc::channel(500);
@@ -609,6 +623,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             &recognizer,
             audio,
         );
+        if let Some(track) = track {
+            drop(bound.video.set(track));
+        }
         self.start_worker(kit, &bound, recognizer, rx);
         state
             .sessions
@@ -710,6 +727,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self.0.kit.get();
         let room_id = &session.room_id;
         Arc::new(Bound {
+            channel_type: crate::Channel::channel_type(self),
+            video: OnceLock::new(),
             room_audio: OnceLock::new(),
             readiness: Mutex::default(),
             bridge_converter: Mutex::default(),
@@ -726,7 +745,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 kit.inner.wiring().channel_hooks(
                     room_id,
                     &self.0.id,
-                    &crate::model::ChannelType::VOICE,
+                    &crate::Channel::channel_type(self),
                 )
             }),
             digits: signals::Digits::default(),
@@ -829,6 +848,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(kit) = kit {
             self.when_ready(kit, bound)?;
         }
+        if let Some(video) = bound.video.get() {
+            video.activate();
+        }
         self.schedule_end(bound, None);
         self.start_recording(bound, kit);
         Ok(())
@@ -844,7 +866,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let hooks = kit.inner.wiring().channel_hooks(
             &bound.session.room_id,
             &self.0.id,
-            &crate::model::ChannelType::VOICE,
+            &crate::Channel::channel_type(self),
         );
         recording.start(bound, hooks, Arc::clone(&kit.inner.tasks));
     }
@@ -865,6 +887,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
     fn stop(&self, bound: &Arc<Bound>) {
         if bound.stopped.send_replace(true) {
             return;
+        }
+        if let Some(video) = bound.video.get() {
+            video.stop();
         }
         lock(&bound.audio).take();
         if let Some(buffer) = &bound.batch {
@@ -900,7 +925,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             let hooks = kit.inner.wiring().channel_hooks(
                 &bound.session.room_id,
                 &self.0.id,
-                &crate::model::ChannelType::VOICE,
+                &crate::Channel::channel_type(self),
             );
             if let Some(task) = kit
                 .inner
@@ -976,6 +1001,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if let Some(output) = &self.0.output {
             output.close().await;
         }
+        self.close_audio_pipeline().await;
+        if let Some(video) = self.0.video.get()
+            && let Err(error) = video.close().await
+        {
+            tracing::warn!(%error, "closing call video");
+        }
+        self.close_transports().await;
+    }
+
+    async fn close_audio_pipeline(&self) {
         let o = &self.0.options;
         if let Some(provider) = o.pipeline.as_ref().and_then(|p| p.recorder.clone()) {
             let _closed = tokio::task::spawn_blocking(move || provider.close()).await;
@@ -1026,7 +1061,6 @@ impl<S: ConversationStore> VoiceChannel<S> {
             let _drained = self.0.judgments.write().await;
             detector.close();
         }
-        self.close_transports().await;
     }
 
     async fn close_transports(&self) {

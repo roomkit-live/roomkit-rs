@@ -1,4 +1,6 @@
 //! Standalone pipeline lifecycle and transport ownership (RFC §12.8).
+#[path = "video/call.rs"]
+mod call;
 #[path = "video/callbacks.rs"]
 mod callbacks;
 #[path = "video/overlap.rs"]

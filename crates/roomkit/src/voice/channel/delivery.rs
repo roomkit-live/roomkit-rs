@@ -43,11 +43,25 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
         self.0.id.clone()
     }
     fn channel_type(&self) -> ChannelType {
-        ChannelType::VOICE
+        if self.0.video.get().is_some() {
+            ChannelType::AUDIO_VIDEO
+        } else {
+            ChannelType::VOICE
+        }
     }
     fn capabilities(&self) -> ChannelCapabilities {
         ChannelCapabilities {
-            media_types: [ChannelMediaType::Audio, ChannelMediaType::Text].into(),
+            media_types: if self.0.video.get().is_some() {
+                [
+                    ChannelMediaType::Audio,
+                    ChannelMediaType::Video,
+                    ChannelMediaType::Text,
+                ]
+                .into()
+            } else {
+                [ChannelMediaType::Audio, ChannelMediaType::Text].into()
+            },
+            supports_video: self.0.video.get().is_some(),
             supports_audio: true,
             supported_audio_formats: ["wav", "mp3", "ogg", "webm"].map(str::to_owned).into(),
             max_audio_duration_seconds: Some(3600),
@@ -203,7 +217,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
                     kit.inner.wiring().channel_hooks(
                         &event.room_id,
                         &self.0.id,
-                        &ChannelType::VOICE,
+                        &self.channel_type(),
                     )
                 })
                 .filter(
@@ -239,7 +253,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let hooks =
             kit.inner
                 .wiring()
-                .channel_hooks(&event.room_id, &self.0.id, &ChannelType::VOICE);
+                .channel_hooks(&event.room_id, &self.0.id, &self.channel_type());
         let result = hooks
             .run_if_reachable(crate::voice::TtsText::<true>(text.to_owned()))
             .await
@@ -252,7 +266,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             let hooks =
                 kit.inner
                     .wiring()
-                    .channel_hooks(&event.room_id, &self.0.id, &ChannelType::VOICE);
+                    .channel_hooks(&event.room_id, &self.0.id, &self.channel_type());
             hooks
                 .observe_and_wait(&crate::voice::TtsText::<false>(text))
                 .await;

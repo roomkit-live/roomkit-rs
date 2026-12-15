@@ -50,6 +50,17 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
 }
 pub(crate) fn supports(scenario: &Value) -> bool {
     let steps = scenario["steps"].as_array().into_iter().flatten();
+    if steps.clone().any(|s| s["call"] == "av.open") {
+        return steps.into_iter().all(|s| {
+            s.get("avatar").is_none()
+                && (s.get("idle").is_some()
+                    || s["call"].as_str().is_some_and(|c| {
+                        arguments(c).is_some()
+                            || crate::voice_recording::arguments(c).is_some()
+                            || crate::conference::arguments(c).is_some()
+                    }))
+        });
+    }
     steps.clone().any(|s| s["call"] == "video.open")
         && steps.into_iter().all(|s| {
             s["call"]

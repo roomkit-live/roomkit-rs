@@ -5,7 +5,7 @@ use crate::voice::pipeline::Recognition;
 use crate::{
     CancelOptions, ChannelError, ConversationStore, DeliveryHandle, ProcessInboundOptions, RoomKit,
     WeakRoomKit,
-    model::{ChannelType, InboundMessage, TextContent},
+    model::{InboundMessage, TextContent},
     voice::{
         AudioChunk, PartialTranscriptionEvent, PartialTranscriptionEventOptions, SttProvider,
         TranscriptionResult, VoiceBackend, pipeline::DuplexTurns,
@@ -292,7 +292,7 @@ pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
     let hooks = kit.inner.wiring().channel_hooks(
         &session.room_id,
         &session.channel_id,
-        &ChannelType::VOICE,
+        &bound.channel_type,
     );
     if hooks.has_turn_hooks::<crate::voice::SpeechBoundary<START>>() {
         hooks
@@ -445,7 +445,7 @@ async fn turn_hook<S: ConversationStore, P: crate::TurnPayload>(
     let hooks = kit
         .inner
         .wiring()
-        .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+        .channel_hooks(&s.room_id, &s.channel_id, &bound.channel_type);
     if !kit.inner.tasks.is_closing() && hooks.has_turn_hooks::<P>() {
         hooks.observe_after_context(&event()).await;
     }
@@ -463,7 +463,7 @@ async fn partial<S: ConversationStore>(
     let hooks = kit
         .inner
         .wiring()
-        .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+        .channel_hooks(&s.room_id, &s.channel_id, &bound.channel_type);
     if !result.text.trim().is_empty() {
         bound.activity.heard();
         answer_bridge(&kit, bound);
@@ -751,7 +751,7 @@ pub(super) async fn submit<'a, S: ConversationStore>(
     if let Some(event) = speaker.apply(bound, &event, &mut message.metadata) {
         kit.inner
             .wiring()
-            .channel_hooks(&session.room_id, &session.channel_id, &ChannelType::VOICE)
+            .channel_hooks(&session.room_id, &session.channel_id, &bound.channel_type)
             .observe_after_context(&event)
             .await;
     }
@@ -810,7 +810,7 @@ async fn transcription<S: ConversationStore>(
     let hooks = kit.inner.wiring().channel_hooks(
         &session.room_id,
         &session.channel_id,
-        &ChannelType::VOICE,
+        &bound.channel_type,
     );
     let mut decision = hooks.run(event).await;
     if kit.inner.tasks.is_closing()

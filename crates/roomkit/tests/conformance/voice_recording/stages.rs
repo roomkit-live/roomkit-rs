@@ -196,6 +196,7 @@ impl Vad {
 type BargeIn = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
 pub(super) struct Transport {
+    pub(super) video: std::sync::OnceLock<av::Video>,
     pub(super) connection: transport::Connection,
     pub(super) ids: Mutex<HashMap<String, String>>,
     pub(super) rates: HashMap<String, roomkit::model::Metadata>,
@@ -256,7 +257,11 @@ impl roomkit::voice::VoiceBackend for Transport {
         channel: &'a ChannelId,
         _: Option<roomkit::model::Metadata>,
     ) -> VoiceFuture<'a, Arc<VoiceSession>> {
-        Box::pin(async move { Ok(self.originate(room, pid, channel)) })
+        Box::pin(async move {
+            let session = self.originate(room, pid, channel);
+            self.start_video(&session)?;
+            Ok(session)
+        })
     }
     fn on_session_ready(
         &self,
@@ -383,6 +388,7 @@ impl roomkit::voice::VoiceBackend for Transport {
         }
     }
     fn disconnect<'a>(&'a self, s: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.end_video(s);
         self.log("disconnect", s);
         lock(&self.played.sessions).remove(&s.id);
         s.set_state(roomkit::voice::VoiceSessionState::Ended).ok();

@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Join a voice call with optional video through `AudioVideoChannel`. The two
+  tracks share one call and one hangup (RMK-2673).
 - Use `JoinOptions::default()` for voice and `VideoJoinOptions::default()` for
   video. A bare `Default::default()` in `kit.join` is ambiguous.
 - Join standalone video sessions with a custom backend. Process, capture, relay

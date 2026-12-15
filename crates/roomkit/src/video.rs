@@ -1,5 +1,7 @@
 //! Video sessions, transport and frame processing (RFC §12.8).
 mod backend;
+mod call;
+pub use call::{AudioVideoBackend, CallVideoBackend};
 mod join;
 pub use join::VideoJoinOptions;
 #[doc(hidden)]

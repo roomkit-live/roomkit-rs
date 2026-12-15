@@ -22,7 +22,7 @@ pub use events::{
     TtsCancelledEvent, TtsText, TurnCompleteEvent, TurnIncompleteEvent, VadAudioLevelEvent,
     VadSilenceEvent,
 };
-mod channel;
+pub(crate) mod channel;
 pub use channel::{
     FlushSttOptions, HangUpOptions, InterruptAllOptions, InterruptOptions, PlayOptions,
     SendDtmfOptions, TtsContextConfig, VoiceChannel, VoiceChannelOptions, VoiceChannelSession,

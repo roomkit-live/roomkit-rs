@@ -1,6 +1,6 @@
 use super::{
-    Arc, Bound, ChannelBinding, ChannelError, ChannelType, RoomId, RoomKitError, Source,
-    VideoChannel, VideoSession, lock, watch,
+    Arc, Bound, ChannelBinding, ChannelError, RoomId, RoomKitError, Source, VideoChannel,
+    VideoSession, lock, watch,
 };
 use crate::{
     recorder::RoomRecordingFeed,
@@ -23,7 +23,7 @@ impl Bound {
         let payload = VideoSessionEvent::<START> {
             room_id: self.binding.room_id.clone(),
             channel_id: self.binding.channel_id.clone(),
-            channel_type: ChannelType::VIDEO,
+            channel_type: self.binding.channel_type.clone(),
             participant_id: self.session.participant_id.clone(),
             session: Arc::clone(&self.session),
         };
@@ -122,6 +122,7 @@ impl VideoChannel {
             .recorder
             .as_ref()
             .zip(config.recording_config.as_ref())
+            .filter(|_| !self.0.combined)
             .map(|(recorder, options)| recorder.start(session, options))
             .transpose()?;
         let mut state = lock(&self.0.state);
@@ -142,7 +143,7 @@ impl VideoChannel {
             .remove(&session.id)
             .is_some_and(|s| std::ptr::eq(s.as_ptr(), session.as_ref()));
         let wiring = self.0.wiring.get();
-        let hooks = wiring.map(|w| w.channel_hooks(room_id, &self.0.id, &ChannelType::VIDEO));
+        let hooks = wiring.map(|w| w.channel_hooks(room_id, &self.0.id, &binding.channel_type));
         let mut bound = Bound {
             stream: self
                 .0
@@ -152,6 +153,7 @@ impl VideoChannel {
             session: Arc::clone(session),
             binding,
             ready,
+            attached: !self.0.combined,
             source: Source::new(self, session.id.clone(), recording, active),
             feed: None,
             last_ms: None,
@@ -160,14 +162,40 @@ impl VideoChannel {
             lifetime: watch::Sender::new(()),
             prior: None,
         };
-        bound.announce::<true>(wiring, true, ready);
+        if bound.attached {
+            bound.announce::<true>(wiring, true, ready);
+        }
         state.sessions.insert(session.id.clone(), bound);
         drop(state);
-        if let Some(bridge) = &self.0.bridge {
+        if !self.0.combined
+            && let Some(bridge) = &self.0.bridge
+        {
             bridge.activate(session);
         }
         Ok(())
     }
+    // Keep the bridge reservation private until voice admission has also succeeded.
+    pub(crate) fn activate_call(&self, session: &Arc<VideoSession>) {
+        {
+            let mut state = lock(&self.0.state);
+            let Some(bound) = state
+                .sessions
+                .get_mut(&session.id)
+                .filter(|b| Arc::ptr_eq(&b.session, session) && !b.attached)
+            else {
+                return;
+            };
+            bound.attached = true;
+            if bound.ready {
+                bound.announce::<true>(self.0.wiring.get(), true, true);
+            }
+        }
+        if let Some(bridge) = &self.0.bridge {
+            self.backend().set_video_passthrough(&session.id, true);
+            bridge.activate(session);
+        }
+    }
+
     pub(super) fn ready(&self, session: &Arc<VideoSession>) {
         let mut state = lock(&self.0.state);
         if state.closed {
@@ -176,7 +204,9 @@ impl VideoChannel {
         if let Some(bound) = state.sessions.get_mut(&session.id) {
             if Arc::ptr_eq(&bound.session, session) && !bound.ready {
                 bound.ready = true;
-                bound.announce::<true>(self.0.wiring.get(), false, true);
+                if bound.attached {
+                    bound.announce::<true>(self.0.wiring.get(), self.0.combined, true);
+                }
             }
         } else {
             state.ready.retain(|_, s| s.strong_count() != 0);
@@ -185,7 +215,7 @@ impl VideoChannel {
                 .insert(session.id.clone(), Arc::downgrade(session));
         }
     }
-    pub(in crate::video) fn set_feed(
+    pub(crate) fn set_feed(
         &self,
         session: &VideoSession,
         feed: Option<RoomRecordingFeed>,
@@ -256,7 +286,9 @@ impl VideoChannel {
         if let Some(feed) = bound.feed.take() {
             feed.close();
         }
-        bound.announce::<false>(self.0.wiring.get(), true, true);
+        if bound.attached && (!self.0.combined || bound.ready) {
+            bound.announce::<false>(self.0.wiring.get(), true, true);
+        }
         Source::release(bound.source).map(|()| true)
     }
     pub(super) fn finish_recording(
@@ -329,7 +361,11 @@ impl VideoChannel {
         if let Some(bridge) = &self.0.bridge {
             bridge.close();
         }
-        let end = self.backend().close().await;
+        let end = if self.0.combined {
+            Ok(())
+        } else {
+            self.backend().close().await
+        };
         shutdown.complete = true;
         result.and(end)
     }

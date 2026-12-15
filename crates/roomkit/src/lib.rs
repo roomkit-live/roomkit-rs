@@ -82,6 +82,7 @@ pub mod video;
 pub use host_locks::track_host_room_lock;
 #[doc(inline)]
 pub use video::{VideoChannel, VideoChannelOptions};
+pub use voice::channel::av::{AudioVideoChannel, AudioVideoChannelOptions};
 mod locks;
 mod media;
 pub mod orchestration;

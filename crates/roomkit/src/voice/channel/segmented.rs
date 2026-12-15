@@ -5,7 +5,6 @@ use crate::voice::pipeline::backchannel::SpeechWindow;
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
     clock::Clock,
-    model::ChannelType,
     voice::{
         AudioChunk, AudioFrame, SttProvider, VadAudioLevelEvent, VadSilenceEvent,
         pipeline::{Recognition, VadEvent, VadEventType},
@@ -426,7 +425,7 @@ async fn observation<S: ConversationStore>(kit: &WeakRoomKit<S>, bound: &Bound, 
     let hooks = kit
         .inner
         .wiring()
-        .channel_hooks(&s.room_id, &s.channel_id, &ChannelType::VOICE);
+        .channel_hooks(&s.room_id, &s.channel_id, &bound.channel_type);
     match e.r#type {
         VadEventType::AudioLevel if hooks.has_turn_hooks::<VadAudioLevelEvent>() => {
             hooks

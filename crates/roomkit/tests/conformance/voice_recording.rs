@@ -1,4 +1,5 @@
 //! Drive a cascaded channel with the corpus's microphone, recorder and speaker.
+mod av;
 mod capture;
 mod channel_stages;
 mod debug_taps;
@@ -119,6 +120,14 @@ const OPEN: &[&str] = &[
 pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     Some(match call {
         "voice.open" => OPEN,
+        "av.open" => &[
+            "channel_id",
+            "room_id",
+            "participants",
+            "video",
+            "video_later",
+            "tts",
+        ],
         "voice.hang_up" => &["channel_id", "participant_id", "within"],
         "voice.set_state" => &["channel_id", "participant_id", "state"],
         "voice.set_stt_language" => &["channel_id", "participant_id", "language"],
@@ -174,10 +183,13 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "playback_gate",
         ],
         "voice.connect" => &["channel_id", "backend", "participant_id"],
-        "voice.client_disconnected" => &["channel_id", "participant_id"],
-        "voice.barge_in" | "voice.leave" | "voice.clear_stt_buffer" => {
-            &["channel_id", "participant_id"]
-        }
+        "av.video_live"
+        | "av.video_connect"
+        | "av.video_disconnect"
+        | "voice.client_disconnected"
+        | "voice.barge_in"
+        | "voice.leave"
+        | "voice.clear_stt_buffer" => &["channel_id", "participant_id"],
         "voice.read" => &["channel_id", "calls", "stages"],
         "voice.settle" => &["channel_id"],
         _ => return None,
@@ -358,9 +370,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         ..Default::default()
     };
     let kit = run.kit();
-    let channel = VoiceChannel::new(id.clone(), options)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    kit.register_channel(framework_aware(channel.clone()))?;
+    let channel = av::register(run, id.clone(), &transport, options, spec)?;
     let binding = kit
         .attach_channel(&room, &id, AttachChannelOptions::default())
         .await?;
@@ -411,7 +421,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         "voice.aec_lifecycle" => lifecycle::run(spec),
         "voice.process_inbound" => capture::process(spec).await,
         "voice.process_outbound" => format::process(spec),
-        "voice.open" => open(run, spec).await.map(|()| Value::Null),
+        "voice.open" | "av.open" => open(run, spec).await.map(|()| Value::Null),
         _ => {
             let id: String = field(spec, "channel_id")?;
             let fixture = lock(&run.recording_channels)

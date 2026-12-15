@@ -6,6 +6,7 @@ use roomkit::voice::{
 use std::sync::Weak;
 pub(super) fn new(run: Weak<Run>, spec: &Value) -> Result<Arc<Transport>, ChannelError> {
     Ok(Arc::new(Transport {
+        video: std::sync::OnceLock::new(),
         connection: Connection::default(),
         ids: Mutex::new(optional(spec, "session_ids")?.unwrap_or_default()),
         rates: optional(spec, "sample_rates")?.unwrap_or_default(),

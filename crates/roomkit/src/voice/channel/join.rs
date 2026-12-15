@@ -74,12 +74,19 @@ impl JoinOptions {
     }
 }
 
+fn classic<S: ConversationStore>(channel: &dyn std::any::Any) -> Option<&VoiceChannel<S>> {
+    channel.downcast_ref::<VoiceChannel<S>>().or_else(|| {
+        channel
+            .downcast_ref::<crate::AudioVideoChannel<S>>()
+            .map(std::ops::Deref::deref)
+    })
+}
+
 impl<S: ConversationStore> RoomKit<S> {
     pub(super) fn voice_channel(&self, id: &ChannelId) -> Result<VoiceChannel<S>, ChannelError> {
         let channel = self.inner.channel(id).ok_or("channel is not registered")?;
         let channel: &dyn std::any::Any = channel.as_ref();
-        channel
-            .downcast_ref::<VoiceChannel<S>>()
+        classic::<S>(channel)
             .cloned()
             .ok_or_else(|| "channel does not support classic voice sessions".into())
     }
@@ -112,7 +119,7 @@ impl<S: ConversationStore> RoomKit<S> {
             )
             .await?;
         let channel: &dyn std::any::Any = registered.as_ref();
-        if let Some(classic) = channel.downcast_ref::<VoiceChannel<S>>() {
+        if let Some(classic) = classic::<S>(channel) {
             return self
                 .join_classic(classic, &RoomKey::from(&admitted), binding, options)
                 .await;
@@ -180,7 +187,7 @@ impl<S: ConversationStore> RoomKit<S> {
             return Ok(());
         };
         let channel: &dyn std::any::Any = registered.as_ref();
-        let Some(channel) = channel.downcast_ref::<VoiceChannel<S>>() else {
+        let Some(channel) = classic::<S>(channel) else {
             if let Some(host) = registered.realtime_model_host() {
                 return host.leave_voice(session).await;
             }
@@ -258,6 +265,9 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             if stopped && let Some(audio) = input.0.room_audio.get() {
                 audio.close();
             }
+        }
+        if let Some(track) = input.0.video.get() {
+            track.record(kit, admitted).await?;
         }
         self.channel.activate(&input.0)
     }

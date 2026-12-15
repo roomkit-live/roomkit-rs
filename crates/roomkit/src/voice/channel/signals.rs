@@ -2,7 +2,6 @@
 use super::{Bound, VoiceChannel, lock};
 use crate::{
     ConversationStore, WeakRoomKit,
-    model::ChannelType,
     voice::{AudioLevelEvent, VoiceSessionState},
 };
 use roomkit_core::ops::{Environment, SystemEnvironment};
@@ -265,9 +264,8 @@ async fn announce<S: ConversationStore>(inner: &Arc<crate::kit::Inner<S>>, bound
     wiring
         .voice_event("voice_session_ready", &session, data.clone())
         .await;
-    inner
-        .observe_voice_start(Arc::clone(&session), ChannelType::VOICE)
-        .await;
+    let kind = bound.channel_type.clone();
+    inner.observe_voice_start(Arc::clone(&session), kind).await;
     wiring.voice_event("session_started", &session, data).await;
     bound.notified(Readiness::Announced);
 }

@@ -194,26 +194,14 @@ impl Admission {
             scope.clone(),
         )
         .await?;
-        let feed = if self.channel.records_video() {
-            let track = RecordingTrack {
-                id: format!("video:{}", session.id),
-                kind: "video".into(),
-                channel_id: session.channel_id.to_string(),
-                participant_id: Some(session.participant_id.to_string()),
-                ..Default::default()
-            };
-            if let Some(tracks) = kit.inner.wiring().kit.recording_room(&session.room_id)? {
-                if !tracks.key.matches(admitted) {
-                    return Err(RoomKitError::RoomNotFound(session.room_id.clone()).into());
-                }
-                tracks.add(scope.as_deref(), track).await?
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        self.channel.set_feed(session, feed)
+        self.channel
+            .record_in_room(
+                kit,
+                session,
+                &crate::recorder::RoomKey::from(admitted),
+                scope.as_deref(),
+            )
+            .await
     }
     fn release(&mut self) {
         if std::mem::take(&mut self.bound) {
@@ -246,5 +234,36 @@ impl Session for VideoSession {
             channel.disconnect_session(self, &self.room_id).await?;
         }
         Ok(())
+    }
+}
+
+impl VideoChannel {
+    pub(crate) async fn record_in_room<S: ConversationStore>(
+        &self,
+        kit: &RoomKit<S>,
+        session: &VideoSession,
+        admitted: &crate::recorder::RoomKey,
+        scope: Option<&str>,
+    ) -> Result<(), ChannelError> {
+        let feed = if self.records_video() {
+            let track = RecordingTrack {
+                id: format!("video:{}", session.id),
+                kind: "video".into(),
+                channel_id: session.channel_id.to_string(),
+                participant_id: Some(session.participant_id.to_string()),
+                ..Default::default()
+            };
+            if let Some(tracks) = kit.inner.wiring().kit.recording_room(&session.room_id)? {
+                if tracks.key != *admitted {
+                    return Err(RoomKitError::RoomNotFound(session.room_id.clone()).into());
+                }
+                tracks.add(scope, track).await?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.set_feed(session, feed)
     }
 }

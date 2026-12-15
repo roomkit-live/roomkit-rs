@@ -3,7 +3,6 @@ use super::{Bound, lock};
 pub(super) use crate::voice::pipeline::capture_stages::CaptureStages;
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
-    model::ChannelType,
     voice::{AudioChunk, AudioFrame, AudioFrameOptions},
 };
 use std::sync::Arc;
@@ -125,7 +124,7 @@ async fn processed<S: ConversationStore>(
         let hooks = kit.inner.wiring().channel_hooks(
             &bound.session.room_id,
             &bound.session.channel_id,
-            &ChannelType::VOICE,
+            &bound.channel_type,
         );
         bound
             .digits

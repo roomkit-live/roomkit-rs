@@ -62,6 +62,7 @@ struct Bound {
     stream: super::pipeline::Stream,
     binding: ChannelBinding,
     ready: bool,
+    attached: bool,
     prior: Option<tokio::sync::oneshot::Receiver<()>>,
     source: Arc<Source>,
     feed: Option<Arc<RoomRecordingFeed>>,
@@ -85,6 +86,7 @@ struct Shutdown {
     complete: bool,
 }
 struct Inner {
+    combined: bool,
     id: ChannelId,
     backend: Arc<dyn VideoBackend>,
     options: VideoChannelOptions,
@@ -112,11 +114,20 @@ impl VideoChannel {
     pub fn new(
         channel_id: ChannelId,
         backend: Arc<dyn VideoBackend>,
+        options: VideoChannelOptions,
+    ) -> Self {
+        Self::build(channel_id, backend, options, false)
+    }
+    pub(crate) fn build(
+        channel_id: ChannelId,
+        backend: Arc<dyn VideoBackend>,
         mut options: VideoChannelOptions,
+        combined: bool,
     ) -> Self {
         let pipeline = VideoPipeline::new(options.pipeline.take().unwrap_or_default());
         let bridge = options.bridge.take().map(|c| VideoBridge::new(Some(c)));
         let channel = Self(Arc::new(Inner {
+            combined,
             id: channel_id,
             backend,
             options,
@@ -207,7 +218,7 @@ impl VideoChannel {
             .get()
             .map_or_else(Instant::now, TurnWiring::voice_instant)
     }
-    pub(super) fn records_video(&self) -> bool {
+    pub(crate) fn records_video(&self) -> bool {
         self.0.options.recording.as_ref().is_none_or(|r| r.video)
     }
 }

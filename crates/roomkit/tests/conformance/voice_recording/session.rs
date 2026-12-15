@@ -227,6 +227,7 @@ impl Fixture {
             "voice.set_stt_language" => self
                 .channel
                 .set_stt_language(&self.active(&who)?.session, spec["language"].as_str())?,
+            n if n.starts_with("av.") => return self.video_call(n, &who).await,
             "voice.join" => self.bind(run, who, spec).await?,
             "voice.connect" => self.connect(who, spec).await?,
             "voice.client_disconnected" | "voice.dtmf_received" | "voice.barge_in" => {
@@ -318,6 +319,7 @@ impl Fixture {
                 let callback = lock(&lock(&self.sessions)[who].transport.connection.end)
                     .clone()
                     .ok_or("no disconnect receiver")?;
+                self.transport.end_video(&active.session);
                 callback(active.session);
             }
             "voice.dtmf_received" => {

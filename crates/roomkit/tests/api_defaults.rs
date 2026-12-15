@@ -2700,3 +2700,37 @@ fn standalone_video_defaults() {
     assert!(options.metadata.is_none());
     assert!(options.organization_id.is_none());
 }
+
+#[test]
+fn audio_video_defaults() {
+    let options = roomkit::AudioVideoChannelOptions::default();
+    // roomkit.AudioVideoChannel.__init__(video_bridge) = None
+    assert!(options.video_bridge.is_none());
+    // roomkit.AudioVideoChannel.__init__(video_pipeline) = None
+    assert!(options.video_pipeline.is_none());
+    // roomkit.AudioVideoChannel.__init__(vision) = None
+    assert!(options.vision.is_none());
+    // roomkit.AudioVideoChannel.__init__(vision_interval_ms) = 2000
+    assert_eq!(options.vision_interval_ms, 2000);
+    let wait = roomkit::WaitPlaybackDoneOptions::default();
+    // roomkit.AudioVideoChannel.wait_playback_done(timeout) = 15.0
+    assert_eq!(wait.timeout, Duration::from_secs(15));
+    // roomkit.AudioVideoChannel.hang_up(within) = 5.0
+    assert_eq!(
+        roomkit::HangUpOptions::default().within,
+        Duration::from_secs(5)
+    );
+    // roomkit.AudioVideoChannel.interrupt(reason) = 'explicit'
+    assert_eq!(roomkit::InterruptOptions::default().reason, "explicit");
+    // roomkit.AudioVideoChannel.interrupt_all(reason) = 'task_delivery'
+    assert_eq!(
+        roomkit::InterruptAllOptions::default().reason,
+        "task_delivery"
+    );
+    // roomkit.AudioVideoChannel.flush_stt(route) = False
+    assert!(!roomkit::FlushSttOptions::default().route);
+    // roomkit.AudioVideoChannel.play(text) = None
+    assert!(roomkit::PlayOptions::default().text.is_none());
+    // roomkit.AudioVideoChannel.send_dtmf(duration_ms) = 160
+    assert_eq!(roomkit::SendDtmfOptions::default().duration_ms, 160);
+}

@@ -425,7 +425,7 @@ enum MediaCall {
 fn media_call_spec(name: &str) -> Option<(MediaCall, &'static [&'static str])> {
     Some(match name.split_once('.')?.0 {
         "recording" => (MediaCall::Room, crate::room_recording::arguments(name)?),
-        "voice" => (MediaCall::Voice, crate::voice_recording::arguments(name)?),
+        "voice" | "av" => (MediaCall::Voice, crate::voice_recording::arguments(name)?),
         "realtime" => (
             MediaCall::Realtime,
             crate::realtime_session::arguments(name)?,

@@ -3,7 +3,6 @@
 use super::{Bound, SpeakerChangeEvent, lock};
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
-    model::ChannelType,
     voice::{
         AudioFrame,
         pipeline::{DiarizationProvider, PipelineSpeaker as Speaker, VadEvent},
@@ -190,7 +189,7 @@ pub(super) async fn analyze<S: ConversationStore>(
         let hooks = kit.inner.wiring().channel_hooks(
             &bound.session.room_id,
             &bound.session.channel_id,
-            &ChannelType::VOICE,
+            &bound.channel_type,
         );
         hooks.observe_after_context(&event).await;
     }

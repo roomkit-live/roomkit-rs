@@ -184,3 +184,65 @@ async fn realtime_records_both_directions_only_when_enabled() -> Result<(), Chan
     }
     Ok(())
 }
+
+#[path = "../support/calls.rs"]
+mod calls;
+
+#[tokio::test]
+async fn a_combined_call_records_both_tracks_and_releases_them_together() -> Result<(), ChannelError>
+{
+    use roomkit::{
+        AudioVideoChannel, AudioVideoChannelOptions,
+        video::{VideoBackend, VideoFrame, VideoFrameOptions},
+    };
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("call")?;
+    let backend = calls::Calls::new(None);
+    let channel = AudioVideoChannel::new(
+        id.clone(),
+        Arc::<calls::Calls>::clone(&backend),
+        AudioVideoChannelOptions::default(),
+    )?;
+    kit.register_channel(framework_aware(channel.clone()))?;
+    let rec = Arc::new(Recorder::default());
+    let room = start(&kit, &rec).await?;
+    kit.attach_channel(&room, &id, AttachChannelOptions::default())
+        .await?;
+    let call = backend.incoming(&room, "alice", true)?;
+    let session = kit
+        .join(
+            &room,
+            &id,
+            JoinOptions {
+                session: Some(call),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let track = backend.tracks.get_session("alice").ok_or("missing video")?;
+    let frame = VideoFrame::new(
+        vec![1, 2, 3].into(),
+        VideoFrameOptions {
+            codec: "raw_rgb24".into(),
+            width: 1,
+            height: 1,
+            keyframe: true,
+            ..Default::default()
+        },
+    )?;
+    backend.tracks.deliver(&track, &frame);
+    speak(&channel, &session, 42).await?;
+    kit.leave(&session).await?;
+    kit.close().await?;
+    let mut chunks = rec.data.lock().unwrap().clone();
+    chunks.sort();
+    assert_eq!(
+        chunks,
+        [
+            ("audio:alice".to_owned(), 42_i16.to_le_bytes().repeat(160)),
+            ("video:alice".to_owned(), vec![1, 2, 3])
+        ]
+    );
+    assert!(rec.tracks.lock().unwrap().is_empty());
+    Ok(())
+}

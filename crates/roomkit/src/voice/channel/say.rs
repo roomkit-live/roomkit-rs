@@ -2,7 +2,6 @@
 use super::{Bound, VoiceChannel, delivery, lock};
 use crate::{
     ChannelError, ConversationStore, WeakRoomKit,
-    model::ChannelType,
     voice::{TtsProvider, TtsText, VoiceAudio, VoiceBackend, VoiceSession, tts::refusal},
 };
 use futures_util::{StreamExt, stream};
@@ -96,7 +95,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             kit.inner.wiring().channel_hooks(
                 &session.room_id,
                 &session.channel_id,
-                &ChannelType::VOICE,
+                &crate::Channel::channel_type(self),
             )
         });
         let room_hooks = hooks.as_ref().filter(|_| bound.is_some());

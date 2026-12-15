@@ -177,7 +177,7 @@ pub(super) async fn record<S: ConversationStore>(
     let hooks = kit.inner.wiring().channel_hooks(
         &session.room_id,
         &session.channel_id,
-        &ChannelType::VOICE,
+        &bound.channel_type,
     );
     let words = answer.map_or_else(String::new, |_| playback.words.clone());
     hooks
@@ -199,7 +199,7 @@ pub(super) async fn record<S: ConversationStore>(
     }
     if bound.playback_history.keep_partial
         && answer.is_some()
-        && let Some(note) = playback.cut_note(session, heard)
+        && let Some(note) = playback.cut_note(session, &bound.channel_type, heard)
     {
         kit.commit_event(&session.room_id, note, CommitEventOptions::default())
             .await?;
@@ -247,22 +247,28 @@ async fn mark_unheard<S: ConversationStore>(
 }
 
 impl Playback {
-    fn cut_note(&self, session: &VoiceSession, heard: Duration) -> Option<RoomEvent> {
+    fn cut_note(
+        &self,
+        session: &VoiceSession,
+        kind: &ChannelType,
+        heard: Duration,
+    ) -> Option<RoomEvent> {
         if self.duration.is_some_and(|d| !d.is_zero() && heard >= d) {
             return None;
         }
-        self.interruption_note(session, heard)
+        self.interruption_note(session, kind, heard)
     }
 
     pub(super) fn interruption_note(
         &self,
         session: &VoiceSession,
+        kind: &ChannelType,
         heard: Duration,
     ) -> Option<RoomEvent> {
         if self.words.trim().is_empty() {
             return None;
         }
-        let mut record = interruption_note(session, &self.words, heard, self.duration);
+        let mut record = interruption_note(session, kind, &self.words, heard, self.duration);
         if let Some((channel, responds_to, _)) = &self.answer {
             record
                 .metadata
@@ -277,13 +283,14 @@ impl Playback {
 
 fn interruption_note(
     session: &VoiceSession,
+    kind: &ChannelType,
     words: &str,
     played: Duration,
     total: Option<Duration>,
 ) -> RoomEvent {
     let mut event = RoomEvent::new(
         session.room_id.clone(),
-        EventSource::new(session.channel_id.clone(), ChannelType::VOICE),
+        EventSource::new(session.channel_id.clone(), kind.clone()),
         TextContent::new(words),
     );
     event.visibility = Visibility::Internal;
@@ -356,7 +363,7 @@ mod tests {
         other.correlation_id = Some("second".into());
         assert!(!playback.matches(&other));
         let note = playback
-            .cut_note(&session, Duration::from_millis(25))
+            .cut_note(&session, &ChannelType::VOICE, Duration::from_millis(25))
             .unwrap();
         assert_eq!(note.content, TextContent::new("visible").into());
         assert_eq!(note.metadata["played_ms"], 25);

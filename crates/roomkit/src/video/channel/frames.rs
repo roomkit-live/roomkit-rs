@@ -33,7 +33,7 @@ impl VideoChannel {
             let Some(bound) = state
                 .sessions
                 .get(&session.id)
-                .filter(|b| Arc::ptr_eq(&session, &b.session))
+                .filter(|b| b.attached && Arc::ptr_eq(&session, &b.session))
             else {
                 return;
             };
