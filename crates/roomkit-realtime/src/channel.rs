@@ -482,11 +482,19 @@ impl Channel for RealtimeVoiceChannel {
         }
     }
     fn info(&self) -> Metadata {
-        let Some(video) = &self.0.video else {
-            return Metadata::new();
-        };
-        let mut info = video.channel.info();
-        info.shift_remove("backend");
+        let mut info = Metadata::new();
+        if let Some(video) = &self.0.video {
+            info = video.channel.info();
+            info.shift_remove("backend");
+        }
+        info.insert("provider".into(), json!(self.0.provider.name()));
+        info.insert("transport".into(), json!(self.0.transport.name()));
+        let options = lock(&self.0.options);
+        info.insert(
+            "system_prompt".into(),
+            json!(options.system_prompt.is_some()),
+        );
+        info.insert("voice".into(), json!(options.voice));
         info
     }
     fn update_binding(
@@ -505,7 +513,7 @@ impl Channel for RealtimeVoiceChannel {
         Ok(())
     }
     fn provider_name(&self) -> Option<String> {
-        Some(self.0.provider.name().to_owned())
+        Some(self.0.transport.name().to_owned())
     }
     fn set_turn_wiring(&self, wiring: TurnWiring) {
         if let Some(video) = &self.0.video {

@@ -96,6 +96,7 @@ impl Cameras {
         for binding in &context.bindings {
             if binding.channel_type != crate::model::ChannelType::VIDEO
                 && binding.channel_type != crate::model::ChannelType::AUDIO_VIDEO
+                && binding.channel_type != crate::model::ChannelType::REALTIME_AUDIO_VIDEO
             {
                 continue;
             }
@@ -122,6 +123,9 @@ impl Cameras {
 
 fn source<S: ConversationStore>(kit: &Inner<S>, id: &ChannelId) -> Option<VideoChannel> {
     let registered = kit.channel(id)?;
+    if let Some(host) = registered.realtime_model_host() {
+        return host.video_channel().cloned();
+    }
     let channel: &dyn std::any::Any = registered.as_ref();
     channel.downcast_ref::<VideoChannel>().cloned().or_else(|| {
         channel

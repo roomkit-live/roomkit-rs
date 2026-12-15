@@ -89,6 +89,11 @@ impl Default for WaitIdleOptions {
 
 /// A channel whose live model accepts text in its sessions.
 pub trait RealtimeModelHost: Send + Sync {
+    /// The channel publishing the camera view for turns in the same room.
+    #[doc(hidden)]
+    fn video_channel(&self) -> Option<&crate::VideoChannel> {
+        None
+    }
     /// Open a participant session on a realtime voice channel after kit admission.
     #[doc(hidden)]
     fn join_voice<'a>(

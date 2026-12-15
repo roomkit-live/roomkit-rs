@@ -39,6 +39,7 @@ impl VideoEncoderProvider for Encoder {
 #[derive(Default)]
 struct Peer {
     asynchronous: bool,
+    emit_on_end: bool,
     feeds: AtomicUsize,
     closed: AtomicUsize,
     ready: tokio::sync::Notify,
@@ -90,6 +91,11 @@ impl AvatarProvider for Peer {
             Ok(vec![frame()?])
         }
     }
+    fn end_turn(&self) {
+        if self.emit_on_end {
+            assert!(self.deliver().is_ok());
+        }
+    }
     fn stop(&self) -> VideoFuture<'_> {
         self.closed.fetch_add(1, Relaxed);
         Box::pin(async { Ok(()) })
@@ -97,6 +103,25 @@ impl AvatarProvider for Peer {
 }
 
 const WAIT: Duration = Duration::from_secs(3);
+
+#[tokio::test(start_paused = true)]
+async fn a_final_avatar_frame_emitted_inside_end_turn_reaches_the_call() -> Result<(), ChannelError>
+{
+    let provider = Arc::new(Peer {
+        asynchronous: true,
+        emit_on_end: true,
+        ..Default::default()
+    });
+    let room = Room::open(provider.options()).await?;
+    let owner = room.join("alice", true).await?;
+    room.channel.say(&owner, "aa", None).await?;
+    provider.ready.notified().await;
+    tokio::time::advance(WAIT).await;
+    tokio::time::resume();
+    tokio::time::timeout(WAIT, room.output.delivered.notified()).await?;
+    room.kit.close().await?;
+    Ok(())
+}
 
 #[tokio::test]
 async fn only_the_first_video_call_can_use_the_callback_even_after_hangup()

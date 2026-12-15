@@ -10,6 +10,9 @@ use roomkit::{
 use std::sync::Arc;
 
 impl RealtimeModelHost for RealtimeVoiceChannel {
+    fn video_channel(&self) -> Option<&roomkit::VideoChannel> {
+        self.0.video.as_ref().map(|video| &video.channel)
+    }
     fn join_voice<'a>(
         &'a self,
         room_id: &'a RoomId,

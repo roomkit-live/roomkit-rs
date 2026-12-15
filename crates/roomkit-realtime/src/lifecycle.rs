@@ -181,6 +181,15 @@ impl Inner {
             }
         }
         self.open_flows(entry).await?;
+        // A session-start callback can already trigger provider video. Bind
+        // now, but announce video readiness after the voice notifications.
+        if let Some(video) = &self.video {
+            let _connection = entry.connection.lock().await;
+            if !entry.live() {
+                return Err("voice session ended during connection".into());
+            }
+            video.bind(entry)?;
+        }
         let wiring = lock(&self.wiring).clone();
         if self.conference.is_none()
             && let Some(wiring) = wiring
@@ -196,12 +205,8 @@ impl Inner {
             .await?;
         self.follow(entry);
         self.release_signals(entry).await?;
-        if let Some(video) = &self.video {
-            let _connection = entry.connection.lock().await;
-            if !entry.live() {
-                return Err("voice session ended during connection".into());
-            }
-            video.start(entry)?;
+        if let (Some(video), Some(track)) = (&self.video, entry.video.get()) {
+            video.ready(track);
         }
         Ok(())
     }

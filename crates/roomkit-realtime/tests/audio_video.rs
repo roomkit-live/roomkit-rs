@@ -108,12 +108,62 @@ async fn provider_video_reaches_the_right_room_and_stops_with_the_session()
     assert_eq!(texts[0].0, session.id);
     assert!(texts[0].1.contains("Description: a blue sign"));
     assert!(channel.get_last_vision_result(&session.id).is_some());
+    check_agent_view(&kit, &room.id).await?;
     channel.end_session(&session).await;
     provider.simulate_video(&session, frame).await;
     assert!(taps.try_recv().is_err());
     assert!(channel.get_last_vision_result(&session.id).is_none());
     kit.close().await?;
     assert_eq!(vision.0.load(Relaxed), 1);
+    Ok(())
+}
+
+// Python: tests/test_video_ai_integration.py::test_every_video_host_feeds_the_turn
+async fn check_agent_view(
+    kit: &RoomKit,
+    room: &roomkit::model::RoomId,
+) -> Result<(), ChannelError> {
+    use roomkit::{
+        ProcessInboundOptions,
+        model::{InboundMessage, TextContent},
+        testing::{RecordingTransport, RecordingTransportOptions},
+    };
+    use roomkit_ai::{AiChannel, AiChannelOptions, MockAiProvider, MockAiProviderOptions};
+    let input = ChannelId::new("sms")?;
+    kit.register_channel(RecordingTransport::new(
+        input.clone(),
+        ChannelType::SMS,
+        RecordingTransportOptions::default(),
+    ))?;
+    let ai = ChannelId::new("ai")?;
+    let model = MockAiProvider::new(MockAiProviderOptions::default());
+    kit.register_channel(AiChannel::new(
+        ai.clone(),
+        model.clone(),
+        AiChannelOptions::default(),
+    )?)?;
+    for id in [&input, &ai] {
+        kit.attach_channel(room, id, AttachChannelOptions::default())
+            .await?;
+    }
+    kit.process_inbound(
+        InboundMessage::new(
+            input,
+            "+15550000001",
+            TextContent::new("What is on camera?"),
+        ),
+        ProcessInboundOptions {
+            room_id: Some(room.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let calls = model.calls();
+    let prompt = calls
+        .last()
+        .and_then(|c| c.messages.last())
+        .ok_or("missing AI turn")?;
+    assert!(prompt.text().contains("<vision>\nDescription: a blue sign"));
     Ok(())
 }
 
@@ -204,5 +254,80 @@ async fn realtime_av_advertises_its_own_type_and_only_receives_changed_views_of_
     assert!(texts[0].1.contains("Description: first"));
     assert!(texts[1].1.contains("Description: last"));
     kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_start_hook_can_already_receive_provider_video() -> Result<(), ChannelError> {
+    use roomkit::{HookExecution, HookOptions, HookTrigger, SessionStartedEvent};
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let provider = Arc::new(MockRealtimeAudioVideoProvider::default());
+    let av = RealtimeAudioVideoChannel::new(
+        ChannelId::new("av")?,
+        Arc::<MockRealtimeAudioVideoProvider>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeAudioVideoChannelOptions::default(),
+    )?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    av.add_video_media_tap(Arc::new(move |session, _| {
+        drop(tx.send(session.id.clone()));
+    }));
+    kit.register_channel(av.clone())?;
+    let frame = VideoFrame::new(vec![1].into(), VideoFrameOptions::default())?;
+    kit.hook(
+        HookTrigger::OnSessionStarted,
+        move |event: SessionStartedEvent, _| {
+            let provider = Arc::clone(&provider);
+            let frame = frame.clone();
+            async move {
+                if let Some(session) = event.session {
+                    provider.simulate_video(&session, frame).await;
+                }
+            }
+        },
+        HookOptions {
+            execution: HookExecution::Async,
+            ..Default::default()
+        },
+    )?;
+    let room = kit.create_room(CreateRoomOptions::default()).await?;
+    kit.attach_channel(&room.id, &av.channel_id(), AttachChannelOptions::default())
+        .await?;
+    let call = av
+        .start_session(
+            room.id,
+            ParticipantId::new("alice")?,
+            Arc::new(()),
+            roomkit_realtime::StartSessionOptions::default(),
+        )
+        .await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), rx.recv()).await?,
+        Some(call.id.clone())
+    );
+    kit.close().await?;
+    Ok(())
+}
+
+#[test]
+fn a_voice_only_mock_supplies_the_inherited_channel_info() -> Result<(), ChannelError> {
+    let av = RealtimeAudioVideoChannel::new(
+        ChannelId::new("av")?,
+        Arc::new(roomkit_realtime::MockRealtimeProvider::default()),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeAudioVideoChannelOptions::default(),
+    )?;
+    assert_eq!(av.info()["system_prompt"], false);
+    av.configure(roomkit_realtime::ConfigureOptions {
+        system_prompt: Some("Private instructions".to_owned()),
+        voice: Some("voice".to_owned()),
+        ..Default::default()
+    })?;
+    let info = av.info();
+    assert_eq!(info["system_prompt"], true);
+    assert_eq!(info["voice"], "voice");
+    assert_eq!(info["provider"], "MockRealtimeProvider");
+    assert_eq!(info["transport"], "MockRealtimeTransport");
+    assert_eq!(av.provider_name().as_deref(), Some("MockRealtimeTransport"));
     Ok(())
 }

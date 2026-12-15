@@ -10,7 +10,10 @@ use crate::{
 };
 use bytes::Bytes;
 use std::{
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
@@ -77,10 +80,14 @@ impl Avatar {
         };
         let (sender, receiver) = mpsc::channel(128);
         let (stop, stopping) = watch::channel(false);
+        let accepting = Arc::new(AtomicBool::new(false));
         if asynchronous {
+            let accepting = Arc::clone(&accepting);
             let weak = sender.downgrade();
             self.provider.on_video(Arc::new(move |frame| {
-                if let Some(queue) = weak.upgrade() {
+                if accepting.load(Ordering::Acquire)
+                    && let Some(queue) = weak.upgrade()
+                {
                     enqueue(&queue, Input::Frame(frame));
                 }
             }));
@@ -90,6 +97,7 @@ impl Avatar {
             backend: Arc::downgrade(backend),
             session: Arc::clone(session),
             stopping,
+            accepting,
             receiver,
             sequence: 0,
         };
@@ -156,6 +164,7 @@ struct Call {
     backend: Weak<dyn VideoBackend>,
     session: Arc<VideoSession>,
     stopping: watch::Receiver<bool>,
+    accepting: Arc<AtomicBool>,
     receiver: mpsc::Receiver<Input>,
     sequence: u32,
 }
@@ -168,14 +177,18 @@ impl Call {
         loop {
             let input = tokio::select! {
                 biased;
-                _=self.stopping.changed()=>break,
-                item=self.receiver.recv()=>match item {Some(item)=>item,None=>break},
-                ()=tokio::time::sleep_until(deadline)=>if speaking {Input::EndTurn} else {Input::Idle},
+                _ = self.stopping.changed() => break,
+                () = tokio::time::sleep_until(deadline), if speaking => Input::EndTurn,
+                item = self.receiver.recv() => match item {
+                    Some(item) => item,
+                    None => break,
+                },
+                () = tokio::time::sleep_until(deadline), if !speaking => Input::Idle,
             };
             match input {
-                Input::Frame(_) if !speaking => continue,
                 Input::Audio(..) => {
                     speaking = true;
+                    self.accepting.store(true, Ordering::Release);
                     deadline = tokio::time::Instant::now() + Duration::from_secs(2);
                 }
                 Input::Idle | Input::EndTurn => {
@@ -185,7 +198,13 @@ impl Call {
                 Input::Frame(_) => {}
             }
             self.process(input).await;
+            // end_turn can emit a final frame. Accept it at callback time
+            // even when encoding will only run after the turn has ended.
+            if !speaking {
+                self.accepting.store(false, Ordering::Release);
+            }
         }
+        self.accepting.store(false, Ordering::Release);
         if speaking {
             self.process(Input::EndTurn).await;
         }

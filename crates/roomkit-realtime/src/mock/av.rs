@@ -65,3 +65,6 @@ impl RealtimeAudioVideoProvider for MockRealtimeAudioVideoProvider {
         lock(&self.callbacks).push(callback);
     }
 }
+
+// The voice-only test double can be plugged into an AV channel without frames.
+impl RealtimeAudioVideoProvider for MockRealtimeProvider {}

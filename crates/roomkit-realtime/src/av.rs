@@ -63,7 +63,7 @@ pub(crate) struct Video {
 }
 
 impl Video {
-    pub(crate) fn start(&self, entry: &crate::lifecycle::Entry) -> Result<(), ChannelError> {
+    pub(crate) fn bind(&self, entry: &crate::lifecycle::Entry) -> Result<(), ChannelError> {
         let call = &entry.session;
         let video = Arc::new(VideoSession::new(
             call.id.clone(),
@@ -85,9 +85,11 @@ impl Video {
             self.tracks.ended(&video);
             return Err(error);
         }
-        self.tracks.ready(&video);
         drop(entry.video.set(video));
         Ok(())
+    }
+    pub(crate) fn ready(&self, track: &Arc<VideoSession>) {
+        self.tracks.ready(track);
     }
     pub(crate) fn end(&self, track: &Arc<VideoSession>) {
         self.tracks.ended(track);
