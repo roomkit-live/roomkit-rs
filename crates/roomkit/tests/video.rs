@@ -21,6 +21,20 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
+// Python: tests/test_enums.py::TestHookTrigger::test_values
+#[test]
+fn test_values_for_the_planned_video_track_notifications() -> Result<(), ChannelError> {
+    use roomkit::{HookExecution, HookTrigger};
+    for (trigger, name) in [
+        (HookTrigger::OnVideoTrackAdded, "on_video_track_added"),
+        (HookTrigger::OnVideoTrackRemoved, "on_video_track_removed"),
+    ] {
+        assert_eq!(serde_json::to_value(trigger)?, name);
+        assert_eq!(trigger.execution(), HookExecution::Async);
+    }
+    Ok(())
+}
+
 fn frame() -> Result<VideoFrame, ChannelError> {
     Ok(VideoFrame::new(
         vec![1].into(),

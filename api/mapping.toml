@@ -1039,14 +1039,6 @@ reason = "language: the same connection block under the store module path (appro
 
 [[missing]]
 python = "roomkit.HookTrigger"
-members = [
-    "ON_VIDEO_TRACK_ADDED", "ON_VIDEO_TRACK_REMOVED",
-]
-scope = "media"
-reason = "Video track events belong to the combined media port."
-
-[[missing]]
-python = "roomkit.HookTrigger"
 members = ["ON_PROTOCOL_TRACE"]
 scope = "tier1b"
 reason = "not in 0.x: protocol traces (tier 1b, RMK-1544)"

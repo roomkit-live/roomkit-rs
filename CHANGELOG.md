@@ -10,6 +10,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Use provider video in realtime calls, inject vision silently and send encoded
   avatar frames on combined calls. Async avatars stay with one call (RMK-2675).
+- Expose the two planned video track hook names for Python parity. Neither
+  SDK emits them yet (§9.2, RMK-2675).
 
 - Give agents the latest view of their room as a fenced turn note. Session
   auditors can also record accepted video descriptions (RMK-2674).

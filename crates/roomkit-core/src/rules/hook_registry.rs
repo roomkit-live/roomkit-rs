@@ -231,6 +231,10 @@ pub enum HookTrigger {
     OnVideoSessionStarted,
     /// A video session ended.
     OnVideoSessionEnded,
+    /// Reserved for track addition (planned in §9.2, not emitted yet).
+    OnVideoTrackAdded,
+    /// Reserved for track removal (planned in §9.2, not emitted yet).
+    OnVideoTrackRemoved,
     /// A frame filter reported a detection.
     OnVideoDetection,
     /// A participant arrived in the conference (RFC §12.10.7).
@@ -338,6 +342,8 @@ impl HookTrigger {
             | Self::OnParticipantLeft
             | Self::OnVideoSessionStarted
             | Self::OnVideoSessionEnded
+            | Self::OnVideoTrackAdded
+            | Self::OnVideoTrackRemoved
             | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
@@ -421,6 +427,8 @@ impl HookTrigger {
             | Self::OnParticipantLeft
             | Self::OnVideoSessionStarted
             | Self::OnVideoSessionEnded
+            | Self::OnVideoTrackAdded
+            | Self::OnVideoTrackRemoved
             | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
@@ -536,6 +544,8 @@ impl HookTrigger {
             | Self::OnParticipantLeft
             | Self::OnVideoSessionStarted
             | Self::OnVideoSessionEnded
+            | Self::OnVideoTrackAdded
+            | Self::OnVideoTrackRemoved
             | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
             | Self::OnConferenceParticipantLeft
