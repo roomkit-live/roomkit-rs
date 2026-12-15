@@ -795,6 +795,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Keep a replacement camera’s pending start when its predecessor reports ready
+  with the same transport ID (RMK-2691).
 - An MCP output schema's pattern that ECMA-262 refuses invalidates the
   schema as it is read, as Python reads it: an inline flag (`(?i)a`), a
   named group written `(?P<n>a)`, `\A`, a possessive quantifier (`a++`) or

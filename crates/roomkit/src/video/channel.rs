@@ -82,7 +82,9 @@ struct State {
     views: HashMap<RoomId, view::View>,
     sessions: HashMap<String, Bound>,
     admitting: HashMap<String, Weak<VideoSession>>,
-    ready: HashMap<String, Weak<VideoSession>>,
+    // A weak handle keeps the allocation address unique until we drop the
+    // entry. Transport IDs can already belong to a different connection.
+    ready: HashMap<usize, Weak<VideoSession>>,
     taps: Vec<VideoReceivedCallback>,
 }
 #[derive(Default)]

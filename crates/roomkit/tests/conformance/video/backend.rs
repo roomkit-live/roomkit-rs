@@ -21,6 +21,25 @@ pub(super) struct Transport {
     requests: Mutex<BTreeMap<String, usize>>,
 }
 impl Transport {
+    pub(super) fn replacement(
+        &self,
+        old: &Arc<VideoSession>,
+        pid: &ParticipantId,
+    ) -> Result<Arc<VideoSession>, String> {
+        let new = Arc::new(VideoSession::new(
+            old.id.clone(),
+            old.room_id.clone(),
+            pid.clone(),
+            old.channel_id.clone(),
+            roomkit::video::VideoSessionOptions::default(),
+        ));
+        let ready = self.ready.get().ok_or("missing ready handler")?;
+        for session in [&new, &new, old] {
+            ready(Arc::clone(session));
+        }
+        lock(&self.made).insert(pid.to_string(), Arc::clone(&new));
+        Ok(new)
+    }
     pub(super) fn read(&self, result: &mut Value) {
         for (name, s) in lock(&self.made).iter() {
             result["forwarded"][name] =

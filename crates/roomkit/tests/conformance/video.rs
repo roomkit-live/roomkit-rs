@@ -36,6 +36,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "bridge",
             "recorder",
         ]),
+        "video.replace" => Some(&["channel_id", "participant_id", "replaces"]),
         "video.disconnect" | "video.join" => Some(&["channel_id", "participant_id"]),
         "video.frame" => Some(&[
             "channel_id",
@@ -143,6 +144,26 @@ pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, 
         .get(&id)
         .cloned()
         .ok_or("unknown video channel")?;
+    if name == "video.replace" {
+        let old = lock(&f.backend.made)
+            .get(&field::<String>(spec, "replaces")?)
+            .cloned()
+            .ok_or("unknown camera")?;
+        run.kit().leave(&old).await.map_err(|e| e.to_string())?;
+        let new = f
+            .backend
+            .replacement(&old, &field(spec, "participant_id")?)?;
+        let options = VideoJoinOptions {
+            session: Some(new),
+            ..Default::default()
+        };
+        run.kit()
+            .join(&f.room, &id, options)
+            .await
+            .map_err(|e| e.to_string())?;
+        roomkit::testing::idle(run.kit()).await;
+        return Ok(Ok(Value::Null));
+    }
     if name == "video.join" {
         return join(run, &f.room, &id, field(spec, "participant_id")?).await;
     }

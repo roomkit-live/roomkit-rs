@@ -144,10 +144,7 @@ impl VideoChannel {
             return Err("video session ended during admission".into());
         }
         state.admitting.remove(&session.id);
-        let ready = state
-            .ready
-            .remove(&session.id)
-            .is_some_and(|s| std::ptr::eq(s.as_ptr(), session.as_ref()));
+        let ready = state.ready.remove(&Arc::as_ptr(session).addr()).is_some();
         let wiring = self.0.wiring.get();
         let hooks = wiring.map(|w| w.channel_hooks(room_id, &self.0.id, &binding.channel_type));
         let mut bound = Bound {
@@ -220,7 +217,7 @@ impl VideoChannel {
             state.ready.retain(|_, s| s.strong_count() != 0);
             state
                 .ready
-                .insert(session.id.clone(), Arc::downgrade(session));
+                .insert(Arc::as_ptr(session).addr(), Arc::downgrade(session));
         }
     }
     pub(crate) fn set_feed(
@@ -271,13 +268,7 @@ impl VideoChannel {
             {
                 *pending = std::sync::Weak::new();
             }
-            if state
-                .ready
-                .get(&session.id)
-                .is_some_and(|p| std::ptr::eq(p.as_ptr(), session))
-            {
-                state.ready.remove(&session.id);
-            }
+            state.ready.remove(&std::ptr::from_ref(session).addr());
             if !state
                 .sessions
                 .get(&session.id)
@@ -296,9 +287,10 @@ impl VideoChannel {
             // An incoming call can be retried after voice admission failed.
             // Only an explicit transport end invalidates its readiness.
             if release_call && !bound.attached && bound.ready {
-                state
-                    .ready
-                    .insert(session.id.clone(), Arc::downgrade(&bound.session));
+                state.ready.insert(
+                    Arc::as_ptr(&bound.session).addr(),
+                    Arc::downgrade(&bound.session),
+                );
             }
             bound
         };
