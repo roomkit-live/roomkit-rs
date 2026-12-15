@@ -2454,10 +2454,11 @@ impl<P> fmt::Debug for AiChannel<P> {
 /// Restore a persisted binding's own instructions before resolving turn
 /// configuration. A camera description is never an instruction (RFC §12.8.7).
 fn without_former_vision(mut binding: ChannelBinding) -> ChannelBinding {
-    if let Some(base) = binding.metadata.remove("_base_system_prompt") {
-        let prompt = match base {
-            Value::String(text) if !text.is_empty() => Value::String(text),
-            _ => Value::Null,
+    if let Some(base) = binding.metadata.shift_remove("_base_system_prompt") {
+        let prompt = if base.as_str().is_some_and(|text| !text.is_empty()) {
+            base
+        } else {
+            Value::Null
         };
         binding.metadata.insert("system_prompt".into(), prompt);
     }
