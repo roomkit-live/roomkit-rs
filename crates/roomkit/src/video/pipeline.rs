@@ -279,8 +279,8 @@ impl VideoPipeline {
                 }
             };
         }
-        close_stages!(&self.config.decoder);
-        close_stages!(&self.config.resizer);
+        close_stages!(self.config.decoder.as_slice());
+        close_stages!(self.config.resizer.as_slice());
         close_stages!(&self.config.transforms);
         close_stages!(&self.config.filters);
         result
