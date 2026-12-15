@@ -176,7 +176,12 @@ impl VideoChannel {
                 }
             };
             bound.analysis = Some(result.clone());
-            (result, bound.hooks.clone(), Arc::clone(&bound.stream))
+            let hooks = bound.hooks.clone();
+            let stream = Arc::clone(&bound.stream);
+            if result.description.is_empty() {
+                state.forget_view(&session);
+            }
+            (result, hooks, stream)
         };
         if !self.0.pipeline.config.filters.is_empty() {
             lock(&stream).update(&result);
@@ -200,6 +205,7 @@ impl VideoChannel {
                 accepted.session = session;
                 accepted.elapsed_ms = elapsed_ms;
                 publish(wiring, &accepted).await;
+                self.publish_view(&accepted, &life);
             }
         }
     }

@@ -182,8 +182,9 @@ async fn scoped<T>(
         .response_metadata
         .clone()
         .map(ResponseMetadata::from);
+    // Box before moving the verb through the nested task-local scopes.
+    let work = Box::pin(work);
     let served = async {
-        let work = Box::pin(work);
         match record.as_ref() {
             Some(record) => {
                 let held = TurnRecord::default();

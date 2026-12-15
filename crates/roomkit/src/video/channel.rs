@@ -1,6 +1,7 @@
 mod frames;
 mod lifecycle;
 mod source;
+mod view;
 use super::{
     BridgeVideoFrameFilter, VideoBackend, VideoBridge, VideoBridgeConfig, VideoPipeline,
     VideoPipelineConfig, VideoReceivedCallback, VideoRecordingHandle, VideoSession, VisionProvider,
@@ -23,6 +24,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 use tokio::{sync::watch, time::Instant};
+pub(crate) use view::Cameras;
 
 /// Video transport options. All frame processing is opt-in.
 #[derive(Clone)]
@@ -74,6 +76,7 @@ struct Bound {
 #[derive(Default)]
 struct State {
     closed: bool,
+    views: HashMap<RoomId, view::View>,
     sessions: HashMap<String, Bound>,
     admitting: HashMap<String, Weak<VideoSession>>,
     ready: HashMap<String, Weak<VideoSession>>,

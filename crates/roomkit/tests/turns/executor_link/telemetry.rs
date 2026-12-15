@@ -5,59 +5,11 @@ use std::time::Duration;
 use roomkit::telemetry::{
     EndSpanOptions, MockTelemetryProvider, SpanKind, StartSpanOptions, TelemetryProvider,
 };
-use roomkit::turns::wire::{Control, Frame};
 use roomkit::{HookTrigger, RoomKitError, TurnExecutor, TurnExecutorOptions};
 use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
 use roomkit_ai::{AiChannel, AiChannelOptions, AiGenerationEvent};
-use serde_json::{Value, json};
 
-use super::{Link, link};
-
-async fn finish_turn(
-    link: &Link,
-    mut frames: tokio::sync::mpsc::UnboundedReceiver<Frame>,
-    controls: tokio::sync::mpsc::UnboundedSender<Control>,
-) {
-    let mut read = 0;
-    while let Some(frame) = frames.recv().await {
-        if matches!(frame, Frame::Item { .. }) {
-            read += 1;
-        }
-        if matches!(
-            frame,
-            Frame::Output { streams: true, .. } | Frame::Item { .. }
-        ) {
-            controls.send(Control::Pull { count: 1, read }).unwrap();
-        }
-        if let Frame::HostCall {
-            call_id, ref verb, ..
-        } = frame
-        {
-            let result = match verb.as_str() {
-                "room_tasks" => json!([]),
-                "room_context" => serde_json::to_value(&link.request.context).unwrap(),
-                other => {
-                    assert_eq!(other, "room_vision");
-                    Value::Null
-                }
-            };
-            controls
-                .send(Control::HostResult {
-                    call_id,
-                    result,
-                    error: None,
-                    record_changes: None,
-                })
-                .unwrap();
-            continue;
-        }
-        if matches!(frame, Frame::End) {
-            break;
-        }
-    }
-    link.write.notify_one();
-    link.released.notified().await;
-}
+use super::{Link, finish_turn, link};
 
 async fn generation(parent: Option<&str>) {
     let (mut link, frames, controls) = link(false);
@@ -88,9 +40,12 @@ async fn generation(parent: Option<&str>) {
         )
         .unwrap();
     worker.take(Arc::<Link>::clone(&link)).unwrap();
-    tokio::time::timeout(Duration::from_secs(3), finish_turn(&link, frames, controls))
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        finish_turn(&link, frames, controls, None),
+    )
+    .await
+    .unwrap();
     worker.close().await;
     let spans = recorder.get_spans(SpanKind::LlmGenerate);
     assert_eq!(spans.len(), 1, "{spans:?}");

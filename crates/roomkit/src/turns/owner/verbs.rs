@@ -71,6 +71,10 @@ pub(super) async fn serve(
     if let Some(declared) = kit.declared_verb(verb) {
         return super::call_context::invoke(kit.error_classes(), declared.verb, arguments).await;
     }
+    if verb == crate::turns::wire::ROOM_VISION {
+        let _: crate::turns::wire::RoomVision = decoded(verb, arguments)?;
+        return to_data(&facts.cameras.latest(&facts.room_id));
+    }
     let scope = Scope {
         room_id: &facts.room_id,
         organization_id: facts.organization_id.as_deref(),
@@ -146,11 +150,6 @@ async fn run_verb(
         ROOM_TASKS => {
             let _: crate::turns::wire::RoomTasks = decoded(verb, arguments)?;
             to_data(&kit.room_tasks(scope.room_id.clone()).await)
-        }
-        crate::turns::wire::ROOM_VISION => {
-            let _: crate::turns::wire::RoomVision = decoded(verb, arguments)?;
-            // Text-only owners have no camera analysis result (RFC §12.8.7).
-            Ok(Value::Null)
         }
         ROOM_CONTEXT => {
             let _: ReadRoomContext = decoded(verb, arguments)?;

@@ -64,9 +64,10 @@ pub(crate) fn supports(scenario: &Value) -> bool {
     steps.clone().any(|s| s["call"] == "video.open")
         && steps.into_iter().all(|s| {
             s.get("idle").is_some()
-                || s["call"]
-                    .as_str()
-                    .is_some_and(|c| c == "clock.advance" || arguments(c).is_some())
+                || s["call"].as_str().is_some_and(|c| {
+                    matches!(c, "clock.advance" | "get_binding" | "send_event")
+                        || arguments(c).is_some()
+                })
         })
 }
 fn bridge(spec: &Value) -> Result<Option<VideoBridgeConfig>, String> {

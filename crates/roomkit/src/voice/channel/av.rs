@@ -116,6 +116,10 @@ impl<S: ConversationStore> AudioVideoChannel<S> {
             .map_err(|_| "video already attached")?;
         Ok(Self(channel, video))
     }
+    pub(crate) fn video_channel(&self) -> &VideoChannel {
+        &self.1
+    }
+
     /// Observe processed video alongside the voice channel's audio taps.
     pub fn add_video_media_tap(&self, callback: VideoReceivedCallback) {
         self.1.add_media_tap(callback);

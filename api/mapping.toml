@@ -1822,15 +1822,9 @@ reason = "The pinned outlet supplies the event type and four keyword fields to t
 
 [[missing]]
 python = "roomkit.turns._wiring_env.WiringEnv"
-members = ["attached_media", "media_resolver", "room_vision"]
+members = ["attached_media", "media_resolver"]
 scope = "media"
-reason = "not in 0.x: media resolvers and room vision belong to the media implementation."
-
-[[missing]]
-python = "roomkit.turns._wiring.TurnWiring"
-members = ["build_room_vision_loader"]
-scope = "media"
-reason = "not in 0.x: supplies the most recent video analysis to a channel."
+reason = "Media resolvers and attached files belong to the media implementation."
 
 [[exception]]
 rust = "roomkit::turns::WiringEnv::context"

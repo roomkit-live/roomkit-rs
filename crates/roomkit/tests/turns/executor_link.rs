@@ -7,7 +7,7 @@ use roomkit::testing::{EchoAgent, EchoAgentOptions};
 use roomkit::turns::wire::{Control, Frame};
 use roomkit::turns::{ExecutorLink, TurnFuture, TurnRequest};
 use roomkit::{RoomKitError, TurnExecutor, TurnExecutorOptions};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc};
 
 struct Link {
@@ -153,6 +153,89 @@ async fn a_blocked_frame_write_still_reads_a_cancel_from_the_application_backend
     })
     .await
     .unwrap();
+}
+
+async fn finish_turn(
+    link: &Link,
+    mut frames: mpsc::UnboundedReceiver<Frame>,
+    controls: mpsc::UnboundedSender<Control>,
+    vision: Option<&str>,
+) {
+    let mut read = 0;
+    while let Some(frame) = frames.recv().await {
+        if matches!(frame, Frame::Item { .. }) {
+            read += 1;
+        }
+        if matches!(
+            frame,
+            Frame::Output { streams: true, .. } | Frame::Item { .. }
+        ) {
+            controls.send(Control::Pull { count: 1, read }).unwrap();
+        }
+        if let Frame::HostCall {
+            call_id, ref verb, ..
+        } = frame
+        {
+            let result = match verb.as_str() {
+                "room_tasks" => json!([]),
+                "room_context" => serde_json::to_value(&link.request.context).unwrap(),
+                other => {
+                    assert_eq!(other, "room_vision");
+                    Value::from(vision)
+                }
+            };
+            controls
+                .send(Control::HostResult {
+                    call_id,
+                    result,
+                    error: None,
+                    record_changes: None,
+                })
+                .unwrap();
+            continue;
+        }
+        if matches!(frame, Frame::End) {
+            break;
+        }
+    }
+    link.write.notify_one();
+    link.released.notified().await;
+}
+
+#[tokio::test]
+async fn a_remote_worker_reads_the_owner_view_into_turn_notes() {
+    use roomkit_ai::testing::{ScriptedProvider, ScriptedRound};
+    use roomkit_ai::{AiChannel, AiChannelOptions, split_turn_notes};
+    let (link, frames, controls) = link(false);
+    let model = ScriptedProvider::new([ScriptedRound::writing(["Hello"])]);
+    let provider = model.clone();
+    let worker = TurnExecutor::new(
+        move |id| {
+            let provider = provider.clone();
+            async move {
+                AiChannel::new(id, provider, AiChannelOptions::default())
+                    .map(Some)
+                    .map_err(|err| RoomKitError::Value(err.to_string()))
+            }
+        },
+        TurnExecutorOptions::default(),
+    )
+    .unwrap();
+    worker.take(Arc::<Link>::clone(&link)).unwrap();
+    let view = "<vision>blue door</vision>";
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        finish_turn(&link, frames, controls, Some(view)),
+    )
+    .await
+    .unwrap();
+    worker.close().await;
+    let request = model.requests().remove(0);
+    let text = request.messages.last().unwrap().text();
+    let (input, notes) = split_turn_notes(&text);
+    assert!(!input.contains(view));
+    assert!(notes.contains(view));
+    assert!(!request.system_prompt.unwrap_or_default().contains(view));
 }
 
 pub(super) mod reach_owner;

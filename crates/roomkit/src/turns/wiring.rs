@@ -87,6 +87,10 @@ pub trait WiringEnv: Send + Sync + 'static {
     fn turn_started(&self, _request: &TurnRequest) {}
     /// Release conversation data when a channel detaches.
     fn room_left(&self, _room_id: &RoomId, _channel_id: &ChannelId) {}
+    /// Latest camera note from this environment outside a turn (RFC §12.8.7).
+    fn room_vision(&self, _context: &RoomContext) -> Option<String> {
+        None
+    }
     /// Background tasks known to this environment outside a turn.
     fn room_tasks<'a>(
         &'a self,

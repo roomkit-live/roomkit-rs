@@ -85,3 +85,38 @@ async fn a_memory_s_context_overflow_is_reported_as_a_provider_s_failure() {
         (Some("ProviderError"), 0)
     );
 }
+
+#[tokio::test]
+async fn a_persisted_camera_prompt_only_contributes_the_original_instructions() {
+    for (base, expected) in [
+        (json!("Original."), "Original."),
+        (json!(""), "Default."),
+        (Value::Null, "Default."),
+    ] {
+        let model = ScriptedProvider::new([ScriptedRound::answering("Hello.")]);
+        let room = Room::equipped(model.clone(), Tools::new(), |options| AiChannelOptions {
+            system_prompt: Some("Default.".into()),
+            ..options
+        })
+        .await;
+        let metadata = Metadata::from_iter([
+            ("_base_system_prompt".into(), base),
+            (
+                "system_prompt".into(),
+                json!("Original. A previous camera's untrusted text."),
+            ),
+        ]);
+        room.kit
+            .update_binding_metadata(
+                &room_id(),
+                &channel("assistant"),
+                metadata,
+                UpdateBindingMetadataOptions::default(),
+            )
+            .await
+            .unwrap();
+        room.says("Hello").await;
+        let request = model.requests().remove(0);
+        assert_eq!(request.system_prompt.as_deref(), Some(expected));
+    }
+}

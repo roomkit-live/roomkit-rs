@@ -186,3 +186,59 @@ async fn cancelled_shutdown_resumes_and_closes_the_backend_once() -> Result<(), 
     assert_eq!(camera.closed.load(Relaxed), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_view_waiting_on_a_hook_cannot_survive_camera_replacement() -> Result<(), ChannelError> {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let camera = Arc::new(Camera::default());
+    let id = ChannelId::new("camera")?;
+    let channel = VideoChannel::new(
+        id.clone(),
+        Arc::<Camera>::clone(&camera),
+        VideoChannelOptions {
+            vision: Some(Arc::new(Analysis::default())),
+            ..Default::default()
+        },
+    );
+    kit.register_channel(roomkit::framework_aware(channel))?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?;
+    kit.attach_channel(&room.id, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let trigger = roomkit::HookTrigger::OnVisionResult;
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (entered, resume) = (Arc::clone(&reached), Arc::clone(&release));
+    kit.hook(
+        trigger,
+        move |_: roomkit::video::VisionEvent, _| {
+            let resume = Arc::clone(&resume);
+            entered.notify_one();
+            async move { resume.notified().await }
+        },
+        roomkit::HookOptions {
+            name: "pause_vision".into(),
+            ..Default::default()
+        },
+    )?;
+
+    let first = kit.join(&room.id, &id, VideoJoinOptions::default()).await?;
+    let input = camera.input.get().ok_or("no frame callback")?;
+    input(Arc::clone(&first), super::frame()?);
+    tokio::time::timeout(std::time::Duration::from_secs(3), reached.notified()).await?;
+    kit.leave(&first).await?;
+    let next = kit.join(&room.id, &id, VideoJoinOptions::default()).await?;
+    assert_eq!(first.id, next.id);
+    release.notify_one();
+    roomkit::testing::idle(&kit).await;
+    let wiring = kit.turn_executor().wiring();
+    let context = wiring
+        .hook_context(&room.id, trigger, None)
+        .await
+        .ok_or("missing room")?;
+    assert_eq!(wiring.build_room_vision_loader()(context).await?, None);
+    kit.leave(&next).await?;
+    kit.close().await?;
+    Ok(())
+}

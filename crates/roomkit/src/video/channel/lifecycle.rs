@@ -284,6 +284,7 @@ impl VideoChannel {
                 .sessions
                 .remove(&session.id)
                 .ok_or("unbound video session")?;
+            state.forget_view(session);
             // An incoming call can be retried after voice admission failed.
             // Only an explicit transport end invalidates its readiness.
             if release_call && !bound.attached && bound.ready {
@@ -341,6 +342,7 @@ impl VideoChannel {
         let sessions = {
             let mut state = lock(&self.0.state);
             state.closed = true;
+            state.views.clear();
             state.ready.clear();
             std::mem::take(&mut state.sessions)
         };

@@ -2,7 +2,7 @@
 use super::TurnWiring;
 use crate::RoomKitError;
 use crate::history::TOOL_ROWS;
-use crate::model::{ChannelId, Metadata, RoomEvent, RoomId};
+use crate::model::{ChannelId, Metadata, RoomContext, RoomEvent, RoomId};
 use crate::turns::TurnFuture;
 use roomkit_core::rules::transcript::remembered_calls;
 use std::sync::Arc;
@@ -44,6 +44,25 @@ impl TurnWiring {
                 wiring
                     .tool_history(&channel, &room, u64::try_from(first).ok())
                     .await
+            })
+        }
+    }
+
+    /// Read the owner's latest view during a turn, otherwise the local view.
+    pub fn build_room_vision_loader(
+        &self,
+    ) -> impl Fn(RoomContext) -> TurnFuture<'static, Result<Option<String>, RoomKitError>>
+    + Send
+    + Sync
+    + use<> {
+        let env = Arc::clone(&self.env);
+        move |context| {
+            let env = Arc::clone(&env);
+            Box::pin(async move {
+                match crate::current_turn_host().filter(crate::TurnHost::open) {
+                    Some(host) => host.room_vision().await,
+                    None => Ok(env.room_vision(&context)),
+                }
             })
         }
     }

@@ -318,3 +318,52 @@ async fn a_combined_channel_reports_a_video_shutdown_failure() -> Result<(), Cha
     r.kit.close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_call_shares_its_view_only_with_its_own_room_until_hangup() -> Result<(), ChannelError> {
+    let r = Room::open(AudioVideoChannelOptions {
+        vision: Some(Arc::new(Analysis::default())),
+        ..Default::default()
+    })
+    .await?;
+    let other = r.kit.create_room(CreateRoomOptions::default()).await?;
+    r.kit
+        .attach_channel(
+            &other.id,
+            &r.channel.channel_id(),
+            AttachChannelOptions::default(),
+        )
+        .await?;
+    let wiring = r.kit.turn_executor().wiring();
+    let load = wiring.build_room_vision_loader();
+    let own = wiring
+        .hook_context(&r.id, roomkit::HookTrigger::OnVisionResult, None)
+        .await
+        .ok_or("missing room")?;
+    let other = wiring
+        .hook_context(&other.id, roomkit::HookTrigger::OnVisionResult, None)
+        .await
+        .ok_or("missing second room")?;
+    let call = r.join("alice", true).await?;
+    let video = r
+        .backend
+        .tracks
+        .get_session("alice")
+        .ok_or("missing video")?;
+    assert_eq!(load(own.clone()).await?, None);
+    r.backend.tracks.deliver(&video, &frame()?);
+    roomkit::testing::idle(&r.kit).await;
+    assert!(
+        load(own.clone())
+            .await?
+            .is_some_and(|note| note.contains("Description: blue"))
+    );
+    assert_eq!(load(other).await?, None);
+    let mut detached = own.clone();
+    detached.bindings.clear();
+    assert_eq!(load(detached).await?, None);
+    r.kit.leave(&call).await?;
+    assert_eq!(load(own).await?, None);
+    r.kit.close().await?;
+    Ok(())
+}

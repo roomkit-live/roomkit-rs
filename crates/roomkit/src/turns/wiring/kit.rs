@@ -154,6 +154,9 @@ impl<S: ConversationStore> WiringEnv for KitWiringEnv<S> {
             }
         })
     }
+    fn room_vision(&self, context: &RoomContext) -> Option<String> {
+        self.0.cameras(context).latest(&context.room.id)
+    }
     fn room_tasks<'a>(
         &'a self,
         room: &'a RoomId,

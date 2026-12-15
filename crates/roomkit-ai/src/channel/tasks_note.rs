@@ -37,7 +37,7 @@ const ENDINGS: [&str; 3] = ["completed", "failed", "cancelled"];
 /// of the room's discussion is named by its handle (`metadata`, the room's).
 pub(super) async fn tasks_notes(
     turn: Option<&TurnHost>,
-    wiring: Option<roomkit::turns::TurnWiring>,
+    wiring: Option<&roomkit::turns::TurnWiring>,
     context: &roomkit::model::RoomContext,
     stands_alone: bool,
 ) -> Vec<String> {

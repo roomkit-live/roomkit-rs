@@ -1,9 +1,7 @@
 //! RFC §10.6.3, §10.6.4: the probe's turn, a streamed answer whose tool
 //! sends an event through its turn's host, carries the messages the Python
 //! implementation's in-memory backend carries for it, in the same order,
-//! leaving aside those of features 0.1 lacks (the reader of owner-process
-//! state a Python turn asks after `room_tasks`, `room_vision`, its
-//! ephemerals, its framework events).
+//! leaving aside ephemerals and framework events.
 //!
 //! The messages this crate carries for the turn are kept in
 //! `tests/fixtures/turns/rust-case1.jsonl`, the ids the run draws at
@@ -13,7 +11,7 @@
 //! only, which runs this test first: a change to the file is read by
 //! Python once that target runs, not by `make all`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use pretty_assertions::assert_eq;
@@ -83,20 +81,11 @@ fn python_steps() -> Vec<String> {
             )
         })
         .collect();
-    let readers: BTreeSet<String> = lines
-        .iter()
-        .filter(|(_, message)| {
-            let verb = message["message"]["verb"].as_str();
-            verb == Some("room_vision")
-        })
-        .map(|(_, message)| message["message"]["call_id"].as_str().unwrap().to_owned())
-        .collect();
     lines
         .iter()
         .filter(|(_, message)| {
             let kind = message["message"]["type"].as_str();
-            let call = message["message"]["call_id"].as_str().unwrap_or_default();
-            !matches!(kind, Some("ephemeral" | "framework_event")) && !readers.contains(call)
+            !matches!(kind, Some("ephemeral" | "framework_event"))
         })
         .map(|(family, message)| step(family, message))
         .collect()

@@ -9,6 +9,7 @@ pub use join::{JoinRequest, Session};
 mod bridge;
 mod channel;
 pub use bridge::*;
+pub(crate) use channel::Cameras;
 pub use channel::{VideoChannel, VideoChannelOptions};
 mod events;
 pub use events::*;

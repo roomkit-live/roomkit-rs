@@ -1709,6 +1709,9 @@ pub(crate) trait TurnKit: Send + Sync {
         timeout: Option<std::time::Duration>,
     ) -> BoxFuture<'static, Option<DelegatedTaskResult>>;
 
+    /// Keep the owner's attached video sources local to the turn.
+    fn cameras(&self, context: &RoomContext) -> crate::video::Cameras;
+
     /// The tasks of `room_id`, as its status bus lists them (RFC §23.4).
     fn room_tasks(&self, room_id: RoomId) -> BoxFuture<'static, Vec<Metadata>>;
 
@@ -2153,6 +2156,12 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
             let options = crate::tasks::WaitOptions { timeout };
             task?.wait(options).await.ok()
         })
+    }
+
+    fn cameras(&self, context: &RoomContext) -> crate::video::Cameras {
+        self.upgrade()
+            .map(|kit| crate::video::Cameras::attached(&kit, context))
+            .unwrap_or_default()
     }
 
     fn room_tasks(&self, room_id: RoomId) -> BoxFuture<'static, Vec<Metadata>> {

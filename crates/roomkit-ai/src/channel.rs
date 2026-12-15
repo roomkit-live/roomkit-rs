@@ -1315,11 +1315,16 @@ impl<P: AiProvider> AiChannel<P> {
         let policy = self.turn_policy(role)?;
         // An empty one lifts the channel's prompt for the room (RFC
         // Appendix A.9), the turn then sending none.
-        let set = binding
-            .metadata
-            .get("system_prompt")
-            .and_then(Value::as_str)
-            .or_else(|| configured.and_then(|turn| turn.system_prompt.as_deref()));
+        // Up to RoomKit 0.95 a persisted prompt could contain camera text.
+        // Only its original base is an instruction (RFC §12.8.7).
+        let prompt = match binding.metadata.get("_base_system_prompt") {
+            Some(base) => base.as_str().filter(|s| !s.is_empty()),
+            None => binding
+                .metadata
+                .get("system_prompt")
+                .and_then(Value::as_str),
+        };
+        let set = prompt.or_else(|| configured.and_then(|turn| turn.system_prompt.as_deref()));
         let own = match set {
             Some(set) => Some(set.to_owned()).filter(|set| !set.is_empty()),
             None => self.system_prompt(),
@@ -2161,7 +2166,7 @@ impl<P> AiChannel<P> {
     }
 
     /// The notes the channel adds to the turn's input (RFC §6.4): its plan,
-    /// background tasks (RFC §23.4), then the discussion's turn on `event`.
+    /// background tasks, the latest view, then the discussion's turn on `event`.
     /// Python's `_own_notes` and `discussion_notes`.
     async fn own_notes(
         &self,
@@ -2174,9 +2179,31 @@ impl<P> AiChannel<P> {
             planner.notes(&context.room.id, standalone)
         });
         let wiring = self.registered_wiring();
-        notes.extend(tasks_note::tasks_notes(turn, wiring, context, standalone).await);
+        notes.extend(tasks_note::tasks_notes(turn, wiring.as_ref(), context, standalone).await);
+        if !standalone {
+            notes.extend(vision_note(turn, wiring.as_ref(), context).await);
+        }
         notes.extend(roomkit::discussion_notes(event));
         notes
+    }
+}
+
+/// Load the owner's view once when building a turn. If the owner is
+/// unreachable the conversation can still continue without the camera.
+async fn vision_note(
+    turn: Option<&roomkit::TurnHost>,
+    wiring: Option<&roomkit::turns::TurnWiring>,
+    context: &RoomContext,
+) -> Option<String> {
+    let Some(host) = turn.filter(|host| host.open()) else {
+        return wiring?.env.room_vision(context);
+    };
+    match host.room_vision().await {
+        Ok(note) => note,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the room's view for the turn");
+            None
+        }
     }
 }
 

@@ -50,6 +50,7 @@ use crate::turns::context::TurnContext;
 /// What the owner knows of a turn it submitted, which its verbs read.
 #[derive(Clone, Debug)]
 pub(crate) struct Facts {
+    cameras: crate::video::Cameras,
     pub(super) client: Option<(Arc<super::client::Services>, Arc<super::TurnRequest>)>,
     pub(crate) room_id: RoomId,
     pub(crate) room: Arc<Room>,
@@ -67,8 +68,14 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    pub(crate) fn of(binding: &ChannelBinding, event: &RoomEvent, room: &Room) -> Self {
+    pub(crate) fn of(
+        binding: &ChannelBinding,
+        event: &RoomEvent,
+        room: &Room,
+        cameras: crate::video::Cameras,
+    ) -> Self {
         Self {
+            cameras,
             client: None,
             room_id: event.room_id.clone(),
             room: Arc::new(room.clone()),
