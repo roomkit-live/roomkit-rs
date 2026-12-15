@@ -114,6 +114,13 @@ impl CallVideoBackend {
     pub fn ended(&self, session: &Arc<VideoSession>) {
         self.end_track(session);
     }
+    fn call_for(&self, session: &VideoSession) -> Option<Arc<VoiceSession>> {
+        lock(&self.state)
+            .tracks
+            .get(&session.id)
+            .filter(|t| std::ptr::eq(t.session.as_ref(), session))
+            .and_then(|t| t.call.upgrade())
+    }
     fn end_track(&self, session: &VideoSession) {
         let (callbacks, session) = {
             let mut state = lock(&self.state);
@@ -148,6 +155,10 @@ impl dyn VideoBackend {
     fn call_facet(&self) -> Option<&CallVideoBackend> {
         let backend: &dyn std::any::Any = self;
         backend.downcast_ref()
+    }
+
+    pub(crate) fn call_for_video(&self, session: &VideoSession) -> Option<Arc<VoiceSession>> {
+        self.call_facet()?.call_for(session)
     }
 
     pub(crate) fn on_call_hangup(&self, callback: Hangup) {
@@ -208,14 +219,7 @@ impl VideoBackend for CallVideoBackend {
     }
     fn disconnect<'a>(&'a self, session: &'a VideoSession) -> VideoFuture<'a> {
         Box::pin(async move {
-            let call = {
-                let state = lock(&self.state);
-                state
-                    .tracks
-                    .get(&session.id)
-                    .filter(|t| std::ptr::eq(t.session.as_ref(), session))
-                    .and_then(|t| t.call.upgrade())
-            };
+            let call = self.call_for(session);
             if let (Some(owner), Some(call)) = (self.owner.upgrade(), call) {
                 owner.disconnect(&call).await?;
                 // A local hangup need not trigger the remote disconnect callback.

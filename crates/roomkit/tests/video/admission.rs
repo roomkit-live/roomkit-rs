@@ -158,7 +158,71 @@ async fn readiness_survives_a_stale_disconnect_and_fires_once() -> Result<(), Ch
     ready(Arc::clone(&new));
     roomkit::testing::idle(&kit).await;
     assert!(starts.try_recv().is_err());
-    kit.leave(&new).await?;
+    // The next transport connection can be ready before the disconnect
+    // notification for the previous connection reaches this channel.
+    new.state
+        .send_replace(roomkit::video::VideoSessionState::Ended);
+    let next = incoming(&room, "carol")?;
+    ready(Arc::clone(&next));
+    camera.ended.get().ok_or("missing end handler")?(Arc::clone(&new));
+    kit.join(
+        &room,
+        &id,
+        VideoJoinOptions {
+            session: Some(Arc::clone(&next)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    roomkit::testing::idle(&kit).await;
+    assert!(Arc::ptr_eq(&starts.try_recv()?, &next));
+    kit.leave(&next).await?;
+    kit.close().await?;
+    Ok(())
+}
+
+// Python: tests/test_video_channel.py::test_new_camera_must_match_its_destination
+#[tokio::test]
+async fn a_new_camera_must_match_the_requested_destination() -> Result<(), ChannelError> {
+    for camera in [
+        Camera {
+            returned_room: Some(RoomId::new("other")?),
+            ..Default::default()
+        },
+        Camera {
+            returned_channel: Some(ChannelId::new("other")?),
+            ..Default::default()
+        },
+    ] {
+        reject_wrong_destination(Arc::new(camera)).await?;
+    }
+    Ok(())
+}
+
+async fn reject_wrong_destination(camera: Arc<Camera>) -> Result<(), ChannelError> {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("cam")?;
+    let channel = VideoChannel::new(
+        id.clone(),
+        Arc::<Camera>::clone(&camera),
+        VideoChannelOptions::default(),
+    );
+    kit.register_channel(channel.clone())?;
+    let room = kit.create_room(CreateRoomOptions::default()).await?.id;
+    kit.attach_channel(&room, &id, AttachChannelOptions::default())
+        .await?;
+    let options = VideoJoinOptions {
+        participant_id: Some(ParticipantId::new("alice")?),
+        ..Default::default()
+    };
+    assert!(kit.join(&room, &id, options).await.is_err());
+    assert_eq!(channel.resolve_trace_room(Some("same")), None);
+    assert_eq!(
+        camera
+            .disconnected
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
     kit.close().await?;
     Ok(())
 }

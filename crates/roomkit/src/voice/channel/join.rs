@@ -90,7 +90,7 @@ fn classic<S: ConversationStore>(channel: &dyn std::any::Any) -> Option<&VoiceCh
 }
 
 impl<S: ConversationStore> RoomKit<S> {
-    pub(super) fn voice_channel(&self, id: &ChannelId) -> Result<VoiceChannel<S>, ChannelError> {
+    pub(crate) fn voice_channel(&self, id: &ChannelId) -> Result<VoiceChannel<S>, ChannelError> {
         let channel = self.inner.channel(id).ok_or("channel is not registered")?;
         let channel: &dyn std::any::Any = channel.as_ref();
         classic::<S>(channel)

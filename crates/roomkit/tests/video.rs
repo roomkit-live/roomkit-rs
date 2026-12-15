@@ -148,6 +148,8 @@ async fn decoder_drops_transform_preserves_and_cleanup_continues() -> Result<(),
 
 #[derive(Default)]
 struct Camera {
+    returned_channel: Option<ChannelId>,
+    returned_room: Option<RoomId>,
     input: OnceLock<VideoReceivedCallback>,
     ready: OnceLock<VideoSessionReadyCallback>,
     disconnected: AtomicUsize,
@@ -172,9 +174,9 @@ impl VideoBackend for Camera {
         Box::pin(async move {
             Ok(Arc::new(VideoSession::new(
                 "same".into(),
-                room.clone(),
+                self.returned_room.clone().unwrap_or_else(|| room.clone()),
                 participant.clone(),
-                id.clone(),
+                self.returned_channel.clone().unwrap_or_else(|| id.clone()),
                 roomkit::video::VideoSessionOptions::default(),
             )))
         })

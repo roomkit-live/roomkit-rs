@@ -153,6 +153,9 @@ impl JoinRequest for VideoJoinOptions {
         };
         let result = async {
             kit.inner.open()?;
+            if created && (session.room_id != *room || session.channel_id != *id) {
+                return Err("video backend connected to a different channel or room".into());
+            }
             pending.channel.bind_session(&session, room, binding)?;
             pending.bound = true;
             pending.record(kit, &admitted, scope).await
@@ -237,7 +240,16 @@ impl Session for VideoSession {
                 && let Ok(channel) = kit.video_channel(registered.channel_id())
                 && let Some(room) = channel.bound_room(self)
             {
-                return channel.disconnect_session(self, &room).await;
+                // A local hangup on a separate video channel may not produce
+                // a voice disconnect callback. Keep the original call identity.
+                let call = channel.backend().call_for_video(self);
+                channel.disconnect_session(self, &room).await?;
+                if let Some(call) = call
+                    && let Ok(voice) = kit.voice_channel(&call.channel_id)
+                {
+                    voice.unbind_session(&call);
+                }
+                return Ok(());
             }
         }
         Ok(())

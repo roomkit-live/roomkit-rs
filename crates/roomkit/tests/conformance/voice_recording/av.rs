@@ -103,7 +103,7 @@ pub(super) async fn incoming_video(run: &Arc<Run>, spec: &Value) -> Result<Value
             ..Default::default()
         },
     )?;
-    kit.register_channel(framework_aware(phone_channel))?;
+    kit.register_channel(framework_aware(phone_channel.clone()))?;
     let channel = VideoChannel::new(
         camera.clone(),
         transport.video(),
@@ -151,7 +151,10 @@ pub(super) async fn incoming_video(run: &Arc<Run>, spec: &Value) -> Result<Value
         &track,
         &VideoFrame::new(b"after".as_slice().into(), VideoFrameOptions::default())?,
     );
-    Ok(json!({"frames": *lock(&frames), "call_ended":call.state() == VoiceSessionState::Ended}))
+    let ended = call.state() == VoiceSessionState::Ended
+        && video.get_session(&call.id).is_none()
+        && phone_channel.bound_input(&call).is_none();
+    Ok(json!({"frames": *lock(&frames), "call_ended": ended}))
 }
 
 impl Transport {

@@ -202,8 +202,10 @@ impl VideoChannel {
         if state.closed {
             return;
         }
-        if let Some(bound) = state.sessions.get_mut(&session.id) {
-            if Arc::ptr_eq(&bound.session, session) && !bound.ready {
+        if let Some(bound) = state.sessions.get_mut(&session.id)
+            && Arc::ptr_eq(&bound.session, session)
+        {
+            if !bound.ready {
                 bound.ready = true;
                 if bound.attached {
                     let event = bound.announce_on_ready(self.0.combined);

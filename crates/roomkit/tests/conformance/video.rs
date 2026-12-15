@@ -135,6 +135,47 @@ fn classify(error: &ChannelError) -> Result<Called, String> {
         _ => Err(error.to_string()),
     }
 }
+async fn replace(
+    run: &Run,
+    id: &ChannelId,
+    f: &Fixture,
+    spec: &Value,
+) -> Result<Called, Unreadable> {
+    let old = lock(&f.backend.made)
+        .get(&field::<String>(spec, "replaces")?)
+        .cloned()
+        .ok_or("unknown camera")?;
+    run.kit().leave(&old).await.map_err(|e| e.to_string())?;
+    let new = f
+        .backend
+        .replacement(&old, &field(spec, "participant_id")?)?;
+    let options = VideoJoinOptions {
+        session: Some(new),
+        ..Default::default()
+    };
+    run.kit()
+        .join(&f.room, id, options)
+        .await
+        .map_err(|e| e.to_string())?;
+    roomkit::testing::idle(run.kit()).await;
+    Ok(Ok(Value::Null))
+}
+
+fn read(run: &Run, id: &ChannelId, f: &Fixture) -> Value {
+    run.drain_events();
+    let mut result = f.stages.read();
+    f.backend.read(&mut result);
+    result["vision"] = Value::Array(
+        lock(&run.observed)
+            .media_events
+            .iter()
+            .filter(|e| e["event"] == "video_vision_result" && e["channel_id"] == id.as_str())
+            .map(|e| e["data"].clone())
+            .collect(),
+    );
+    result
+}
+
 pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, Unreadable> {
     let id: ChannelId = field(spec, "channel_id")?;
     if name == "video.open" {
@@ -144,42 +185,11 @@ pub(crate) async fn call(run: &Run, name: &str, spec: &Value) -> Result<Called, 
         .get(&id)
         .cloned()
         .ok_or("unknown video channel")?;
-    if name == "video.replace" {
-        let old = lock(&f.backend.made)
-            .get(&field::<String>(spec, "replaces")?)
-            .cloned()
-            .ok_or("unknown camera")?;
-        run.kit().leave(&old).await.map_err(|e| e.to_string())?;
-        let new = f
-            .backend
-            .replacement(&old, &field(spec, "participant_id")?)?;
-        let options = VideoJoinOptions {
-            session: Some(new),
-            ..Default::default()
-        };
-        run.kit()
-            .join(&f.room, &id, options)
-            .await
-            .map_err(|e| e.to_string())?;
-        roomkit::testing::idle(run.kit()).await;
-        return Ok(Ok(Value::Null));
-    }
-    if name == "video.join" {
-        return join(run, &f.room, &id, field(spec, "participant_id")?).await;
-    }
-    if name == "video.read" {
-        run.drain_events();
-        let mut result = f.stages.read();
-        f.backend.read(&mut result);
-        result["vision"] = Value::Array(
-            lock(&run.observed)
-                .media_events
-                .iter()
-                .filter(|e| e["event"] == "video_vision_result" && e["channel_id"] == id.as_str())
-                .map(|e| e["data"].clone())
-                .collect(),
-        );
-        return Ok(Ok(result));
+    match name {
+        "video.replace" => return replace(run, &id, &f, spec).await,
+        "video.join" => return join(run, &f.room, &id, field(spec, "participant_id")?).await,
+        "video.read" => return Ok(Ok(read(run, &id, &f))),
+        _ => {}
     }
     let participant: String = field(spec, "participant_id")?;
     let session = lock(&f.backend.made)
