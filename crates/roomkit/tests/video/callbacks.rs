@@ -187,8 +187,32 @@ async fn cancelled_shutdown_resumes_and_closes_the_backend_once() -> Result<(), 
     Ok(())
 }
 
-#[tokio::test]
-async fn a_view_waiting_on_a_hook_cannot_survive_camera_replacement() -> Result<(), ChannelError> {
+struct ClearingCamera;
+impl VisionProvider for ClearingCamera {
+    fn analyze_frame<'a>(
+        &'a self,
+        frame: &'a VideoFrame,
+        _: Option<&'a str>,
+        _: Option<&'a Metadata>,
+    ) -> VideoFuture<'a, VisionResult> {
+        let description = if frame.data.as_ref() == [1] {
+            "blue"
+        } else {
+            ""
+        };
+        Box::pin(async move { Ok(VisionResult::new(description.into())) })
+    }
+}
+
+async fn observing_camera() -> Result<
+    (
+        RoomKit,
+        Arc<Camera>,
+        VideoChannel,
+        roomkit::model::RoomContext,
+    ),
+    ChannelError,
+> {
     let kit = RoomKit::new(RoomKitOptions::default());
     let camera = Arc::new(Camera::default());
     let id = ChannelId::new("camera")?;
@@ -196,16 +220,71 @@ async fn a_view_waiting_on_a_hook_cannot_survive_camera_replacement() -> Result<
         id.clone(),
         Arc::<Camera>::clone(&camera),
         VideoChannelOptions {
-            vision: Some(Arc::new(Analysis::default())),
+            vision: Some(Arc::new(ClearingCamera)),
+            vision_interval_ms: 0,
             ..Default::default()
         },
     );
-    kit.register_channel(roomkit::framework_aware(channel))?;
+    kit.register_channel(roomkit::framework_aware(channel.clone()))?;
     let room = kit
         .create_room(roomkit::CreateRoomOptions::default())
         .await?;
     kit.attach_channel(&room.id, &id, roomkit::AttachChannelOptions::default())
         .await?;
+    let context = kit
+        .turn_executor()
+        .wiring()
+        .hook_context(&room.id, roomkit::HookTrigger::OnVisionResult, None)
+        .await
+        .ok_or("missing room")?;
+    Ok((kit, camera, channel, context))
+}
+
+#[tokio::test]
+async fn an_unreadable_room_cannot_bypass_a_fail_closed_vision_hook() -> Result<(), ChannelError> {
+    use roomkit::ConversationStore as _;
+    let (kit, camera, channel, context) = observing_camera().await?;
+    let room = &context.room.id;
+    kit.hook(
+        roomkit::HookTrigger::OnVisionResult,
+        |_: roomkit::video::VisionEvent, _| async {},
+        roomkit::HookOptions {
+            name: "privacy".into(),
+            fail_closed: true,
+            ..Default::default()
+        },
+    )?;
+    let session = kit
+        .join(
+            room,
+            &ChannelId::new("camera")?,
+            VideoJoinOptions::default(),
+        )
+        .await?;
+    assert!(kit.store().delete_room(room).await?);
+    camera.input.get().ok_or("no callback")?(Arc::clone(&session), super::frame()?);
+    roomkit::testing::idle(&kit).await;
+    assert!(channel.get_last_vision_result(&session.id).is_some());
+    let load = kit.turn_executor().wiring().build_room_vision_loader();
+    assert_eq!(load(context).await?, None);
+    kit.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_view_waiting_on_a_hook_cannot_survive_camera_replacement() -> Result<(), ChannelError> {
+    pending_view(true).await
+}
+
+#[tokio::test]
+async fn a_view_waiting_on_a_hook_cannot_survive_an_empty_result() -> Result<(), ChannelError> {
+    pending_view(false).await
+}
+
+async fn pending_view(replace: bool) -> Result<(), ChannelError> {
+    let (kit, camera, channel, context) = observing_camera().await?;
+    let room = &context.room;
+    let id = ChannelId::new("camera")?;
     let trigger = roomkit::HookTrigger::OnVisionResult;
     let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -227,17 +306,31 @@ async fn a_view_waiting_on_a_hook_cannot_survive_camera_replacement() -> Result<
     let input = camera.input.get().ok_or("no frame callback")?;
     input(Arc::clone(&first), super::frame()?);
     tokio::time::timeout(std::time::Duration::from_secs(3), reached.notified()).await?;
-    kit.leave(&first).await?;
-    let next = kit.join(&room.id, &id, VideoJoinOptions::default()).await?;
-    assert_eq!(first.id, next.id);
+
+    let next = if replace {
+        kit.leave(&first).await?;
+        let next = kit.join(&room.id, &id, VideoJoinOptions::default()).await?;
+        assert_eq!(first.id, next.id);
+        next
+    } else {
+        let mut empty = super::frame()?;
+        empty.data = vec![2].into();
+        input(Arc::clone(&first), empty);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !channel
+                .get_last_vision_result(&first.id)
+                .is_some_and(|r| r.description.is_empty())
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        first
+    };
     release.notify_one();
     roomkit::testing::idle(&kit).await;
-    let wiring = kit.turn_executor().wiring();
-    let context = wiring
-        .hook_context(&room.id, trigger, None)
-        .await
-        .ok_or("missing room")?;
-    assert_eq!(wiring.build_room_vision_loader()(context).await?, None);
+    let load = kit.turn_executor().wiring().build_room_vision_loader();
+    assert_eq!(load(context).await?, None);
     kit.leave(&next).await?;
     kit.close().await?;
     Ok(())

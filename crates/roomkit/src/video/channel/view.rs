@@ -31,6 +31,17 @@ fn note(event: &VisionEvent) -> String {
 }
 
 impl super::State {
+    pub(super) fn current_view(
+        &self,
+        session: &VideoSession,
+        life: &watch::Receiver<()>,
+        epoch: u64,
+    ) -> bool {
+        self.sessions.get(&session.id).is_some_and(|bound| {
+            bound.view_epoch == epoch && bound.lifetime.subscribe().same_channel(life)
+        })
+    }
+
     pub(super) fn forget_view(&mut self, session: &VideoSession) {
         if self
             .views
@@ -43,16 +54,12 @@ impl super::State {
 }
 
 impl VideoChannel {
-    pub(super) fn publish_view(&self, event: &VisionEvent, life: &watch::Receiver<()>) {
+    pub(super) fn publish_view(&self, event: &VisionEvent, life: &watch::Receiver<()>, epoch: u64) {
         let note = Arc::from(note(event));
         let mut state = lock(&self.0.state);
         let session = &event.session;
-        // A hook or event handler may have closed the session or reused its ID.
-        if state
-            .sessions
-            .get(&session.id)
-            .is_some_and(|b| b.lifetime.subscribe().same_channel(life))
-        {
+        // A subscriber may have cleared the view or replaced the session.
+        if state.current_view(session, life, epoch) {
             state.views.insert(
                 session.room_id.clone(),
                 View {

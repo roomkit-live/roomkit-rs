@@ -158,7 +158,7 @@ impl VideoChannel {
         let start = Instant::now();
         let result = provider.analyze_frame(&frame, None, None).await;
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (result, hooks, stream) = {
+        let (result, hooks, stream, epoch) = {
             let mut state = lock(&self.0.state);
             let Some(bound) = state
                 .sessions
@@ -178,10 +178,13 @@ impl VideoChannel {
             bound.analysis = Some(result.clone());
             let hooks = bound.hooks.clone();
             let stream = Arc::clone(&bound.stream);
+            let epoch = bound.view_epoch;
             if result.description.is_empty() {
+                // Invalidate descriptions still waiting on hooks or publication.
+                bound.view_epoch = epoch.wrapping_add(1);
                 state.forget_view(&session);
             }
-            (result, hooks, stream)
+            (result, hooks, stream, epoch)
         };
         if !self.0.pipeline.config.filters.is_empty() {
             lock(&stream).update(&result);
@@ -199,13 +202,16 @@ impl VideoChannel {
                 faces: result.faces,
                 elapsed_ms,
             };
-            let result = hooks.run(event).await;
-            if result.blocked.is_none() && life.has_changed().is_ok() {
+            // A hook that could not read the room has not approved this view.
+            if let Ok(result) = hooks.run_if_reachable(event).await
+                && result.blocked.is_none()
+                && lock(&self.0.state).current_view(&session, &life, epoch)
+            {
                 let mut accepted = result.payload;
                 accepted.session = session;
                 accepted.elapsed_ms = elapsed_ms;
                 publish(wiring, &accepted).await;
-                self.publish_view(&accepted, &life);
+                self.publish_view(&accepted, &life, epoch);
             }
         }
     }

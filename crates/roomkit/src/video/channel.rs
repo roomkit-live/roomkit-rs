@@ -70,6 +70,7 @@ struct Bound {
     feed: Option<Arc<RoomRecordingFeed>>,
     last_ms: Option<f64>,
     analysis: Option<VisionResult>,
+    view_epoch: u64,
     lifetime: watch::Sender<()>,
     hooks: Option<ChannelTurnHooks>,
 }

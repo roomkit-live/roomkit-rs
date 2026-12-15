@@ -158,6 +158,7 @@ impl VideoChannel {
             feed: None,
             last_ms: None,
             analysis: None,
+            view_epoch: 0,
             hooks,
             lifetime: watch::Sender::new(()),
             prior: None,
