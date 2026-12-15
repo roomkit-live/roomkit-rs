@@ -1,5 +1,7 @@
 //! Direct forwarding and per-listener mixes between voice sessions (RFC §12.7).
 mod mix;
+#[cfg(test)]
+mod tests;
 use super::{
     AudioChunk, AudioFrame, ResamplerProvider, VoiceBackend, VoiceSession,
     pipeline::SincResamplerProvider,
@@ -11,7 +13,10 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -64,9 +69,15 @@ pub(super) type Processor =
 type Participant = (Arc<VoiceSession>, Arc<dyn VoiceBackend>);
 #[derive(Clone)]
 struct Listener {
+    admitted: Arc<AtomicBool>,
     session: Arc<VoiceSession>,
     backend: Arc<dyn VoiceBackend>,
     rate: u32,
+}
+impl Listener {
+    fn active(&self) -> bool {
+        self.admitted.load(Ordering::Acquire)
+    }
 }
 #[derive(Default)]
 struct Room {
@@ -151,6 +162,15 @@ impl AudioBridge {
         room_id: &RoomId,
         backend: Arc<dyn VoiceBackend>,
     ) -> Result<(), ChannelError> {
+        self.reserve(session, room_id, backend, Arc::new(AtomicBool::new(true)))
+    }
+    pub(super) fn reserve(
+        &self,
+        session: Arc<VoiceSession>,
+        room_id: &RoomId,
+        backend: Arc<dyn VoiceBackend>,
+        admitted: Arc<AtomicBool>,
+    ) -> Result<(), ChannelError> {
         if session.room_id != *room_id {
             return Err("bridge session belongs to another room".into());
         }
@@ -185,6 +205,7 @@ impl AudioBridge {
         room.members.insert(
             session.id.clone(),
             Listener {
+                admitted,
                 session,
                 backend,
                 rate,
@@ -211,7 +232,7 @@ impl AudioBridge {
         lock(&self.0.state)
             .rooms
             .get(room_id)
-            .map_or(0, |r| r.members.len())
+            .map_or(0, |r| r.members.values().filter(|l| l.active()).count())
     }
     /// Snapshot of sessions and their transports.
     pub fn get_bridged_sessions(&self, room_id: &RoomId) -> Vec<Participant> {
@@ -220,15 +241,18 @@ impl AudioBridge {
             .get(room_id)
             .into_iter()
             .flat_map(|r| r.members.values())
+            .filter(|l| l.active())
             .map(|l| (Arc::clone(&l.session), Arc::clone(&l.backend)))
             .collect()
     }
     /// Find the transport of a bridged session.
     pub fn get_session_backend(&self, session_id: &str) -> Option<Arc<dyn VoiceBackend>> {
-        lock(&self.0.state)
-            .rooms
-            .values()
-            .find_map(|room| room.members.get(session_id).map(|l| Arc::clone(&l.backend)))
+        lock(&self.0.state).rooms.values().find_map(|room| {
+            room.members
+                .get(session_id)
+                .filter(|l| l.active())
+                .map(|l| Arc::clone(&l.backend))
+        })
     }
     /// Release every room, pending mix and conversion stream.
     pub fn close(&self) {
@@ -260,12 +284,12 @@ impl AudioBridge {
             if room
                 .members
                 .get(&session.id)
-                .is_none_or(|m| !std::ptr::eq(m.session.as_ref(), session))
+                .is_none_or(|m| !m.active() || !std::ptr::eq(m.session.as_ref(), session))
             {
                 return;
             }
             for (id, listener) in &room.members {
-                if id == &session.id {
+                if id == &session.id || !listener.active() {
                     continue;
                 }
                 let input = if listener.rate == frame.sample_rate {

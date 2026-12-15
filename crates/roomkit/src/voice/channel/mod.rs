@@ -51,7 +51,10 @@ use crate::{
 use std::{
     collections::HashMap,
     fmt,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::{mpsc, watch};
 
@@ -280,6 +283,7 @@ struct Prepared<'a, S> {
 }
 
 struct Stages {
+    admitted: Arc<AtomicBool>,
     capture: capture::CaptureStages,
     recording: Option<Arc<recording::Recording>>,
     stopped: watch::Sender<bool>,
@@ -290,7 +294,7 @@ struct Stages {
 }
 
 struct Bound {
-    admitted: std::sync::atomic::AtomicBool,
+    admitted: Arc<AtomicBool>,
     channel_type: crate::model::ChannelType,
     video: OnceLock<av::Track>,
     room_audio: OnceLock<crate::recorder::SessionAudio>,
@@ -369,7 +373,11 @@ impl Bound {
     }
 
     fn admitted(&self) -> bool {
-        self.admitted.load(std::sync::atomic::Ordering::Acquire)
+        self.admitted.load(Ordering::Acquire)
+    }
+
+    fn publish(&self) {
+        self.admitted.store(true, Ordering::Release);
     }
 
     fn accepts_microphone(&self) -> bool {
@@ -680,8 +688,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self
             .framework_for_input(active)?
             .or_else(|| joining.filter(|_| options.recording.as_ref().is_none_or(|c| c.audio)));
+        // Reserve capacity immediately, but keep both media and transcripts private
+        // until the recorder has accepted both tracks of a combined call.
+        let admitted = Arc::new(AtomicBool::new(self.0.video.get().is_none()));
         if let (Some(bridge), Some(backend)) = (&self.0.media.bridge, &options.backend) {
-            bridge.add_session(Arc::clone(session), room_id, Arc::clone(backend))?;
+            bridge.reserve(
+                Arc::clone(session),
+                room_id,
+                Arc::clone(backend),
+                Arc::clone(&admitted),
+            )?;
         }
         capture.reset(&session.id);
         if let Some(v) = &vad {
@@ -694,6 +710,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             kit,
             recognizer,
             stages: Stages {
+                admitted,
                 capture,
                 recording,
                 stopped,
@@ -715,6 +732,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         audio: mpsc::Sender<capture::Input>,
     ) -> Arc<Bound> {
         let Stages {
+            admitted,
             capture,
             recording,
             stopped,
@@ -732,7 +750,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self.0.kit.get();
         let room_id = &session.room_id;
         Arc::new(Bound {
-            admitted: std::sync::atomic::AtomicBool::new(self.0.video.get().is_none()),
+            admitted,
             channel_type: crate::Channel::channel_type(self),
             video: OnceLock::new(),
             room_audio: OnceLock::new(),
@@ -853,12 +871,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let kit = self.0.kit.get();
         if let Some(kit) = kit {
             self.when_ready(kit, bound)?;
+        } else {
+            bound.publish();
         }
-        // A combined call reserves both bridge seats before its recorder
-        // accepts either track. Only admitted calls can send or receive media.
-        bound
-            .admitted
-            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(video) = bound.video.get() {
             video.activate();
         }

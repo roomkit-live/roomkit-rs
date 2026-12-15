@@ -261,7 +261,13 @@ async fn a_pending_video_track_cannot_expose_audio_to_a_refused_call() -> Result
     let channel = AudioVideoChannel::new(
         id.clone(),
         Arc::<calls::Calls>::clone(&backend),
-        AudioVideoChannelOptions::default(),
+        AudioVideoChannelOptions {
+            voice_kwargs: VoiceChannelOptions {
+                bridge: Some(roomkit::voice::AudioBridgeConfig::default()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     )?;
     kit.register_channel(framework_aware(channel.clone()))?;
     let room = start(&kit, &recorder).await?;

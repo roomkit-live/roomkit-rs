@@ -151,6 +151,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
             }
             // Reserve an already-live start before leave can claim the end.
             let ready = path_ready(bound, by_state);
+            // A started hook may play a greeting immediately.
+            bound.publish();
             *state = if ready {
                 Readiness::Announcing
             } else {
