@@ -224,6 +224,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct VoiceChannel<S: ConversationStore = InMemoryStore>(Arc<Inner<S>>);
 
 struct Inner<S: ConversationStore> {
+    traces: crate::ChannelTraces,
     avatar: OnceLock<Arc<avatar::Avatar>>,
     video: OnceLock<crate::VideoChannel>,
     media: Arc<media::Media>,
@@ -505,6 +506,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             .zip(options.backend.as_deref())
             .and_then(|(out, backend)| out.subscribe_playback(backend));
         Ok(Self(Arc::new(Inner {
+            traces: crate::ChannelTraces::default(),
             dsp: dsp::Inbound::new(pipeline.and_then(|p| p.inbound_dsp_threads))?,
             output,
             judgments: Arc::default(),

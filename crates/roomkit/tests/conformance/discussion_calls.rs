@@ -84,6 +84,7 @@ fn options_of(
 ) -> Result<DiscussionOptions, Unreadable> {
     let defaults = DiscussionOptions::default();
     let dispatch = match spec.get("dispatch") {
+        Some(d) if d.get("classifier").is_some() => Some(classifier_dispatch(d, recorder)?),
         Some(dispatch) => Some(ScriptedDispatch::of(dispatch, recorder)?),
         None => None,
     };
@@ -333,4 +334,25 @@ async fn listening(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Called, U
         outcome.map(|()| Value::Null),
         Clone::clone,
     ))
+}
+
+fn classifier_dispatch(
+    spec: &Value,
+    recorder: Option<(RunSlot, String)>,
+) -> Result<Arc<dyn DispatchPolicy>, Unreadable> {
+    use roomkit_ai::{ClassifierDispatchPolicy, ClassifierDispatchPolicyOptions};
+    let (slot, id) = recorder.ok_or("only a setup strategy takes a classifier dispatch")?;
+    let classifier = crate::speaking::classifier::from_slot(
+        &spec["classifier"],
+        &format!("{id}/dispatch"),
+        slot,
+    )?;
+    let defaults = ClassifierDispatchPolicyOptions::default();
+    let options = ClassifierDispatchPolicyOptions {
+        threshold: optional(spec, "threshold")?.unwrap_or(defaults.threshold),
+        max_agents: optional(spec, "max_agents")?.unwrap_or(defaults.max_agents),
+        recent: optional(spec, "recent")?.unwrap_or(defaults.recent),
+    };
+    let policy = ClassifierDispatchPolicy::new(classifier, options).map_err(|e| e.to_string())?;
+    Ok(Arc::new(policy))
 }

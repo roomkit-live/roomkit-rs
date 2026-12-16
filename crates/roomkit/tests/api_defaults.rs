@@ -2770,3 +2770,42 @@ fn mock_avatar_defaults() {
     // roomkit.video.MockAvatarProvider.__init__(idle_color) = (128, 128, 128)
     assert_eq!(options.idle_color, Some((128, 128, 128)));
 }
+
+#[test]
+fn session_metadata_is_optional() {
+    // roomkit.voice.parse_voice_session(metadata) = None
+    assert!(
+        roomkit::voice::ParseVoiceSessionOptions::default()
+            .metadata
+            .is_none()
+    );
+    // roomkit.InboundMessage.__init__(session) = None
+    let message = roomkit::model::InboundMessage::new(
+        roomkit::model::ChannelId::host(),
+        "alice",
+        roomkit::model::TextContent::new("hi"),
+    );
+    assert!(message.session.is_none());
+}
+
+#[test]
+fn protocol_trace_defaults() {
+    use roomkit::model::{ChannelId, EventDirection, ProtocolTrace};
+    let trace = ProtocolTrace::new(ChannelId::host(), EventDirection::Outbound, "ws", "text");
+    // roomkit.models.ProtocolTrace.__init__(raw) = None
+    assert!(trace.raw.is_none());
+    // roomkit.models.ProtocolTrace.__init__(metadata) = <factory>
+    assert!(trace.metadata.is_empty());
+    // roomkit.models.ProtocolTrace.__init__(timestamp) = <factory>
+    assert!(trace.timestamp.as_unix_millis() > 0);
+    // roomkit.models.ProtocolTrace.__init__(session_id) = None
+    assert!(trace.session_id.is_none());
+    // roomkit.models.ProtocolTrace.__init__(room_id) = None
+    assert!(trace.room_id.is_none());
+}
+
+#[test]
+fn trace_observers_start_unfiltered() {
+    // roomkit.Channel.on_trace(protocols) = None
+    assert!(roomkit::OnTraceOptions::default().protocols.is_none());
+}

@@ -154,6 +154,32 @@ impl<S: ConversationStore> FrameworkAwareChannel<S> for AudioVideoChannel<S> {
     }
 }
 impl<S: ConversationStore> Channel for AudioVideoChannel<S> {
+    async fn connect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        self.0.connect_session(session, room_id, binding).await
+    }
+    async fn disconnect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+    ) -> Result<(), ChannelError> {
+        self.0.disconnect_session(session, room_id).await
+    }
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        self.0.channel_traces()
+    }
+    fn sync_trace_emitter(&self) {
+        self.0.sync_trace_emitter();
+    }
+    fn resolve_trace_room(&self, session_id: Option<&str>) -> Option<RoomId> {
+        self.0
+            .resolve_trace_room(session_id)
+            .or_else(|| self.1.resolve_trace_room(session_id))
+    }
     fn channel_id(&self) -> ChannelId {
         self.0.channel_id()
     }

@@ -103,17 +103,55 @@ impl<S: ConversationStore> RoomKit<S> {
             .inner
             .inbound_span(&message, &message.sender_id, options.room_id.as_ref());
         let deferred = options.defer_delivery;
+        let connection = message
+            .session
+            .clone()
+            .map(|s| (message.channel_id.clone(), s));
         let result = span
-            .within(Box::pin(self.traced_message(
-                message,
-                options,
-                publication,
-                call,
-                true,
-            )))
+            .within(Box::pin(async {
+                let result = self
+                    .traced_message(message, options, publication, call, true)
+                    .await?;
+                if let Some(event) = &result.event {
+                    self.inner.flush_traces(&event.room_id).await;
+                }
+                if let Some((id, session)) = connection {
+                    self.connect_admitted(channel.as_ref(), id, session, &result)
+                        .await?;
+                }
+                Ok(result)
+            }))
             .await;
         telemetry::end_inbound_span(span, &result, deferred);
         result
+    }
+
+    // The committed event identifies the routed room, also when delivery
+    // is deferred. A refusal opens no new connection.
+    async fn connect_admitted(
+        &self,
+        channel: &dyn crate::channel::DynChannel,
+        channel_id: crate::model::ChannelId,
+        session: crate::model::InboundSession,
+        result: &InboundResult,
+    ) -> Result<(), RoomKitError> {
+        let Some(event) = result.event.as_ref().filter(|_| !result.blocked) else {
+            return Ok(());
+        };
+        let Some(binding) = self
+            .store()
+            .get_binding(&event.room_id, &channel_id)
+            .await?
+        else {
+            return Ok(());
+        };
+        channel
+            .connect_session(session, event.room_id.clone(), binding)
+            .await
+            .map_err(|err| RoomKitError::Channel {
+                channel_id,
+                error: crate::turns::record_of(err.as_ref()),
+            })
     }
 
     /// Capture and charge the room's current work once. A scoped read comes

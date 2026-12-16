@@ -21,6 +21,12 @@ use crate::kit::addresses::channel_recipient;
 /// writes the addresses a router compares (RFC §5.7), and how it takes a
 /// room's turns (RFC §6.4). Only the kit makes one.
 pub trait RegisteredChannel: sealed::Sealed + Debug + Send + Sync {
+    /// Observe the registered channel's protocol traffic.
+    fn on_trace(&self, callback: crate::TraceObserver, options: crate::OnTraceOptions);
+    /// Whether the registered channel has protocol observers.
+    fn trace_enabled(&self) -> bool;
+    /// Deliver one trace through the channel's observers.
+    fn emit_trace(&self, trace: crate::model::ProtocolTrace);
     /// The same model host exposed by the registered channel instance.
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost>;
     /// The channel's id.
@@ -84,6 +90,15 @@ impl Debug for Registered {
 }
 
 impl RegisteredChannel for Registered {
+    fn on_trace(&self, callback: crate::TraceObserver, options: crate::OnTraceOptions) {
+        self.channel.add_trace(callback, options);
+    }
+    fn trace_enabled(&self) -> bool {
+        self.channel.traces_enabled()
+    }
+    fn emit_trace(&self, trace: crate::model::ProtocolTrace) {
+        self.channel.report_trace(trace);
+    }
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         self.channel.realtime_model_host()
     }

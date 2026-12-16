@@ -43,6 +43,7 @@ const PROCESS: &[&str] = &["id", "verification_policy", "store", "close_grace_ms
 const EVENT_HANDLER: &[&str] = &["event", "reactions"];
 const EVENT_HANDLER_REACTION: &[&str] = &["when", "repeat", "registers", "spawn", "gate", "do"];
 const KIT: &[&str] = &[
+    "scoring",
     "error_classes",
     "telemetry",
     "max_chain_depth",
@@ -542,6 +543,7 @@ const EXPECT: &[&str] = &[
     "continuations",
     "speak_turns",
     "thinker_calls",
+    "trace_callbacks",
     "classifier_calls",
     "external_handlers",
     "executors",
@@ -645,6 +647,7 @@ fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
         | "kit_executor.closed"
         | "kit_executor.executor_id"
         | "executors" => &[],
+        "parse_voice_session" => &["session", "channel_id", "metadata"],
         "process_inbound" => &["message", "room_id", "defer_delivery"],
         "delivery.cancel" => &["of", "reason", "timeout_ms"],
         "delivery.wait" => &["of"],
@@ -779,6 +782,7 @@ fn executor_setup(setup: &Value, found: &mut Vec<String>) {
                 "gate",
                 "builds",
                 "max_channels",
+                "scoring",
                 "media_resolver",
                 "attached_media",
                 "hooks",
@@ -986,7 +990,14 @@ fn strategies(setup: &Value, found: &mut Vec<String>) {
         );
         optional(
             &strategy["discussion"]["dispatch"],
-            crate::discussion_calls::DISPATCH,
+            if strategy["discussion"]["dispatch"]
+                .get("classifier")
+                .is_some()
+            {
+                &["classifier", "threshold", "max_agents", "recent"]
+            } else {
+                crate::discussion_calls::DISPATCH
+            },
             &format!("{path}.discussion.dispatch"),
             found,
         );

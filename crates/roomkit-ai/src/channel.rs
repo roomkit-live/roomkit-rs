@@ -482,7 +482,27 @@ impl fmt::Debug for AiChannelOptions {
 /// no inbound message. Cloning it shares its provider, its tools, its
 /// skills, its system prompt, its running loops and the author images its
 /// provider refused.
+///
+/// Choose exactly one way to serve a turn (§6.4). Both invalid calls
+/// are rejected before a channel can be registered.
+///
+/// ```compile_fail,E0061
+/// # use roomkit::model::ChannelId;
+/// # use roomkit_ai::{AiChannel, AiChannelOptions, MockAiProvider};
+/// # fn missing(id: ChannelId) {
+/// AiChannel::<MockAiProvider>::new(id, AiChannelOptions::default());
+/// # }
+/// ```
+///
+/// ```compile_fail,E0061
+/// # use roomkit::model::ChannelId;
+/// # use roomkit_ai::{AiChannel, AiChannelOptions, AiRouter, MockAiProvider};
+/// # fn both(id: ChannelId, model: MockAiProvider, router: impl AiRouter) {
+/// AiChannel::new(id, model, router, AiChannelOptions::default());
+/// # }
+/// ```
 pub struct AiChannel<P> {
+    traces: roomkit::ChannelTraces,
     owner: Arc<RwLock<ChannelOwner>>,
     channel_id: ChannelId,
     capabilities: ChannelCapabilities,
@@ -630,6 +650,7 @@ impl<P> Clone for AiChannel<P> {
             toolbox: Arc::clone(&self.toolbox),
             host_tools: Arc::clone(&self.host_tools),
             owner: Arc::clone(&self.owner),
+            traces: self.traces.clone(),
             tool_handler: Arc::clone(&self.tool_handler),
             policy: self.policy.clone(),
             speech: Arc::clone(&self.speech),
@@ -848,6 +869,7 @@ impl<P: AiProvider> AiChannel<P> {
             toolbox: Arc::new(surface.toolbox),
             host_tools: Arc::new(surface.host_tools),
             owner: Arc::default(),
+            traces: roomkit::ChannelTraces::default(),
             tool_handler: surface.tool_handler,
             policy,
             speech: Arc::new(speech),
@@ -2228,6 +2250,9 @@ impl<P: AiProvider> Channel for AiChannel<P> {
             .map(|handler| handler.state().bridge())
     }
 
+    fn channel_traces(&self) -> Option<&roomkit::ChannelTraces> {
+        Some(&self.traces)
+    }
     fn channel_id(&self) -> ChannelId {
         self.channel_id.clone()
     }

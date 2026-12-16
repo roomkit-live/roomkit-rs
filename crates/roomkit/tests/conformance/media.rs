@@ -92,3 +92,44 @@ fn decoded(text: &str) -> Option<Vec<u8>> {
     }
     Some(bytes)
 }
+
+pub(crate) fn voice_session(
+    spec: &Value,
+) -> Result<std::sync::Arc<roomkit::voice::VoiceSession>, String> {
+    use crate::calls::{field, optional};
+    use roomkit::voice::{VoiceSession, VoiceSessionOptions};
+    Ok(std::sync::Arc::new(VoiceSession::new(
+        field(spec, "id")?,
+        field(spec, "room_id")?,
+        field(spec, "participant_id")?,
+        field(spec, "channel_id")?,
+        VoiceSessionOptions {
+            metadata: optional(spec, "metadata")?.unwrap_or_default(),
+            ..Default::default()
+        },
+    )))
+}
+
+pub(crate) fn snapshot(session: &roomkit::model::InboundSession) -> Result<Value, String> {
+    let s = session
+        .downcast::<roomkit::voice::VoiceSession>()
+        .ok_or("expected the original voice session")?;
+    Ok(
+        json!({"id":s.id,"room_id":s.room_id,"participant_id":s.participant_id,"channel_id":s.channel_id,"metadata":*lock(&s.metadata)}),
+    )
+}
+
+pub(crate) fn parse_session(spec: &Value) -> Result<Value, String> {
+    use crate::calls::{field, optional};
+    use roomkit::voice::{ParseVoiceSessionOptions, parse_voice_session};
+    let message = parse_voice_session(
+        voice_session(&spec["session"])?,
+        field(spec, "channel_id")?,
+        ParseVoiceSessionOptions {
+            metadata: optional(spec, "metadata")?,
+        },
+    );
+    let mut result = crate::calls::dump(&message);
+    result["session"] = snapshot(message.session.as_ref().ok_or("voice session missing")?)?;
+    Ok(result)
+}

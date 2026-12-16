@@ -76,6 +76,7 @@ mod stt_provider;
 mod distributed_executors;
 const EXECUTOR_PASS: Option<scenarios::ExecutorPass> = Some(distributed_executors::run);
 
+mod protocol_trace;
 mod room_recording;
 mod scripted;
 mod served_call_tests;

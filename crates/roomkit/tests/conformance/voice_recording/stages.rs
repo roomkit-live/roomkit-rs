@@ -196,6 +196,7 @@ impl Vad {
 type BargeIn = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
 
 pub(super) struct Transport {
+    pub(crate) trace: Mutex<Option<crate::protocol_trace::Emitter>>,
     pub(super) video: std::sync::OnceLock<av::Video>,
     pub(super) connection: transport::Connection,
     pub(super) ids: Mutex<HashMap<String, String>>,
@@ -215,6 +216,9 @@ pub(super) struct Transport {
     pub(super) playing: watch::Sender<Option<String>>,
 }
 impl roomkit::voice::VoiceBackend for Transport {
+    fn set_trace_emitter(&self, emitter: Option<crate::protocol_trace::Emitter>) {
+        *lock(&self.trace) = emitter;
+    }
     fn name(&self) -> &'static str {
         "playback"
     }

@@ -14,6 +14,7 @@ use crate::model::{
 /// the same channel.
 #[derive(Clone, Debug)]
 pub struct DeclaredChannel {
+    traces: crate::ChannelTraces,
     declaration: ChannelDeclaration,
 }
 
@@ -32,7 +33,10 @@ impl DeclaredChannel {
                 repr(declaration.channel_id.as_str())
             )));
         }
-        Ok(Self { declaration })
+        Ok(Self {
+            traces: crate::ChannelTraces::default(),
+            declaration,
+        })
     }
 
     /// Whether the declared agent carries a thinker (§6.4).
@@ -104,6 +108,9 @@ impl DeclaredChannel {
 }
 
 impl Channel for DeclaredChannel {
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        Some(&self.traces)
+    }
     fn channel_id(&self) -> ChannelId {
         self.declaration.channel_id.clone()
     }

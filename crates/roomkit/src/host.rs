@@ -18,6 +18,7 @@ use crate::channel::{Channel, ChannelError};
 /// transcoded for what it carries (RFC §6.6).
 #[derive(Clone, Debug)]
 pub struct HostChannel {
+    traces: crate::ChannelTraces,
     channel_id: ChannelId,
 }
 
@@ -42,6 +43,7 @@ impl HostChannel {
     pub fn new(options: HostChannelOptions) -> Self {
         Self {
             channel_id: options.channel_id,
+            traces: crate::ChannelTraces::default(),
         }
     }
 }
@@ -53,6 +55,9 @@ impl Default for HostChannel {
 }
 
 impl Channel for HostChannel {
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        Some(&self.traces)
+    }
     fn channel_id(&self) -> ChannelId {
         self.channel_id.clone()
     }

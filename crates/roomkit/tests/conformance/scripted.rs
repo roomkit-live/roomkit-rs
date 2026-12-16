@@ -425,6 +425,7 @@ pub(crate) fn country_code_refused(spec: &Value) -> bool {
 
 /// A channel whose parse, turn and delivery follow the scenario's reactions.
 pub(crate) struct ScriptedChannel {
+    traces: roomkit::ChannelTraces,
     declaration: ChannelConfig,
     /// Whether its `deliver_stream` records what each generation told
     /// (README: `reads_usage`).
@@ -501,6 +502,7 @@ impl ScriptedChannel {
         declaration.chat_key = None;
         declaration.supports_streaming_delivery = spec.get("streams") == Some(&Value::Bool(true));
         Ok(Self {
+            traces: roomkit::ChannelTraces::default(),
             declaration,
             reads_usage: spec.get("reads_usage") == Some(&Value::Bool(true)),
             reads_loop_end: spec.get("reads_loop_end") == Some(&Value::Bool(true)),
@@ -563,7 +565,7 @@ impl ScriptedChannel {
             return Ok(());
         };
         let room_id = room_id.to_string();
-        run.record_room_callback(&room_id, &self.declaration.channel_id, call, binding);
+        run.record_room_callback(&room_id, &self.declaration.channel_id, call, binding, None);
         let Some(reaction) = reactions.pick(&serde_json::json!({ "room_id": room_id })) else {
             return Ok(());
         };
@@ -654,6 +656,9 @@ fn side_effects(output: &Value, room_id: &str, channel_id: &str) -> Value {
 }
 
 impl Channel for ScriptedChannel {
+    fn channel_traces(&self) -> Option<&roomkit::ChannelTraces> {
+        Some(&self.traces)
+    }
     fn channel_id(&self) -> ChannelId {
         self.declaration.channel_id.clone()
     }
@@ -848,6 +853,7 @@ impl Channel for ScriptedChannel {
                 &self.declaration.channel_id,
                 "update_binding",
                 Some(binding),
+                None,
             );
         }
         if let Some(message) = control["fail"].as_str() {
@@ -859,6 +865,27 @@ impl Channel for ScriptedChannel {
     fn restore_room_state(&self, room_id: &RoomId, state: Metadata) -> Result<(), ChannelError> {
         self.verbs.restore(room_id, state);
         Ok(())
+    }
+
+    fn connect_session(
+        &self,
+        session: roomkit::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> impl Future<Output = Result<(), ChannelError>> + Send {
+        use futures_util::FutureExt;
+        std::future::ready(session).map(move |session| {
+            if let Some(run) = self.run.upgrade() {
+                run.record_room_callback(
+                    room_id.as_str(),
+                    &self.declaration.channel_id,
+                    "connect_session",
+                    Some(&binding),
+                    Some(crate::media::snapshot(&session)?),
+                );
+            }
+            Ok(())
+        })
     }
 
     async fn on_room_attached(

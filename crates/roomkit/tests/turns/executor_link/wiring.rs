@@ -90,6 +90,7 @@ async fn wiring_retains_the_last_admitted_room_until_its_last_channel_detaches()
 }
 
 struct Env {
+    media_reads: std::sync::atomic::AtomicUsize,
     realtime: Option<Arc<dyn roomkit::realtime::RealtimeBackend>>,
     context_gate: Option<Arc<tokio::sync::Notify>>,
     rows: Vec<RoomEvent>,
@@ -106,6 +107,7 @@ impl Env {
     fn new(context: RoomContext) -> Self {
         Self {
             context,
+            media_reads: std::sync::atomic::AtomicUsize::new(0),
             unreadable: false,
             realtime: None,
             context_gate: None,
@@ -120,6 +122,17 @@ impl Env {
 }
 
 impl WiringEnv for Env {
+    fn attached_media(&self) -> Option<roomkit::AttachedMedia> {
+        self.media_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+    fn media_resolver(&self) -> Option<roomkit::MediaResolver> {
+        self.media_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+
     fn can_publish_direct<'a>(
         &'a self,
         room: &'a RoomId,
@@ -537,4 +550,52 @@ async fn an_application_supplies_the_emitter_for_each_call_with_its_original_arg
         [EmitOptions::default(), explicit]
     );
     worker.close().await;
+}
+
+#[tokio::test]
+async fn replacing_wiring_cannot_redirect_an_existing_channels_media() {
+    use roomkit::model::{ChannelType, InboundMessage, TextContent};
+    let (link, _, _) = link(false);
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await
+        .unwrap()
+        .id;
+    let first = Arc::new(Env::new(link.request.context.clone()));
+    let second = Arc::new(Env::new(link.request.context.clone()));
+    let id = link.request.channel_id.clone();
+    let source = ChannelId::new("person").unwrap();
+    kit.register_channel(roomkit::TransportChannel::new(
+        source.clone(),
+        ChannelType::WEBSOCKET,
+        roomkit::TransportChannelOptions::default(),
+    ))
+    .unwrap();
+    kit.turn_executor().use_wiring(Arc::<Env>::clone(&first));
+    let ai = AiChannel::new(
+        id.clone(),
+        ScriptedProvider::new([roomkit_ai::testing::ScriptedRound::writing(["done"])]),
+        AiChannelOptions::default(),
+    )
+    .unwrap();
+    kit.register_channel(ai).unwrap();
+    kit.turn_executor().use_wiring(Arc::<Env>::clone(&second));
+    for c in [&source, &id] {
+        kit.attach_channel(&room, c, roomkit::AttachChannelOptions::default())
+            .await
+            .unwrap();
+    }
+    kit.process_inbound(
+        InboundMessage::new(source, "alice", TextContent::new("hello")),
+        roomkit::ProcessInboundOptions {
+            room_id: Some(room),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let reads = |env: &Env| env.media_reads.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((reads(&first), reads(&second)), (2, 0));
+    kit.close().await.unwrap();
 }

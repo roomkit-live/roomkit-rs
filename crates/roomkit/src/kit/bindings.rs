@@ -113,6 +113,7 @@ impl<S: ConversationStore> RoomKit<S> {
             self.publish_presence_in_call(room_id, Some(channel_id))
                 .await?;
         }
+        self.inner.flush_traces(room_id).await;
         Ok(bound)
     }
 

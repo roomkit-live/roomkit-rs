@@ -10,7 +10,7 @@ impl TurnHost {
     /// public verb.
     #[doc(hidden)]
     pub fn media_resolver(&self) -> Option<MediaResolver> {
-        self.shared.kit.wiring()?.env.media_resolver()
+        self.wiring.as_ref()?.env.media_resolver()
     }
 
     /// The serving executor's attached-media reader
@@ -18,6 +18,6 @@ impl TurnHost {
     /// with which an AI channel's turn reads its events. Not a public verb.
     #[doc(hidden)]
     pub fn attached_media(&self) -> Option<AttachedMedia> {
-        self.shared.kit.wiring()?.env.attached_media()
+        self.wiring.as_ref()?.env.attached_media()
     }
 }

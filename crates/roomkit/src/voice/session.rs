@@ -235,3 +235,43 @@ impl VoiceSession {
         self.readiness.send_replace(*state);
     }
 }
+
+/// Normalize a voice connection into a system message (§5.12). The caller
+/// is transport provenance. Extra metadata only overrides envelope fields.
+pub fn parse_voice_session(
+    session: Arc<VoiceSession>,
+    channel_id: ChannelId,
+    options: ParseVoiceSessionOptions,
+) -> crate::model::InboundMessage {
+    use crate::model::{EventContent, EventType, InboundMessage, InboundSession, SystemContent};
+    let mut metadata = snapshot(&session.metadata);
+    let mut content = SystemContent::new("Voice session started");
+    content.code = Some("session_started".into());
+    content
+        .data
+        .insert("session_id".into(), session.id.clone().into());
+    content
+        .data
+        .insert("channel_id".into(), channel_id.as_str().into());
+    content.data.insert(
+        "caller".into(),
+        metadata.get("caller").cloned().unwrap_or_default(),
+    );
+    metadata.extend(options.metadata.unwrap_or_default());
+    let mut message = InboundMessage::new(
+        channel_id,
+        session.participant_id.as_str(),
+        EventContent::System(content),
+    );
+    message.metadata = metadata;
+    message.event_type = EventType::System;
+    message.session = Some(InboundSession::new(session));
+    message
+}
+
+/// Caller-supplied metadata for an incoming voice connection.
+#[derive(Clone, Debug, Default)]
+pub struct ParseVoiceSessionOptions {
+    /// Values overriding the session's metadata in the envelope.
+    pub metadata: Option<Metadata>,
+}

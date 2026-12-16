@@ -500,3 +500,49 @@ async fn explicit_input_start_and_raw_events_never_inject_a_prompt()
     channel.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn admission_opens_the_realtime_session_through_the_channel_trait()
+-> Result<(), roomkit::ChannelError> {
+    use roomkit::{
+        Channel,
+        voice::{ParseVoiceSessionOptions, VoiceSessionOptions, parse_voice_session},
+    };
+    let kit = roomkit::RoomKit::new(roomkit::RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let channel = RealtimeVoiceChannel::new(
+        id.clone(),
+        Arc::new(MockRealtimeProvider::default()),
+        Arc::new(MockRealtimeTransport::default()),
+        RealtimeVoiceChannelOptions::default(),
+    )?;
+    kit.register_channel(channel.clone())?;
+    let room_id = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    kit.attach_channel(&room_id, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let session = Arc::new(VoiceSession::new(
+        "call".into(),
+        room_id.clone(),
+        ParticipantId::new("alice")?,
+        id.clone(),
+        VoiceSessionOptions::default(),
+    ));
+    let message = parse_voice_session(session, id, ParseVoiceSessionOptions::default());
+    let handle = message.session.clone().unwrap();
+    kit.process_inbound(
+        message,
+        roomkit::ProcessInboundOptions {
+            room_id: Some(room_id.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(channel.get_room_sessions(&room_id).len(), 1);
+    Channel::disconnect_session(&channel, handle, room_id.clone()).await?;
+    assert_eq!(channel.get_room_sessions(&room_id).len(), 0);
+    kit.close().await?;
+    Ok(())
+}

@@ -84,6 +84,7 @@ mod structured;
 mod task_cancel;
 mod tasks;
 mod telemetry;
+mod traces;
 pub(crate) use self::addresses::named_correspondent;
 pub(crate) use telemetry::{end_identity_span, end_route_span};
 #[cfg(test)]
@@ -293,6 +294,8 @@ pub(crate) struct Inner<S> {
     store_released: AtomicBool,
     /// The backend of the kit's ephemeral events (RFC §8.4).
     pub(crate) realtime: Arc<dyn crate::realtime::RealtimeBackend>,
+    /// Traces awaiting their room context (§15.6).
+    pending_traces: traces::Pending,
     /// The kit's status bus (RFC §19.8), which the kit subscribes to.
     pub(crate) status_bus: crate::orchestration::StatusBus,
     /// The kit's subscription to its bus, when it waits for a runtime.
@@ -498,6 +501,7 @@ impl<S: ConversationStore> RoomKit<S> {
             store_released: AtomicBool::new(false),
             realtime: realtime
                 .unwrap_or_else(|| Arc::new(crate::realtime::InMemoryRealtime::default())),
+            pending_traces: traces::Pending::default(),
             status_bus: status_bus.unwrap_or_default(),
             status_subscription: status::PendingSubscription::default(),
             identity_resolver,

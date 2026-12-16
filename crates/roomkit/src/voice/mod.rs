@@ -92,7 +92,10 @@ pub(crate) use wiring::{admit, observe, within_delivery, within_event};
 pub use audio::{AudioChunk, AudioFormat, AudioFrame, AudioFrameError, AudioFrameOptions};
 #[doc(hidden)]
 pub use session::RealtimeBinding;
-pub use session::{VoiceSession, VoiceSessionEndedError, VoiceSessionOptions, VoiceSessionState};
+pub use session::{
+    ParseVoiceSessionOptions, VoiceSession, VoiceSessionEndedError, VoiceSessionOptions,
+    VoiceSessionState, parse_voice_session,
+};
 
 use std::any::Any;
 use std::future::Future;

@@ -28,6 +28,18 @@ pub struct TurnExecutor<S = InMemoryStore> {
     standalone: Option<Arc<standalone::Standalone>>,
 }
 
+impl<S: ConversationStore> From<&RoomKit<S>> for TurnExecutor<S> {
+    fn from(kit: &RoomKit<S>) -> Self {
+        kit.turn_executor()
+    }
+}
+
+impl<S> From<&TurnExecutor<S>> for TurnExecutor<S> {
+    fn from(executor: &TurnExecutor<S>) -> Self {
+        executor.clone()
+    }
+}
+
 impl<S> Clone for TurnExecutor<S> {
     fn clone(&self) -> Self {
         Self {

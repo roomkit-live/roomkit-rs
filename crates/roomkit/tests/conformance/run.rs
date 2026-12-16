@@ -733,11 +733,15 @@ impl Run {
         channel_id: &ChannelId,
         call: &str,
         binding: Option<&ChannelBinding>,
+        session: Option<Value>,
     ) {
         if !self.recording.load(Ordering::SeqCst) {
             return;
         }
         let mut item = serde_json::json!({ "call": call });
+        if let Some(session) = session {
+            item["session"] = session;
+        }
         if let Some(binding) = binding {
             item["binding"] = serde_json::to_value(binding).unwrap_or_default();
         }

@@ -55,6 +55,7 @@ roomkit = ["roomkit"]
 "roomkit::turns::wire" = ["roomkit.turns", "roomkit", "roomkit.turns.wire"]
 roomkit_ai = ["roomkit.providers.ai", "roomkit", "roomkit.tools", "roomkit.skills", "roomkit.skills.mcp", "roomkit.speaking", "roomkit.classifiers"]
 "roomkit_ai::memory" = ["roomkit.memory", "roomkit"]
+"roomkit_ai::scoring" = ["roomkit.scoring"]
 "roomkit_ai::knowledge" = ["roomkit.knowledge"]
 "roomkit_ai::image" = ["roomkit.providers.image", "roomkit"]
 "roomkit_ai::sandbox" = ["roomkit.sandbox"]
@@ -95,6 +96,8 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 # `as_str()`); any other member is a finding. An error's variants are the
 # messages of the exception it stands for.
 [rules.builtins]
+# A protocol payload is either text or binary data, as for AiMessageContent.
+"roomkit::model::TraceData" = { python = "str" }
 "roomkit::ChannelError" = { python = "Exception" }
 "roomkit::RouterError" = { python = "Exception" }
 "roomkit::identity::IdentityError" = { python = "Exception" }
@@ -922,6 +925,11 @@ rust = "roomkit::testing::kit_with_environment"
 approved = "2026-10-27"
 reason = "decision 5: Python's tests patch the clock and uuid4; the sans-IO core takes them as an input"
 
+[[exception]]
+rust = "roomkit::model::InboundSession"
+approved = "2026-12-15"
+reason = "Python passes an arbitrary live object in InboundMessage.session. Rust keeps the same shared connection and recovers its concrete type at the receiving channel."
+
 # Python names of classes in scope that Rust lacks: not in 0.x (rule 5).
 
 [[exception]]
@@ -930,17 +938,18 @@ members = ["channel_type", "category", "direction"]
 approved = "2026-10-27"
 reason = "decision 12: Python's class attributes channel_type, category and direction (channels/base.py:163-165), which the snapshot does not list, are the trait's methods: a trait holds no data"
 
-[[missing]]
-python = "roomkit.Channel"
-members = ["connect_session", "disconnect_session"]
-scope = "media"
-reason = "not in 0.x: the long-lived session an inbound message carries, a voice or video one (lot 4's list)"
 
-[[missing]]
-python = "roomkit.Channel"
-members = ["emit_trace", "on_trace", "resolve_trace_room", "trace_enabled"]
-scope = "tier1b"
-reason = "not in 0.x: protocol traces (tier 1b, RMK-1544)"
+
+[[exception]]
+rust = "roomkit::Channel"
+members = ["channel_traces"]
+approved = "2026-12-15"
+reason = "Traits cannot store observers. Each emitting channel supplies its own optional storage."
+
+[[exception]]
+rust = "roomkit::ChannelTraces"
+approved = "2026-12-15"
+reason = "The per-instance observer list Python channels inherit, provided by emitting Rust channels."
 
 [[exception]]
 rust = "roomkit::HandoffHandler"
@@ -1037,17 +1046,9 @@ params = ["work"]
 approved = "2026-11-17"
 reason = "language: the same connection block under the store module path (approved 2026-11-17)"
 
-[[missing]]
-python = "roomkit.HookTrigger"
-members = ["ON_PROTOCOL_TRACE"]
-scope = "tier1b"
-reason = "not in 0.x: protocol traces (tier 1b, RMK-1544)"
 
-[[missing]]
-python = "roomkit.InboundMessage.__init__"
-params = ["session"]
-scope = "media"
-reason = "not in 0.x: voice and video"
+
+
 
 [[exception]]
 rust = "roomkit::CascadeReport"
@@ -1500,6 +1501,18 @@ rust = "roomkit_ai::ClassifierError"
 approved = "2026-11-17"
 reason = "Construction, diagnostic and retained cause represent Python exception construction and chaining (approved speaking forms; architecture: Speaking and thinking)."
 members = ["new", "message", "with_source"]
+
+[[exception]]
+rust = "roomkit_ai::scoring::MockScorer"
+members = ["calls"]
+approved = "2026-12-15"
+reason = "Python's calls instance attribute is read as a snapshot while scorers run concurrently."
+
+[[exception]]
+rust = "roomkit_ai::scoring::ScoringHook"
+members = ["recent_scores"]
+approved = "2026-12-15"
+reason = "Python's recent_scores instance attribute is read as a snapshot while scorers run concurrently."
 
 [[exception]]
 rust = "roomkit_ai::MockClassifier"

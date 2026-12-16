@@ -257,6 +257,8 @@ pub enum HookTrigger {
     OnVideoTrackAdded,
     /// Reserved for track removal (planned in §9.2, not emitted yet).
     OnVideoTrackRemoved,
+    /// A transport emitted a trace for this room (§15.6).
+    OnProtocolTrace,
 }
 
 /// The triggers fired on the turn executor, independent of the room owner's
@@ -343,6 +345,7 @@ impl HookTrigger {
             | Self::OnVideoSessionStarted
             | Self::OnVideoSessionEnded
             | Self::OnVideoTrackAdded
+            | Self::OnProtocolTrace
             | Self::OnVideoTrackRemoved
             | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
@@ -428,6 +431,7 @@ impl HookTrigger {
             | Self::OnVideoSessionStarted
             | Self::OnVideoSessionEnded
             | Self::OnVideoTrackAdded
+            | Self::OnProtocolTrace
             | Self::OnVideoTrackRemoved
             | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
@@ -545,6 +549,7 @@ impl HookTrigger {
             | Self::OnVideoSessionStarted
             | Self::OnVideoSessionEnded
             | Self::OnVideoTrackAdded
+            | Self::OnProtocolTrace
             | Self::OnVideoTrackRemoved
             | Self::OnVideoDetection
             | Self::OnConferenceParticipantJoined
@@ -578,6 +583,7 @@ impl HookTrigger {
                 | Self::OnRealtimeDelegation
                 | Self::OnDeliveryStatus
                 | Self::OnStatusPosted
+                | Self::OnProtocolTrace
                 | Self::OnFeedback
                 | Self::OnSpeakQueue
                 | Self::OnDispatchDecision

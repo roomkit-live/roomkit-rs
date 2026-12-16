@@ -183,6 +183,33 @@ impl RealtimeAudioVideoChannel {
 }
 
 impl Channel for RealtimeAudioVideoChannel {
+    async fn connect_session(
+        &self,
+        session: roomkit::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        Channel::connect_session(&self.0, session, room_id, binding).await
+    }
+
+    async fn disconnect_session(
+        &self,
+        session: roomkit::model::InboundSession,
+        room_id: RoomId,
+    ) -> Result<(), ChannelError> {
+        Channel::disconnect_session(&self.0, session, room_id).await
+    }
+    fn channel_traces(&self) -> Option<&roomkit::ChannelTraces> {
+        self.0.channel_traces()
+    }
+    fn sync_trace_emitter(&self) {
+        self.0.sync_trace_emitter();
+    }
+    fn resolve_trace_room(&self, session_id: Option<&str>) -> Option<RoomId> {
+        self.0
+            .resolve_trace_room(session_id)
+            .or_else(|| self.1.resolve_trace_room(session_id))
+    }
     fn channel_id(&self) -> ChannelId {
         self.0.channel_id()
     }

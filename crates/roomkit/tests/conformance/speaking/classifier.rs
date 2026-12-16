@@ -3,7 +3,8 @@
 //! call takes the next of `calls`, the last repeating, records its state and
 //! questions, holds at its gate, then fails with a classifier error or
 //! answers as the public mock answers that call's script.
-use std::sync::{Arc, Weak};
+use crate::identity::RunSlot;
+use std::sync::Arc;
 
 use roomkit::ChannelError;
 use roomkit_ai::classifiers::{
@@ -22,7 +23,7 @@ use crate::run::{Run, lock};
 struct Scripted {
     calls: Vec<Value>,
     id: String,
-    run: Weak<Run>,
+    run: RunSlot,
 }
 
 impl Classifier for Scripted {
@@ -32,7 +33,7 @@ impl Classifier for Scripted {
         questions: &'a Questions,
     ) -> ClassifierFuture<'a, Answers> {
         Box::pin(async move {
-            let run = self.run.upgrade().ok_or("scripted classifier run ended")?;
+            let run = self.run.run().ok_or("scripted classifier run ended")?;
             let asked: Map<String, Value> = questions
                 .iter()
                 .map(|(name, question)| (name, question_record(&question)))
@@ -114,16 +115,27 @@ pub(crate) fn scripted(
     id: &str,
     run: &Arc<Run>,
 ) -> Result<Arc<dyn Classifier>, String> {
-    super::shape::classifier(spec)?;
     // The calls exist from the build on: `[]` proves the classifier was not asked.
     lock(&run.observed)
         .classifier_calls
         .entry(id.to_owned())
         .or_default();
+    let slot = RunSlot::default();
+    slot.set(run);
+    from_slot(spec, id, slot)
+}
+
+/// Discussion strategies are built before the harness publishes its run.
+pub(crate) fn from_slot(
+    spec: &Value,
+    id: &str,
+    run: RunSlot,
+) -> Result<Arc<dyn Classifier>, String> {
+    super::shape::classifier(spec)?;
     Ok(Arc::new(Scripted {
         calls: spec["calls"].as_array().ok_or("classifier calls")?.clone(),
         id: id.to_owned(),
-        run: Arc::downgrade(run),
+        run,
     }))
 }
 

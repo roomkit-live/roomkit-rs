@@ -1,6 +1,6 @@
 //! Scripted public speaking policies and thinkers with their actual call records.
 #[path = "speaking/classifier.rs"]
-mod classifier;
+pub(crate) mod classifier;
 #[path = "speaking/scripts.rs"]
 mod scripts;
 #[path = "speaking/shape.rs"]

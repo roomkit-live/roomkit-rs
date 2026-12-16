@@ -201,11 +201,20 @@ impl<S: ConversationStore> RoomKit<S> {
             tracing::warn!("leaving a voice session on a channel without voice support");
             return Ok(());
         };
-        let Some(input) = channel.bound_input(session) else {
+        channel.release_connection(session).await
+    }
+}
+
+impl<S: ConversationStore> VoiceChannel<S> {
+    pub(super) async fn release_connection(
+        &self,
+        session: &VoiceSession,
+    ) -> Result<(), ChannelError> {
+        let Some(input) = self.bound_input(session) else {
             return Ok(());
         };
         let backend = input.0.backend.clone();
-        channel.unbind_session(session);
+        self.unbind_session(session);
         if let Some(backend) = backend {
             backend.disconnect(session).await?;
         }

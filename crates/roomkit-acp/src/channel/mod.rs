@@ -202,6 +202,7 @@ impl<T> fmt::Debug for AcpChannelOptions<T> {
 /// # }
 /// ```
 pub struct AcpChannel<T: AcpTransport = StdioAcpTransport> {
+    traces: roomkit::ChannelTraces,
     shared: Arc<Shared<T>>,
 }
 
@@ -334,6 +335,7 @@ impl<T: AcpTransport> AcpChannel<T> {
         let additional_directories =
             absolute_paths(additional_directories, "additional_directories")?;
         Ok(Self {
+            traces: roomkit::ChannelTraces::default(),
             shared: Arc::new(Shared {
                 wiring: Mutex::default(),
                 connector: Arc::new(Connector::new(
@@ -385,6 +387,7 @@ impl<T: AcpTransport> Clone for AcpChannel<T> {
     /// The same channel: its connection, its sessions, its turns.
     fn clone(&self) -> Self {
         Self {
+            traces: self.traces.clone(),
             shared: Arc::clone(&self.shared),
         }
     }
@@ -501,6 +504,9 @@ impl<T: AcpTransport> Channel for AcpChannel<T> {
             .map(|handler| handler.state().bridge())
     }
 
+    fn channel_traces(&self) -> Option<&roomkit::ChannelTraces> {
+        Some(&self.traces)
+    }
     fn channel_id(&self) -> ChannelId {
         self.shared.channel_id.clone()
     }

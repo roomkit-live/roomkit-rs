@@ -979,3 +979,56 @@ fn image_models_default_as_python() {
     // roomkit.ImageOptions.__init__(quality) = None, and every other control
     assert_eq!(ImageOptions::default().supplied(), Vec::<&str>::new());
 }
+
+#[test]
+fn scoring_defaults() {
+    use roomkit_ai::scoring::{
+        MockScorerOptions, QualityReport, ReportMultiOptions, ReportOptions, Score, ScoreOptions,
+        ScoringHookOptions,
+    };
+    let input = ScoreOptions::default();
+    // roomkit.scoring.ConversationScorer.score(usage) = None
+    // roomkit.scoring.MockScorer.score(usage) = None
+    assert!(input.usage.is_none());
+    // roomkit.scoring.ConversationScorer.score(thinking) = ''
+    // roomkit.scoring.MockScorer.score(thinking) = ''
+    assert_eq!(input.thinking, "");
+    let options: ScoringHookOptions = ScoringHookOptions::default();
+    // roomkit.scoring.ScoringHook.__init__(store) = None
+    assert!(options.store.is_none());
+    // roomkit.scoring.ScoringHook.__init__(max_recent) = 100
+    assert_eq!(options.max_recent, 100);
+    // roomkit.scoring.MockScorer.__init__(scores) = None
+    assert!(MockScorerOptions::default().scores.is_none());
+    let rating = Score::new(0.5, "relevance");
+    // roomkit.scoring.Score.__init__(reason) = ''
+    assert_eq!(rating.reason, "");
+    // roomkit.scoring.Score.__init__(metadata) = <factory>
+    assert!(rating.metadata.is_empty());
+    // roomkit.scoring.QualityTracker.report(window_hours) = None
+    assert!(ReportOptions::default().window_hours.is_none());
+    // roomkit.scoring.QualityTracker.report_multi(window_hours) = None
+    assert!(ReportMultiOptions::default().window_hours.is_none());
+    let report = QualityReport::new(roomkit::model::RoomId::new("r").unwrap(), 0.0, 0, 0.0);
+    // roomkit.scoring.QualityReport.__init__(dimensions) = <factory>
+    assert!(report.dimensions.is_empty());
+    // roomkit.scoring.QualityReport.__init__(worst_dimension) = ''
+    assert_eq!(report.worst_dimension, "");
+    // roomkit.scoring.QualityReport.__init__(best_dimension) = ''
+    assert_eq!(report.best_dimension, "");
+    // roomkit.scoring.QualityReport.__init__(feedback_count) = 0
+    assert_eq!(report.feedback_count, 0);
+    // roomkit.scoring.QualityReport.__init__(feedback_avg) = 0.0
+    assert!(report.feedback_avg.abs() < f64::EPSILON);
+}
+
+#[test]
+fn discussion_classifier_defaults() {
+    let settings = roomkit_ai::ClassifierDispatchPolicyOptions::default();
+    // roomkit.ClassifierDispatchPolicy.__init__(threshold) = 0.5
+    assert!((settings.threshold - 0.5).abs() < f64::EPSILON);
+    // roomkit.ClassifierDispatchPolicy.__init__(max_agents) = 2
+    assert_eq!(settings.max_agents, 2);
+    // roomkit.ClassifierDispatchPolicy.__init__(recent) = 8
+    assert_eq!(settings.recent, 8);
+}

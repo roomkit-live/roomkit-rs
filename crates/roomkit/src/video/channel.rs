@@ -94,6 +94,7 @@ struct Shutdown {
     complete: bool,
 }
 struct Inner {
+    traces: crate::ChannelTraces,
     combined: bool,
     id: ChannelId,
     backend: Arc<dyn VideoBackend>,
@@ -135,6 +136,7 @@ impl VideoChannel {
         let pipeline = VideoPipeline::new(options.pipeline.take().unwrap_or_default());
         let bridge = options.bridge.take().map(|c| VideoBridge::new(Some(c)));
         let channel = Self(Arc::new(Inner {
+            traces: crate::ChannelTraces::default(),
             combined,
             id: channel_id,
             backend,
@@ -243,6 +245,37 @@ impl Channel for VideoChannel {
     }
     fn turn_wiring(&self) -> Option<TurnWiring> {
         self.0.wiring.get().cloned()
+    }
+    async fn connect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        let video = session
+            .downcast::<VideoSession>()
+            .ok_or("expected a video session")?;
+        self.connect_session(&video, &room_id, binding).await
+    }
+    async fn disconnect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+    ) -> Result<(), ChannelError> {
+        let video = session
+            .downcast::<VideoSession>()
+            .ok_or("expected a video session")?;
+        self.disconnect_session(&video, &room_id).await
+    }
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        Some(&self.0.traces)
+    }
+    fn sync_trace_emitter(&self) {
+        self.backend()
+            .set_trace_emitter(self.0.traces.emitter(self.channel_id()));
+    }
+    fn resolve_trace_room(&self, session_id: Option<&str>) -> Option<RoomId> {
+        Self::resolve_trace_room(self, session_id)
     }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()

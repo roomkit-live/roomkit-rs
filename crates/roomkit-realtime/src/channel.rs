@@ -168,6 +168,7 @@ pub(crate) struct Sessions {
 }
 
 pub(crate) struct Inner {
+    traces: roomkit::ChannelTraces,
     pub(crate) video: Option<crate::av::Video>,
     pub(crate) conference: Option<crate::conference::Settings>,
     pub(crate) server_instructions: roomkit_ai::ServerInstructions,
@@ -260,6 +261,7 @@ impl RealtimeVoiceChannel {
             instructions.add(label, text.as_deref())?;
         }
         let inner = Arc::new(Inner {
+            traces: roomkit::ChannelTraces::default(),
             conference,
             video,
             server_instructions: instructions,
@@ -444,6 +446,29 @@ impl RealtimeVoiceChannel {
 }
 
 impl Channel for RealtimeVoiceChannel {
+    async fn connect_session(
+        &self,
+        session: roomkit::model::InboundSession,
+        room_id: RoomId,
+        binding: roomkit::model::ChannelBinding,
+    ) -> Result<(), ChannelError> {
+        let call = session
+            .downcast::<VoiceSession>()
+            .ok_or("expected a realtime voice session")?;
+        self.connect_session(call, room_id, &binding).await
+    }
+
+    async fn disconnect_session(
+        &self,
+        session: roomkit::model::InboundSession,
+        room_id: RoomId,
+    ) -> Result<(), ChannelError> {
+        let call = session
+            .downcast::<VoiceSession>()
+            .ok_or("expected a realtime voice session")?;
+        self.disconnect_session(&call, &room_id).await;
+        Ok(())
+    }
     fn human_input_handler(&self) -> Option<roomkit::human_input::HumanInputHandler> {
         Some(self.0.human.as_ref()?.handler.handler().clone())
     }
@@ -455,6 +480,17 @@ impl Channel for RealtimeVoiceChannel {
 
     fn realtime_model_host(&self) -> Option<&dyn roomkit::RealtimeModelHost> {
         Some(self)
+    }
+    fn channel_traces(&self) -> Option<&roomkit::ChannelTraces> {
+        Some(&self.0.traces)
+    }
+    fn sync_trace_emitter(&self) {
+        self.0
+            .transport
+            .set_trace_emitter(self.0.traces.emitter(self.channel_id()));
+    }
+    fn resolve_trace_room(&self, session_id: Option<&str>) -> Option<RoomId> {
+        self.session_rooms().remove(session_id?)
     }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()

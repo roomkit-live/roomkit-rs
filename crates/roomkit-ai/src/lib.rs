@@ -79,7 +79,9 @@
 mod agent;
 mod author_images;
 mod channel;
+mod classifier_dispatch;
 pub mod classifiers;
+pub use classifier_dispatch::{ClassifierDispatchPolicy, ClassifierDispatchPolicyOptions};
 mod continuation;
 mod decimal_digits;
 mod numeric_literal;
@@ -104,6 +106,7 @@ pub use author_images::ImageResolver;
 mod handoff;
 mod rows;
 pub mod sandbox;
+pub mod scoring;
 mod server_instructions;
 #[doc(hidden)]
 pub use server_instructions::ServerInstructions;

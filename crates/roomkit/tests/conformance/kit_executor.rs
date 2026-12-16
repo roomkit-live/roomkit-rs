@@ -306,3 +306,13 @@ async fn agent_presence(run: &Run, spec: &Value) -> Result<Called, Unreadable> {
     };
     Ok(finish(run, "agent_presence", outcome, crate::calls::dump))
 }
+
+pub(crate) fn scorer() -> roomkit_ai::scoring::ScoringHook {
+    use roomkit_ai::scoring::{MockScorer, ScoringHook};
+    ScoringHook::new(
+        vec![Arc::new(MockScorer::new(
+            roomkit_ai::scoring::MockScorerOptions::default(),
+        ))],
+        roomkit_ai::scoring::ScoringHookOptions::default(),
+    )
+}

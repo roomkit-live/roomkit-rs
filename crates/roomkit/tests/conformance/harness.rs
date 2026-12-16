@@ -447,6 +447,11 @@ pub(crate) fn process_options<S>(options: RoomKitOptions<S>, process: &Value) ->
 }
 
 async fn set_up(run: &Arc<Run>, setup: &Value) -> Result<(), String> {
+    if setup["kit"]["scoring"] == true {
+        crate::kit_executor::scorer()
+            .attach(run.kit())
+            .map_err(|e| e.to_string())?;
+    }
     run.capture.setup(&setup["capture_sources"])?;
     run.auditors
         .set_up(&setup["session_auditor"], &setup["audit_files"], run.kit())?;

@@ -454,6 +454,9 @@ impl<P: AiProvider> Channel for Agent<P> {
         self.channel.external_tool_bridge()
     }
 
+    fn channel_traces(&self) -> Option<&roomkit::ChannelTraces> {
+        self.channel.channel_traces()
+    }
     fn channel_id(&self) -> ChannelId {
         self.channel.channel_id()
     }

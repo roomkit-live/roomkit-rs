@@ -245,6 +245,48 @@ pub trait Channel: Send + Sync + 'static {
     /// Python's `channel_id`, set by its constructor.
     fn channel_id(&self) -> ChannelId;
 
+    /// Supply one observer list per channel instance when emitting protocol traces.
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        None
+    }
+
+    /// True when a local callback or the framework listens to this channel.
+    fn trace_enabled(&self) -> bool {
+        self.channel_traces()
+            .is_some_and(crate::ChannelTraces::enabled)
+    }
+
+    /// Observe matching traces. Return None for synchronous work or a boxed
+    /// future to schedule independently of the transport.
+    fn on_trace(
+        &self,
+        callback: impl Fn(crate::model::ProtocolTrace) -> crate::channel_traces::Work
+        + Send
+        + Sync
+        + 'static,
+        options: crate::OnTraceOptions,
+    ) {
+        if let Some(traces) = self.channel_traces() {
+            traces.add(Arc::new(callback), options);
+            self.sync_trace_emitter();
+        }
+    }
+
+    /// Observe traffic locally and, when resolved, in its room.
+    fn emit_trace(&self, trace: crate::model::ProtocolTrace) {
+        if let Some(traces) = self.channel_traces() {
+            traces.emit(trace);
+        }
+    }
+
+    /// Resolve a transport session that has no explicit room on its trace.
+    fn resolve_trace_room(&self, _session_id: Option<&str>) -> Option<RoomId> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn sync_trace_emitter(&self) {}
+
     /// Give an application channel its worker's context readers and event outlets.
     #[doc(hidden)]
     fn set_turn_wiring(&self, _wiring: crate::turns::TurnWiring) {}
@@ -559,6 +601,26 @@ pub trait Channel: Send + Sync + 'static {
         async { Ok(()) }
     }
 
+    /// Connect the admitted message's session to its current binding (§10.1 step 12).
+    /// A stateless channel has nothing to do.
+    fn connect_session(
+        &self,
+        _session: crate::model::InboundSession,
+        _room_id: RoomId,
+        _binding: ChannelBinding,
+    ) -> impl Future<Output = Result<(), ChannelError>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Release a connection on remote disconnect (§6.1).
+    fn disconnect_session(
+        &self,
+        _session: crate::model::InboundSession,
+        _room_id: RoomId,
+    ) -> impl Future<Output = Result<(), ChannelError>> + Send {
+        async { Ok(()) }
+    }
+
     /// Lets go of what [`on_room_attached`](Channel::on_room_attached)
     /// established, and of everything the channel keeps for the room (RFC
     /// §6.1 `on_room_detached`): the kit's detach calls it once the binding
@@ -864,6 +926,11 @@ pub(crate) type BoxFuture<'call, T> = Pin<Box<dyn Future<Output = T> + Send + 'c
 /// A [`Channel`] behind a trait object, so the kit holds channels of any
 /// type: its calls, and the synchronous members a router reads.
 pub(crate) trait DynChannel: Send + Sync + std::any::Any {
+    fn add_trace(&self, callback: crate::TraceObserver, options: crate::OnTraceOptions);
+    fn traces_enabled(&self) -> bool;
+    fn report_trace(&self, trace: crate::model::ProtocolTrace);
+    fn trace_handler(&self, forward: Option<crate::channel_traces::Forward>);
+    fn trace_room(&self, id: &str) -> Option<RoomId>;
     fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>>;
     fn classic_greeting<'a>(
         &'a self,
@@ -937,6 +1004,12 @@ pub(crate) trait DynChannel: Send + Sync + std::any::Any {
         binding: ChannelBinding,
     ) -> BoxFuture<'_, Result<(), ChannelError>>;
 
+    fn connect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> BoxFuture<'_, Result<(), ChannelError>>;
     fn on_room_detached(&self, room_id: RoomId) -> BoxFuture<'_, Result<(), ChannelError>>;
 
     fn on_room_event(
@@ -994,6 +1067,24 @@ pub(crate) trait DynChannel: Send + Sync + std::any::Any {
 }
 
 impl<C: Channel> DynChannel for C {
+    fn add_trace(&self, callback: crate::TraceObserver, options: crate::OnTraceOptions) {
+        self.on_trace(move |t| callback(t), options);
+    }
+    fn traces_enabled(&self) -> bool {
+        self.trace_enabled()
+    }
+    fn report_trace(&self, trace: crate::model::ProtocolTrace) {
+        self.emit_trace(trace);
+    }
+    fn trace_handler(&self, forward: Option<crate::channel_traces::Forward>) {
+        if let Some(traces) = self.channel_traces() {
+            traces.enable(forward);
+            self.sync_trace_emitter();
+        }
+    }
+    fn trace_room(&self, id: &str) -> Option<RoomId> {
+        self.resolve_trace_room(Some(id))
+    }
     fn session_agent(&self) -> Option<Arc<dyn crate::voice::orchestration::SessionAgent>> {
         Channel::session_agent(self)
     }
@@ -1129,6 +1220,14 @@ impl<C: Channel> DynChannel for C {
         Box::pin(Channel::on_room_attached(self, room_id, binding))
     }
 
+    fn connect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> BoxFuture<'_, Result<(), ChannelError>> {
+        Box::pin(Channel::connect_session(self, session, room_id, binding))
+    }
     fn on_room_detached(&self, room_id: RoomId) -> BoxFuture<'_, Result<(), ChannelError>> {
         Box::pin(Channel::on_room_detached(self, room_id))
     }

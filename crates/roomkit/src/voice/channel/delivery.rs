@@ -18,6 +18,30 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 impl<S: ConversationStore> Channel for VoiceChannel<S> {
+    fn connect_session(
+        &self,
+        session: crate::model::InboundSession,
+        room_id: RoomId,
+        binding: ChannelBinding,
+    ) -> impl Future<Output = Result<(), ChannelError>> + Send {
+        use futures_util::FutureExt;
+        future::ready(session).map(move |session| {
+            let voice = session
+                .downcast::<crate::voice::VoiceSession>()
+                .ok_or("expected a voice session")?;
+            self.bind_session(voice, &room_id, binding).map(drop)
+        })
+    }
+    async fn disconnect_session(
+        &self,
+        session: crate::model::InboundSession,
+        _room_id: RoomId,
+    ) -> Result<(), ChannelError> {
+        let voice = session
+            .downcast::<crate::voice::VoiceSession>()
+            .ok_or("expected a voice session")?;
+        self.release_connection(&voice).await
+    }
     fn classic_greeting<'a>(
         &'a self,
         session: &'a crate::voice::VoiceSession,
@@ -38,6 +62,20 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
             room_id,
             super::WaitPlaybackDoneOptions { timeout },
         )))
+    }
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        Some(&self.0.traces)
+    }
+    fn sync_trace_emitter(&self) {
+        if let Some(backend) = self.backend() {
+            backend.set_trace_emitter(self.0.traces.emitter(self.channel_id()));
+        }
+    }
+    fn resolve_trace_room(&self, session_id: Option<&str>) -> Option<RoomId> {
+        lock(&self.0.state)
+            .sessions
+            .get(session_id?)
+            .map(|b| b.room_id.clone())
     }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()

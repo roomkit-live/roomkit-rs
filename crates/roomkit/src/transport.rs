@@ -98,6 +98,7 @@ use crate::telemetry::{Attr, OpenSpan, SpanKind, StartSpanOptions, current_kit_t
 /// ```
 #[derive(Clone, Debug)]
 pub struct TransportChannel {
+    traces: crate::ChannelTraces,
     channel_id: ChannelId,
     channel_type: ChannelType,
     provider: Option<TransportProvider>,
@@ -162,6 +163,7 @@ impl TransportChannel {
         let requires_recipient = options.requires_recipient && addressing.recipient_key.is_some();
         Self {
             channel_id,
+            traces: crate::ChannelTraces::default(),
             channel_type,
             provider: options.provider,
             capabilities: options.capabilities.unwrap_or_default(),
@@ -186,6 +188,9 @@ impl TransportChannel {
 }
 
 impl Channel for TransportChannel {
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        Some(&self.traces)
+    }
     fn channel_id(&self) -> ChannelId {
         self.channel_id.clone()
     }

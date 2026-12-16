@@ -361,6 +361,16 @@ impl ObservedPayload for SpeakQueueEvent {
     }
 }
 
+impl ObservedPayload for crate::model::ProtocolTrace {
+    fn handler(kept: &Kept) -> Option<Arc<dyn HookHandler<Self>>> {
+        if let Kept::Turn(hook) = kept {
+            hook.handler::<Self>()
+        } else {
+            None
+        }
+    }
+}
+
 impl ObservedPayload for DispatchDecisionEvent {
     fn handler(kept: &Kept) -> Option<Arc<dyn HookHandler<Self>>> {
         match kept {
@@ -619,6 +629,17 @@ impl<S: ConversationStore> Inner<S> {
             self.run_observers(bodies, &context.room.id),
         )
         .await;
+    }
+
+    pub(super) fn observe_trace(
+        self: &Arc<Self>,
+        trace: crate::model::ProtocolTrace,
+        context: RoomContext,
+    ) {
+        let observers = self.observers(HookTrigger::OnProtocolTrace, &context.room.id);
+        if !observers.is_empty() {
+            self.observe(observers, trace, context, async {});
+        }
     }
 
     /// Starts the `ON_SPEAK_QUEUE` hooks on one change of a room's queue, and

@@ -102,6 +102,7 @@ pub(crate) struct Observed {
     pub(crate) continuations: BTreeMap<String, Vec<Value>>,
     pub(crate) speak_turns: BTreeMap<String, Vec<Value>>,
     pub(crate) thinker_calls: BTreeMap<String, Vec<Value>>,
+    pub(crate) trace_callbacks: BTreeMap<String, Vec<Value>>,
     pub(crate) classifier_calls: BTreeMap<String, Vec<Value>>,
     /// What each scripted ACP agent received, by its channel.
     pub(crate) acp_wire: BTreeMap<String, Vec<Value>>,
@@ -281,7 +282,7 @@ impl Normalizer {
 
     fn value_under(&mut self, value: &Value, key: Option<&str>) -> Value {
         match value {
-            Value::Object(object) => self.object(object),
+            Value::Object(object) => self.object(object, key),
             Value::Array(items) => Value::Array(
                 items
                     .iter()
@@ -293,10 +294,13 @@ impl Normalizer {
         }
     }
 
-    fn object(&mut self, object: &Map<String, Value>) -> Value {
+    fn object(&mut self, object: &Map<String, Value>, member: Option<&str>) -> Value {
         // A participant's or an identity's id is the scenario's own (RFC
         // §5.5, §5.6), and an ACP option's id, are not event ids.
-        let own_id = object.contains_key("identification")
+        let own_id = (member == Some("session")
+            && object.contains_key("participant_id")
+            && object.contains_key("channel_id"))
+            || object.contains_key("identification")
             || (object.get("scope").is_some_and(|scope| scope == "room")
                 && object.contains_key("id"))
             || object.contains_key("channel_addresses")

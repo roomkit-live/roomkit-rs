@@ -70,7 +70,7 @@ pub use identity::{Identity, IdentityHookResult, IdentityResult};
 pub use ids::{
     ChannelId, EventId, HOST_CHANNEL_ID, IdentityId, ObservationId, ParticipantId, RoomId, TaskId,
 };
-pub use inbound::InboundMessage;
+pub use inbound::{InboundMessage, InboundSession};
 pub use output::{ChannelOutput, ErrorRecord};
 pub use participant::{
     IdentificationStatus, Participant, ParticipantRole, ParticipantStatus, VerificationStatus,

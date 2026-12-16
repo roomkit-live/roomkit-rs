@@ -212,3 +212,74 @@ async fn refusing_an_ended_direct_session_leaves_the_slot_free() -> Result<(), C
 
 #[path = "join/kit.rs"]
 mod kit;
+
+#[tokio::test]
+async fn deferred_inbound_keeps_the_live_connection_out_of_the_wire_message()
+-> Result<(), ChannelError> {
+    use roomkit::voice::parse_voice_session;
+    use roomkit::{
+        Channel, ProcessInboundOptions,
+        model::{EventType, InboundMessage},
+    };
+    let kit = RoomKit::new(roomkit::RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let calls = Arc::new(Calls::default());
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::<Calls>::clone(&calls)),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let room = kit
+        .create_room(roomkit::CreateRoomOptions::default())
+        .await?
+        .id;
+    kit.attach_channel(&room, &id, roomkit::AttachChannelOptions::default())
+        .await?;
+    let session = Arc::new(VoiceSession::new(
+        "call".into(),
+        RoomId::new("lobby")?,
+        ParticipantId::new("alice")?,
+        id.clone(),
+        VoiceSessionOptions::default(),
+    ));
+    let message = parse_voice_session(
+        Arc::clone(&session),
+        id,
+        roomkit::voice::ParseVoiceSessionOptions::default(),
+    );
+    let handle = message.session.clone().unwrap();
+    assert!(Arc::ptr_eq(
+        &session,
+        &handle.downcast::<VoiceSession>().unwrap()
+    ));
+    assert!(handle.downcast::<String>().is_none());
+    let mut wire = serde_json::to_value(&message)?;
+    assert!(wire.get("session").is_none());
+    wire["session"] = json!({"id":"forged"});
+    assert!(
+        serde_json::from_value::<InboundMessage>(wire)?
+            .session
+            .is_none()
+    );
+    let result = kit
+        .process_inbound(
+            message,
+            ProcessInboundOptions {
+                room_id: Some(room.clone()),
+                defer_delivery: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(voice.bound_input(&session).is_some());
+    assert_eq!(result.event.unwrap().r#type, EventType::System);
+    result.delivery.unwrap().wait().await?;
+    Channel::disconnect_session(&voice, handle, room).await?;
+    assert!(voice.bound_input(&session).is_none());
+    tokio::time::timeout(Duration::from_secs(1), calls.disconnected.notified()).await?;
+    kit.close().await?;
+    Ok(())
+}

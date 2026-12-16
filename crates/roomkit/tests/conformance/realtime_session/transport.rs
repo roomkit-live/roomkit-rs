@@ -31,6 +31,7 @@ pub(super) fn provider_calls(calls: &[MockCall]) -> Vec<Value> {
 
 #[derive(Default)]
 pub(crate) struct RecordingTransport {
+    pub(crate) trace: Mutex<Option<crate::protocol_trace::Emitter>>,
     source: Option<Arc<MockCaptureSource>>,
     captured: Arc<Mutex<VecDeque<Captured>>>,
     subscriptions: Mutex<HashMap<String, CaptureSubscription>>,
@@ -68,6 +69,9 @@ impl RecordingTransport {
 }
 
 impl VoiceBackend for RecordingTransport {
+    fn set_trace_emitter(&self, emitter: Option<crate::protocol_trace::Emitter>) {
+        *lock(&self.trace) = emitter;
+    }
     fn name(&self) -> &str {
         self.mock.name()
     }

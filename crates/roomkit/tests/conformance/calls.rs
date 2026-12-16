@@ -146,6 +146,7 @@ pub(crate) async fn call(
     let name = spec["call"].as_str().unwrap_or_default();
     let event_of = |value: &Value| value.get("id").and_then(Value::as_str).map(str::to_owned);
     Ok(match name {
+        "parse_voice_session" => (Ok(crate::media::parse_session(spec)?), None),
         "process_inbound" => process_inbound(run, spec).await?,
         call if crate::video::arguments(call).is_some() => {
             (crate::video::call(run, call, spec).await?, None)
@@ -241,7 +242,12 @@ async fn process_inbound(
     run: &std::sync::Arc<Run>,
     spec: &Value,
 ) -> Result<(Called, Option<String>), Unreadable> {
-    let message: InboundMessage = field(spec, "message")?;
+    let mut message: InboundMessage = field(spec, "message")?;
+    if let Some(session) = spec["message"].get("session").filter(|s| !s.is_null()) {
+        message.session = Some(roomkit::model::InboundSession::new(
+            crate::media::voice_session(session)?,
+        ));
+    }
     let options = ProcessInboundOptions {
         room_id: optional(spec, "room_id")?,
         organization_id: organization_id(spec),
@@ -399,6 +405,9 @@ async fn media_call(
     name: &str,
     spec: &Value,
 ) -> Option<Result<Called, Unreadable>> {
+    if crate::protocol_trace::arguments(name).is_some() {
+        return Some(crate::protocol_trace::call(run, name, spec));
+    }
     let (kind, _) = media_call_spec(name)?;
     Some(match kind {
         MediaCall::Room => crate::room_recording::call(run, name, spec).await,
@@ -437,7 +446,7 @@ fn media_call_spec(name: &str) -> Option<(MediaCall, &'static [&'static str])> {
 }
 
 pub(crate) fn media_arguments(name: &str) -> Option<&'static [&'static str]> {
-    media_call_spec(name).map(|(_, args)| args)
+    crate::protocol_trace::arguments(name).or_else(|| media_call_spec(name).map(|(_, args)| args))
 }
 
 /// A process's close, a discussion's or a handoff's call, or a call of the
@@ -1286,6 +1295,7 @@ fn add_room_hook(
     let thought = turn_hook_handler::<roomkit_ai::ThoughtEvent>(hook, run);
     let speak_queue = turn_hook_handler::<roomkit::SpeakQueueEvent>(hook, run);
     let decision = turn_hook_handler::<roomkit::DispatchDecisionEvent>(hook, run);
+    let trace = payload_hook_handler::<roomkit::model::ProtocolTrace>(hook, run, "trace");
     Ok(async move {
         if let Some(router) = router {
             let added = kit.add_room_hook(&room, trigger, execution, router.as_hook(), options);
@@ -1298,63 +1308,28 @@ fn add_room_hook(
         {
             return result;
         }
+        macro_rules! add {
+            ($handler:expr) => {
+                kit.add_room_hook(&room, trigger, execution, $handler, options)
+                    .await
+            };
+        }
         let added = match (tool, trigger) {
-            (Some(tool), _) => {
-                kit.add_room_hook(&room, trigger, execution, tool, options)
-                    .await
-            }
-            (None, HookTrigger::OnStatusPosted) => {
-                kit.add_room_hook(&room, trigger, execution, status, options)
-                    .await
-            }
-            (None, HookTrigger::OnFeedback) => {
-                kit.add_room_hook(&room, trigger, execution, feedback, options)
-                    .await
-            }
-            (None, HookTrigger::OnUserInputRequired) => {
-                kit.add_room_hook(&room, trigger, execution, input, options)
-                    .await
-            }
-            (None, HookTrigger::BeforeAiGeneration) => {
-                kit.add_room_hook(&room, trigger, execution, generation, options)
-                    .await
-            }
-            (None, HookTrigger::AfterToolRound) => {
-                kit.add_room_hook(&room, trigger, execution, tool_round, options)
-                    .await
-            }
-            (None, HookTrigger::OnAiResponse) => {
-                kit.add_room_hook(&room, trigger, execution, response, options)
-                    .await
-            }
-            (None, HookTrigger::OnSpeakDecision) => {
-                kit.add_room_hook(&room, trigger, execution, speak, options)
-                    .await
-            }
-            (None, HookTrigger::OnThought) => {
-                kit.add_room_hook(&room, trigger, execution, thought, options)
-                    .await
-            }
-            (None, HookTrigger::OnPlanUpdated) => {
-                kit.add_room_hook(&room, trigger, execution, plan, options)
-                    .await
-            }
-            (None, HookTrigger::OnAiThinking) => {
-                kit.add_room_hook(&room, trigger, execution, thinking, options)
-                    .await
-            }
-            (None, HookTrigger::OnSpeakQueue) => {
-                kit.add_room_hook(&room, trigger, execution, speak_queue, options)
-                    .await
-            }
-            (None, HookTrigger::OnDispatchDecision) => {
-                kit.add_room_hook(&room, trigger, execution, decision, options)
-                    .await
-            }
-            (None, _) => {
-                kit.add_room_hook(&room, trigger, execution, event, options)
-                    .await
-            }
+            (Some(tool), _) => add!(tool),
+            (None, HookTrigger::OnStatusPosted) => add!(status),
+            (None, HookTrigger::OnFeedback) => add!(feedback),
+            (None, HookTrigger::OnUserInputRequired) => add!(input),
+            (None, HookTrigger::BeforeAiGeneration) => add!(generation),
+            (None, HookTrigger::AfterToolRound) => add!(tool_round),
+            (None, HookTrigger::OnAiResponse) => add!(response),
+            (None, HookTrigger::OnSpeakDecision) => add!(speak),
+            (None, HookTrigger::OnThought) => add!(thought),
+            (None, HookTrigger::OnPlanUpdated) => add!(plan),
+            (None, HookTrigger::OnAiThinking) => add!(thinking),
+            (None, HookTrigger::OnSpeakQueue) => add!(speak_queue),
+            (None, HookTrigger::OnProtocolTrace) => add!(trace),
+            (None, HookTrigger::OnDispatchDecision) => add!(decision),
+            (None, _) => add!(event),
         };
         added.map(drop)
     })
@@ -1393,50 +1368,67 @@ pub(crate) fn register_hook(
     if let Some(result) = crate::realtime_session::hooks::register!(run, hook, trigger, attach) {
         return Ok(result.map(drop));
     }
-    let registered = if trigger.is_tool_trigger() {
-        kit.hook(trigger, agents::tool_hook_handler(hook, run), options)
-    } else if trigger == HookTrigger::OnSessionStarted {
-        kit.hook(trigger, session_hook_handler(hook, run), options)
-    } else if trigger == HookTrigger::OnDeliveryStatus {
-        kit.hook(trigger, status_hook_handler(hook, run), options)
-    } else if trigger == HookTrigger::OnStatusPosted {
-        let handler = payload_hook_handler::<StatusEntry>(hook, run, "status_entry");
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnFeedback {
-        let handler = payload_hook_handler::<Observation>(hook, run, "observation");
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnUserInputRequired {
-        let handler = crate::input_calls::input_hook_handler(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::BeforeAiGeneration {
-        let handler = turn_hook_handler::<AiGenerationEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::AfterToolRound {
-        let handler = turn_hook_handler::<ToolRoundEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnAiResponse {
-        let handler = turn_hook_handler::<AiResponseEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnSpeakQueue {
-        let handler = turn_hook_handler::<roomkit::SpeakQueueEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnDispatchDecision {
-        let handler = turn_hook_handler::<roomkit::DispatchDecisionEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnSpeakDecision {
-        let handler = turn_hook_handler::<roomkit_ai::SpeakDecisionEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnThought {
-        let handler = turn_hook_handler::<roomkit_ai::ThoughtEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnPlanUpdated {
-        let handler = turn_hook_handler::<PlanUpdatedEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else if trigger == HookTrigger::OnAiThinking {
-        let handler = turn_hook_handler::<ThinkingEvent>(hook, run);
-        kit.hook(trigger, handler, options)
-    } else {
-        kit.hook(trigger, hook_handler(hook, run), options)
+    let registered = match trigger {
+        _ if trigger.is_tool_trigger() => {
+            kit.hook(trigger, agents::tool_hook_handler(hook, run), options)
+        }
+        HookTrigger::OnSessionStarted => {
+            kit.hook(trigger, session_hook_handler(hook, run), options)
+        }
+        HookTrigger::OnDeliveryStatus => kit.hook(trigger, status_hook_handler(hook, run), options),
+        HookTrigger::OnStatusPosted => {
+            let handler = payload_hook_handler::<StatusEntry>(hook, run, "status_entry");
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnFeedback => {
+            let handler = payload_hook_handler::<Observation>(hook, run, "observation");
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnUserInputRequired => {
+            let handler = crate::input_calls::input_hook_handler(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::BeforeAiGeneration => {
+            let handler = turn_hook_handler::<AiGenerationEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::AfterToolRound => {
+            let handler = turn_hook_handler::<ToolRoundEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnAiResponse => {
+            let handler = turn_hook_handler::<AiResponseEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnSpeakQueue => {
+            let handler = turn_hook_handler::<roomkit::SpeakQueueEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnProtocolTrace => {
+            let handler = payload_hook_handler::<roomkit::model::ProtocolTrace>(hook, run, "trace");
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnDispatchDecision => {
+            let handler = turn_hook_handler::<roomkit::DispatchDecisionEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnSpeakDecision => {
+            let handler = turn_hook_handler::<roomkit_ai::SpeakDecisionEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnThought => {
+            let handler = turn_hook_handler::<roomkit_ai::ThoughtEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnPlanUpdated => {
+            let handler = turn_hook_handler::<PlanUpdatedEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        HookTrigger::OnAiThinking => {
+            let handler = turn_hook_handler::<ThinkingEvent>(hook, run);
+            kit.hook(trigger, handler, options)
+        }
+        _ => kit.hook(trigger, hook_handler(hook, run), options),
     };
     Ok(registered.map(drop))
 }

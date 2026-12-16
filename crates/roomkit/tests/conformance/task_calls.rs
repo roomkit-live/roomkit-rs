@@ -530,6 +530,11 @@ pub(crate) fn payload_hook_handler<P: Serialize + Send + 'static>(
         let reactions = Arc::clone(&reactions);
         let (name, trigger, run) = (name.clone(), trigger.clone(), Weak::clone(&run));
         let payload = serde_json::to_value(&payload).unwrap_or_default();
+        let payload = if member == "trace" {
+            crate::protocol_trace::record(payload)
+        } else {
+            payload
+        };
         Box::pin(async move {
             let allow = HookResult::allow(AllowOptions::default());
             let Some(run) = run.upgrade() else {

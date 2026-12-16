@@ -87,6 +87,7 @@ impl<S: ConversationStore> RoomKit<S> {
             write(&self.inner.channels).insert(channel_id.clone(), channel);
             Ok::<(), RoomKitError>(())
         })?;
+        self.inner.wire_traces(channel_id.clone(), &to_wire);
         self.wire_registration(auto_greeting, inject, || {
             self.turn_executor()
                 .wiring()
@@ -134,6 +135,7 @@ impl<S: ConversationStore> RoomKit<S> {
         let Some(unregistered) = unregistered else {
             return Ok(None);
         };
+        unregistered.channel.trace_handler(None);
         self.inner.forget_owner_tools(channel_id);
         self.forget_auto_greet(channel_id);
         drop(self.inner.emit(CoreEvent::channel_unregistered(

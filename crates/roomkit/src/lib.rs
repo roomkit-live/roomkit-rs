@@ -83,9 +83,14 @@ pub use host_locks::track_host_room_lock;
 #[doc(inline)]
 pub use video::{VideoChannel, VideoChannelOptions};
 pub use voice::channel::av::{AudioVideoChannel, AudioVideoChannelOptions};
+mod channel_traces;
+#[doc(hidden)]
+pub use channel_traces::{Observer as TraceObserver, Work as TraceWork};
 mod locks;
 mod media;
 pub mod orchestration;
+mod protocol_trace;
+pub use channel_traces::{ChannelTraces, OnTraceOptions};
 pub mod providers;
 mod queues;
 mod raised;
@@ -154,20 +159,21 @@ pub mod model {
         DeliveryError, DeliveryResult, DeliveryResultStatus, DeliveryStatus, EditContent,
         EditSource, ErrorRecord, EventContent, EventDirection, EventId, EventReport, EventSource,
         EventStatus, EventType, HookAction, HookResult, IdentificationStatus, Identity,
-        IdentityHookResult, IdentityId, IdentityResult, InboundMessage, InjectedEvent, Latitude,
-        LocationContent, Longitude, MediaContent, Metadata, ModelError, Observation, ObservationId,
-        Participant, ParticipantId, ParticipantRole, ParticipantStatus, PersistencePolicy,
-        ProviderResult, RateLimit, ReportPriority, ResponseMetadata, RetryPolicy, RichContent,
-        RichFormat, Room, RoomContext, RoomEvent, RoomId, RoomStatus, RoomTimers, STANDALONE,
-        SystemContent, TURNS_KEY, Task, TaskId, TaskStatus, TemplateContent, TextContent,
-        ThreadSummary, Timestamp, ToolCallContent, ToolCallOutcome, ToolCallStatus, Verification,
-        VerificationPolicy, VerificationRequest, VerificationRequestStatus, VerificationStatus,
-        VideoContent, Visibility,
+        IdentityHookResult, IdentityId, IdentityResult, InboundMessage, InboundSession,
+        InjectedEvent, Latitude, LocationContent, Longitude, MediaContent, Metadata, ModelError,
+        Observation, ObservationId, Participant, ParticipantId, ParticipantRole, ParticipantStatus,
+        PersistencePolicy, ProviderResult, RateLimit, ReportPriority, ResponseMetadata,
+        RetryPolicy, RichContent, RichFormat, Room, RoomContext, RoomEvent, RoomId, RoomStatus,
+        RoomTimers, STANDALONE, SystemContent, TURNS_KEY, Task, TaskId, TaskStatus,
+        TemplateContent, TextContent, ThreadSummary, Timestamp, ToolCallContent, ToolCallOutcome,
+        ToolCallStatus, Verification, VerificationPolicy, VerificationRequest,
+        VerificationRequestStatus, VerificationStatus, VideoContent, Visibility,
     };
 
     #[doc(inline)]
     pub use crate::VoiceDeliveryRecord;
     pub use crate::delivery::outcome::{DeliveryOutcome, DeliveryOutcomeStatus};
+    pub use crate::protocol_trace::{ProtocolTrace, TraceData};
     pub use crate::steering::{Cancel, InjectMessage, SteeringDirective, UpdateSystemPrompt};
     pub use crate::stream::{LoopEndMarker, LoopEndReason, UsageMarker};
     #[doc(hidden)]

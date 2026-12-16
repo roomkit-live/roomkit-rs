@@ -106,6 +106,8 @@ struct Worker {
     #[serde(default)]
     telemetry: bool,
     #[serde(default)]
+    scoring: bool,
+    #[serde(default)]
     hooks: Vec<Value>,
     #[serde(default)]
     room_hooks: Vec<Value>,
@@ -256,6 +258,9 @@ impl Workers {
             )));
         }
         let executor = self.build(worker)?;
+        if worker.scoring {
+            crate::kit_executor::scorer().attach(&executor)?;
+        }
         let run = self
             .slot
             .run()

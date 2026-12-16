@@ -160,6 +160,7 @@ struct State {
 }
 
 struct Inner<S> {
+    traces: crate::ChannelTraces,
     id: ChannelId,
     backend: Arc<dyn ConferenceBackend>,
     options: ConferenceChannelOptions,
@@ -217,6 +218,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             ));
         }
         let channel = Self(Arc::new(Inner {
+            traces: crate::ChannelTraces::default(),
             id: channel_id,
             backend,
             options,
@@ -303,6 +305,9 @@ impl<S: ConversationStore> FrameworkAwareChannel<S> for ConferenceChannel<S> {
 impl<S: ConversationStore> Channel for ConferenceChannel<S> {
     fn realtime_model_host(&self) -> Option<&dyn crate::RealtimeModelHost> {
         Some(self)
+    }
+    fn channel_traces(&self) -> Option<&crate::ChannelTraces> {
+        Some(&self.0.traces)
     }
     fn channel_id(&self) -> ChannelId {
         self.0.id.clone()

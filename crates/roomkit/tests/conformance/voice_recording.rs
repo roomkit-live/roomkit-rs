@@ -478,3 +478,15 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         other => other.map(Ok).map_err(|e| e.to_string()),
     }
 }
+
+pub(crate) fn trace_emitter(
+    fixture: &Fixture,
+    participant: &str,
+) -> Option<(crate::protocol_trace::Emitter, String)> {
+    let members = lock(&fixture.sessions);
+    let member = members.get(participant)?;
+    Some((
+        lock(&fixture.transport.trace).clone()?,
+        member.session.id.clone(),
+    ))
+}
