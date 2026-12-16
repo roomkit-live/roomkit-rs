@@ -63,7 +63,7 @@ roomkit_ai = ["roomkit.providers.ai", "roomkit", "roomkit.tools", "roomkit.skill
 "roomkit_ai::classifiers" = ["roomkit.classifiers", "roomkit"]
 roomkit_mcp = ["roomkit.tools"]
 roomkit_acp = ["roomkit"]
-"roomkit::voice" = ["roomkit.voice", "roomkit", "roomkit.voice.events", "roomkit.voice.stt"]
+"roomkit::voice" = ["roomkit.voice", "roomkit", "roomkit.voice.events", "roomkit.voice.stt", "roomkit.voice.tts"]
 "roomkit::voice::pipeline" = ["roomkit.voice.pipeline", "roomkit.voice.pipeline.vad", "roomkit.voice.pipeline.denoiser", "roomkit.voice.pipeline.resampler", "roomkit.voice"]
 roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
@@ -2378,7 +2378,7 @@ reason = "language: None selects the configured voice when Python omits voice."
 
 [[exception]]
 rust = "roomkit::voice::TtsProvider::synthesize_stream"
-params = ["_voice", "_context"]
+params = ["voice", "context"]
 approved = "2026-12-03"
 reason = "language: None supplies an omitted voice or context for streamed audio."
 

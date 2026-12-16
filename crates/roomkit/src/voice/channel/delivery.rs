@@ -108,6 +108,7 @@ impl<S: ConversationStore> Channel for VoiceChannel<S> {
     }
     fn supports_streaming_delivery(&self) -> bool {
         self.0.options.backend.is_some()
+            && self.0.options.tts_mode != crate::voice::TtsMode::Batch
             && self
                 .0
                 .options

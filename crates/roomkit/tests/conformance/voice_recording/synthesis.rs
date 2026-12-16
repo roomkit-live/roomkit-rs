@@ -13,6 +13,9 @@ struct Script {
     voices: Vec<roomkit::voice::VoiceInfo>,
     supports_streaming_input: Option<bool>,
     #[serde(default)]
+    supports_sentence_synthesis: bool,
+    inline_clip: Option<String>,
+    #[serde(default)]
     context_level: roomkit::voice::TtsContextLevel,
     #[serde(default)]
     gates: Vec<Option<String>>,
@@ -27,7 +30,32 @@ pub(crate) struct Tts {
     pub(super) released: Mutex<Vec<String>>,
 }
 
+struct Clip(Arc<Tts>, String);
+impl roomkit::voice::TtsProvider for Clip {
+    fn supports_sentence_synthesis(&self) -> bool {
+        self.0.script.supports_sentence_synthesis
+    }
+    fn synthesize<'a>(
+        &'a self,
+        text: &'a str,
+        voice: Option<&'a str>,
+    ) -> VoiceFuture<'a, roomkit::model::AudioContent> {
+        Box::pin(async move {
+            lock(&self.0.calls).push(text.to_owned());
+            lock(&self.0.voices).push(voice.map(str::to_owned));
+            self.0.remember(None);
+            Ok(roomkit::model::AudioContent::new(self.1.clone())?)
+        })
+    }
+}
+
 impl Tts {
+    pub(super) fn provider(self: &Arc<Self>) -> Arc<dyn roomkit::voice::TtsProvider> {
+        match &self.script.inline_clip {
+            Some(url) => Arc::new(Clip(Arc::clone(self), url.clone())),
+            None => Arc::<Self>::clone(self),
+        }
+    }
     pub(crate) fn from_spec(run: &Arc<Run>, spec: Option<&Value>) -> Result<Self, ChannelError> {
         Ok(Self {
             run: Arc::downgrade(run),
@@ -85,6 +113,9 @@ impl roomkit::voice::TtsProvider for Tts {
         self.sentence(text, voice)
     }
 
+    fn supports_sentence_synthesis(&self) -> bool {
+        self.script.supports_sentence_synthesis
+    }
     fn supports_streaming_input(&self) -> bool {
         self.script.supports_streaming_input.unwrap_or(true)
     }

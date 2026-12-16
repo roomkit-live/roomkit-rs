@@ -43,7 +43,7 @@ impl From<String> for WavSource {
     }
 }
 impl WavSource {
-    pub(super) async fn read(self) -> Result<AudioChunk, ChannelError> {
+    pub(in crate::voice) async fn read(self) -> Result<AudioChunk, ChannelError> {
         match self {
             Self::Bytes(data) => decode(&data),
             Self::Path(path) => {

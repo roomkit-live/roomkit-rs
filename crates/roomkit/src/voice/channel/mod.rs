@@ -43,7 +43,10 @@ pub use speakers::SpeakerChangeEvent;
 pub use wav::WavSource;
 
 use super::pipeline::{AudioPipelineConfig, PipelineDebugTaps, VadProvider};
-use super::{StreamingSttAdapter, SttMode, SttProvider, TtsProvider, VoiceBackend, VoiceSession};
+use super::{
+    StreamingSttAdapter, StreamingTtsAdapter, SttMode, SttProvider, TtsMode, TtsProvider,
+    VoiceBackend, VoiceSession,
+};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
     WeakRoomKit,
@@ -86,6 +89,8 @@ pub struct VoiceChannelOptions {
     pub batch_mode: bool,
     /// Speak text delivered by the room.
     pub tts: Option<Arc<dyn TtsProvider>>,
+    /// Delivery of streamed text to the synthesizer. Defaults to automatic.
+    pub tts_mode: TtsMode,
     /// Session history offered to synthesizers that request context. Audio is opt-in.
     pub tts_context: TtsContextConfig,
     /// Optional filter applied to the spoken copy of each reply (RFC §12.2).
@@ -157,6 +162,28 @@ impl VoiceChannelOptions {
                 .channel_session(stream, native_aec, p.vad.is_some())
         });
         capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None, taps)
+    }
+
+    fn select_tts(&mut self) -> Result<(), ChannelError> {
+        let Some(tts) = &self.tts else {
+            if self.tts_mode != TtsMode::Auto {
+                return Err("tts_mode requires a TTS provider".into());
+            }
+            return Ok(());
+        };
+        let native = tts.supports_streaming_input();
+        let adapt = match self.tts_mode {
+            TtsMode::Auto => !native && tts.supports_sentence_synthesis(),
+            TtsMode::Native if !native => {
+                return Err("native TTS requires streaming text input".into());
+            }
+            TtsMode::Adapted => true,
+            TtsMode::Native | TtsMode::Batch => false,
+        };
+        if adapt {
+            self.tts = Some(Arc::new(StreamingTtsAdapter::new(Arc::clone(tts))?));
+        }
+        Ok(())
     }
 
     fn select_stt(&mut self) -> Result<(), ChannelError> {
@@ -234,6 +261,7 @@ impl Default for VoiceChannelOptions {
             stt_language_lock: None,
             batch_mode: false,
             tts: None,
+            tts_mode: TtsMode::Auto,
             tts_filter: None,
             tts_context: TtsContextConfig::default(),
             backend: None,
@@ -492,6 +520,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         batch::validate(&options)?;
         options.select_stt()?;
+        options.select_tts()?;
         if let Some(limits) = options.session_ending {
             limits.validate()?;
         }

@@ -2196,6 +2196,8 @@ fn continuous_voice_channel_defaults() {
     assert!(options.tts_filter.is_none());
     // roomkit.VoiceChannel.__init__(stt_mode) = <STTMode.AUTO: 'auto'>
     assert_eq!(options.stt_mode, roomkit::voice::SttMode::Auto);
+    // roomkit.VoiceChannel.__init__(tts_mode) = <TTSMode.AUTO: 'auto'>
+    assert_eq!(options.tts_mode, roomkit::voice::TtsMode::Auto);
     // roomkit.VoiceChannel.__init__(stt) = None
     assert!(options.stt.is_none());
     // roomkit.VoiceChannel.__init__(tts) = None

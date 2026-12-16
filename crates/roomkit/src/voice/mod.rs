@@ -81,8 +81,8 @@ pub use stt::{
 pub(crate) use tts::refusal;
 pub use tts::{
     ConversationTurn, CustomVoice, DesignVoiceOptions, DialogueTurn, ReplicateVoiceOptions,
-    TtsContext, TtsContextLevel, TtsProvider, TtsStreamFilter, VoiceConsentError, VoiceLibrary,
-    VoiceLibraryAudio, filter_voices,
+    StreamingTtsAdapter, TtsContext, TtsContextLevel, TtsMode, TtsProvider, TtsStreamFilter,
+    VoiceConsentError, VoiceLibrary, VoiceLibraryAudio, filter_voices,
 };
 #[doc(hidden)]
 pub mod transcription;

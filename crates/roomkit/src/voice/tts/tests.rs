@@ -137,3 +137,148 @@ fn dialogue_validation_preserves_the_error_class() {
         );
     }
 }
+
+mod adapted {
+    use super::*;
+    use futures_util::StreamExt;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct Engine {
+        calls: AtomicUsize,
+        dropped: AtomicUsize,
+        change_rate: bool,
+    }
+
+    struct Guard<'a>(&'a AtomicUsize);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl TtsProvider for Engine {
+        fn synthesize<'a>(
+            &'a self,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> VoiceFuture<'a, AudioContent> {
+            Box::pin(async { Err("unexpected replay".into()) })
+        }
+        fn synthesize_stream<'a>(
+            &'a self,
+            text: &'a str,
+            voice: Option<&'a str>,
+            context: Option<&'a TtsContext>,
+        ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+            let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(text, ["One.", "Two."][call]);
+            assert_eq!(voice, Some("fr"));
+            assert_eq!(context.unwrap().next_turn_id, "turn");
+            let guard = Guard(&self.dropped);
+            let rate = if self.change_rate && call == 1 {
+                16000
+            } else {
+                24000
+            };
+            stream::iter([Ok(AudioChunk {
+                sample_rate: rate,
+                is_final: true,
+                ..AudioChunk::new(bytes::Bytes::from_static(b"ab"))
+            })])
+            .inspect(move |_| {
+                let _ = &guard;
+            })
+            .boxed()
+        }
+    }
+
+    fn render<'a>(
+        adapter: &'a StreamingTtsAdapter,
+        context: &'a TtsContext,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        let input = stream::iter([" One. ", "  ", "Two."].map(|s| Ok(s.to_owned()))).boxed();
+        adapter.synthesize_stream_input(input, Some("fr"), Some(context))
+    }
+
+    fn snapshot() -> TtsContext {
+        TtsContext {
+            context_id: "id".into(),
+            turns: vec![],
+            next_turn_id: "turn".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cut_drops_active_audio_without_starting_the_next_sentence() {
+        let engine = Arc::new(Engine::default());
+        let adapter = StreamingTtsAdapter::new(Arc::<Engine>::clone(&engine)).unwrap();
+        let context = snapshot();
+        let mut chunks = render(&adapter, &context);
+        let first = chunks.try_next().await.unwrap().unwrap();
+        assert_eq!(&first.data[..], b"ab");
+        assert!(!first.is_final);
+        assert_eq!(engine.dropped.load(Ordering::Relaxed), 0);
+        drop(chunks);
+        assert_eq!(engine.dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(engine.calls.load(Ordering::Relaxed), 1);
+        assert!(StreamingTtsAdapter::new(Arc::new(adapter)).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_reply_ends_the_stream_and_its_format_is_constant() {
+        for change_rate in [false, true] {
+            let engine = Arc::new(Engine {
+                change_rate,
+                ..Engine::default()
+            });
+            let adapter = StreamingTtsAdapter::new(Arc::<Engine>::clone(&engine)).unwrap();
+            let result = render(&adapter, &snapshot()).try_collect::<Vec<_>>().await;
+            assert_eq!(engine.calls.load(Ordering::Relaxed), 2);
+            if change_rate {
+                assert!(result.is_err());
+                continue;
+            }
+            let audio = result.unwrap();
+            assert_eq!(audio.len(), 3);
+            assert!(audio.iter().all(|a| a.sample_rate == 24000));
+            assert!(!audio[0].is_final && !audio[1].is_final);
+            assert!(audio[2].is_final && audio[2].data.is_empty());
+        }
+    }
+
+    struct Clip(&'static str);
+    impl TtsProvider for Clip {
+        fn supports_sentence_synthesis(&self) -> bool {
+            true
+        }
+        fn synthesize<'a>(
+            &'a self,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> VoiceFuture<'a, AudioContent> {
+            Box::pin(async { Ok(AudioContent::new(self.0)?) })
+        }
+    }
+
+    #[tokio::test]
+    async fn clips_require_inline_pcm16_wav() {
+        for url in [
+            "https://example.invalid/file.wav",
+            "data:audio/ogg;base64,AA==",
+            "data:audio/wav;base64,!?",
+            "data:audio/wav;base64,AQID",
+        ] {
+            assert!(
+                Clip(url)
+                    .synthesize_stream("one", None, None)
+                    .try_next()
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}

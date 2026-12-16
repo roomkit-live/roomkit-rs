@@ -33,6 +33,24 @@ mod context;
 mod dialogue;
 mod filter;
 mod library;
+mod streaming;
+pub use streaming::StreamingTtsAdapter;
+
+/// How a voice channel supplies a streamed reply to the synthesizer (RFC §12.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TtsMode {
+    /// Prefer native text input, then opted-in sentence requests, then the complete reply.
+    #[default]
+    Auto,
+    /// Require a provider accepting a stream of text.
+    Native,
+    /// Authorize separate synthesis requests for approved sentences.
+    Adapted,
+    /// Supply the complete reply, allowing the provider to return audio incrementally.
+    Batch,
+}
+
 pub use context::{ConversationTurn, TtsContext, TtsContextLevel};
 pub use dialogue::DialogueTurn;
 pub use filter::TtsStreamFilter;
@@ -102,14 +120,33 @@ pub trait TtsProvider: Send + Sync + catalog::Catalog {
         text: &'a str,
         voice: Option<&'a str>,
     ) -> VoiceFuture<'a, AudioContent>;
-    /// Yield audio as the complete text is spoken. A batch-only provider returns an error.
+    /// Yield audio as the complete text is spoken. Opted-in clip providers may return inline PCM16 WAV.
     fn synthesize_stream<'a>(
         &'a self,
-        _text: &'a str,
-        _voice: Option<&'a str>,
-        _context: Option<&'a TtsContext>,
+        text: &'a str,
+        voice: Option<&'a str>,
+        context: Option<&'a TtsContext>,
     ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
-        Box::pin(stream::once(async {
+        Box::pin(stream::once(async move {
+            if self.supports_sentence_synthesis() {
+                if context.is_some() {
+                    return Err("inline WAV synthesis cannot accept conversation context".into());
+                }
+                let clip = self.synthesize(text, voice).await?;
+                if !clip.url.starts_with("data:audio/wav;base64,") {
+                    return Err("expected an inline base64 WAV".into());
+                }
+                let (_, bytes) = roomkit_core::rules::transcript::parse_data_uri(&clip.url, None)?;
+                let size = u32::try_from(bytes.len().saturating_sub(8))?;
+                if bytes.get(4..8) != Some(size.to_le_bytes().as_slice()) {
+                    return Err("invalid WAV size".into());
+                }
+                let audio = super::WavSource::from(bytes).read().await?;
+                if audio.data.is_empty() {
+                    return Err("empty WAV data".into());
+                }
+                return Ok(audio);
+            }
             Err(refusal(
                 "NotImplementedError",
                 format!(
@@ -119,6 +156,13 @@ pub trait TtsProvider: Send + Sync + catalog::Catalog {
             ))
         }))
     }
+
+    /// Permit one synthesis request per approved sentence. Each may incur a charge.
+    /// The default audio stream can then decode an inline mono PCM16 WAV from synthesize.
+    fn supports_sentence_synthesis(&self) -> bool {
+        false
+    }
+
     /// Whether a single synthesis accepts text arriving incrementally.
     fn supports_streaming_input(&self) -> bool {
         false

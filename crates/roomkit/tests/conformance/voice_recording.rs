@@ -105,6 +105,7 @@ const OPEN: &[&str] = &[
     "transcripts",
     "batch_mode",
     "stt_mode",
+    "tts_mode",
     "max_sentences",
     "session_ending",
     "stt",
@@ -365,12 +366,12 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
         }),
         pipeline_speakers: optional(spec, "pipeline_speakers")?.unwrap_or(false),
         stt_mode: optional(spec, "stt_mode")?.unwrap_or_default(),
+        tts_mode: optional(spec, "tts_mode")?.unwrap_or_default(),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         max_sentences: optional(spec, "max_sentences")?,
         session_ending: session_ending(spec)?,
 
-        tts: (!spec.get("tts").is_some_and(Value::is_null))
-            .then(|| -> Arc<dyn roomkit::voice::TtsProvider> { Arc::<Tts>::clone(&tts) }),
+        tts: (!spec.get("tts").is_some_and(Value::is_null)).then(|| tts.provider()),
         tts_context: optional(spec, "tts_context")?.unwrap_or_default(),
         backend: Some(Arc::<Transport>::clone(&transport)),
         bridge: bridge(spec)?,
