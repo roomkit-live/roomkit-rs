@@ -128,9 +128,13 @@ impl CliChannel {
         context: &RoomContext,
     ) -> Result<ChannelOutput, ChannelError> {
         if event.source.channel_id != self.options.channel_id {
-            let text = terminal_text(Self::extract_text(event));
+            let body = Self::extract_text(event);
+            if body.is_empty() {
+                return Ok(ChannelOutput::empty());
+            }
+            let label = terminal_text(self.speaker(event, context));
+            let text = terminal_text(body);
             if !text.is_empty() {
-                let label = terminal_text(self.speaker(event, context));
                 let prefix = self.colorize(&self.options.agent_color, &format!("{label}:"));
                 (self.output)(&format!("\n{prefix} {text}\n\n"))?;
             }

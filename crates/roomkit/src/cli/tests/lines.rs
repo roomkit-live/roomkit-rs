@@ -78,6 +78,29 @@ async fn only_accepted_lines_are_sent_with_their_response_scope() {
     );
 }
 
+// Python: test_invalid_command_visibility_keeps_arguments_private
+#[tokio::test]
+async fn invalid_command_visibility_keeps_arguments_private() {
+    let (cli, output) = terminal();
+    let mut options = CliRunOptions {
+        visibility: Some(Arc::new(|line| Some(format!("transport,{line}")))),
+        ..CliRunOptions::default()
+    };
+    options.commands.get_or_insert_default().insert(
+        "/do".into(),
+        Arc::new(|_| panic!("invalid visibility must block the command")),
+    );
+    assert!(
+        cli.message(&options, "/do private")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let display = output.lock().unwrap();
+    assert!(display.contains("not sent"));
+    assert!(!display.contains("private"));
+}
+
 // Python: test_visibility_scopes_the_question_and_its_answer
 #[tokio::test]
 async fn a_list_of_channels_scopes_both_directions() {

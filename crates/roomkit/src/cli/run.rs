@@ -144,21 +144,25 @@ impl CliChannel {
             .as_ref()
             .and_then(|factory| factory(line))
             .filter(|value| !value.is_empty());
+        let (name, argument) = line.split_once(' ').unwrap_or((line, ""));
+        let command = options
+            .commands
+            .as_ref()
+            .and_then(|commands| commands.get(name));
         let scope = match scope.as_deref().map(str::parse::<Visibility>).transpose() {
             Ok(scope) => scope,
             Err(error) => {
                 tracing::warn!("Invalid terminal visibility, line discarded");
-                let message = super::terminal_text(error.to_string());
+                let message = if command.is_some() {
+                    "invalid visibility".to_owned()
+                } else {
+                    super::terminal_text(error.to_string())
+                };
                 (self.output)(&format!("\n(not sent: {message})\n\n"))?;
                 return Ok(None);
             }
         };
-        let (name, argument) = line.split_once(' ').unwrap_or((line, ""));
-        if let Some(command) = options
-            .commands
-            .as_ref()
-            .and_then(|commands| commands.get(name))
-        {
+        if let Some(command) = command {
             if let Err(error) = command(argument.trim().to_owned()).await {
                 tracing::warn!(command = ?name, error_type = ?crate::classed::class_of(&error), "Terminal command failed");
             }

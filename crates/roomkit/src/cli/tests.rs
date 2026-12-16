@@ -119,28 +119,51 @@ async fn classic_output_filters_terminal_controls_only_on_display() {
     );
 }
 
+#[tokio::test]
+async fn only_raw_empty_messages_skip_label_resolution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut cli, output) = terminal();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    cli.options.agent_label = Some(Arc::new(move |_| {
+        observed.fetch_add(1, Ordering::Relaxed);
+        "Agent".into()
+    }));
+    for (body, count) in [("", 0), ("\x07", 1)] {
+        cli.deliver(event("ai", body), binding(&cli), context())
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), count);
+    }
+    assert!(output.lock().unwrap().is_empty());
+}
+
 // Python: test_classic_stream_filters_controls_in_each_delta_and_tool
-#[test]
-fn classic_stream_filters_controls_in_each_delta_and_tool() {
+#[tokio::test]
+async fn classic_stream_filters_controls_in_each_delta_and_tool() {
     let (mut cli, output) = terminal();
     cli.options.show_thinking = true;
-    let mut stream = render::Renderer::new(&cli, "Writ\x1ber");
+    cli.options.agent_label = Some(Arc::new(|_| "Writ\x1ber".into()));
     let mut tool = ToolCallContent::new("fi\x08nd", "id");
     tool.arguments.insert("query".into(), "a\u{9b}b".into());
     let mut row = event("ai", "");
     row.r#type = EventType::ToolCallStart;
     row.content = EventContent::ToolCall(tool);
-    stream.push(StreamItem::Thinking("\x1b".into())).unwrap();
-    stream
-        .push(StreamItem::Thinking("  pl\x7fan".into()))
+    let stream = DeliveryStream::scripted(
+        vec![
+            Ok(StreamItem::Thinking("\x1b".into())),
+            Ok(StreamItem::Thinking("  pl\x7fan".into())),
+            Ok(StreamItem::Row(Box::new(row))),
+            Ok(StreamItem::Text("\x1b".into())),
+            Ok(StreamItem::Text("  Bon\r".into())),
+            Ok(StreamItem::Text("jour\n\tQuébec\x07".into())),
+        ],
+        false,
+    );
+    cli.deliver_stream(stream, event("ai", ""), binding(&cli), context())
+        .await
         .unwrap();
-    stream.push(StreamItem::Row(Box::new(row))).unwrap();
-    stream.push(StreamItem::Text("\x1b".into())).unwrap();
-    stream.push(StreamItem::Text("  Bon\r".into())).unwrap();
-    stream
-        .push(StreamItem::Text("jour\n\tQuébec\x07".into()))
-        .unwrap();
-    stream.finish().unwrap();
     assert_eq!(
         &*output.lock().unwrap(),
         "\n💭 plan\n\n🔧 find {\"query\": \"ab\"}\n\nWriter: Bonjour\n\tQuébec\n\n"
