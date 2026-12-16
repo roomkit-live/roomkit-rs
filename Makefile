@@ -33,7 +33,11 @@ test-core:
 	# that an application depending only on roomkit would be missing.
 	$(CARGO) check --package roomkit --lib --locked
 
+# rustdoc needs the receiver's page when it links a foreign implementation.
+# Build roomkit before roomkit-ai so the API reader can resolve TurnWiringExt
+# to roomkit::turns::TurnWiring even on a clean parallel build.
 doc:
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --workspace --exclude roomkit-ai --no-deps --all-features --locked
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --workspace --no-deps --all-features --locked
 
 # A gate, never skipped: without cargo-deny the check fails and says how to
