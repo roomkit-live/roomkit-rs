@@ -2239,6 +2239,20 @@ fn continuous_voice_channel_defaults() {
 }
 
 #[test]
+fn streaming_stt_defaults() {
+    let options = roomkit::voice::StreamingSttAdapterOptions::default();
+    // roomkit.voice.stt.StreamingSTTAdapter.__init__(preview) = None
+    assert!(options.preview.is_none());
+    // roomkit.voice.stt.StreamingSTTAdapter.__init__(config) = None
+    assert!(options.config.is_none());
+    let config = roomkit::voice::StreamingSttConfig::default();
+    // roomkit.voice.stt.StreamingSTTConfig.__init__(interval_ms) = 600
+    assert_eq!(config.interval_ms, 600);
+    // roomkit.voice.stt.StreamingSTTConfig.__init__(max_segment_ms) = 30000
+    assert_eq!(config.max_segment_ms, 30_000);
+}
+
+#[test]
 fn stt_language_defaults() {
     let options = roomkit::SttLanguageLockOptions::default();
     // roomkit.STTLanguageLock.__init__(detect_language) = 'multi'

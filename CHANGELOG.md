@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `StreamingSttAdapter` gives batch speech recognizers live previews from growing audio prefixes or a second streaming recognizer. A full pass at the end of each utterance supplies the final transcript.
 - Read interactive lines and render streamed replies and tool activity through the classic CLI channel (RMK-2240).
 - Build WhatsApp Business and Personal channels over a shared provider contract and inspect sends with the public mock (RMK-2240).
 - Register WebSocket connections, scope subscriptions by organization and deliver streamed replies and cuts (RMK-2020).
@@ -803,6 +804,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With local VAD, a blank STT final now withdraws the last provisional text before the channel chooses a transcript.
 - Filter terminal controls in CLI messages, streamed text and tool activity without changing room history (RMK-2240).
 - Keep a replacement camera’s pending start when its predecessor reports ready
   with the same transport ID (RMK-2691).

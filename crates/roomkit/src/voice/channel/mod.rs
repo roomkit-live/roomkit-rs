@@ -475,6 +475,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             taps.validate()?;
         }
         if let Some(stt) = &options.stt {
+            if !options.batch_mode && vad.is_none() && stt.requires_stream_end() {
+                return Err("this STT provider requires a local VAD or batch mode".into());
+            }
             if stt.supports_diarization()
                 && ((vad.is_some() && !stt.supports_segmented_diarization())
                     || (vad.is_none() && !stt.supports_streaming()))

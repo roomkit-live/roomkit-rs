@@ -8,6 +8,8 @@ use futures_util::{StreamExt, stream::BoxStream};
 mod language;
 pub use language::{SttLanguageLock, SttLanguageLockOptions};
 mod result;
+mod streaming;
+pub use streaming::{StreamingSttAdapter, StreamingSttAdapterOptions, StreamingSttConfig};
 #[cfg(test)]
 mod tests;
 pub use result::{SpeakerSegment, TranscriptionResult};
@@ -34,6 +36,12 @@ pub trait SttProvider: Send + Sync {
 
     /// Whether results can arrive before the input ends.
     fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// Whether a stream requires an utterance boundary to confirm its words.
+    /// With local VAD, previews alone can never supply the turn.
+    fn requires_stream_end(&self) -> bool {
         false
     }
 
@@ -116,3 +124,6 @@ pub trait SttProvider: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 }
+
+#[cfg(test)]
+mod streaming_tests;

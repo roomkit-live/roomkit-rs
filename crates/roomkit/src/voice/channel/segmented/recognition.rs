@@ -100,8 +100,18 @@ async fn collect(
     let mut results = stt.transcribe_stream(chunks.boxed(), language);
     let mut stable = Vec::new();
     let mut partial = None;
+    let mut empty_final = None;
     while let Some(mut words) = results.try_next().await.ok()? {
         if words.text.trim().is_empty() {
+            if words.is_final && !words.is_speech_start {
+                // A blank final withdraws the preview. A provider that read
+                // the full recording has already done the batch pass.
+                partial = None;
+                if stt.requires_stream_end() {
+                    words.text.clear();
+                    empty_final = Some(words);
+                }
+            }
             continue;
         }
         let stable_words = words.is_final || words.is_speech_end;
@@ -127,8 +137,76 @@ async fn collect(
     if !audio.is_closed() || !audio.is_empty() {
         return None; // Early provider EOF leaves the full segment for batch STT.
     }
-    if let Some(words) = partial {
+    if !stt.requires_stream_end()
+        && let Some(words) = partial
+    {
         stable.push(words);
     }
-    (!stable.is_empty()).then(|| crate::voice::pipeline::complete(stable))
+    if stable.is_empty() {
+        empty_final
+    } else {
+        Some(crate::voice::pipeline::complete(stable))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voice::VoiceFuture;
+    use futures_util::stream::BoxStream;
+
+    struct Recognizer {
+        requires_end: bool,
+        sends_empty_final: bool,
+    }
+
+    impl SttProvider for Recognizer {
+        fn requires_stream_end(&self) -> bool {
+            self.requires_end
+        }
+
+        fn transcribe<'a>(
+            &'a self,
+            _: SttAudio,
+            _: Option<&'a str>,
+        ) -> VoiceFuture<'a, TranscriptionResult> {
+            Box::pin(async { Err("unexpected batch pass".into()) })
+        }
+
+        fn transcribe_stream<'a>(
+            &'a self,
+            _: BoxStream<'a, Result<AudioChunk, ChannelError>>,
+            _: Option<&'a str>,
+        ) -> BoxStream<'a, Result<TranscriptionResult, ChannelError>> {
+            let mut results = vec![Ok(TranscriptionResult {
+                is_final: false,
+                ..TranscriptionResult::new("preview")
+            })];
+            if self.sends_empty_final {
+                results.push(Ok(TranscriptionResult::new("")));
+            }
+            stream::iter(results).boxed()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_blank_final_retracts_the_preview_and_only_legacy_streams_can_end_on_a_partial() {
+        for (requires_end, sends_empty_final, expected) in [
+            (true, true, Some("")),
+            (true, false, None),
+            (false, true, None),
+            (false, false, Some("preview")),
+        ] {
+            let stt = Recognizer {
+                requires_end,
+                sends_empty_final,
+            };
+            let (sender, audio) = mpsc::channel(1);
+            drop(sender);
+            let (tx, mut events) = mpsc::channel(2);
+            let result = collect(&stt, audio, &tx, &SpeechWindow::new(None), None).await;
+            assert!(matches!(events.recv().await, Some(Recognition::Words(_))));
+            assert_eq!(result.as_ref().map(|r| r.text.as_str()), expected);
+        }
+    }
 }
