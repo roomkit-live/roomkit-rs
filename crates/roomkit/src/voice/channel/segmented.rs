@@ -50,19 +50,21 @@ impl Speaking {
 
 pub(super) async fn listen<S: ConversationStore>(
     kit: &WeakRoomKit<S>,
-    stt: Option<&dyn SttProvider>,
+    recognizer: &super::BoundRecognizer,
     bound: &Arc<Bound>,
     audio: mpsc::Receiver<super::capture::Input>,
     tx: mpsc::Sender<Recognition>,
     turn_clock: Option<Arc<dyn Clock>>,
     local_wait: Option<std::time::Duration>,
 ) -> Result<(), ChannelError> {
+    let stt = recognizer.provider.as_deref();
     let (utterances, segments) = mpsc::channel(32);
     let semantic_enabled = turn_clock.is_some();
     let capture = Capture {
         kit,
         bound,
         stt,
+        streams_words: recognizer.streams_words,
         tx: &tx,
         utterances,
         speaking: None,
@@ -86,8 +88,7 @@ pub(super) async fn listen<S: ConversationStore>(
             segments,
             &tx,
             !bound.diarized()
-                && (semantic_enabled
-                    || (local_wait.is_some() && stt.is_some_and(SttProvider::supports_streaming)))
+                && (semantic_enabled || (local_wait.is_some() && recognizer.streams_words))
         )
     )?;
     Ok(())
@@ -147,6 +148,7 @@ struct Capture<'a, S: ConversationStore> {
     kit: &'a WeakRoomKit<S>,
     bound: &'a Arc<Bound>,
     stt: Option<&'a dyn SttProvider>,
+    streams_words: bool,
     tx: &'a mpsc::Sender<Recognition>,
     utterances: mpsc::Sender<Segment>,
     speaking: Option<Speaking>,
@@ -285,7 +287,7 @@ impl<S: ConversationStore> Capture<'_, S> {
                 self.measure(&frame).await?;
                 boundary_hook::<S, true>(self.kit, self.bound).await;
                 self.speaking = None; // A new onset discards a segment the detector rejected.
-                if !self.bound.diarized() && self.stt.is_some_and(SttProvider::supports_streaming) {
+                if self.streams_words {
                     self.speaking =
                         Some(start(&self.utterances, chunk, e, Arc::clone(&self.window)).await?);
                 }

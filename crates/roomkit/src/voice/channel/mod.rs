@@ -43,7 +43,7 @@ pub use speakers::SpeakerChangeEvent;
 pub use wav::WavSource;
 
 use super::pipeline::{AudioPipelineConfig, PipelineDebugTaps, VadProvider};
-use super::{SttProvider, TtsProvider, VoiceBackend, VoiceSession};
+use super::{StreamingSttAdapter, SttMode, SttProvider, TtsProvider, VoiceBackend, VoiceSession};
 use crate::{
     ChannelError, ConversationStore, FrameworkAwareChannel, InMemoryStore, RoomKitError,
     WeakRoomKit,
@@ -78,6 +78,8 @@ pub struct VoiceChannelOptions {
     pub session_ending: Option<super::SessionEnding>,
     /// Recognize incoming audio.
     pub stt: Option<Arc<dyn SttProvider>>,
+    /// Recognition policy, independent of streaming reply delivery.
+    pub stt_mode: SttMode,
     /// Automatically select and release recognition languages per session.
     pub stt_language_lock: Option<Arc<super::SttLanguageLock>>,
     /// Accumulate processed microphone audio until the application calls `flush_stt`.
@@ -157,6 +159,46 @@ impl VoiceChannelOptions {
         capture::CaptureStages::new(self.pipeline.as_ref(), capabilities, stream, None, taps)
     }
 
+    fn select_stt(&mut self) -> Result<(), ChannelError> {
+        let mode = self.stt_mode;
+        let Some(stt) = &self.stt else {
+            if mode != SttMode::Auto {
+                return Err("stt_mode requires an STT provider".into());
+            }
+            return Ok(());
+        };
+        if self.batch_mode {
+            if !matches!(mode, SttMode::Auto | SttMode::Batch) {
+                return Err("batch_mode requires auto or batch STT".into());
+            }
+            return Ok(());
+        }
+        let vad = self.pipeline.as_ref().is_some_and(|p| p.vad.is_some());
+        let native = stt.supports_streaming();
+        let eligible = vad && !native && !stt.supports_diarization();
+        let adapt = match mode {
+            SttMode::Auto => eligible && stt.supports_batch_previews(),
+            SttMode::Native if !native || (vad && stt.supports_diarization()) => {
+                return Err("native STT requires a streaming recognizer for this input".into());
+            }
+            SttMode::Batch if !vad => {
+                return Err("batch STT requires a local VAD or batch_mode=true".into());
+            }
+            SttMode::Adapted if !eligible => {
+                return Err("adapted STT requires a local VAD and a plain batch recognizer".into());
+            }
+            SttMode::Adapted => true,
+            SttMode::Native | SttMode::Batch => false,
+        };
+        if adapt {
+            self.stt = Some(Arc::new(StreamingSttAdapter::new(
+                Arc::clone(stt),
+                super::StreamingSttAdapterOptions::default(),
+            )?));
+        }
+        Ok(())
+    }
+
     fn recognizer_for_binding(&self, local: bool) -> Result<BoundRecognizer, ChannelError> {
         let Some(stt) = &self.stt else {
             return Ok(BoundRecognizer::default());
@@ -169,7 +211,8 @@ impl VoiceChannelOptions {
         };
         // A diarizing recognizer behind a local VAD receives complete segments.
         let streams_words =
-            !(self.batch_mode || local && native) && recognizer.supports_streaming();
+            !(self.batch_mode || self.stt_mode == SttMode::Batch || local && native)
+                && recognizer.supports_streaming();
         Ok(BoundRecognizer {
             provider: Some(recognizer),
             diarizes: native,
@@ -186,6 +229,7 @@ impl Default for VoiceChannelOptions {
             max_audio_frames_per_second: None,
             max_sentences: None,
             stt: None,
+            stt_mode: SttMode::Auto,
             session_ending: None,
             stt_language_lock: None,
             batch_mode: false,
@@ -447,6 +491,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
             pipeline.prepare_gain()?;
         }
         batch::validate(&options)?;
+        options.select_stt()?;
         if let Some(limits) = options.session_ending {
             limits.validate()?;
         }

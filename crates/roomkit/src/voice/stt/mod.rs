@@ -14,6 +14,21 @@ pub use streaming::{StreamingSttAdapter, StreamingSttAdapterOptions, StreamingSt
 mod tests;
 pub use result::{SpeakerSegment, TranscriptionResult};
 
+/// How a voice channel recognizes incoming speech (RFC §12.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SttMode {
+    /// Prefer native streaming. With VAD, adapt only opt-in batch providers.
+    #[default]
+    Auto,
+    /// One recognition per VAD segment or manual flush.
+    Batch,
+    /// Require the supplied recognizer to stream directly.
+    Native,
+    /// Request repeated batch recognition of growing prefixes with local VAD.
+    Adapted,
+}
+
 /// Input to a complete transcription. A provider decides which audio forms it supports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SttAudio {
@@ -36,6 +51,12 @@ pub trait SttProvider: Send + Sync {
 
     /// Whether results can arrive before the input ends.
     fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// Permit automatic repeated recognition of growing PCM16 prefixes.
+    /// Default off because every preview can incur compute, traffic or charges.
+    fn supports_batch_previews(&self) -> bool {
         false
     }
 

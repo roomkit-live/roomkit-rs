@@ -201,11 +201,11 @@ pub(super) fn start<S: ConversationStore>(
     let local_wait = turns_gate
         .as_ref()
         .map(|gate| gate.local_wait(recognizer.streams_words));
-    let stt = recognizer.provider;
     let backend = bound.backend.clone();
     let (probe, mut probes) = mpsc::channel(1);
     drop(bound.probes.set(probe));
     tokio::spawn(async move {
+        let stt = recognizer.provider.as_deref();
         let mut stopped = bound.stopped.subscribe();
         let (tx, rx) = mpsc::channel(32);
         let work = async {
@@ -216,7 +216,7 @@ pub(super) fn start<S: ConversationStore>(
                 if local {
                     super::segmented::listen(
                         &kit,
-                        stt.as_deref(),
+                        &recognizer,
                         &bound,
                         audio,
                         tx,
@@ -227,7 +227,7 @@ pub(super) fn start<S: ConversationStore>(
                 } else {
                     continuous::listen(
                         &kit,
-                        stt.as_deref(),
+                        stt,
                         &bound,
                         audio,
                         tx,
@@ -266,7 +266,7 @@ pub(super) fn start<S: ConversationStore>(
             if let Some(kit) = kit.upgrade() {
                 kit.inner.wiring().voice_session_error(
                     &bound.session,
-                    stt.as_deref().map_or("VAD", SttProvider::name),
+                    stt.map_or("VAD", SttProvider::name),
                     "voice",
                     "continuous_session_failed".into(),
                     error.to_string(),

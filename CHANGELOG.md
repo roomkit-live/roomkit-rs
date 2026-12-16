@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Voice channels select recognition with `stt_mode` (auto, batch, native or adapted). Auto keeps native streams and enables local VAD previews only for batch providers declaring `supports_batch_previews`.
+
 - `StreamingSttAdapter` gives batch speech recognizers live previews from growing audio prefixes or a second streaming recognizer. A full pass at the end of each utterance supplies the final transcript.
 - Read interactive lines and render streamed replies and tool activity through the classic CLI channel (RMK-2240).
 - Build WhatsApp Business and Personal channels over a shared provider contract and inspect sends with the public mock (RMK-2240).

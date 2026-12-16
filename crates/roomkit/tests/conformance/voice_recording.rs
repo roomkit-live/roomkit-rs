@@ -104,6 +104,7 @@ const OPEN: &[&str] = &[
     "vad_config",
     "transcripts",
     "batch_mode",
+    "stt_mode",
     "max_sentences",
     "session_ending",
     "stt",
@@ -363,6 +364,7 @@ async fn open(run: &Arc<Run>, spec: &Value) -> Result<(), ChannelError> {
                 .map(|s| -> Arc<dyn roomkit::voice::SttProvider> { s })
         }),
         pipeline_speakers: optional(spec, "pipeline_speakers")?.unwrap_or(false),
+        stt_mode: optional(spec, "stt_mode")?.unwrap_or_default(),
         batch_mode: optional(spec, "batch_mode")?.unwrap_or(false),
         max_sentences: optional(spec, "max_sentences")?,
         session_ending: session_ending(spec)?,

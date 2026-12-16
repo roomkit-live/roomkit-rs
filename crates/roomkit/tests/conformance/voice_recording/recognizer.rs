@@ -19,6 +19,9 @@ use std::{
     reason = "independent STT capabilities in the shared scenario format"
 )]
 struct Config {
+    supports_streaming: Option<bool>,
+    #[serde(default)]
+    supports_batch_previews: bool,
     #[serde(default)]
     supports_diarization: bool,
     #[serde(default)]
@@ -103,6 +106,8 @@ impl Words {
 pub(crate) struct Scripted {
     run: Weak<Run>,
     scripts: Mutex<VecDeque<Script>>,
+    streaming: bool,
+    previews: bool,
     diarization: bool,
     segmented: bool,
     speech_end: bool,
@@ -125,6 +130,8 @@ impl Scripted {
                 .iter()
                 .any(|s| s.gate.is_some() || s.results.iter().any(|r| r.gate.is_some())),
             scripts: Mutex::new(config.streams),
+            streaming: config.supports_streaming.unwrap_or(true),
+            previews: config.supports_batch_previews,
             diarization: config.supports_diarization,
             segmented: config.supports_segmented_diarization,
             speech_end: config.supports_speech_end,
@@ -173,6 +180,8 @@ impl SttProvider for Scripted {
         Ok(Arc::new(Self {
             run: Weak::clone(&self.run),
             scripts: Mutex::new(lock(&self.scripts).clone()),
+            streaming: self.streaming,
+            previews: self.previews,
             diarization: true,
             segmented: true,
             continuous: self.continuous,
@@ -192,7 +201,11 @@ impl SttProvider for Scripted {
         self.continuous
     }
     fn supports_streaming(&self) -> bool {
-        true
+        self.streaming
+    }
+
+    fn supports_batch_previews(&self) -> bool {
+        self.previews
     }
 
     fn transcribe<'a>(
@@ -201,21 +214,22 @@ impl SttProvider for Scripted {
         language: Option<&'a str>,
     ) -> VoiceFuture<'a, TranscriptionResult> {
         Box::pin(async move {
-            let SttAudio::Frame(frame) = audio else {
-                return Err("batch requires a captured frame".into());
+            let (data, rate, channels, width) = match audio {
+                SttAudio::Frame(f) => (f.data, f.sample_rate, f.channels, f.sample_width),
+                SttAudio::Chunk(c) => (c.data, c.sample_rate, c.channels, 2),
+                SttAudio::Content(_) => return Err("batch requires PCM".into()),
             };
-            let duration = f64::from(u32::try_from(frame.data.len()).unwrap_or(u32::MAX)) * 1000.0
-                / (f64::from(frame.sample_rate)
-                    * f64::from(frame.channels)
-                    * f64::from(frame.sample_width));
-            let mut record = json!({"language":language,"sample_rate":frame.sample_rate,"sound_ms":0.0,"silence_ms":0.0});
-            record[if frame.data.iter().any(|b| *b != 0) {
+            let duration = f64::from(u32::try_from(data.len()).unwrap_or(u32::MAX)) * 1000.0
+                / (f64::from(rate) * f64::from(channels) * f64::from(width));
+            let mut record =
+                json!({"language":language,"sample_rate":rate,"sound_ms":0.0,"silence_ms":0.0});
+            record[if data.iter().any(|b| *b != 0) {
                 "sound_ms"
             } else {
                 "silence_ms"
             }] = json!(duration);
             lock(&self.streams).push(record);
-            lock(&self.batches).push(json!({"data":STANDARD.encode(&frame.data), "sample_rate":frame.sample_rate,"channels":frame.channels,"sample_width":frame.sample_width}));
+            lock(&self.batches).push(json!({"data":STANDARD.encode(&data), "sample_rate":rate,"channels":channels,"sample_width":width}));
             let script = self.next();
             self.hold(script.gate.as_deref()).await?;
             if matches!(script.then, Some(End::Fail)) {

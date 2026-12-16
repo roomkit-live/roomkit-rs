@@ -76,7 +76,7 @@ mod tts;
 pub use session_span::RecoveredToolSpan;
 pub use stt::{
     SpeakerSegment, StreamingSttAdapter, StreamingSttAdapterOptions, StreamingSttConfig, SttAudio,
-    SttLanguageLock, SttLanguageLockOptions, SttProvider, TranscriptionResult,
+    SttLanguageLock, SttLanguageLockOptions, SttMode, SttProvider, TranscriptionResult,
 };
 pub(crate) use tts::refusal;
 pub use tts::{
