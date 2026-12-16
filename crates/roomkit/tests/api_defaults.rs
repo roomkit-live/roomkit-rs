@@ -811,6 +811,26 @@ fn teams_channel_options_defaults_as_python() {
 }
 
 #[test]
+fn whatsapp_defaults_as_python() {
+    let business = roomkit::WhatsappChannelOptions::default();
+    // roomkit.WhatsAppChannel(provider) = None
+    assert!(business.provider.is_none());
+    // roomkit.WhatsAppChannel(default_country_code) = None
+    assert!(business.default_country_code.is_none());
+    let personal = roomkit::WhatsappPersonalChannelOptions::default();
+    // roomkit.WhatsAppPersonalChannel(provider) = None
+    assert!(personal.provider.is_none());
+    // roomkit.WhatsAppPersonalChannel(default_country_code) = None
+    assert!(personal.default_country_code.is_none());
+    // roomkit.providers.whatsapp.WhatsAppProvider.send_template(params) = None
+    assert!(
+        roomkit::providers::whatsapp::SendTemplateOptions::default()
+            .params
+            .is_none()
+    );
+}
+
+#[test]
 fn telegram_channel_options_defaults_as_python() {
     // roomkit.TelegramChannel(provider) = None
     assert!(TelegramChannelOptions::default().provider.is_none());

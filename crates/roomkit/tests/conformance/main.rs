@@ -213,42 +213,17 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          after that set's event_processed",
     ),
     (
-        "identity/a-platform-channel-reading-its-senders-off-the-wire-has-them-resolved",
-        "RFC RK-11.6-010: the scenario binds the whatsapp and whatsapp_personal platform \
-         channels, not ported to roomkit-rs yet, whose contracts come with their lots (RMK-2240)",
-    ),
-    (
         "identity/a-terminal-channel-names-its-sender-and-is-not-asked-about",
         "RFC RK-11.6-011: the scenario binds the cli platform channel, not ported to roomkit-rs \
          yet, whose contracts come with their lots (RMK-2240)",
     ),
     (
-        "transports/a-platform-channel-declares-its-row-of-the-reference-capabilities",
-        "RFC RK-6.3-003, RK-6.3-005, RK-6.3-007: the scenario binds the whatsapp and \
-         whatsapp_personal platform channels, not ported to roomkit-rs yet, whose contracts come \
-         with their lots (RMK-2240)",
-    ),
-    (
         "transports/a-platform-channel-declares-its-type-category-direction-and-media-types",
-        "RFC RK-A.3-002, RK-A.4-002, RK-A.14-002: the scenario binds the cli, whatsapp and \
-         whatsapp_personal platform channels, not ported to roomkit-rs yet, whose contracts come \
-         with their lots (RMK-2240)",
+        "RFC RK-A.14-002: the scenario also binds the terminal (RMK-2240)",
     ),
     (
         "transports/a-platform-channel-declares-its-type-s-default-capabilities",
-        "RFC RK-A.3-003, RK-A.4-003, RK-A.14-003: the scenario binds the cli, whatsapp and \
-         whatsapp_personal platform channels, not ported to roomkit-rs yet, whose contracts come \
-         with their lots (RMK-2240)",
-    ),
-    (
-        "transports/a-platform-channel-hands-its-provider-the-event-and-the-binding-s-recipient",
-        "RFC RK-A.3-004: the scenario binds the whatsapp platform channel, not ported to \
-         roomkit-rs yet, whose contracts come with its lot (RMK-2240)",
-    ),
-    (
-        "transports/the-appendix-a-4-channel-hands-its-provider-the-event-and-the-binding-s-recipient",
-        "RFC RK-A.4-005: the scenario binds the whatsapp_personal platform channel, not ported to \
-         roomkit-rs yet, whose contracts come with their lots (RMK-2240)",
+        "RFC RK-A.14-003: the scenario also binds the terminal (RMK-2240)",
     ),
     (
         "mcp/an-output-schema-pattern-nothing-applies-is-not-read-in-draft-4-to-7",

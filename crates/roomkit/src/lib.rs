@@ -336,8 +336,9 @@ pub use self::transport::{
     BuzzChannelOptions, DiscordChannelOptions, EmailChannelOptions, HttpChannelOptions,
     MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions, TeamsChannelOptions,
     TelegramChannelOptions, TransportChannel, TransportChannelOptions, TransportProvider,
-    buzz_channel, discord_channel, email_channel, http_channel, messenger_channel, rcs_channel,
-    sms_channel, teams_channel, telegram_channel,
+    WhatsappChannelOptions, WhatsappPersonalChannelOptions, buzz_channel, discord_channel,
+    email_channel, http_channel, messenger_channel, rcs_channel, sms_channel, teams_channel,
+    telegram_channel, whatsapp_channel, whatsapp_personal_channel,
 };
 #[doc(hidden)]
 pub use self::turn::TurnChain;

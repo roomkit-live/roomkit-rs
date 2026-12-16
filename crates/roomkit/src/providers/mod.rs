@@ -10,6 +10,7 @@ pub mod rcs;
 pub mod sms;
 pub mod teams;
 pub mod telegram;
+pub mod whatsapp;
 
 use crate::channel::ChannelError;
 

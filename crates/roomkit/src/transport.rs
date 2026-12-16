@@ -1,7 +1,7 @@
 //! A transport channel driven by its configuration (RFC §6.1, §5.7):
 //! Python's `roomkit.TransportChannel`, and the email, SMS, RCS, Messenger,
-//! Telegram, Teams, webhook, Discord and Buzz channels built on it (Appendix
-//! A.2, A.1, A.7, A.5, A.13, A.6, §6.3, §6.2).
+//! WhatsApp, WhatsApp Personal, Telegram, Teams, webhook, Discord and Buzz channels built on it (Appendix
+//! A.2, A.1, A.7, A.5, A.3, A.4, A.13, A.6, §6.3, §6.2).
 
 mod buzz;
 mod delivery;
@@ -14,6 +14,7 @@ mod rcs;
 mod sms;
 mod teams;
 mod telegram;
+mod whatsapp;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -37,6 +38,10 @@ pub use self::rcs::{RcsChannelOptions, rcs_channel};
 pub use self::sms::{SmsChannelOptions, sms_channel};
 pub use self::teams::{TeamsChannelOptions, teams_channel};
 pub use self::telegram::{TelegramChannelOptions, telegram_channel};
+pub use self::whatsapp::{
+    WhatsappChannelOptions, WhatsappPersonalChannelOptions, whatsapp_channel,
+    whatsapp_personal_channel,
+};
 
 /// `capabilities`, declaring edits and deletes by the platform's id when
 /// `provider` says it changes a message so (RFC §6.6, Appendix A.6, A.13):

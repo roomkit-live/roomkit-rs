@@ -3,12 +3,6 @@
 //! `platform`; feature `transport_provider`), what a registered channel
 //! declares (Calls, `channel.read`), and what each mock was handed
 //! (Expectations, `provider_sends`). Python's `_script` platform channels.
-//!
-//! The email, SMS, RCS, Messenger, Telegram, Teams, webhook, Discord and
-//! Buzz channels are ported (Appendix A.2, A.1, A.7, A.5, A.13, A.6, §6.3,
-//! §6.2): a scenario whose `platform` channel is of another type is refused
-//! as unreadable, and is listed in `KNOWN_FAILURES` until its type's
-//! contract comes (RMK-2240).
 
 use std::collections::BTreeMap;
 
@@ -23,12 +17,17 @@ use roomkit::providers::rcs::MockRcsProvider;
 use roomkit::providers::sms::MockSmsProvider;
 use roomkit::providers::teams::MockTeamsProvider;
 use roomkit::providers::telegram::MockTelegramProvider;
+use roomkit::providers::whatsapp::MockWhatsAppProvider;
 use roomkit::{
     BuzzChannelOptions, DiscordChannelOptions, EmailChannelOptions, HttpChannelOptions,
     MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions, TeamsChannelOptions,
     TelegramChannelOptions, TransportChannel, TransportProvider, buzz_channel, discord_channel,
     email_channel, http_channel, messenger_channel, rcs_channel, sms_channel, teams_channel,
     telegram_channel,
+};
+use roomkit::{
+    WhatsappChannelOptions, WhatsappPersonalChannelOptions, whatsapp_channel,
+    whatsapp_personal_channel,
 };
 use serde_json::{Value, json};
 
@@ -160,6 +159,7 @@ pub(crate) fn built(
             };
             Ok(messenger_channel(channel_id, options))
         }
+        Some(kind @ ("whatsapp" | "whatsapp_personal")) => Ok(whatsapp(run, channel_id, kind)),
         Some("telegram") => {
             let mock = MockTelegramProvider::new();
             kept(run, &channel_id, Mocked::Telegram(mock.clone()));
@@ -200,9 +200,31 @@ pub(crate) fn built(
             };
             Ok(buzz_channel(channel_id, options))
         }
-        other => Err(format!(
-            "platform: the {other:?} channel is not ported to roomkit-rs yet (RMK-2240)"
-        )),
+        Some("cli") => Err("platform: terminal support is pending (RMK-2240)".into()),
+        other => Err(format!("platform: unknown transport {other:?}")),
+    }
+}
+
+fn whatsapp(run: &Run, channel_id: ChannelId, kind: &str) -> TransportChannel {
+    let mock = MockWhatsAppProvider::new();
+    kept(run, &channel_id, Mocked::WhatsApp(mock.clone()));
+    let provider = Some(TransportProvider::whatsapp(mock));
+    if kind == "whatsapp" {
+        whatsapp_channel(
+            channel_id,
+            WhatsappChannelOptions {
+                provider,
+                ..WhatsappChannelOptions::default()
+            },
+        )
+    } else {
+        whatsapp_personal_channel(
+            channel_id,
+            WhatsappPersonalChannelOptions {
+                provider,
+                ..WhatsappPersonalChannelOptions::default()
+            },
+        )
     }
 }
 
@@ -251,6 +273,7 @@ enum Mocked {
     Rcs(MockRcsProvider),
     Messenger(MockMessengerProvider),
     Telegram(MockTelegramProvider),
+    WhatsApp(MockWhatsAppProvider),
     Teams(MockTeamsProvider),
     Http(MockHttpProvider),
     Discord(MockDiscordProvider),
@@ -262,7 +285,7 @@ impl Mocked {
     /// event as delivered, the recipient and the sender, with the subject
     /// for an email, each the empty string where the channel passed none;
     /// for RCS, the event, the recipient and the fallback setting; for
-    /// Messenger, Telegram, Teams, the webhook, Discord and Buzz, the event
+    /// Messenger, Telegram, WhatsApp, Teams, the webhook, Discord and Buzz, the event
     /// and the recipient.
     fn sends(&self) -> Vec<(String, Value)> {
         match self {
@@ -308,6 +331,14 @@ impl Mocked {
                 })
                 .collect(),
             Self::Telegram(mock) => mock
+                .sent()
+                .into_iter()
+                .map(|sent| {
+                    let room = sent.event.room_id.to_string();
+                    (room, json!({"event": sent.event, "to": sent.to}))
+                })
+                .collect(),
+            Self::WhatsApp(mock) => mock
                 .sent()
                 .into_iter()
                 .map(|sent| {

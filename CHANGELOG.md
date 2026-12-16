@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Build WhatsApp Business and Personal channels over a shared provider contract and inspect sends with the public mock (RMK-2240).
 - Register WebSocket connections, scope subscriptions by organization and deliver streamed replies and cuts (RMK-2020).
 - Observe protocol traffic on a channel or through room hooks, including traces received before attachment (RMK-2020).
 - Pick discussion participants in one classifier call with `ClassifierDispatchPolicy` (§19.7.5).

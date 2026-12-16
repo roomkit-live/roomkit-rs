@@ -70,6 +70,7 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
 "roomkit::providers::rcs" = ["roomkit.providers.rcs"]
 "roomkit::providers::messenger" = ["roomkit.providers.messenger"]
+"roomkit::providers::whatsapp" = ["roomkit.providers.whatsapp"]
 "roomkit::providers::telegram" = ["roomkit.providers.telegram"]
 "roomkit::providers::teams" = ["roomkit.providers.teams"]
 "roomkit::providers::email" = ["roomkit.providers.email"]
@@ -293,6 +294,18 @@ rust = "roomkit::buzz_channel"
 python = "roomkit.BuzzChannel"
 py_spec = "sha256:b1781e3db300a2c5cb8f32e4316f6e92d746dfa0155df305e1e6b7fbb40e3437"
 reason = "language: Python's factory is a function named as a class, BuzzChannel(channel_id, *, provider=None); Rust names a function in snake case"
+
+[[map]]
+rust = "roomkit::whatsapp_channel"
+python = "roomkit.WhatsAppChannel"
+py_spec = "sha256:1faf1ec8abf14799dded3dacba6647c2b3c068122110f42b38e7afb38a585adb"
+reason = "language: Rust spells the Python WhatsAppChannel factory in snake case"
+
+[[map]]
+rust = "roomkit::whatsapp_personal_channel"
+python = "roomkit.WhatsAppPersonalChannel"
+py_spec = "sha256:1faf1ec8abf14799dded3dacba6647c2b3c068122110f42b38e7afb38a585adb"
+reason = "language: Rust spells the Python WhatsAppPersonalChannel factory in snake case"
 
 [[map]]
 rust = "roomkit::telegram_channel"
@@ -1984,6 +1997,17 @@ members = ["sent"]
 rust = "roomkit::providers::messenger::SentMessage"
 approved = "2026-11-30"
 reason = "language: an entry of Python's MockMessengerProvider.sent, a dict {event, to}, is a struct"
+
+[[exception]]
+rust = "roomkit::providers::whatsapp::MockWhatsAppProvider"
+approved = "2026-12-15"
+reason = "Python's mock records its sends in its instance attribute sent, which the snapshot does not list; Rust reads them through a method, its clones sharing them"
+members = ["sent"]
+
+[[exception]]
+rust = "roomkit::providers::whatsapp::SentMessage"
+approved = "2026-12-15"
+reason = "language: an entry of Python's MockWhatsAppProvider.sent, a dict {event, to}, is a struct"
 
 [[exception]]
 rust = "roomkit::providers::telegram::MockTelegramProvider"
