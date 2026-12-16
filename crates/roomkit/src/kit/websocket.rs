@@ -15,9 +15,8 @@ impl<S: ConversationStore> RoomKit<S> {
         self.inner
             .channel(id)
             .and_then(|channel| {
-                (&*channel as &dyn Any)
-                    .downcast_ref::<WebSocketChannel>()
-                    .cloned()
+                let registered: &dyn Any = &*channel;
+                registered.downcast_ref::<WebSocketChannel>().cloned()
             })
             .ok_or_else(|| RoomKitError::ChannelNotRegistered {
                 channel_id: id.clone(),
