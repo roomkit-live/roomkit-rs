@@ -44,8 +44,8 @@ fn only_the_emitting_instance_calls_its_observers() -> Result<(), roomkit::Chann
     Ok(())
 }
 
-#[tokio::test]
-async fn a_transport_thread_can_emit_to_async_observers() -> Result<(), roomkit::ChannelError> {
+#[test]
+fn a_transport_thread_can_emit_to_async_observers() -> Result<(), roomkit::ChannelError> {
     let kit = roomkit::RoomKit::new(roomkit::RoomKitOptions::default());
     let id = ChannelId::new("wire")?;
     let channel = TransportChannel::new(
@@ -54,43 +54,68 @@ async fn a_transport_thread_can_emit_to_async_observers() -> Result<(), roomkit:
         TransportChannelOptions::default(),
     );
     kit.register_channel(channel.clone())?;
-    let room = kit
-        .create_room(roomkit::CreateRoomOptions::default())
-        .await?
-        .id;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    channel.on_trace(
-        move |trace| {
-            let tx = tx.clone();
-            Some(Box::pin(async move {
-                drop(tx.send(trace.summary));
-            }))
-        },
-        OnTraceOptions::default(),
-    );
-    // A later observer on a short-lived runtime cannot redirect earlier observers.
-    let other = channel.clone();
-    std::thread::spawn(move || -> Result<(), std::io::Error> {
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        let _guard = runtime.enter();
-        other.on_trace(|_| None, OnTraceOptions::default());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        let (room_tx, mut room_rx) = tokio::sync::mpsc::unbounded_channel();
+        kit.hook(
+            roomkit::HookTrigger::OnProtocolTrace,
+            move |trace: ProtocolTrace, _| {
+                drop(room_tx.send(trace.summary));
+                std::future::ready(Ok(roomkit::model::HookResult::allow(
+                    roomkit::model::hook::AllowOptions::default(),
+                )))
+            },
+            roomkit::HookOptions {
+                execution: roomkit::HookExecution::Async,
+                ..Default::default()
+            },
+        )?;
+        let room = kit
+            .create_room(roomkit::CreateRoomOptions::default())
+            .await?
+            .id;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        channel.on_trace(
+            move |trace| {
+                let tx = tx.clone();
+                Some(Box::pin(async move {
+                    drop(tx.send(trace.summary));
+                }))
+            },
+            OnTraceOptions::default(),
+        );
+        // A later observer on a short-lived runtime cannot redirect earlier observers.
+        let other = channel.clone();
+        std::thread::spawn(move || -> Result<(), std::io::Error> {
+            let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+            let _guard = runtime.enter();
+            other.on_trace(|_| None, OnTraceOptions::default());
+            Ok(())
+        })
+        .join()
+        .map_err(|_| "observer registration panicked")??;
+        let mut trace = ProtocolTrace::new(id, EventDirection::Inbound, "ws", "ready");
+        trace.room_id = Some(room);
+        std::thread::spawn(move || channel.emit_trace(trace))
+            .join()
+            .map_err(|_| "trace panicked")?;
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+                .await?
+                .as_deref(),
+            Some("ready")
+        );
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), room_rx.recv())
+                .await?
+                .as_deref(),
+            Some("ready")
+        );
+        kit.close().await?;
         Ok(())
     })
-    .join()
-    .map_err(|_| "observer registration panicked")??;
-    let mut trace = ProtocolTrace::new(id, EventDirection::Inbound, "ws", "ready");
-    trace.room_id = Some(room);
-    std::thread::spawn(move || channel.emit_trace(trace))
-        .join()
-        .map_err(|_| "trace panicked")?;
-    assert_eq!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
-            .await?
-            .as_deref(),
-        Some("ready")
-    );
-    kit.close().await?;
-    Ok(())
 }
 
 #[tokio::test]

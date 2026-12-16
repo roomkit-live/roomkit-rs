@@ -102,6 +102,7 @@ pub(crate) struct Observed {
     pub(crate) continuations: BTreeMap<String, Vec<Value>>,
     pub(crate) speak_turns: BTreeMap<String, Vec<Value>>,
     pub(crate) thinker_calls: BTreeMap<String, Vec<Value>>,
+    pub(crate) websocket_sends: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
     pub(crate) trace_callbacks: BTreeMap<String, Vec<Value>>,
     pub(crate) classifier_calls: BTreeMap<String, Vec<Value>>,
     /// What each scripted ACP agent received, by its channel.
@@ -404,6 +405,7 @@ fn observed_values(observed: &Observed) -> Value {
         .chain(observed.ingested.values())
         .chain(observed.deliveries.values())
         .chain(observed.provider_sends.values())
+        .chain(observed.websocket_sends.values())
         .chain(observed.streamed.values())
         .chain(observed.room_callbacks.values())
     {

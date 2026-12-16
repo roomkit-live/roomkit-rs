@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Register WebSocket connections, scope subscriptions by organization and deliver streamed replies and cuts (RMK-2020).
 - Observe protocol traffic on a channel or through room hooks, including traces received before attachment (RMK-2020).
 - Pick discussion participants in one classifier call with `ClassifierDispatchPolicy` (§19.7.5).
 - Score replies on the executor and record their observations with the room owner (RMK-2020).

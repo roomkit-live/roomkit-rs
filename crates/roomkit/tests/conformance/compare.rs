@@ -415,6 +415,7 @@ impl Comparison<'_> {
         }
         self.external_handlers();
         self.continuations();
+        self.websockets();
         self.speaking();
         self.acp();
         self.mcp_listings();
@@ -437,6 +438,29 @@ impl Comparison<'_> {
                 actual.as_ref(),
                 &format!("external_handlers.{channel}"),
             );
+        }
+    }
+
+    fn websockets(&mut self) {
+        for (channel, connections) in self.expect["websocket_sends"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            for (name, expected) in connections.as_object().into_iter().flatten() {
+                let sends = self
+                    .observed
+                    .websocket_sends
+                    .get(channel)
+                    .and_then(|sends| sends.get(name))
+                    .cloned()
+                    .unwrap_or_default();
+                self.check(
+                    expected,
+                    Some(&Value::Array(sends)),
+                    &format!("websocket_sends.{channel}.{name}"),
+                );
+            }
         }
     }
 
@@ -707,6 +731,19 @@ fn lifecycle_never_delivered(observed: &Observed) -> Vec<String> {
         .filter_map(|event| event["id"].as_str())
         .collect();
     let mut found = Vec::new();
+    for (channel, connections) in &observed.websocket_sends {
+        for (name, sends) in connections {
+            if sends.iter().any(|send| {
+                send["event"]["id"]
+                    .as_str()
+                    .is_some_and(|id| records.contains(id))
+            }) {
+                found.push(format!(
+                    "websocket_sends.{channel}.{name}: lifecycle record delivered"
+                ));
+            }
+        }
+    }
     for (kind, recorded) in [
         ("deliveries", &observed.deliveries),
         ("turns", &observed.turns),

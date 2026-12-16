@@ -16,6 +16,7 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit_ai::scoring::MockScorer::calls()` | `MockScorer.calls` | Return a snapshot while other calls can append scores. |
 | `roomkit_ai::scoring::ScoringHook::recent_scores()` | `ScoringHook.recent_scores` | Return a snapshot while other calls can append scores. |
 | `Channel::channel_traces()`, `ChannelTraces` | `Channel` observer storage | Traits cannot supply instance fields. Channels that emit protocol traces supply their own list. |
+| `roomkit::channels::StreamMessage` | `StreamStart`, `StreamChunk`, `StreamEnd`, `StreamError` | Match the four callback messages by their wire type. |
 | `roomkit::model::TraceData` | `ProtocolTrace.raw` | Preserve text and binary payloads as separate variants. |
 | `roomkit::model::InboundSession` | `InboundMessage.session` | Wrap the transport's shared connection with `new` and recover the same handle with `downcast`. Only the message carries this live object. |
 | `roomkit::RoomKit::join`, `roomkit::voice::JoinOptions`, `roomkit::video::VideoJoinOptions` | `RoomKit.join` | The options type selects the returned session. Both forms take `session`, `participant_id`, `metadata` and `organization_id`. Voice also takes `backend` and `connection`. Use `leave` with either session. |

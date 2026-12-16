@@ -460,6 +460,9 @@ async fn other_call(
         return crate::host_verbs::call(run, name, spec).await;
     }
 
+    if crate::websocket::arguments(name).is_some() {
+        return crate::websocket::call(run, name, spec).await;
+    }
     if let Some(called) = media_call(run, name, spec).await {
         return called;
     }
@@ -665,6 +668,7 @@ async fn lifecycle_call(
             let unregistered = run.kit().unregister_channel(&channel);
             if unregistered.is_ok() {
                 crate::run::lock(&run.direct_channels).remove(channel.as_str());
+                crate::run::lock(&run.websockets).remove(channel.as_str());
             }
             finish(run, name, unregistered, |_| Value::Null)
         }
@@ -941,7 +945,16 @@ pub(crate) fn register_channel_with_skills(
         crate::run::lock(&run.identity_blocks)
             .insert(id.to_string(), agents::identity_block(channel)?);
     }
-    let registered = if let Some(config) = channel.get("realtime") {
+    let registered = if channel.get("websocket").is_some() {
+        let ws =
+            roomkit::WebSocketChannel::new(id.clone(), roomkit::WebSocketChannelOptions::default());
+        read_kept(run, &id, &ws);
+        let result = register_built(run.kit(), declared, ws.clone());
+        if result.is_ok() {
+            crate::run::lock(&run.websockets).insert(id.to_string(), ws);
+        }
+        result
+    } else if let Some(config) = channel.get("realtime") {
         register_realtime(run, run.kit(), None, &id, declared, config, skills)?
     } else if channel["type"] == "host" {
         let host = HostChannel::new(roomkit::HostChannelOptions {
@@ -1368,6 +1381,10 @@ pub(crate) fn register_hook(
     if let Some(result) = crate::realtime_session::hooks::register!(run, hook, trigger, attach) {
         return Ok(result.map(drop));
     }
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "Only triggers with a dedicated payload override the common room event handler"
+    )]
     let registered = match trigger {
         _ if trigger.is_tool_trigger() => {
             kit.hook(trigger, agents::tool_hook_handler(hook, run), options)

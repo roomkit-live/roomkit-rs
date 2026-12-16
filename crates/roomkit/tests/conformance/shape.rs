@@ -113,6 +113,7 @@ const DELIVERY_BACKEND: &[&str] = &[
     "max_dead_letter_size",
 ];
 const CHANNEL: &[&str] = &[
+    "websocket",
     "realtime",
     "declared",
     "takes_owner_tools",
@@ -543,6 +544,7 @@ const EXPECT: &[&str] = &[
     "continuations",
     "speak_turns",
     "thinker_calls",
+    "websocket_sends",
     "trace_callbacks",
     "classifier_calls",
     "external_handlers",
@@ -637,6 +639,9 @@ const CHANNEL_CALL: &[&str] = &[
 ];
 
 fn base_arguments(call: &str) -> Option<&'static [&'static str]> {
+    if let Some(arguments) = crate::websocket::arguments(call) {
+        return Some(arguments);
+    }
     if let Some(arguments) = crate::calls::media_arguments(call) {
         return Some(arguments);
     }
@@ -1222,6 +1227,7 @@ const VERB: &[&str] = &[
 ];
 
 fn channel(channel: &Value, path: &str, found: &mut Vec<String>) {
+    crate::websocket::check(channel, path, found);
     crate::continuation::check(channel, path, found);
     crate::speaking::check(channel, path, found);
     crate::acp_agents::handler::validate(channel, path, found);
@@ -1695,6 +1701,9 @@ fn call(call: &Value, extra: &[&str], path: &str, found: &mut Vec<String>) {
         outcome(&call["expect"], &format!("{path}.expect"), found);
     }
     match name {
+        "connect_websocket" | "websocket.register_connection" => {
+            crate::websocket::validate(call, path, found);
+        }
         "mcp_session" => crate::mcp_host::validate(call, path, found),
         "skill_registry_session" => {
             crate::skill_registry::validate(call, path, found);

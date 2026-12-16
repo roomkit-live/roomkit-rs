@@ -2809,3 +2809,38 @@ fn trace_observers_start_unfiltered() {
     // roomkit.Channel.on_trace(protocols) = None
     assert!(roomkit::OnTraceOptions::default().protocols.is_none());
 }
+
+#[test]
+fn websocket_defaults() {
+    let defaults = roomkit::WebSocketChannelOptions::default();
+    // roomkit.WebSocketChannel.__init__(send_timeout) = 5.0
+    assert_eq!(defaults.send_timeout, Duration::from_secs(5));
+    let defaults = roomkit::ConnectWebsocketOptions::default();
+    // roomkit.RoomKit.connect_websocket(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    // roomkit.RoomKit.connect_websocket(stream_send_fn) = None
+    assert!(defaults.stream_send_fn.is_none());
+    let defaults = roomkit::DisconnectWebsocketOptions::default();
+    // roomkit.RoomKit.disconnect_websocket(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    let defaults = roomkit::SubscribeWebsocketOptions::default();
+    // roomkit.RoomKit.subscribe_websocket(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    let defaults = roomkit::UnsubscribeWebsocketOptions::default();
+    // roomkit.RoomKit.unsubscribe_websocket(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    let defaults = roomkit::RegisterConnectionOptions::default();
+    // roomkit.WebSocketChannel.register_connection(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    // roomkit.WebSocketChannel.register_connection(stream_send_fn) = None
+    assert!(defaults.stream_send_fn.is_none());
+    let defaults = roomkit::UnregisterConnectionOptions::default();
+    // roomkit.WebSocketChannel.unregister_connection(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    let defaults = roomkit::SubscribeOptions::default();
+    // roomkit.WebSocketChannel.subscribe(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+    let defaults = roomkit::UnsubscribeOptions::default();
+    // roomkit.WebSocketChannel.unsubscribe(organization_id) = None
+    assert!(defaults.organization_id.is_none());
+}

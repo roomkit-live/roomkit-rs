@@ -280,6 +280,18 @@ macro_rules! scoped_options {
 }
 
 scoped_options! {
+    /// Organization subscribing a WebSocket connection.
+    SubscribeOptions;
+    /// Organization unsubscribing a WebSocket connection.
+    UnsubscribeOptions;
+    /// Organization unregistering a WebSocket connection.
+    UnregisterConnectionOptions;
+    /// Organization subscribing through the kit.
+    SubscribeWebsocketOptions;
+    /// Organization unsubscribing through the kit.
+    UnsubscribeWebsocketOptions;
+    /// Organization disconnecting through the kit.
+    DisconnectWebsocketOptions;
     /// What [`RoomKit::get_room`](crate::RoomKit::get_room) takes beside the
     /// room: Python's `get_room(room_id, *, organization_id=None)`.
     GetRoomOptions;

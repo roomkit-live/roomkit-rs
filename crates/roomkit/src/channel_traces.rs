@@ -72,7 +72,12 @@ impl ChannelTraces {
         let fallback = framework
             .as_ref()
             .and_then(|(_, runtime)| runtime.clone())
-            .or_else(|| Handle::try_current().ok());
+            .or_else(|| Handle::try_current().ok())
+            .or_else(|| {
+                callbacks
+                    .iter()
+                    .find_map(|callback| callback.runtime.clone())
+            });
         for Subscription {
             callback,
             options,

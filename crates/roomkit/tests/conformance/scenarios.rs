@@ -78,6 +78,7 @@ fn four_workers() -> tokio::runtime::Runtime {
 
 /// Optional capabilities implemented by the shared Rust runner on every backend.
 const PROVIDED_FEATURES: &[&str] = &[
+    "websocket_channel",
     "protocol_trace",
     "classifier_dispatch",
     "scoring",

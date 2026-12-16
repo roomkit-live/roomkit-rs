@@ -27,7 +27,9 @@ const CALL_BOUND: Duration = Duration::from_secs(10);
 
 /// The framework events of the RFC §26.1 table, and Processing timeout's
 /// (RFC §8.2).
-const LEVEL_0_EVENTS: [&str; 28] = [
+const LEVEL_0_EVENTS: [&str; 30] = [
+    "channel_connected",
+    "channel_disconnected",
     "source_attached",
     "source_connected",
     "source_disconnected",
@@ -191,6 +193,7 @@ pub(crate) struct Run {
     pub(crate) has_conference: bool,
     pub(crate) conferences: Mutex<HashMap<ChannelId, crate::conference::Fixture>>,
     pub(crate) room_recordings: crate::room_recording::Fixtures,
+    pub(crate) websockets: Mutex<BTreeMap<String, roomkit::WebSocketChannel>>,
     pub(crate) recording_channels: crate::voice_recording::Channels,
     pub(crate) voice_channels: Mutex<crate::realtime_session::Channels>,
     pub(crate) captured_errors: Mutex<HashMap<String, roomkit::RoomKitError>>,
@@ -403,6 +406,7 @@ impl Run {
             videos: Mutex::default(),
             conferences: Mutex::default(),
             room_recordings: crate::room_recording::Fixtures::default(),
+            websockets: Mutex::default(),
             recording_channels: Mutex::default(),
             captured_errors: Mutex::default(),
             turn_workers: Mutex::default(),

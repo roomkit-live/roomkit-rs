@@ -210,6 +210,15 @@ impl DeliveryStream {
         Self::new(send)
     }
 
+    /// Between pulls, only a stop closes the producer. Let a transport
+    /// abandon blocked sends so that it can receive the persisted cut row.
+    pub(crate) async fn producer_stopped(&self) {
+        if self.buffered.is_some() {
+            return std::future::pending().await;
+        }
+        self.pulls.closed().await;
+    }
+
     /// Whether the end [`next`](Self::next) read is no end of the response:
     /// its read was stopped from outside, a delivery cancelled, a held task
     /// cut or the kit's close, or `deliver_stream` returned first. What

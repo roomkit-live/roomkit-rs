@@ -1077,14 +1077,10 @@ params = ["fn"]
 approved = "2026-11-07"
 reason = "Rust has no decorator: the decorated function is the call's argument, as RoomKit::hook (HITL ac49c79d, option 1's room_hook(name, trigger, handler))."
 
-[[missing]]
-python = "roomkit.RoomKit"
-members = [
-    "connect_websocket", "disconnect_websocket",
-    "subscribe_websocket", "unsubscribe_websocket",
-]
-scope = "tier1b"
-reason = "not in 0.x: WebSocket connection and subscription helpers"
+[[exception]]
+rust = "roomkit::channels::StreamMessage"
+approved = "2026-12-15"
+reason = "The four Python WebSocket stream callback messages form a tagged union with the same wire types and fields (RMK-2020)."
 
 [[exception]]
 python = "roomkit.PendingInput.__init__"

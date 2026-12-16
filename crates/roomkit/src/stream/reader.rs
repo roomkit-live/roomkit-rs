@@ -294,19 +294,10 @@ pub(super) async fn read_kept<S: ConversationStore>(
     let streamed_under = placeholder.clone();
     let reader_marks = Marks::current().with(producer.reader_unit);
     let (done, reader_done) = oneshot::channel::<()>();
-    let reader = async move {
-        let read = match channel {
-            Some((channel, target)) => {
-                channel
-                    .deliver_stream(delivery, placeholder, target.binding, *target.context)
-                    .await
-            }
-            None => drain(delivery).await,
-        };
-        // The producer stops at its next wait; one gone already needs no word.
-        let _signalled = done.send(());
-        read
-    };
+    // A registration may change while a send is suspended. Its replacement
+    // has no state for this stream and must never receive the cut.
+    let original = channel.as_ref().map(|(sender, _)| Arc::clone(sender));
+    let reader = read_target(channel, delivery, placeholder, done);
     let reader = reader_marks.scoped(reader);
     let read = producer
         .read_by(reader, pulled, reader_done, inner, stops)
@@ -316,7 +307,13 @@ pub(super) async fn read_kept<S: ConversationStore>(
     let mut output = producer.finish(read, handling, inner).await;
     if let Some(end) = producer.cut_end.take() {
         // Once the text the cut leaves is stored, at the cut or by `finish`.
-        deliver_cut(inner, target.as_ref(), streamed_under, end.row).await;
+        deliver_cut(
+            original.as_deref(),
+            target.as_ref(),
+            streamed_under,
+            end.row,
+        )
+        .await;
     }
     // The turn's record reaches the operation once its stream is read, how
     // it ended under the caller's `turns`, as Python's `_add_turn` puts it
@@ -342,21 +339,37 @@ pub(super) async fn read_kept<S: ConversationStore>(
     (output, None)
 }
 
+async fn read_target(
+    channel: Option<(Arc<dyn crate::channel::DynChannel>, StreamTarget)>,
+    delivery: DeliveryStream,
+    placeholder: RoomEvent,
+    done: oneshot::Sender<()>,
+) -> Result<ChannelOutput, ChannelError> {
+    let read = match channel {
+        Some((channel, target)) => {
+            channel
+                .deliver_stream(delivery, placeholder, target.binding, *target.context)
+                .await
+        }
+        None => drain(delivery).await,
+    };
+    // The producer stops at its next wait; one gone already needs no word.
+    let _signalled = done.send(());
+    read
+}
+
 /// Hands the target a stream cut from outside while it read it, once the
 /// text the cut leaves is stored: `row`, that row, when the target is handed
 /// it, which its stream can no longer carry (RFC §12.2 step 13s). What the
 /// channel returns is its own, logged: the cut goes on. Python's
 /// `_deliver_cut`.
-async fn deliver_cut<S: ConversationStore>(
-    inner: &Arc<Inner<S>>,
+async fn deliver_cut(
+    channel: Option<&dyn crate::channel::DynChannel>,
     target: Option<&StreamTarget>,
     event: RoomEvent,
     row: Option<RoomEvent>,
 ) {
-    let Some(target) = target else {
-        return;
-    };
-    let Some(channel) = inner.channel(&target.binding.channel_id) else {
+    let (Some(channel), Some(target)) = (channel, target) else {
         return;
     };
     let room_id = event.room_id.clone();

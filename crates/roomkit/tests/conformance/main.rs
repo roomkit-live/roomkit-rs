@@ -103,6 +103,7 @@ mod voice_recording;
 mod voice_recording_tests;
 #[path = "../support/warnings.rs"]
 mod warnings;
+mod websocket;
 
 use std::time::Duration;
 

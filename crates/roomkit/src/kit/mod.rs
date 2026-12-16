@@ -94,6 +94,7 @@ mod timers;
 mod turn_hooks;
 mod verification;
 mod weak;
+mod websocket;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -129,12 +130,14 @@ pub use self::named_hooks::{DisableRoomHookOptions, EnableRoomHookOptions};
 pub use self::options::{
     AddRoomRecordingTrackOptions, ArchiveRoomOptions, AttachChannelOptions, CheckAllTimersOptions,
     CheckRoomTimersOptions, CloseRoomOptions, CommitEventOptions, CreateRoomOptions,
-    DeleteEventOptions, DetachChannelOptions, GetBindingOptions, GetRoomOptions,
-    GetTimelineOptions, ListBindingsOptions, ListMembersOptions, MuteOptions, PauseRoomOptions,
-    PostOptions, ProcessInboundOptions, ReopenRoomOptions, ResumeRoomOptions, RoomKitOptions,
-    RoomRecordingsOptions, SendEventOptions, SetAccessOptions, SetAgentResponsePolicyOptions,
-    SetRoomTimersOptions, SetVisibilityOptions, StartRoomRecordingOptions,
-    StopRoomRecordingOptions, UnmuteOptions, UpdateBindingMetadataOptions, UpdateEventOptions,
+    DeleteEventOptions, DetachChannelOptions, DisconnectWebsocketOptions, GetBindingOptions,
+    GetRoomOptions, GetTimelineOptions, ListBindingsOptions, ListMembersOptions, MuteOptions,
+    PauseRoomOptions, PostOptions, ProcessInboundOptions, ReopenRoomOptions, ResumeRoomOptions,
+    RoomKitOptions, RoomRecordingsOptions, SendEventOptions, SetAccessOptions,
+    SetAgentResponsePolicyOptions, SetRoomTimersOptions, SetVisibilityOptions,
+    StartRoomRecordingOptions, StopRoomRecordingOptions, SubscribeOptions,
+    SubscribeWebsocketOptions, UnmuteOptions, UnregisterConnectionOptions, UnsubscribeOptions,
+    UnsubscribeWebsocketOptions, UpdateBindingMetadataOptions, UpdateEventOptions,
 };
 pub use self::output::{MuteOutputOptions, UnmuteOutputOptions};
 pub use self::read_markers::{ListReadMarkersOptions, MarkAllReadOptions, MarkReadOptions};

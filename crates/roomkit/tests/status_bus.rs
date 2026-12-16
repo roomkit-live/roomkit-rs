@@ -845,3 +845,36 @@ async fn the_close_ends_an_activity_waiting_for_its_subscription() {
     let created = ended.map(|joined| joined.is_ok_and(|created| created.is_ok()));
     assert_eq!(created, Ok(true));
 }
+
+#[tokio::test(start_paused = true)]
+async fn connecting_a_websocket_waits_for_the_bus_and_stops_at_close()
+-> Result<(), roomkit::ChannelError> {
+    use roomkit::{
+        ConnectWebsocketOptions, WebSocketChannel, WebSocketChannelOptions,
+        model::{ChannelId, RoomId},
+    };
+    let backend = Arc::new(Answered::default());
+    let kit = late_kit(&backend);
+    let id = ChannelId::new("socket")?;
+    let ws = WebSocketChannel::new(id.clone(), WebSocketChannelOptions::default());
+    kit.register_channel(ws.clone())?;
+    let caller = kit.clone();
+    let room = RoomId::new("r")?;
+    let call = tokio::spawn(async move {
+        caller
+            .connect_websocket(
+                &id,
+                "connection",
+                Arc::new(|_, _| Box::pin(async { Ok(()) })),
+                &room,
+                ConnectWebsocketOptions::default(),
+            )
+            .await
+    });
+    backend.until_waited_for().await;
+    assert_eq!(ws.connection_count(), 0);
+    kit.close().await?;
+    assert!(matches!(call.await?, Err(roomkit::RoomKitError::KitClosed)));
+    assert_eq!(ws.connection_count(), 0);
+    Ok(())
+}

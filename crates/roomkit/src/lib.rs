@@ -48,6 +48,14 @@
 //! core's.
 
 mod channel;
+mod websocket;
+/// Transport messages exposed by built-in channels.
+pub mod channels {
+    pub use crate::websocket::messages::StreamMessage;
+}
+pub use websocket::{
+    ConnectWebsocketOptions, RegisterConnectionOptions, WebSocketChannel, WebSocketChannelOptions,
+};
 #[doc(hidden)]
 pub mod channel_publication;
 mod classed;
@@ -258,8 +266,10 @@ pub use self::hooks::TurnPayload;
 pub use self::host::{HostChannel, HostChannelOptions};
 pub use self::inbound::{CancelOptions, CascadeReport, DeliveryHandle, InboundResult};
 pub use self::kit::{
-    AddMemberOptions, EnsureParticipantOptions, IsMemberOptions, RemoveMemberOptions,
-    RenameMemberOptions, ResolveParticipantOptions,
+    AddMemberOptions, DisconnectWebsocketOptions, EnsureParticipantOptions, IsMemberOptions,
+    RemoveMemberOptions, RenameMemberOptions, ResolveParticipantOptions, SubscribeOptions,
+    SubscribeWebsocketOptions, UnregisterConnectionOptions, UnsubscribeOptions,
+    UnsubscribeWebsocketOptions,
 };
 pub use self::kit::{
     AddRoomHookOptions, AddRoomRecordingTrackOptions, AgentPresenceOptions, ArchiveRoomOptions,
