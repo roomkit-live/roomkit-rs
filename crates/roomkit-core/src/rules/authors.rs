@@ -142,6 +142,14 @@ impl<'a> People<'a> {
     }
 }
 
+/// The participant representing the speaker across all of their channels.
+pub fn speaking_person<'a>(
+    event: &RoomEvent,
+    participants: &'a [Participant],
+) -> Option<&'a Participant> {
+    People::new(participants).of(event)
+}
+
 /// The room's record `event`'s id names on its channel, if one: the
 /// record of that id reached through the channel, else one of the
 /// identity's records reached through it, else the sender's own record

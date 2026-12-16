@@ -213,19 +213,6 @@ pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
          after that set's event_processed",
     ),
     (
-        "identity/a-terminal-channel-names-its-sender-and-is-not-asked-about",
-        "RFC RK-11.6-011: the scenario binds the cli platform channel, not ported to roomkit-rs \
-         yet, whose contracts come with their lots (RMK-2240)",
-    ),
-    (
-        "transports/a-platform-channel-declares-its-type-category-direction-and-media-types",
-        "RFC RK-A.14-002: the scenario also binds the terminal (RMK-2240)",
-    ),
-    (
-        "transports/a-platform-channel-declares-its-type-s-default-capabilities",
-        "RFC RK-A.14-003: the scenario also binds the terminal (RMK-2240)",
-    ),
-    (
         "mcp/an-output-schema-pattern-nothing-applies-is-not-read-in-draft-4-to-7",
         "RFC RK-21.2-022, RK-21.2-062: jsonschema checks a Draft 4 to 7 schema against its \
          meta-schema with the regex format asserted, and no option turns that off, so a pattern \

@@ -366,6 +366,50 @@ fn hook_options_defaults_as_python() {
 }
 
 #[test]
+fn cli_channel_defaults_as_python() {
+    let defaults = roomkit::CliChannelOptions::default();
+    // roomkit.CLIChannel.__init__(channel_id) = 'cli'
+    assert_eq!(defaults.channel_id.as_str(), "cli");
+    // roomkit.CLIChannel.__init__(prompt) = 'You: '
+    assert_eq!(defaults.prompt, "You: ");
+    // roomkit.CLIChannel.__init__(user_color) = '\x1b[33m'
+    assert_eq!(defaults.user_color, "\x1b[33m");
+    // roomkit.CLIChannel.__init__(agent_color) = '\x1b[36m'
+    assert_eq!(defaults.agent_color, "\x1b[36m");
+    // roomkit.CLIChannel.__init__(thinking_color) = '\x1b[2;3m'
+    assert_eq!(defaults.thinking_color, "\x1b[2;3m");
+    // roomkit.CLIChannel.__init__(use_color) = None
+    assert!(defaults.use_color.is_none());
+    // roomkit.CLIChannel.__init__(agent_label) = None
+    assert!(defaults.agent_label.is_none());
+    // roomkit.CLIChannel.__init__(show_thinking) = False
+    assert!(!defaults.show_thinking);
+    // roomkit.CLIChannel.__init__(markdown) = False
+    assert!(!defaults.markdown);
+    // roomkit.CLIChannel.__init__(console) = False
+    assert!(!defaults.console);
+}
+
+#[test]
+fn cli_run_defaults_as_python() {
+    let defaults = roomkit::CliRunOptions::default();
+    // roomkit.CLIChannel.run(sender_id) = 'user'
+    assert_eq!(defaults.sender_id, "user");
+    // roomkit.CLIChannel.run(welcome) = None
+    assert!(defaults.welcome.is_none());
+    // roomkit.CLIChannel.run(content_factory) = None
+    assert!(defaults.content_factory.is_none());
+    // roomkit.CLIChannel.run(commands) = None
+    assert!(defaults.commands.is_none());
+    // roomkit.CLIChannel.run(addressed_to) = None
+    assert!(defaults.addressed_to.is_none());
+    // roomkit.CLIChannel.run(visibility) = None
+    assert!(defaults.visibility.is_none());
+    // roomkit.CLIChannel.run(status_extra) = None
+    assert!(defaults.status_extra.is_none());
+}
+
+#[test]
 fn host_channel_options_defaults_as_python() {
     let defaults = HostChannelOptions::default();
     // roomkit.HostChannel.__init__(channel_id) = 'host'

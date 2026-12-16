@@ -111,6 +111,15 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
     (call == "channel.read").then_some(&["channel_id"])
 }
 
+/// A terminal has no external transport provider.
+pub(crate) fn terminal(channel_id: ChannelId) -> Result<roomkit::CliChannel, Unreadable> {
+    roomkit::CliChannel::new(roomkit::CliChannelOptions {
+        channel_id,
+        ..Default::default()
+    })
+    .map_err(|error| error.to_string())
+}
+
 /// The implementation's own channel `spec` declares, of its type, over the
 /// public mock of its type's provider interface, which `run` keeps for
 /// `provider_sends`.
@@ -200,7 +209,6 @@ pub(crate) fn built(
             };
             Ok(buzz_channel(channel_id, options))
         }
-        Some("cli") => Err("platform: terminal support is pending (RMK-2240)".into()),
         other => Err(format!("platform: unknown transport {other:?}")),
     }
 }

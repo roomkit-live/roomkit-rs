@@ -984,14 +984,7 @@ pub(crate) fn register_channel_with_skills(
             crate::acp_agents::Built::Refused => return Ok(Err(named("invalid_argument"))),
         }
     } else if channel.get("platform").is_some() {
-        let platform = crate::platform::built(run, channel, id.clone())?;
-        let read = crate::channel_provider::of_channel(&platform);
-        read_kept(run, &id, &platform);
-        let registered = register_built(run.kit(), declared, platform);
-        if registered.is_ok() {
-            crate::run::lock(&run.channel_providers).insert(id.to_string(), read);
-        }
-        registered
+        register_platform(run, run.kit(), channel, &id, declared, true)?
     } else if channel.get("model").is_some() {
         // The implementation's refusal to build the agent is the call's
         // invalid_argument (README, "Errors").
@@ -1118,6 +1111,35 @@ impl Declared {
     }
 }
 
+// Only the primary process publishes declaration and provider observations.
+fn register_platform(
+    run: &Run,
+    kit: &crate::Kit,
+    channel: &Value,
+    id: &ChannelId,
+    declared: Declared,
+    observe: bool,
+) -> Result<Result<(), RoomKitError>, Unreadable> {
+    if channel["type"] == "cli" {
+        let cli = crate::platform::terminal(id.clone())?;
+        if observe {
+            read_kept(run, id, &cli);
+        }
+        return Ok(register_built(kit, declared, cli));
+    }
+    let platform = crate::platform::built(run, channel, id.clone())?;
+    if !observe {
+        return Ok(register_built(kit, declared, platform));
+    }
+    let read = crate::channel_provider::of_channel(&platform);
+    read_kept(run, id, &platform);
+    let registered = register_built(kit, declared, platform);
+    if registered.is_ok() {
+        crate::run::lock(&run.channel_providers).insert(id.to_string(), read);
+    }
+    Ok(registered)
+}
+
 /// Build the scenario's actual channel before registering its advertisement,
 /// so the remote workers share its model and see its declared capabilities.
 fn register_built(
@@ -1188,8 +1210,7 @@ pub(crate) fn register_process_channel(
     } else if channel.get("model").is_some_and(Value::is_null) {
         register_built(kit, declared, agents::config_only_agent(channel)?)
     } else if channel.get("platform").is_some() {
-        let platform = crate::platform::built(run, channel, id)?;
-        register_built(kit, declared, platform)
+        register_platform(run, kit, channel, &id, declared, false)?
     } else if channel.get("model").is_some() {
         match agents::scripted_agent_of(channel, run, true)?.0 {
             agents::Scripted::Channel(agent) => register_built(kit, declared, *agent),

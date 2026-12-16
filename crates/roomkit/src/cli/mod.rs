@@ -1,0 +1,213 @@
+//! The classic interactive terminal (RFC Appendix A.14).
+
+mod input;
+mod render;
+mod run;
+
+#[cfg(test)]
+mod tests;
+
+use std::future::ready;
+use std::io::{self, IsTerminal, Write};
+use std::sync::Arc;
+
+use crate::model::{
+    ChannelBinding, ChannelCapabilities, ChannelId, ChannelMediaType, ChannelOutput, ChannelType,
+    InboundMessage, RoomContext, RoomEvent,
+};
+use crate::{Channel, ChannelError, ChannelTraces, DeliveryStream};
+
+pub use run::CliRunOptions;
+
+type Label = dyn Fn(&str) -> String + Send + Sync;
+type Output = dyn Fn(&str) -> io::Result<()> + Send + Sync;
+
+/// Settings for [`CliChannel`]. The classic terminal supports plain text and ANSI colours.
+#[derive(Clone)]
+pub struct CliChannelOptions {
+    /// Channel registered with the kit. Defaults to `cli`.
+    pub channel_id: ChannelId,
+    /// Prompt printed before reading a line.
+    pub prompt: String,
+    /// ANSI prefix for the prompt.
+    pub user_color: String,
+    /// ANSI prefix for speaker names.
+    pub agent_color: String,
+    /// ANSI prefix for the thinking indicator.
+    pub thinking_color: String,
+    /// Override automatic detection of a terminal on standard output.
+    pub use_color: Option<bool>,
+    /// Display label for an agent given its channel id.
+    pub agent_label: Option<Arc<Label>>,
+    /// Display transient reasoning deltas when the model supplies them.
+    pub show_thinking: bool,
+    /// Request Markdown rendering. Unsupported in the classic terminal.
+    pub markdown: bool,
+    /// Request a pinned prompt. Unsupported in the classic terminal.
+    pub console: bool,
+}
+
+impl std::fmt::Debug for CliChannelOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliChannelOptions")
+            .field("channel_id", &self.channel_id)
+            .field("use_color", &self.use_color)
+            .field("show_thinking", &self.show_thinking)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for CliChannelOptions {
+    #[expect(
+        clippy::expect_used,
+        reason = "the literal cli is a nonempty channel id"
+    )]
+    fn default() -> Self {
+        Self {
+            channel_id: ChannelId::new("cli").expect("cli is a valid channel id"),
+            prompt: "You: ".into(),
+            user_color: "\x1b[33m".into(),
+            agent_color: "\x1b[36m".into(),
+            thinking_color: "\x1b[2;3m".into(),
+            use_color: None,
+            agent_label: None,
+            show_thinking: false,
+            markdown: false,
+            console: false,
+        }
+    }
+}
+
+/// A terminal that submits participant messages and renders replies as they arrive.
+/// Register a clone and call [`run`](Self::run) on the original.
+#[derive(Clone)]
+pub struct CliChannel {
+    options: CliChannelOptions,
+    color: bool,
+    traces: ChannelTraces,
+    output: Arc<Output>,
+}
+
+impl std::fmt::Debug for CliChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliChannel")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CliChannel {
+    /// Creates the classic terminal attached to standard output.
+    ///
+    /// # Errors
+    ///
+    /// Rejects the optional Markdown and console renderers (RMK-2692).
+    pub fn new(options: CliChannelOptions) -> Result<Self, ChannelError> {
+        if options.console || options.markdown {
+            return Err("CLI console and Markdown require an advanced terminal renderer".into());
+        }
+        Ok(Self {
+            color: options
+                .use_color
+                .unwrap_or_else(|| io::stdout().is_terminal()),
+            options,
+            traces: ChannelTraces::default(),
+            output: Arc::new(|text| {
+                let mut out = io::stdout().lock();
+                out.write_all(text.as_bytes())?;
+                out.flush()
+            }),
+        })
+    }
+
+    fn print(
+        &self,
+        event: &RoomEvent,
+        context: &RoomContext,
+    ) -> Result<ChannelOutput, ChannelError> {
+        if event.source.channel_id != self.options.channel_id {
+            let text = Self::extract_text(event);
+            if !text.is_empty() {
+                let label = self.speaker(event, context);
+                let prefix = self.colorize(&self.options.agent_color, &format!("{label}:"));
+                (self.output)(&format!("\n{prefix} {text}\n\n"))?;
+            }
+        }
+        Ok(ChannelOutput::empty())
+    }
+
+    fn colorize(&self, color: &str, text: &str) -> String {
+        if self.color {
+            format!("{color}{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+impl Channel for CliChannel {
+    fn channel_traces(&self) -> Option<&ChannelTraces> {
+        Some(&self.traces)
+    }
+
+    fn channel_id(&self) -> ChannelId {
+        self.options.channel_id.clone()
+    }
+
+    fn channel_type(&self) -> ChannelType {
+        ChannelType::CLI
+    }
+
+    fn sender_is_participant(&self) -> bool {
+        true
+    }
+
+    fn capabilities(&self) -> ChannelCapabilities {
+        ChannelCapabilities {
+            media_types: [ChannelMediaType::Text].into(),
+            ..ChannelCapabilities::default()
+        }
+    }
+
+    fn supports_streaming_delivery(&self) -> bool {
+        true
+    }
+
+    fn handle_inbound(
+        &self,
+        message: InboundMessage,
+        context: RoomContext,
+    ) -> impl Future<Output = Result<RoomEvent, ChannelError>> + Send {
+        let mut event = crate::default_inbound_event(self, &message, &context);
+        event.source.external_id = None;
+        ready(Ok(event))
+    }
+
+    fn deliver(
+        &self,
+        event: RoomEvent,
+        _binding: ChannelBinding,
+        context: RoomContext,
+    ) -> impl Future<Output = Result<ChannelOutput, ChannelError>> + Send {
+        ready(self.print(&event, &context))
+    }
+
+    async fn deliver_stream(
+        &self,
+        mut text_stream: DeliveryStream,
+        event: RoomEvent,
+        _binding: ChannelBinding,
+        context: RoomContext,
+    ) -> Result<ChannelOutput, ChannelError> {
+        if event.source.channel_id == self.options.channel_id {
+            return Ok(ChannelOutput::empty());
+        }
+        let label = self.speaker(&event, &context);
+        let mut renderer = render::Renderer::new(self, &label);
+        while let Some(item) = text_stream.next().await {
+            renderer.push(item?)?;
+        }
+        renderer.finish()?;
+        Ok(ChannelOutput::empty())
+    }
+}

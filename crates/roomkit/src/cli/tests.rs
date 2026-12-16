@@ -1,0 +1,191 @@
+//! Python: `tests/test_cli_channel.py`, classic input and output.
+
+mod lines;
+
+use std::sync::Mutex;
+
+use super::*;
+use crate::StreamItem;
+use crate::model::{
+    EventContent, EventSource, EventType, Participant, ParticipantId, Room, RoomId, TextContent,
+    ToolCallContent, ToolCallStatus,
+};
+
+fn terminal() -> (CliChannel, Arc<Mutex<String>>) {
+    let mut cli = CliChannel::new(CliChannelOptions {
+        use_color: Some(false),
+        ..CliChannelOptions::default()
+    })
+    .unwrap();
+    let output = Arc::new(Mutex::new(String::new()));
+    let capture = Arc::clone(&output);
+    cli.output = Arc::new(move |text| {
+        capture.lock().unwrap().push_str(text);
+        Ok(())
+    });
+    (cli, output)
+}
+
+fn event(id: &str, text: &str) -> RoomEvent {
+    RoomEvent::new(
+        RoomId::new("room").unwrap(),
+        EventSource::new(ChannelId::new(id).unwrap(), ChannelType::AI),
+        TextContent::new(text),
+    )
+}
+
+fn binding(cli: &CliChannel) -> ChannelBinding {
+    ChannelBinding::new(
+        cli.channel_id(),
+        RoomId::new("room").unwrap(),
+        ChannelType::CLI,
+    )
+}
+
+fn context() -> RoomContext {
+    RoomContext::new(Room::new(RoomId::new("room").unwrap()))
+}
+
+// Python: test_console_requires_optional_renderer, test_markdown_requires_optional_renderer
+#[test]
+fn an_unavailable_renderer_fails_at_configuration() {
+    for console in [false, true] {
+        assert!(
+            CliChannel::new(CliChannelOptions {
+                console,
+                markdown: !console,
+                ..CliChannelOptions::default()
+            })
+            .is_err()
+        );
+    }
+}
+
+// Python: test_creates_room_event, test_skips_own_messages, test_skips_empty_text
+#[tokio::test]
+async fn terminal_names_its_sender_without_echoing() {
+    let (cli, output) = terminal();
+    let mut input = InboundMessage::new(cli.channel_id(), "user", TextContent::new("hello"));
+    input.provider_message_id = Some("wire".into());
+    input.raw_payload.insert("a".into(), true.into());
+    let received = cli.handle_inbound(input.clone(), context()).await.unwrap();
+    assert_eq!(
+        received.source.participant_id,
+        Some(ParticipantId::new("user").unwrap())
+    );
+    assert_eq!(
+        received.source.provider_message_id,
+        input.provider_message_id
+    );
+    assert_eq!(received.source.raw_payload, input.raw_payload);
+    cli.deliver(received.clone(), binding(&cli), context())
+        .await
+        .unwrap();
+    cli.deliver_stream(
+        vec!["echo".to_owned()].into(),
+        received,
+        binding(&cli),
+        context(),
+    )
+    .await
+    .unwrap();
+    cli.deliver(event("ai", ""), binding(&cli), context())
+        .await
+        .unwrap();
+    assert!(output.lock().unwrap().is_empty());
+}
+
+// Python: test_a_delivered_answer_reads_as_its_agents_handle,
+// test_a_streamed_answer_reads_as_its_agents_handle, test_custom_agent_label
+#[tokio::test]
+async fn labels_and_streamed_deltas_follow_the_room() {
+    let (mut cli, output) = terminal();
+    let mut room = context();
+    room.room.metadata.insert("_discussion".into(), serde_json::json!({
+        "agents": ["agent-code_review"], "handles": {"agent-code_review": "ResearchDesk"}, "max_depth": 5
+    }));
+    let answer = event("agent-code_review", "ready");
+    assert_eq!(cli.speaker(&answer, &context()), "Code Review");
+    cli.deliver(answer.clone(), binding(&cli), room.clone())
+        .await
+        .unwrap();
+    cli.deliver_stream(
+        vec!["  first".into(), " second".into()].into(),
+        answer.clone(),
+        binding(&cli),
+        room.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        &*output.lock().unwrap(),
+        "\nResearchDesk: ready\n\n\nResearchDesk: first second\n\n"
+    );
+    cli.options.agent_label = Some(Arc::new(|channel| format!("@{channel}")));
+    assert_eq!(cli.speaker(&answer, &room), "@agent-code_review");
+}
+
+// Python: test_resolution_also_works_through_the_identity_id
+#[test]
+fn person_labels_use_the_participant_on_the_sending_channel() {
+    let (cli, _) = terminal();
+    let mut room = context();
+    let mut line = event("sms", "hello");
+    let mut marie = Participant::new(
+        ParticipantId::new("p-1").unwrap(),
+        room.room.id.clone(),
+        line.source.channel_id.clone(),
+    );
+    marie.identity_id = Some(crate::model::IdentityId::new("identity-9").unwrap());
+    marie.display_name = Some("Marie".into());
+    let mut duplicate = marie.clone();
+    duplicate.id = ParticipantId::new("p-2").unwrap();
+    duplicate.display_name = Some("Second".into());
+    room.participants.extend([duplicate, marie]);
+    for id in ["p-1", "identity-9"] {
+        line.source.participant_id = Some(ParticipantId::new(id).unwrap());
+        assert_eq!(cli.speaker(&line, &room), "Marie · sms");
+    }
+    line.source.participant_id = Some(ParticipantId::new("ghost").unwrap());
+    assert_eq!(cli.speaker(&line, &room), "Sms");
+}
+
+// Python: test_renders_tool_activity_inline, test_streams_chunks_to_stdout
+#[test]
+fn tools_and_thinking_do_not_duplicate_an_answer() {
+    let (mut cli, output) = terminal();
+    let mut hidden = render::Renderer::new(&cli, "Agent");
+    hidden.push(StreamItem::Thinking("hidden".into())).unwrap();
+    assert!(output.lock().unwrap().is_empty());
+    cli.options.show_thinking = true;
+    let mut stream = render::Renderer::new(&cli, "Agent");
+    let mut tool = ToolCallContent::new("search", "id");
+    tool.arguments
+        .insert("value".into(), serde_json::json!([0.00001]));
+    tool.arguments.insert("city".into(), "Québec".into());
+    let mut start = event("ai", "");
+    start.r#type = EventType::ToolCallStart;
+    start.content = EventContent::ToolCall(tool.clone());
+    stream.push(StreamItem::Thinking("\n  ".into())).unwrap();
+    stream.push(StreamItem::Thinking("  plan".into())).unwrap();
+    stream.push(StreamItem::Text(" ".into())).unwrap();
+    stream
+        .push(StreamItem::Row(Box::new(start.clone())))
+        .unwrap();
+    tool.status = ToolCallStatus::Completed;
+    tool.duration_ms = Some(42);
+    start.r#type = EventType::ToolCallEnd;
+    start.content = EventContent::ToolCall(tool);
+    stream.push(StreamItem::Row(Box::new(start))).unwrap();
+    assert_eq!(
+        &*output.lock().unwrap(),
+        "\n💭 plan\n\n🔧 search {\"city\": \"Québec\", \"value\": [1e-05]}\n\n✓ search (42 ms)\n"
+    );
+    stream.push(StreamItem::Text(" Done".into())).unwrap();
+    assert!(output.lock().unwrap().ends_with("Agent: Done"));
+    stream
+        .push(StreamItem::Row(Box::new(event("ai", "Done"))))
+        .unwrap();
+    stream.finish().unwrap();
+    assert_eq!(output.lock().unwrap().matches("Done").count(), 1);
+}

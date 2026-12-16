@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Read interactive lines and render streamed replies and tool activity through the classic CLI channel (RMK-2240).
 - Build WhatsApp Business and Personal channels over a shared provider contract and inspect sends with the public mock (RMK-2240).
 - Register WebSocket connections, scope subscriptions by organization and deliver streamed replies and cuts (RMK-2020).
 - Observe protocol traffic on a channel or through room hooks, including traces received before attachment (RMK-2020).
@@ -458,9 +459,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   delivery (`RoomKitError::ProviderDelivery`), and the send is the
   `framework.delivery` span and the `roomkit.delivery.duration_ms`
   metric, as Python's `TransportChannel` delivers. The conformance runner
-  provides `transport_provider` for the email channel; the scenarios that
-  read other platform types are known failures until their contracts come
-  (RMK-2240). `telemetry::current_telemetry` is documented: a provider
+  checks every platform channel through `transport_provider` (RMK-2240).
+  `telemetry::current_telemetry` is documented. A provider
   outside the crate records its metrics on it.
 - `Agent::config_only`, `Agent::is_config_only` and `roomkit_ai::ConfigOnly`:
   the configuration-only agent (RFC §19.1), Python's `Agent(channel_id)`

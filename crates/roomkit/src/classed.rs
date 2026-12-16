@@ -86,3 +86,17 @@ impl Error for ClassedError {
         self.error.source()
     }
 }
+
+/// The name of `error`'s Python class, for diagnostics
+/// (Python's `type(exc).__name__`): a kit error's class, the one a
+/// [`ClassedError`](crate::ClassedError) names, else `ChannelError`, as the
+/// kit reads an error of no class.
+pub(crate) fn class_of(error: &crate::ChannelError) -> String {
+    if let Some(kit) = error.downcast_ref::<crate::RoomKitError>() {
+        return kit.class_name();
+    }
+    error.downcast_ref::<ClassedError>().map_or_else(
+        || "ChannelError".to_owned(),
+        |classed| classed.class().to_owned(),
+    )
+}

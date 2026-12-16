@@ -72,7 +72,11 @@ impl Delivering {
             Ok(result) => result,
             Err(error) => {
                 if let Some(span) = span {
-                    span.fail_error(class_of(&error), error.to_string(), Metadata::new());
+                    span.fail_error(
+                        crate::classed::class_of(&error),
+                        error.to_string(),
+                        Metadata::new(),
+                    );
                 }
                 return Err(error);
             }
@@ -113,20 +117,6 @@ impl Delivering {
             options,
         ))
     }
-}
-
-/// The name of `error`'s Python class, as the span of a raised send names
-/// it (Python's `type(exc).__name__`): a kit error's class, the one a
-/// [`ClassedError`](crate::ClassedError) names, else `ChannelError`, as the
-/// kit reads an error of no class.
-fn class_of(error: &ChannelError) -> String {
-    if let Some(kit) = error.downcast_ref::<RoomKitError>() {
-        return kit.class_name();
-    }
-    error.downcast_ref::<crate::ClassedError>().map_or_else(
-        || "ChannelError".to_owned(),
-        |classed| classed.class().to_owned(),
-    )
 }
 
 /// Ends the send's span with what its result says, and records how long it
