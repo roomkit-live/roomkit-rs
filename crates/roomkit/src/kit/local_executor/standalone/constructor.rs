@@ -27,6 +27,10 @@ pub struct TurnExecutorOptions {
     pub error_classes: crate::turns::ErrorClasses,
     /// The provider that records the worker's turns and hooks.
     pub telemetry: Option<Arc<dyn crate::telemetry::TelemetryProvider>>,
+    /// Resolve references to media using this worker's credentials (§6.4).
+    pub media_resolver: Option<crate::MediaResolver>,
+    /// Read media attached to an event outside its content (§6.4).
+    pub attached_media: Option<crate::AttachedMedia>,
     /// Build, cache and close channels. Disable for a host-owned registry lookup on every use.
     pub owns_channels: bool,
     /// Maximum idle and running builds to retain. Active work can temporarily exceed the bound.
@@ -42,6 +46,8 @@ impl Default for TurnExecutorOptions {
             timeouts: TurnTimeouts::default(),
             error_classes: crate::turns::ErrorClasses::default(),
             telemetry: None,
+            media_resolver: None,
+            attached_media: None,
             owns_channels: true,
             max_channels: None,
         }
@@ -147,7 +153,10 @@ impl TurnExecutor<InMemoryStore> {
             ..RoomKitOptions::default()
         });
         kit.turn_executor()
-            .use_wiring(Arc::new(crate::turns::wiring::WorkerWiringEnv::default()));
+            .use_wiring(Arc::new(crate::turns::wiring::WorkerWiringEnv::new(
+                options.media_resolver,
+                options.attached_media,
+            )));
         kit.inner.turns.set_timeouts(options.timeouts.bounded());
         kit.inner.turns.set_error_classes(options.error_classes);
         let id = options

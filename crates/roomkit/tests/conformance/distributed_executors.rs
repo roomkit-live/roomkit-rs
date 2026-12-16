@@ -97,6 +97,8 @@ struct Worker {
     gate: Option<String>,
     builds: Option<BTreeSet<String>>,
     max_channels: Option<usize>,
+    media_resolver: Option<Value>,
+    attached_media: Option<Value>,
     /// Runs as in a process of its own: on a runtime and a thread of its own.
     own_process: Option<bool>,
     #[serde(default)]
@@ -212,6 +214,14 @@ impl Workers {
             organizations: worker.organizations.clone(),
             timeouts: self.topology.owner().timeouts(),
             max_channels: worker.max_channels,
+            media_resolver: worker
+                .media_resolver
+                .as_ref()
+                .and_then(|spec| crate::media::resolver(spec, &self.slot)),
+            attached_media: worker
+                .attached_media
+                .as_ref()
+                .and_then(crate::media::reader),
             telemetry,
             error_classes: worker
                 .error_classes

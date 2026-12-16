@@ -1064,12 +1064,6 @@ members = [
 approved = "2026-11-11"
 reason = "The engine is built with its kit; its chains and observer tasks run in core/runtime operations, registration identity stays private, and fail-closed triggers are fixed. The six named-hook operations are public (HITL 6f09bcba, option b)."
 
-[[missing]]
-python = "roomkit.TurnExecutor.__init__"
-params = ["media_resolver", "attached_media"]
-scope = "media"
-reason = "The worker's media resolver and attached-media reader ship with media support."
-
 [[exception]]
 rust = "roomkit::TurnExecutor::hook"
 params = ["fn"]
@@ -1811,12 +1805,6 @@ rust = "roomkit::turns::FrameworkEmitter"
 python = "roomkit.turns._outlet.FrameworkEmitter"
 py_spec = "sha256:62ce68ace1b8d5a2d9b80a7cd4b8ca9b32b21ca24871a7e0e416c70dfcb5a64b"
 reason = "The pinned outlet supplies the event type and four keyword fields to the async callback returned by WiringEnv.emitter."
-
-[[missing]]
-python = "roomkit.turns._wiring_env.WiringEnv"
-members = ["attached_media", "media_resolver"]
-scope = "media"
-reason = "Media resolvers and attached files belong to the media implementation."
 
 [[exception]]
 rust = "roomkit::turns::WiringEnv::context"

@@ -91,6 +91,12 @@ impl<S: ConversationStore> WiringEnv for KitWiringEnv<S> {
             Ok(crate::history::message_before(&*inner.store, room, index).await?)
         })
     }
+    fn media_resolver(&self) -> Option<crate::MediaResolver> {
+        self.0.upgrade()?.media.media_resolver.clone()
+    }
+    fn attached_media(&self) -> Option<crate::AttachedMedia> {
+        self.0.upgrade()?.media.attached_media.clone()
+    }
     fn realtime(&self) -> Option<Arc<dyn RealtimeBackend>> {
         self.0
             .upgrade()

@@ -779,11 +779,25 @@ fn executor_setup(setup: &Value, found: &mut Vec<String>) {
                 "gate",
                 "builds",
                 "max_channels",
+                "media_resolver",
+                "attached_media",
                 "hooks",
                 "room_hooks",
                 "own_process",
             ],
             &path,
+            found,
+        );
+        optional(
+            &executor["media_resolver"],
+            MEDIA_RESOLVER,
+            &format!("{path}.media_resolver"),
+            found,
+        );
+        optional(
+            &executor["attached_media"],
+            ATTACHED_MEDIA,
+            &format!("{path}.attached_media"),
             found,
         );
         // An executor defines its hooks by name (RFC §10.6.6).

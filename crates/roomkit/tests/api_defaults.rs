@@ -2004,6 +2004,10 @@ fn turn_transport_option_defaults() {
     let worker = roomkit::TurnExecutorOptions::default();
     // roomkit.TurnExecutor.__init__(error_classes) = ()
     assert_no_app_error(&worker.error_classes);
+    // roomkit.TurnExecutor.__init__(media_resolver) = None
+    assert!(worker.media_resolver.is_none());
+    // roomkit.TurnExecutor.__init__(attached_media) = None
+    assert!(worker.attached_media.is_none());
     // roomkit.TurnExecutor.__init__(telemetry) = None
     assert!(worker.telemetry.is_none());
     // roomkit.TurnExecutor.__init__(executor_id) = None

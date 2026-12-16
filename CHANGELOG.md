@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Let standalone turn executors supply their own attachment reader and media resolver (RMK-2020).
+
 - Use provider video in realtime calls, inject vision silently and send encoded
   avatar frames on combined calls. Async avatars stay with one call (RMK-2675).
 - Expose the two planned video track hook names for Python parity. Neither

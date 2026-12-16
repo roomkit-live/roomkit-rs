@@ -9,7 +9,23 @@ const ROOMS_KEPT: usize = 256;
 
 #[derive(Default)]
 pub(crate) struct WorkerWiringEnv {
+    media: crate::media::KitMedia,
     rooms: Mutex<VecDeque<(RoomContext, BTreeSet<ChannelId>)>>,
+}
+
+impl WorkerWiringEnv {
+    pub(crate) fn new(
+        media_resolver: Option<crate::MediaResolver>,
+        attached_media: Option<crate::AttachedMedia>,
+    ) -> Self {
+        Self {
+            media: crate::media::KitMedia {
+                media_resolver,
+                attached_media,
+            },
+            ..Self::default()
+        }
+    }
 }
 
 fn with_rows(
@@ -23,6 +39,12 @@ fn with_rows(
 }
 
 impl WiringEnv for WorkerWiringEnv {
+    fn media_resolver(&self) -> Option<crate::MediaResolver> {
+        self.media.media_resolver.clone()
+    }
+    fn attached_media(&self) -> Option<crate::AttachedMedia> {
+        self.media.attached_media.clone()
+    }
     fn turn_started(&self, request: &TurnRequest) {
         let mut rooms = super::super::lock(&self.rooms);
         let mut members = rooms

@@ -22,47 +22,50 @@ pub(crate) fn kit_options<S>(
     kit: &Value,
     slot: &RunSlot,
 ) -> RoomKitOptions<S> {
-    if let Some(media) = kit["media_resolver"]["media"].as_object() {
-        let held: HashMap<String, Vec<u8>> = media
-            .iter()
-            .filter_map(|(url, data)| Some((url.clone(), decoded(data.as_str()?)?)))
-            .collect();
-        let slot = slot.clone();
-        options.media_resolver = Some(MediaResolver::new(move |media, room_id| {
-            if let Some(run) = slot
-                .run()
-                .filter(|run| run.recording.load(Ordering::SeqCst))
-            {
-                let call = json!({ "url": media.url, "room_id": room_id });
-                lock(&run.observed).media_resolver.push(call);
-            }
-            let bytes = held.get(&media.url).cloned();
-            async move { Ok(bytes) }
-        }));
-    }
-    if let Some(key) = kit["attached_media"]["key"].as_str() {
-        let key = key.to_owned();
-        let fails_on = kit["attached_media"]["fails_on"]
-            .as_str()
-            .map(str::to_owned);
-        options.attached_media = Some(AttachedMedia::new(move |event| {
-            if let Some(fails_on) = &fails_on
-                && event.metadata.contains_key(fails_on)
-            {
-                return Err(format!("cannot read the media of {}", event.id).into());
-            }
-            let records = event.metadata.get(&key).and_then(Value::as_array);
-            Ok(records
-                .into_iter()
-                .flatten()
-                .filter_map(|record| match serde_json::from_value(record.clone()) {
-                    Ok(EventContent::Media(media)) => Some(media),
-                    _ => None,
-                })
-                .collect())
-        }));
-    }
+    options.media_resolver = resolver(&kit["media_resolver"], slot);
+    options.attached_media = reader(&kit["attached_media"]);
     options
+}
+
+pub(crate) fn resolver(spec: &Value, slot: &RunSlot) -> Option<MediaResolver> {
+    let media = spec["media"].as_object()?;
+    let held: HashMap<String, Vec<u8>> = media
+        .iter()
+        .filter_map(|(url, data)| Some((url.clone(), decoded(data.as_str()?)?)))
+        .collect();
+    let slot = slot.clone();
+    Some(MediaResolver::new(move |media, room_id| {
+        if let Some(run) = slot
+            .run()
+            .filter(|run| run.recording.load(Ordering::SeqCst))
+        {
+            let call = json!({ "url": media.url, "room_id": room_id });
+            lock(&run.observed).media_resolver.push(call);
+        }
+        let bytes = held.get(&media.url).cloned();
+        async move { Ok(bytes) }
+    }))
+}
+
+pub(crate) fn reader(spec: &Value) -> Option<AttachedMedia> {
+    let key = spec["key"].as_str()?.to_owned();
+    let fails_on = spec["fails_on"].as_str().map(str::to_owned);
+    Some(AttachedMedia::new(move |event| {
+        if let Some(fails_on) = &fails_on
+            && event.metadata.contains_key(fails_on)
+        {
+            return Err(format!("cannot read the media of {}", event.id).into());
+        }
+        let records = event.metadata.get(&key).and_then(Value::as_array);
+        Ok(records
+            .into_iter()
+            .flatten()
+            .filter_map(|record| match serde_json::from_value(record.clone()) {
+                Ok(EventContent::Media(media)) => Some(media),
+                _ => None,
+            })
+            .collect())
+    }))
 }
 
 /// The bytes `text` writes in standard base64, padded; `None` for a text

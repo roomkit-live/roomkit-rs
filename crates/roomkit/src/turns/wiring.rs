@@ -71,6 +71,14 @@ pub trait WiringEnv: Send + Sync + 'static {
     ) -> TurnFuture<'a, bool> {
         Box::pin(async { false })
     }
+    /// Resolve a media reference on the host serving this turn.
+    fn media_resolver(&self) -> Option<crate::MediaResolver> {
+        None
+    }
+    /// Read the attachments this host associates with an event.
+    fn attached_media(&self) -> Option<crate::AttachedMedia> {
+        None
+    }
     /// The backend for publications made outside a turn.
     fn realtime(&self) -> Option<Arc<dyn RealtimeBackend>> {
         None

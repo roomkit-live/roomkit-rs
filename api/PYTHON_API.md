@@ -792,6 +792,10 @@ room owner and standalone workers. `TurnExecutorOptions::telemetry` installs
 the worker's telemetry provider and preserves an incoming trace parent.
 
 `RoomKitOptions::error_classes` configures the owner and its local executor.
+The worker's `TurnExecutorOptions::media_resolver` and `attached_media` resolve
+attachments where the channel runs. Both default to `None`. A custom
+`WiringEnv` supplies the same two readers.
+
 A standalone executor uses its own `TurnExecutorOptions::error_classes`.
 Register a native error type with `ErrorClasses::register`, its wire class
 name and two functions for reading and writing the record. The decoder tries
