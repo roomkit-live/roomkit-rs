@@ -325,61 +325,44 @@ impl Mocked {
             Self::Messenger(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::Telegram(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::WhatsApp(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::Teams(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::Http(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::Discord(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::Buzz(mock) => mock
                 .sent()
                 .into_iter()
-                .map(|sent| {
-                    let room = sent.event.room_id.to_string();
-                    (room, json!({"event": sent.event, "to": sent.to}))
-                })
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
         }
     }
+}
+
+fn sent_to(event: &roomkit::model::RoomEvent, to: &str) -> (String, Value) {
+    (event.room_id.to_string(), json!({"event": event, "to": to}))
 }
 
 /// Marks how many sends each mock holds as the steps start.

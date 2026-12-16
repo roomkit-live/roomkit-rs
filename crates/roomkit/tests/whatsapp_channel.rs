@@ -1,4 +1,4 @@
-//! Exercise the public WhatsApp factories through a room and a recording provider.
+//! WhatsApp Business and Personal (RFC Appendix A.3 and A.4), through a room and a recording provider.
 
 #![expect(clippy::unwrap_used, reason = "a test fails on a broken fixture")]
 
@@ -34,6 +34,24 @@ impl WhatsAppProvider for Changes {
     ) -> impl Future<Output = Result<ProviderResult, ChannelError>> + Send + 'a {
         ready(Ok(ProviderResult::new(true)))
     }
+}
+
+#[test]
+fn business_limits_buttons_and_personal_advertises_audio_and_video() {
+    let business = whatsapp_channel(channel("business"), WhatsappChannelOptions::default());
+    let caps = business.capabilities();
+    assert!(caps.supports_buttons && caps.supports_quick_replies);
+    assert_eq!(caps.max_buttons, Some(3));
+    assert_eq!(caps.caption_max_length, Some(1024));
+
+    let personal = whatsapp_personal_channel(
+        channel("personal"),
+        WhatsappPersonalChannelOptions::default(),
+    );
+    let caps = personal.capabilities();
+    assert!(caps.supports_audio && caps.supports_video);
+    assert_eq!(caps.supported_audio_formats, ["audio/ogg", "audio/mp4"]);
+    assert_eq!(caps.supported_video_formats, ["video/mp4"]);
 }
 
 #[test]

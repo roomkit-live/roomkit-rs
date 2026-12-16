@@ -51,8 +51,8 @@ pub fn whatsapp_channel(
 }
 
 /// Creates a WhatsApp Personal channel. Private chats use the sender's number.
-/// Text messages allow 4,096 characters. Groups keep their JID. Only providers addressing changes by message id
-/// enable native edits and deletes.
+/// Text messages allow 4,096 characters. Groups keep their JID.
+/// Only providers addressing changes by message id enable native edits and deletes.
 #[must_use]
 pub fn whatsapp_personal_channel(
     channel_id: ChannelId,
