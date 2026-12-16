@@ -25,6 +25,12 @@ pub(super) async fn open<T: AcpTransport>(
         () = shared.connector.closed() => return Err(Box::new(roomkit::RoomKitError::Cancelled)),
         result = preparation.run(open_session(hold)) => result,
     };
+    // Close can finish a pending session release on another worker while
+    // select polls open_session. The interrupted turn must not surface the
+    // earlier setup failure just because that poll became ready (RFC §6.4).
+    if shared.connector.is_closed() {
+        return Err(Box::new(roomkit::RoomKitError::Cancelled));
+    }
     let Some(opened) = opened else {
         release_cut(hold).await;
         interrupted(&hold.record);

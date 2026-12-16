@@ -115,3 +115,53 @@ fn mcp_debug_omits_descriptor_credentials_and_callback_captures() {
     assert!(!format!("{callback:?}").contains("private-"));
     assert!(!format!("{:?}", McpServers::ForRoom(callback)).contains("private-"));
 }
+
+// Force a channel close between the close check and the opening's return,
+// in one poll. The shared held session/close scenario races the same two
+// operations on different workers (RK-6.4-473).
+#[tokio::test]
+async fn close_during_the_last_poll_of_setup_cancels_the_opening_turn() {
+    use futures_core::Stream;
+    use std::pin::{Pin, pin};
+
+    let slot = Arc::new(std::sync::Mutex::new(None::<AcpChannel<Piped>>));
+    let closing = Arc::clone(&slot);
+    let servers = McpServersForRoom::new(move |_| {
+        let channel = closing.lock().unwrap().take().unwrap();
+        async move {
+            super::session_lifecycle::pending(pin!(channel.close())).await;
+            Err(crate::AcpError::Runtime("setup failed".into()))
+        }
+    });
+    let (channel, mut opened, _) = super::channel_with_options(AcpChannelOptions {
+        mcp_servers: Some(McpServers::ForRoom(servers)),
+        ..AcpChannelOptions::default()
+    });
+    *slot.lock().unwrap() = Some(channel.clone());
+    let (mut stream, _) = super::turn(&channel, "r1");
+    let exercise = async {
+        let first = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx));
+        let handshake = async {
+            let mut agent = Agent::new(opened.recv().await.unwrap());
+            let request = agent.read().await;
+            assert_eq!(request["method"], "initialize");
+            agent
+                .answer(
+                    &request,
+                    json!({"protocolVersion":1,"agentCapabilities":{}}),
+                )
+                .await;
+            agent
+        };
+        let (item, _agent) = tokio::join!(first, handshake);
+        let error = item.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<roomkit::RoomKitError>(),
+                Some(roomkit::RoomKitError::Cancelled)
+            ),
+            "{error}"
+        );
+    };
+    tokio::time::timeout(PATIENCE, exercise).await.unwrap();
+}
