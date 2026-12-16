@@ -95,6 +95,58 @@ async fn terminal_names_its_sender_without_echoing() {
     assert!(output.lock().unwrap().is_empty());
 }
 
+// Python: test_classic_output_filters_terminal_controls_only_on_display
+#[tokio::test]
+async fn classic_output_filters_terminal_controls_only_on_display() {
+    let (mut cli, output) = terminal();
+    cli.options.agent_label = Some(Arc::new(|_| "Writ\x1ber".into()));
+    let body = "Bon\rjour\n\tQuébec\x07\u{9b}";
+    let answer = event("ai", body);
+    cli.deliver(answer.clone(), binding(&cli), context())
+        .await
+        .unwrap();
+    assert_eq!(&*output.lock().unwrap(), "\nWriter: Bonjour\n\tQuébec\n\n");
+    assert_eq!(CliChannel::extract_text(&answer), body);
+
+    cli.color = true;
+    cli.options.agent_color = "\x1b[36m".into();
+    cli.deliver(answer, binding(&cli), context()).await.unwrap();
+    assert!(
+        output
+            .lock()
+            .unwrap()
+            .ends_with("\n\x1b[36mWriter:\x1b[0m Bonjour\n\tQuébec\n\n")
+    );
+}
+
+// Python: test_classic_stream_filters_controls_in_each_delta_and_tool
+#[test]
+fn classic_stream_filters_controls_in_each_delta_and_tool() {
+    let (mut cli, output) = terminal();
+    cli.options.show_thinking = true;
+    let mut stream = render::Renderer::new(&cli, "Writ\x1ber");
+    let mut tool = ToolCallContent::new("fi\x08nd", "id");
+    tool.arguments.insert("query".into(), "a\u{9b}b".into());
+    let mut row = event("ai", "");
+    row.r#type = EventType::ToolCallStart;
+    row.content = EventContent::ToolCall(tool);
+    stream.push(StreamItem::Thinking("\x1b".into())).unwrap();
+    stream
+        .push(StreamItem::Thinking("  pl\x7fan".into()))
+        .unwrap();
+    stream.push(StreamItem::Row(Box::new(row))).unwrap();
+    stream.push(StreamItem::Text("\x1b".into())).unwrap();
+    stream.push(StreamItem::Text("  Bon\r".into())).unwrap();
+    stream
+        .push(StreamItem::Text("jour\n\tQuébec\x07".into()))
+        .unwrap();
+    stream.finish().unwrap();
+    assert_eq!(
+        &*output.lock().unwrap(),
+        "\n💭 plan\n\n🔧 find {\"query\": \"ab\"}\n\nWriter: Bonjour\n\tQuébec\n\n"
+    );
+}
+
 // Python: test_a_delivered_answer_reads_as_its_agents_handle,
 // test_a_streamed_answer_reads_as_its_agents_handle, test_custom_agent_label
 #[tokio::test]

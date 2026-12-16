@@ -79,6 +79,8 @@ impl Default for CliChannelOptions {
 }
 
 /// A terminal that submits participant messages and renders replies as they arrive.
+/// Incoming text is displayed without terminal controls except tabs and
+/// line feeds. Filtering does not change the room event.
 /// Register a clone and call [`run`](Self::run) on the original.
 #[derive(Clone)]
 pub struct CliChannel {
@@ -126,9 +128,9 @@ impl CliChannel {
         context: &RoomContext,
     ) -> Result<ChannelOutput, ChannelError> {
         if event.source.channel_id != self.options.channel_id {
-            let text = Self::extract_text(event);
+            let text = terminal_text(Self::extract_text(event));
             if !text.is_empty() {
-                let label = self.speaker(event, context);
+                let label = terminal_text(self.speaker(event, context));
                 let prefix = self.colorize(&self.options.agent_color, &format!("{label}:"));
                 (self.output)(&format!("\n{prefix} {text}\n\n"))?;
             }
@@ -143,6 +145,12 @@ impl CliChannel {
             text.to_owned()
         }
     }
+}
+
+// Strip C0, DEL and C1 from external data before adding the host's ANSI styles.
+fn terminal_text(mut text: String) -> String {
+    text.retain(|c| !c.is_control() || matches!(c, '\t' | '\n'));
+    text
 }
 
 impl Channel for CliChannel {

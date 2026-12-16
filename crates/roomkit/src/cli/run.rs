@@ -148,7 +148,8 @@ impl CliChannel {
             Ok(scope) => scope,
             Err(error) => {
                 tracing::warn!("Invalid terminal visibility, line discarded");
-                (self.output)(&format!("\n(not sent: {error})\n\n"))?;
+                let message = super::terminal_text(error.to_string());
+                (self.output)(&format!("\n(not sent: {message})\n\n"))?;
                 return Ok(None);
             }
         };

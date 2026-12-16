@@ -803,6 +803,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Filter terminal controls in CLI messages, streamed text and tool activity without changing room history (RMK-2240).
 - Keep a replacement camera’s pending start when its predecessor reports ready
   with the same transport ID (RMK-2691).
 - Route a call’s video through the room and video channel that admitted it,

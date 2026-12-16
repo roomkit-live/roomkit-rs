@@ -1,6 +1,6 @@
 //! Per-delivery state. Never hold a stdout lock while waiting for a delta.
 
-use super::CliChannel;
+use super::{CliChannel, terminal_text};
 use crate::StreamItem;
 use roomkit_core::model::{EventContent, EventType, RoomContext, RoomEvent, ToolCallStatus};
 use roomkit_core::rules::{
@@ -59,7 +59,8 @@ pub(super) struct Renderer<'a> {
 
 impl<'a> Renderer<'a> {
     pub(super) fn new(channel: &'a CliChannel, label: &str) -> Self {
-        let prefix = channel.colorize(&channel.options.agent_color, &format!("{label}: "));
+        let text = terminal_text(format!("{label}: "));
+        let prefix = channel.colorize(&channel.options.agent_color, &text);
         Self {
             channel,
             prefix,
@@ -72,13 +73,13 @@ impl<'a> Renderer<'a> {
     pub(super) fn push(&mut self, item: StreamItem) -> io::Result<()> {
         match item {
             StreamItem::Thinking(delta) if self.channel.options.show_thinking => {
-                self.thought(&delta)
+                self.thought(&terminal_text(delta))
             }
-            StreamItem::Text(delta) => self.answer(&delta),
+            StreamItem::Text(delta) => self.answer(&terminal_text(delta)),
             StreamItem::Row(row) if matches!(row.content, EventContent::ToolCall(_)) => {
                 self.end_thought()?;
                 self.tool = true;
-                (self.channel.output)(&activity(&row))
+                (self.channel.output)(&terminal_text(activity(&row)))
             }
             StreamItem::Thinking(_)
             | StreamItem::Row(_)
