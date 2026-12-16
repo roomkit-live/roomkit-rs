@@ -1,8 +1,9 @@
-//! Run the sentence hook once before fan-out. Without a hook the first token can
-//! reach a streaming synthesizer immediately.
+//! Split filtered model tokens into sentences before hooks and fan-out (RFC §12.2).
 use super::distribution::send_piece;
 use crate::{turns::ChannelTurnHooks, voice::TtsText};
 use tokio::sync::mpsc::Sender;
+
+const MIN_CHUNK_CHARS: usize = 20;
 
 pub(super) struct Sentences {
     gate: Option<ChannelTurnHooks>,
@@ -31,47 +32,56 @@ impl Sentences {
         text: &str,
         end: bool,
     ) -> Vec<Sender<String>> {
-        if self.gate.is_none() && self.remaining.is_none() {
-            return send_piece(listeners, text).await;
-        }
+        // A hook without a budget can review even very short sentences individually.
+        let minimum = if self.gate.is_some() && self.remaining.is_none() {
+            0
+        } else {
+            MIN_CHUNK_CHARS
+        };
         self.buffer.push_str(text);
         while !listeners.is_empty() {
             if self.spent() && !self.buffer.trim().is_empty() {
                 return Vec::new();
             }
-            let Some(n) = boundary(
-                &self.buffer,
-                end,
-                if self.remaining.is_some() { 20 } else { 0 },
-            ) else {
+            let Some(n) = boundary(&self.buffer, end, minimum) else {
                 break;
             };
             let sentence = self.buffer.drain(..n).collect::<String>();
-            let spaces = self.buffer.len() - self.buffer.trim_start().len();
-            self.buffer.drain(..spaces);
-            if sentence.trim().is_empty() {
-                continue;
+            if let Some(piece) = self.approve(sentence).await {
+                listeners = send_piece(listeners, &piece).await;
             }
-            let mut piece = sentence.trim().to_owned();
-            if let Some(hooks) = &self.gate {
-                let Ok(decision) = hooks.run_if_reachable(TtsText::<true>(piece)).await else {
-                    continue;
-                };
-                if decision.blocked.is_some() || decision.payload.0.trim().is_empty() {
-                    continue;
-                }
-                piece = decision.payload.0;
-            }
-            if let Some(n) = &mut self.remaining {
-                *n -= 1;
-            }
-            if self.spoken {
-                piece.insert(0, ' ');
-            }
-            self.spoken = true;
-            listeners = send_piece(listeners, &piece).await;
         }
         listeners
+    }
+
+    async fn approve(&mut self, sentence: String) -> Option<String> {
+        let text = sentence.trim();
+        if text.is_empty() {
+            return None;
+        }
+        // Preserve the original spacing for native streams and transcripts.
+        // The adapter trims each sentence before requesting its audio.
+        if self.gate.is_none() && self.remaining.is_none() {
+            return Some(sentence);
+        }
+        let spaces = self.buffer.len() - self.buffer.trim_start().len();
+        self.buffer.drain(..spaces);
+        let mut piece = text.to_owned();
+        if let Some(hooks) = &self.gate {
+            let decision = hooks.run_if_reachable(TtsText::<true>(piece)).await.ok()?;
+            if decision.blocked.is_some() || decision.payload.0.trim().is_empty() {
+                return None;
+            }
+            piece = decision.payload.0;
+        }
+        if let Some(n) = &mut self.remaining {
+            *n -= 1;
+        }
+        if self.spoken {
+            piece.insert(0, ' ');
+        }
+        self.spoken = true;
+        Some(piece)
     }
 }
 
@@ -79,7 +89,7 @@ impl Sentences {
 pub(super) fn first(text: &str, limit: usize) -> Option<String> {
     let mut left = text;
     let mut pieces = Vec::new();
-    while let Some(n) = boundary(left, true, 20) {
+    while let Some(n) = boundary(left, true, MIN_CHUNK_CHARS) {
         let (piece, rest) = left.split_at(n);
         if !piece.trim().is_empty() {
             if pieces.len() == limit {
@@ -114,6 +124,27 @@ fn boundary(text: &str, end: bool, minimum: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_first_sentence_is_ready_while_the_next_is_still_being_generated() {
+        let mut sentences = Sentences::new(None, None);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let listeners = sentences
+            .send(vec![tx], "Your table by the window", false)
+            .await;
+        assert!(rx.try_recv().is_err());
+        let listeners = sentences
+            .send(listeners, " is ready.  The menu", false)
+            .await;
+        assert_eq!(
+            rx.try_recv().as_deref(),
+            Ok("Your table by the window is ready.")
+        );
+        assert!(rx.try_recv().is_err());
+        sentences.send(listeners, " is here", true).await;
+        assert_eq!(rx.try_recv().as_deref(), Ok("  The menu is here"));
+    }
+
     #[test]
     fn whole_replies_keep_short_phrases_together_and_preserve_exact_fits() {
         let first_line = "Hi. How is your day going?";

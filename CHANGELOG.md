@@ -807,6 +807,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Group streamed model tokens into sentences even without a TTS hook or sentence limit. This prevents a separate synthesis request for each word or word fragment.
 - Keep the caller's words after an immediate VAD interruption even when they match audio still draining from the interrupted reply (RMK-2113).
 - Report cancellation if an ACP channel closes while a failed session setup is still releasing its session (RMK-2504).
 - With local VAD, a blank STT final now withdraws the last provisional text before the channel chooses a transcript.

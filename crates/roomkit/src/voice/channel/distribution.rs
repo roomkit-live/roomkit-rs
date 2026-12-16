@@ -73,6 +73,39 @@ mod tests {
     use crate::model::hook::{BlockOptions, ModifyOptions};
     use crate::model::{ChannelId, ChannelType, EventSource, RoomEvent, RoomId, TextContent};
 
+    #[tokio::test]
+    async fn unhooked_synthesis_receives_sentences_instead_of_model_tokens()
+    -> Result<(), ChannelError> {
+        let (tx, mut rx) = mpsc::channel(8);
+        let items = [
+            "Hi",
+            ". The tem",
+            "perature is 21",
+            ".",
+            "5 degrees.",
+            " It is",
+            " sunny",
+        ]
+        .into_iter()
+        .map(|s| Ok(StreamItem::Text(s.into())))
+        .collect();
+        distribute(
+            DeliveryStream::scripted(items, false),
+            vec![tx],
+            None,
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(
+            rx.recv().await.as_deref(),
+            Some("Hi. The temperature is 21.5 degrees.")
+        );
+        assert_eq!(rx.recv().await.as_deref(), Some(" It is sunny"));
+        assert!(rx.recv().await.is_none());
+        Ok(())
+    }
+
     // Python: tests/test_voice_stream_before_tts.py::test_the_hook_runs_once_per_sentence_for_every_session
     #[tokio::test]
     async fn sentence_decisions_are_shared_and_blocked_words_never_reach_a_listener()
