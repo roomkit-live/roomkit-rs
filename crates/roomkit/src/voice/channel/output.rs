@@ -447,8 +447,6 @@ pub(super) fn processed_for_reply<'a>(
             }
             Ok(chunk)
         })
-        // Stream exhaustion already marks the end of playback.
-        .try_filter(|chunk| std::future::ready(!chunk.data.is_empty() || !chunk.is_final))
         .boxed();
     let recording = recording.filter(|r| r.captures_output());
     if output.is_none() && recording.is_none() {
