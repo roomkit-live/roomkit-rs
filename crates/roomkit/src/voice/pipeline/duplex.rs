@@ -17,6 +17,7 @@ pub struct DuplexTurns<'a> {
     pub(crate) backchannel: Option<super::backchannel::BackchannelGate>,
     input_closed: bool,
     interrupted_direct: Option<u64>,
+    vad_cut: Option<u64>,
     speech_window: Option<std::sync::Arc<super::backchannel::SpeechWindow>>,
     observer: Option<Box<dyn TurnObserver + 'a>>,
     stream: BoxStream<'a, Result<Recognition, ChannelError>>,
@@ -134,6 +135,7 @@ impl<'a> DuplexTurns<'a> {
             observer: None,
             speech_window: None,
             interrupted_direct: None,
+            vad_cut: None,
             stream,
             segments: Vec::new(),
             ready: VecDeque::new(),
@@ -395,6 +397,9 @@ impl<'a> DuplexTurns<'a> {
                 return Some(false);
             }
             if observer.caller_spoke(id) {
+                // The transport can still be audible after this cut is consumed.
+                // Its words cannot veto the caller's turn (RFC §12.3.13).
+                self.vad_cut = Some(id);
                 self.interrupted_direct = Some(id);
             }
             return Some(true);
@@ -600,6 +605,7 @@ impl<'a> DuplexTurns<'a> {
         let reference = self
             .observer
             .as_ref()
+            .filter(|_| self.vad_cut.is_none() || self.vad_cut != playback.target)
             .filter(|o| o.playback_id().is_none_or(|id| playback.target == Some(id)))
             .and_then(|o| o.echo_reference(self.pending_echo && !result.is_speech_start));
         if self.observer.is_some() && self.pending_echo && reference.is_none() {
@@ -1058,6 +1064,51 @@ mod tests {
         assert_eq!(
             turns.next_turn().await.unwrap().as_deref(),
             Some("Okay the window")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vad_cut_accepts_the_callers_words_while_playback_is_still_audible() {
+        struct Draining;
+        impl TurnObserver for Draining {
+            fn playback_id(&self) -> Option<u64> {
+                Some(7)
+            }
+            fn playing(&self) -> bool {
+                true
+            }
+            fn echo_reference(&self, _: bool) -> Option<String> {
+                Some("your table for two is ready".into())
+            }
+            fn caller_spoke(&self, id: u64) -> bool {
+                id == 7
+            }
+            fn partial<'a>(
+                &'a self,
+                _: &'a TranscriptionResult,
+            ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+                Box::pin(async {})
+            }
+        }
+        let window = super::super::backchannel::SpeechWindow::new(Some(7));
+        let events = stream::iter([
+            Ok(Recognition::LocalOnset {
+                playback: Some(7),
+                held: false,
+            }),
+            Ok(Recognition::SegmentStarted(window, true)),
+            Ok(Recognition::LocalFinal(
+                result("your table for two", true, false, true),
+                None,
+            )),
+        ]);
+        let mut turns = DuplexTurns::from_stream(events.boxed());
+        turns.observe(Draining);
+        assert!(turns.receive(None, || false).await.unwrap());
+        assert!(turns.take_direct_cut());
+        assert_eq!(
+            turns.next_turn().await.unwrap().as_deref(),
+            Some("your table for two")
         );
     }
 

@@ -804,6 +804,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Keep the caller's words after an immediate VAD interruption even when they match audio still draining from the interrupted reply (RMK-2113).
 - With local VAD, a blank STT final now withdraws the last provisional text before the channel chooses a transcript.
 - Filter terminal controls in CLI messages, streamed text and tool activity without changing room history (RMK-2240).
 - Keep a replacement camera’s pending start when its predecessor reports ready
