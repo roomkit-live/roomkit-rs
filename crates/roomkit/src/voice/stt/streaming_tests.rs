@@ -222,15 +222,6 @@ async fn invalid_input_fails_without_a_final_and_drop_cancels_capture() -> Resul
         assert!(results.try_next().await.is_err());
         assert!(results.next().await.is_none());
     }
-    let retry = AudioFrame::new(
-        Bytes::from(vec![0; 6400]),
-        crate::voice::AudioFrameOptions::default(),
-    )?;
-    assert!(
-        stt.transcribe(SttAudio::Frame(retry), Some("fr"))
-            .await
-            .is_err()
-    );
     let (tx, audio) = input();
     let mut results = stt.transcribe_stream(audio, Some("fr"));
     tx.send(block()).await?;
@@ -356,5 +347,75 @@ async fn a_slow_preview_skips_stale_prefixes_and_releases_the_decoder_at_eof()
     let result = results.try_next().await?.unwrap();
     assert!(result.is_final);
     assert_eq!(result.text, "22400");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cutting_a_preview_drains_one_decode_but_cancellation_drops_it() -> Result<(), ChannelError>
+{
+    let decoder = Arc::new(SlowDecoder::default());
+    let stt = StreamingSttAdapter::new(
+        Arc::<SlowDecoder>::clone(&decoder),
+        StreamingSttAdapterOptions {
+            config: Some(StreamingSttConfig {
+                interval_ms: 100,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?;
+    for cancelled in [false, true] {
+        let (tx, audio) = input();
+        let cut = stream::once(async { Err("VAD stopped STT previews".into()) });
+        let mut results = stt.transcribe_stream(audio.chain(cut).boxed(), None);
+        tx.send(block()).await?;
+        assert!(futures_util::poll!(results.next()).is_pending());
+        tx.send(block()).await?;
+        drop(tx);
+        assert!(futures_util::poll!(results.next()).is_pending());
+        assert!(decoder.busy.try_lock().is_err());
+        if !cancelled {
+            decoder.release.notify_one();
+            assert!(results.try_next().await.is_err());
+        }
+        drop(results);
+        assert!(decoder.busy.try_lock().is_ok());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_preview_buffer_limit_does_not_truncate_the_vad_frame() -> Result<(), ChannelError> {
+    struct Complete;
+    impl SttProvider for Complete {
+        fn transcribe<'a>(
+            &'a self,
+            audio: SttAudio,
+            _: Option<&'a str>,
+        ) -> VoiceFuture<'a, TranscriptionResult> {
+            Box::pin(async move {
+                let SttAudio::Frame(frame) = audio else {
+                    return Err("expected the VAD segment".into());
+                };
+                Ok(TranscriptionResult::new(frame.data.len().to_string()))
+            })
+        }
+    }
+    let stt = StreamingSttAdapter::new(
+        Arc::new(Complete),
+        StreamingSttAdapterOptions {
+            config: Some(StreamingSttConfig {
+                interval_ms: 200,
+                max_segment_ms: 150,
+            }),
+            ..Default::default()
+        },
+    )?;
+    let frame = AudioFrame::new(
+        Bytes::from(vec![0; 6400]),
+        crate::voice::AudioFrameOptions::default(),
+    )?;
+    let result = stt.transcribe(SttAudio::Frame(frame), None).await?;
+    assert_eq!(result.text, "6400");
     Ok(())
 }

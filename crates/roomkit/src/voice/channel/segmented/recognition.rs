@@ -37,7 +37,7 @@ pub(super) async fn transcribe(
         words
     } else {
         let batch = stt.transcribe(SttAudio::Frame(frame.clone()), language.as_deref());
-        if semantic_enabled {
+        if semantic_enabled && !stt.requires_stream_end() {
             // A stalled fallback must release a pending turn after the streaming grace period.
             tokio::time::timeout(Duration::from_secs(5), batch)
                 .await
@@ -70,6 +70,21 @@ async fn streaming_result(
         audio,
         mut completed,
     } = segment;
+    if stt.requires_stream_end() {
+        let previews = preview_only(stt, audio, tx, window, language);
+        tokio::pin!(previews);
+        let (frame, _) = tokio::select! {
+            end = &mut completed => {
+                let cut = end.ok()?;
+                // A normal VAD cut drains the in-flight decode. Cancelling the
+                // session or rejecting the segment drops the preview future.
+                previews.await;
+                cut
+            }
+            () = &mut previews => completed.await.ok()?,
+        };
+        return Some((frame, None));
+    }
     let stream = collect(stt, audio, tx, window, language);
     tokio::pin!(stream);
     tokio::select! {
@@ -87,6 +102,40 @@ async fn streaming_result(
     }
 }
 
+// A clean EOF would ask the adapter to recognize the accumulated prefix.
+// Interrupt its input instead. Only the VAD frame is authoritative.
+async fn preview_only(
+    stt: &dyn SttProvider,
+    audio: mpsc::Receiver<AudioChunk>,
+    tx: &mpsc::Sender<Recognition>,
+    window: &SpeechWindow,
+    language: Option<&str>,
+) {
+    let input = stream::unfold(audio, |mut rx| async move {
+        let mut chunk = rx.recv().await?;
+        if window.finished() {
+            return None;
+        }
+        chunk.is_final = false;
+        Some((Ok(chunk), rx))
+    })
+    .chain(stream::once(async {
+        Err("VAD stopped STT previews".into())
+    }));
+    let mut results = stt.transcribe_stream(input.boxed(), language);
+    while let Ok(Some(mut words)) = results.try_next().await {
+        if window.finished() || words.text.trim().is_empty() {
+            continue;
+        }
+        words.is_final = false;
+        words.is_speech_start = false;
+        words.is_speech_end = false;
+        if tx.send(Recognition::Words(words)).await.is_err() {
+            return;
+        }
+    }
+}
+
 async fn collect(
     stt: &dyn SttProvider,
     mut audio: mpsc::Receiver<AudioChunk>,
@@ -100,17 +149,11 @@ async fn collect(
     let mut results = stt.transcribe_stream(chunks.boxed(), language);
     let mut stable = Vec::new();
     let mut partial = None;
-    let mut empty_final = None;
     while let Some(mut words) = results.try_next().await.ok()? {
         if words.text.trim().is_empty() {
             if words.is_final && !words.is_speech_start {
-                // A blank final withdraws the preview. A provider that read
-                // the full recording has already done the batch pass.
+                // A native blank final withdraws the last preview.
                 partial = None;
-                if stt.requires_stream_end() {
-                    words.text.clear();
-                    empty_final = Some(words);
-                }
             }
             continue;
         }
@@ -137,16 +180,10 @@ async fn collect(
     if !audio.is_closed() || !audio.is_empty() {
         return None; // Early provider EOF leaves the full segment for batch STT.
     }
-    if !stt.requires_stream_end()
-        && let Some(words) = partial
-    {
+    if let Some(words) = partial {
         stable.push(words);
     }
-    if stable.is_empty() {
-        empty_final
-    } else {
-        Some(crate::voice::pipeline::complete(stable))
-    }
+    (!stable.is_empty()).then(|| crate::voice::pipeline::complete(stable))
 }
 
 #[cfg(test)]
@@ -190,15 +227,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_blank_final_retracts_the_preview_and_only_legacy_streams_can_end_on_a_partial() {
-        for (requires_end, sends_empty_final, expected) in [
-            (true, true, Some("")),
-            (true, false, None),
-            (false, true, None),
-            (false, false, Some("preview")),
-        ] {
+    async fn a_native_blank_final_retracts_the_preview() {
+        for (sends_empty_final, expected) in [(true, None), (false, Some("preview"))] {
             let stt = Recognizer {
-                requires_end,
+                requires_end: false,
                 sends_empty_final,
             };
             let (sender, audio) = mpsc::channel(1);
@@ -207,6 +239,47 @@ mod tests {
             let result = collect(&stt, audio, &tx, &SpeechWindow::new(None), None).await;
             assert!(matches!(events.recv().await, Some(Recognition::Words(_))));
             assert_eq!(result.as_ref().map(|r| r.text.as_str()), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn adapted_results_do_not_supply_the_confirmed_words() {
+        for sends_empty_final in [true, false] {
+            let stt = Recognizer {
+                requires_end: true,
+                sends_empty_final,
+            };
+            let (sender, audio) = mpsc::channel(1);
+            drop(sender);
+            let (tx, mut events) = mpsc::channel(2);
+            let (end, completed) = tokio::sync::oneshot::channel();
+            let frame = crate::voice::AudioFrame::new(
+                bytes::Bytes::from_static(&[0, 0]),
+                crate::voice::AudioFrameOptions::default(),
+            )
+            .unwrap();
+            assert!(
+                end.send((
+                    FinalAudio {
+                        frame: frame.clone(),
+                        speaker: None
+                    },
+                    true
+                ))
+                .is_ok()
+            );
+            let (cut, words) = streaming_result(
+                &stt,
+                StreamingUtterance { audio, completed },
+                &tx,
+                &SpeechWindow::new(None),
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(cut.frame.data, frame.data);
+            assert!(words.is_none());
+            assert!(matches!(events.recv().await, Some(Recognition::Words(_))));
         }
     }
 }

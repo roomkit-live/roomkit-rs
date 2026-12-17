@@ -20,7 +20,7 @@ type Words<'a> = BoxStream<'a, Result<TranscriptionResult, ChannelError>>;
 pub struct StreamingSttConfig {
     /// Minimum new audio between prefix decodes. A native preview sets its own pace.
     pub interval_ms: u32,
-    /// Reject longer utterances before copying any excess audio.
+    /// Limit buffered previews. A complete VAD frame is recognized independently.
     pub max_segment_ms: u32,
 }
 
@@ -120,6 +120,8 @@ impl StreamingSttAdapter {
         let chunks = stream::unfold((rx, 0), move |(mut rx, offset)| async move {
             loop {
                 rx.changed().await.ok()?;
+                // The capture has stopped. Never start a queued prefix now.
+                rx.has_changed().ok()?;
                 let chunk = rx.borrow_and_update().snapshot(offset, prefixes);
                 if let Some((audio, end)) = chunk {
                     return Some((audio, (rx, end)));
@@ -160,16 +162,14 @@ impl SttProvider for StreamingSttAdapter {
     ) -> VoiceFuture<'a, TranscriptionResult> {
         Box::pin(async move {
             self.check_language(language)?;
-            // A channel may retry a failed stream as a complete audio frame.
-            let limit = self.config.max_segment_ms;
+            // The buffer limit applies only to the growing preview recording.
             match &audio {
-                SttAudio::Chunk(c) => check_chunk(c, 0, limit)?,
+                SttAudio::Chunk(c) => check_chunk(c)?,
                 SttAudio::Frame(f) => {
                     f.validate()?;
                     if f.sample_width != 2 {
                         return Err("streaming STT expects PCM16".into());
                     }
-                    check_duration(f.data.len(), f.channels, f.sample_rate, limit)?;
                 }
                 SttAudio::Content(_) => {}
             }
@@ -198,7 +198,14 @@ impl SttProvider for StreamingSttAdapter {
             let recording = loop {
                 tokio::select! {
                     biased;
-                    audio = &mut read => break audio?,
+                    audio = &mut read => {
+                        if audio.is_err() && self.preview.is_none() {
+                            // An interrupted prefix may still own a worker thread.
+                            // Capture dropped the sender, so no new decode can start.
+                            drop(previews.next().await);
+                        }
+                        break audio?;
+                    }
                     result = previews.next() => match result {
                         Some(Ok(words)) => {
                             let text = words.text.trim();
@@ -252,7 +259,7 @@ impl SttProvider for StreamingSttAdapter {
     }
 }
 
-fn check_chunk(chunk: &AudioChunk, buffered: usize, limit: u32) -> Result<(), ChannelError> {
+fn check_chunk(chunk: &AudioChunk) -> Result<(), ChannelError> {
     if !matches!(chunk.format.as_str(), "pcm" | "pcm_s16le")
         || !(1..=192_000).contains(&chunk.sample_rate)
         || !matches!(chunk.channels, 1 | 2)
@@ -263,12 +270,7 @@ fn check_chunk(chunk: &AudioChunk, buffered: usize, limit: u32) -> Result<(), Ch
     {
         return Err("expected complete mono or stereo PCM16 frames at 1 to 192000 Hz".into());
     }
-    check_duration(
-        buffered + chunk.data.len(),
-        chunk.channels,
-        chunk.sample_rate,
-        limit,
-    )
+    Ok(())
 }
 
 fn check_duration(bytes: usize, channels: u16, rate: u32, limit: u32) -> Result<(), ChannelError> {
@@ -287,7 +289,13 @@ struct Recording {
 
 impl Recording {
     fn append(&mut self, mut chunk: AudioChunk, limit: u32) -> Result<(), ChannelError> {
-        check_chunk(&chunk, self.pcm.len(), limit)?;
+        check_chunk(&chunk)?;
+        check_duration(
+            self.pcm.len() + chunk.data.len(),
+            chunk.channels,
+            chunk.sample_rate,
+            limit,
+        )?;
         if self.first.as_ref().is_some_and(|first| {
             first.sample_rate != chunk.sample_rate || first.channels != chunk.channels
         }) {

@@ -807,6 +807,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Confirm adapted speech once on the exact VAD segment. Pending previews end first, and neither the preview buffer limit nor the native stream timeout cuts off confirmation.
 - Group streamed model tokens into sentences even without a TTS hook or sentence limit. This prevents a separate synthesis request for each word or word fragment.
 - Keep the caller's words after an immediate VAD interruption even when they match audio still draining from the interrupted reply (RMK-2113).
 - Report cancellation if an ACP channel closes while a failed session setup is still releasing its session (RMK-2504).

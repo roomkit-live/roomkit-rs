@@ -61,7 +61,8 @@ pub trait SttProvider: Send + Sync {
     }
 
     /// Whether a stream requires an utterance boundary to confirm its words.
-    /// With local VAD, previews alone can never supply the turn.
+    /// With local VAD, the channel interrupts this stream through its input,
+    /// waits for previews to end, then calls `transcribe` on the VAD frame once.
     fn requires_stream_end(&self) -> bool {
         false
     }
