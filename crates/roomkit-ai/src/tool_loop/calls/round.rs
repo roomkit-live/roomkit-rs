@@ -21,14 +21,7 @@ impl Loop {
         // Keep the executed arguments after dropping the futures: a failed gate
         // cuts its pending siblings, whose reports still describe what ran.
         let mut ran: Vec<ToolCall> = calls.iter().map(|called| called.call.clone()).collect();
-        let serving = calls
-            .iter()
-            .zip(&mut ran)
-            .enumerate()
-            .map(|(position, (called, ran))| {
-                self.serve(called, place_under_its_id(calls, position), steering, ran)
-            });
-        let result = try_join_all(serving.collect()).await;
+        let result = self.serve_batches(calls, steering, &mut ran).await;
         if result.is_err() {
             for (called, ran) in calls.iter().zip(ran) {
                 if !called.report.reported() {
@@ -40,6 +33,39 @@ impl Loop {
             }
         }
         result
+    }
+
+    /// A sequential call forms a batch of its own. Keep positions relative
+    /// to the whole round for duplicate ids and reports, even across barriers.
+    async fn serve_batches(
+        &self,
+        calls: &[Called],
+        steering: &Steering,
+        ran: &mut [ToolCall],
+    ) -> Result<Vec<ToolEnd>, ProviderError> {
+        let mut batch = Vec::new();
+        let mut ends = Vec::new();
+        for (position, (called, ran)) in calls.iter().zip(ran).enumerate() {
+            let call = self.serve(called, place_under_its_id(calls, position), steering, ran);
+            if matches!(
+                self.tool_concurrency.get(&called.call.name),
+                Some(crate::ToolConcurrency::Sequential)
+            ) {
+                if !batch.is_empty() {
+                    ends.extend(try_join_all(std::mem::take(&mut batch)).await?);
+                }
+                ends.push(call.await?);
+            } else {
+                batch.push(call);
+            }
+        }
+        if ends.is_empty() {
+            return try_join_all(batch).await;
+        }
+        if !batch.is_empty() {
+            ends.extend(try_join_all(batch).await?);
+        }
+        Ok(ends)
     }
 
     /// Python's `_report_unreported_calls`: observers alone see this cancellation;

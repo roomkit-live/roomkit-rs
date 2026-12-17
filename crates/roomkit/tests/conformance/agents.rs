@@ -33,9 +33,9 @@ use roomkit_ai::{
     HumanInputToolHandler, HumanInputToolHandlerOptions, ModelInfo, ModelPricing, ProviderError,
     ProviderErrorOptions, ProviderStream, RoleOverride, RoleOverrideOptions, RouteReason,
     RouteRequest, Routed, ServedCall, StreamDone, StreamEvent, StreamTextDelta,
-    StreamThinkingDelta, StreamToolCallDelta, StreamUsage, TextStream, Tool, ToolContext,
-    ToolEntry, ToolError, ToolHandler, ToolPolicy, ToolPolicyOptions, ToolResult, ToolResultPart,
-    Tools, check_schema_answer, checked_stream, schema_for_generate,
+    StreamThinkingDelta, StreamToolCallDelta, StreamUsage, TextStream, Tool, ToolConcurrency,
+    ToolContext, ToolEntry, ToolError, ToolHandler, ToolPolicy, ToolPolicyOptions, ToolResult,
+    ToolResultPart, Tools, check_schema_answer, checked_stream, schema_for_generate,
 };
 use serde_json::{Value, json};
 
@@ -686,6 +686,32 @@ pub(crate) fn scripted_agent_with_skills(
         built.map_err(|error| Unbuilt::Refused(error.to_string()))?,
         models,
     ))
+}
+
+fn tool_concurrency(config: &Value) -> Result<BTreeMap<String, ToolConcurrency>, String> {
+    let mut groups = HashMap::new();
+    let mut policy = BTreeMap::new();
+    for (name, mode) in config
+        .as_object()
+        .ok_or("expected a tool_concurrency object")?
+    {
+        let mode = match mode.as_str() {
+            Some("parallel") => ToolConcurrency::Parallel,
+            Some("sequential") => ToolConcurrency::Sequential,
+            _ => {
+                let key = mode["exclusive"]
+                    .as_str()
+                    .filter(|key| !key.is_empty())
+                    .ok_or("expected an exclusive group name")?;
+                groups
+                    .entry(key)
+                    .or_insert_with(ToolConcurrency::exclusive)
+                    .clone()
+            }
+        };
+        policy.insert(name.clone(), mode);
+    }
+    Ok(policy)
 }
 
 /// The scripted channel `id`, served by `serving`, as `options` configure
@@ -1562,6 +1588,9 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
+    if let Some(config) = spec.get("tool_concurrency") {
+        options.tool_concurrency = tool_concurrency(config)?;
+    }
     if let Some(effort) = spec
         .get("reasoning_effort")
         .filter(|effort| !effort.is_null())

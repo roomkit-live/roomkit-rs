@@ -1,0 +1,177 @@
+//! Local tool scheduling in a model round (RFC §6.4).
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use roomkit::Channel;
+use roomkit_ai::{
+    AiChannel, AiChannelOptions, AiResponse, AiTool, AiToolCall, FinishReason, MockAiProvider,
+    MockAiProviderOptions, ToolConcurrency, ToolError, ToolHandler, ToolResult,
+};
+use tokio::sync::Notify;
+
+use super::support::{Room, channel};
+
+fn agent(
+    streaming: bool,
+    names: &[&str],
+    mut options: AiChannelOptions,
+) -> AiChannel<MockAiProvider> {
+    let mut response = AiResponse::new("");
+    for (i, name) in names.iter().enumerate() {
+        response
+            .tool_calls
+            .push(AiToolCall::new(format!("c{i}"), *name));
+        options
+            .tools
+            .push(AiTool::new(*name, *name).unwrap().into());
+    }
+    response.finish_reason = Some(FinishReason::ToolCalls);
+    let model = MockAiProvider::new(MockAiProviderOptions {
+        ai_responses: Some(vec![response, AiResponse::new("done")]),
+        streaming,
+        ..MockAiProviderOptions::default()
+    });
+    AiChannel::new(channel("assistant"), model, options).unwrap()
+}
+
+// Python: tests/test_tool_concurrency.py::test_sequential_waits_on_both_sides_of_the_barrier
+#[tokio::test(start_paused = true)]
+async fn consecutive_barriers_each_wait_for_every_earlier_call() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    let handler = ToolHandler::new(move |name, _| {
+        let seen = Arc::clone(&seen);
+        async move {
+            seen.lock().unwrap().push(name.clone());
+            let delay = if name == "left" { 60 } else { 20 };
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            seen.lock().unwrap().push(format!("end {name}"));
+            Ok(ToolResult::Text(name))
+        }
+    });
+    let options = AiChannelOptions {
+        tool_handler: Some(handler),
+        tool_concurrency: ["save", "refresh"]
+            .map(|name| (name.to_owned(), ToolConcurrency::Sequential))
+            .into(),
+        ..AiChannelOptions::default()
+    };
+    let names = ["left", "right", "save", "refresh", "last"];
+    let room = Room::with_agent(agent(true, &names, options)).await;
+    room.says("Go.").await;
+    let events = log.lock().unwrap().clone();
+    assert_eq!(
+        events,
+        [
+            "left",
+            "right",
+            "end right",
+            "end left",
+            "save",
+            "end save",
+            "refresh",
+            "end refresh",
+            "last",
+            "end last"
+        ]
+    );
+    room.kit.close().await.unwrap();
+}
+
+// Python: tests/test_tool_concurrency.py::test_a_failed_call_releases_its_group_and_waiting_costs_no_timeout
+#[tokio::test(start_paused = true)]
+async fn failure_releases_the_group_and_waiting_costs_no_timeout() {
+    for streaming in [false, true] {
+        let group = ToolConcurrency::exclusive();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let handler = ToolHandler::new(move |name, _| {
+            let log = Arc::clone(&log);
+            async move {
+                log.lock().unwrap().push(name.clone());
+                if name == "slow" {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    log.lock().unwrap().push("failed".into());
+                    return Err(ToolError::failed("failure"));
+                }
+                Ok(ToolResult::Text("ok".into()))
+            }
+        });
+        let options = AiChannelOptions {
+            tool_handler: Some(handler),
+            tool_concurrency: [("slow".into(), group.clone()), ("fast".into(), group)].into(),
+            tool_timeouts: [("fast".into(), Some(Duration::from_millis(20)))].into(),
+            ..AiChannelOptions::default()
+        };
+        let room = Room::with_agent(agent(streaming, &["slow", "fast"], options)).await;
+        tokio::time::timeout(Duration::from_secs(5), room.says("Go."))
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), ["slow", "failed", "fast"]);
+        room.kit.close().await.unwrap();
+    }
+}
+
+// Python: tests/test_tool_concurrency.py::test_shared_group_survives_cancelled_waiter_and_holder
+#[tokio::test]
+async fn close_cuts_a_queued_call_and_releases_the_group_for_another_channel() {
+    let group = ToolConcurrency::exclusive();
+    let started = Arc::new(Notify::new());
+    let waiting = Arc::new(Notify::new());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let make = |names: &[&str]| {
+        let log = Arc::clone(&seen);
+        let started = Arc::clone(&started);
+        let waiting = Arc::clone(&waiting);
+        let handler = ToolHandler::new(move |name, _| {
+            let log = Arc::clone(&log);
+            let started = Arc::clone(&started);
+            let waiting = Arc::clone(&waiting);
+            async move {
+                log.lock().unwrap().push(name.clone());
+                if name == "held" {
+                    started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                if name == "independent" {
+                    waiting.notify_one();
+                }
+                Ok(ToolResult::Text(name))
+            }
+        });
+        let options = AiChannelOptions {
+            tool_handler: Some(handler),
+            tool_concurrency: [((*names.first().unwrap()).to_owned(), group.clone())].into(),
+            ..AiChannelOptions::default()
+        };
+        agent(true, names, options)
+    };
+    let holder = make(&["held"]);
+    let waiter = make(&["cancelled", "independent"]);
+    let first = Room::with_agent(holder.clone()).await;
+    let second = Room::with_agent(waiter.clone()).await;
+    let third = Room::with_agent(make(&["next"])).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            first.says("Hold."),
+            async {
+                started.notified().await;
+                second.says("Wait.").await;
+            },
+            async {
+                waiting.notified().await;
+                assert_eq!(*seen.lock().unwrap(), ["held", "independent"]);
+                waiter.close().await;
+                holder.close().await;
+            }
+        );
+        third.says("Go.").await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["held", "independent", "next"]);
+    for room in [first, second, third] {
+        room.kit.close().await.unwrap();
+    }
+}

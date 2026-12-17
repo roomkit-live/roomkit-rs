@@ -24,8 +24,8 @@ sha2.workspace = true
 saphyr-parser.workspace = true
 base64.workspace = true
 thiserror.workspace = true
-# The bound on each tool call (RFC §21.6).
-tokio = { workspace = true, features = ["time"] }
+# Exclusive tool groups (RFC §6.4) and the bound on each call (§21.6).
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 # The id minted for a call its provider gave none, as Python's
 # `minted_call_id` (`uuid4().hex[:12]`).

@@ -93,7 +93,14 @@ impl Loop {
             .lifetime()
             .call(Box::pin(crate::tools::within_reporting(
                 Arc::clone(&called.report),
-                self.serve_call(called, nth, ran),
+                async {
+                    // Wait inside the channel lifetime, outside the handler timeout.
+                    let _permit = match self.tool_concurrency.get(&called.call.name) {
+                        Some(crate::ToolConcurrency::Exclusive(group)) => Some(group.lock().await),
+                        _ => None,
+                    };
+                    self.serve_call(called, nth, ran).await
+                },
             )))
             .await
         {

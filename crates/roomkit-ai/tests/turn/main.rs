@@ -30,6 +30,7 @@ mod servers;
 mod steering;
 mod support;
 mod thinking;
+mod tool_concurrency;
 mod tool_events;
 mod tool_timeouts;
 use std::sync::{Arc, Mutex};

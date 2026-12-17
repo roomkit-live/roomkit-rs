@@ -198,6 +198,7 @@ impl Bounds {
 /// One turn's loop: what it calls and how, owned, so that the turn's
 /// stream outlives the turn's `on_event()`, which hands it to the kit.
 pub(crate) struct Loop {
+    pub(crate) tool_concurrency: Arc<BTreeMap<String, crate::ToolConcurrency>>,
     /// A voice delegation retaining model-visible history and call outcomes.
     pub(crate) driven: Option<crate::channel::DrivenHost>,
     /// Handover-time reasons for names unavailable to this turn.
@@ -840,8 +841,8 @@ impl Loop {
         }
     }
 
-    /// Runs round `round`'s calls, each starting once the reader read every
-    /// start, concurrently, their ends handed over in call order; returns
+    /// Runs the round under the host's concurrency policy once the reader
+    /// has read all starts. Hands back ends in call order and returns
     /// what the next generation reads of the round: its message with its
     /// calls, then each result. A `Cancel` that came while the calls were
     /// announced stops them all: none runs, each ends cancelled (RFC

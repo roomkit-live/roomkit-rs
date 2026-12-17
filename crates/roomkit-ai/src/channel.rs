@@ -80,6 +80,26 @@ mod targets;
 mod tasks_note;
 mod thinking;
 
+/// How a local tool participates in one model round (RFC §6.4).
+#[derive(Clone, Debug, Default)]
+pub enum ToolConcurrency {
+    /// Run alongside independent calls.
+    #[default]
+    Parallel,
+    /// Wait for earlier calls in this round and finish before later ones start.
+    Sequential,
+    /// Run one call at a time across all turns sharing this group.
+    Exclusive(Arc<tokio::sync::Mutex<()>>),
+}
+
+impl ToolConcurrency {
+    /// Make a fresh group. Clone it for tools or channels sharing a resource.
+    #[must_use]
+    pub fn exclusive() -> Self {
+        Self::Exclusive(Arc::default())
+    }
+}
+
 /// What [`AiChannel::new`] takes beside its id and its provider, and
 /// [`AiChannel::routed`] beside its id and its router: Python's `AIChannel`
 /// keywords for the features this implementation has, with Python's
@@ -200,6 +220,10 @@ pub struct AiChannelOptions {
     /// bound (a person's answer), more than zero; `None` leaves that tool
     /// unbounded (RFC §21.6). Python's `tool_timeouts`.
     pub tool_timeouts: BTreeMap<String, Option<Duration>>,
+    /// Schedule local calls by tool name (RFC §6.4). Unlisted tools run in
+    /// parallel. Clone one [`ToolConcurrency::exclusive`] group for tools
+    /// sharing a resource across rooms and channels.
+    pub tool_concurrency: BTreeMap<String, ToolConcurrency>,
     /// The turn's budget of billed tokens (its input, output, cache and
     /// image tokens, as its generations report them), more than zero: past
     /// it, the loop ends `budget_exceeded` at its next round boundary (RFC
@@ -384,6 +408,7 @@ impl Default for AiChannelOptions {
             retry_policy: None,
             tool_timeout: Some(Duration::from_secs(30)),
             tool_timeouts: BTreeMap::new(),
+            tool_concurrency: BTreeMap::new(),
             turn_budget_tokens: None,
             turn_budget_usd: None,
             reasoning_effort: None,
@@ -438,7 +463,8 @@ impl fmt::Debug for AiChannelOptions {
 /// - each round declares the tools the [`ToolPolicy`] permits, in the
 ///   order the options give them, those Tool Search leaves when it hides a
 ///   catalogue;
-/// - a round that calls runs its calls concurrently, each through its gate
+/// - a round schedules its local calls by [`AiChannelOptions::tool_concurrency`]
+///   (parallel by default), each through its gate
 ///   (RFC §21.1: a call cut short, a tool the turn does not carry, the
 ///   policy, the arguments' schema, then the kit's `BEFORE_TOOL_USE`
 ///   hooks) and within the bound per call (RFC §21.6, 30 seconds by
@@ -519,6 +545,7 @@ pub struct AiChannel<P> {
     policy: ToolPolicy,
     speech: Arc<speaking::Speech>,
     bounds: Bounds,
+    tool_concurrency: Arc<BTreeMap<String, ToolConcurrency>>,
     continuation: Option<ContinuationPolicy>,
     external_tool_handler: Option<Arc<dyn ExternalToolHandler>>,
     /// The turn's budget of billed tokens, under its binding's.
@@ -655,6 +682,7 @@ impl<P> Clone for AiChannel<P> {
             policy: self.policy.clone(),
             speech: Arc::clone(&self.speech),
             bounds: self.bounds.clone(),
+            tool_concurrency: Arc::clone(&self.tool_concurrency),
             continuation: self.continuation.clone(),
             external_tool_handler: self.external_tool_handler.clone(),
             turn_budget_tokens: self.turn_budget_tokens,
@@ -873,6 +901,7 @@ impl<P: AiProvider> AiChannel<P> {
             tool_handler: surface.tool_handler,
             policy,
             speech: Arc::new(speech),
+            tool_concurrency: Arc::new(options.tool_concurrency),
             bounds: loop_bounds(
                 (
                     options.max_tool_rounds,
@@ -1996,12 +2025,15 @@ impl<P: AiProvider> AiChannel<P> {
         turn: Option<roomkit::TurnHost>,
         stands_alone: bool,
     ) -> ToolContext {
-        ToolContext::new(context.room.id.clone(), self.channel_id.clone())
+        let callbacks = self.channel_callbacks(&context.room.id, turn.as_ref());
+        let mut tools = ToolContext::new(context.room.id.clone(), self.channel_id.clone())
             .reading_room(&context.room.metadata)
             .within(turn)
             .standing_alone(stands_alone)
             .acting_for(turn_actor(event, &context.participants))
-            .opened_by(roomkit_core::rules::reports::event_report(event))
+            .opened_by(roomkit_core::rules::reports::event_report(event));
+        tools.callbacks = callbacks;
+        tools
     }
 
     /// The turn's work within its `record`: its settings, its memory, its
@@ -2098,10 +2130,10 @@ impl<P: AiProvider> AiChannel<P> {
             }
             (policy, prompt, adopted)
         };
-        let mut tools = self.tool_context((event, &context), turn.clone(), stands_alone);
-        tools.callbacks = self.channel_callbacks(&context.room.id, turn.as_ref());
+        let tools = self.tool_context((event, &context), turn.clone(), stands_alone);
         let looped = Loop {
             driven: None,
+            tool_concurrency: Arc::clone(&self.tool_concurrency),
             unavailable: BTreeMap::new(),
             record: record.clone(),
             provider: started.provider,

@@ -144,7 +144,7 @@ mod user_text;
 
 pub use self::agent::{Agent, AgentOptions, BuildIdentityBlockOptions, ConfigOnly};
 pub use self::channel::{
-    AiChannel, AiChannelOptions, DrivenTurn, DrivenTurnEvent, DrivenTurnObserver,
+    AiChannel, AiChannelOptions, DrivenTurn, DrivenTurnEvent, DrivenTurnObserver, ToolConcurrency,
 };
 #[doc(inline)]
 pub use self::classifiers::{
