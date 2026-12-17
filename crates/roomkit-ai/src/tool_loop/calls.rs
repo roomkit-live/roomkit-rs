@@ -326,6 +326,14 @@ impl Loop {
         name: &str,
         arguments: &Metadata,
     ) -> Option<roomkit::ChannelRefusalError> {
+        if self.repeat_guard.guards_rounds() {
+            return self
+                .toolbox
+                .find(name)
+                .filter(|(tool, _)| tool.changes_state)
+                .and_then(|_| self.repeat_guard.repeated_change(name, arguments))
+                .map(roomkit::ChannelRefusalError::new);
+        }
         let pure = TOOL_SEARCH_INFRA_TOOL_NAMES.contains(&name) && self.toolbox.is_reserved(name);
         self.repeat_guard
             .refusal(name, arguments, pure)

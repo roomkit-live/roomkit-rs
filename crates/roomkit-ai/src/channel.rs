@@ -100,6 +100,23 @@ impl ToolConcurrency {
     }
 }
 
+/// Decide when repeated tool activity indicates a stalled turn.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum ToolRepeatPolicy {
+    /// The default per-call guard, including the stricter tool-search limit.
+    #[default]
+    PerCall,
+    /// Compare consecutive complete rounds after execution. Warn after three
+    /// unchanged rounds and stop after eight. A change in calls, answers or
+    /// incoming steering resets the count. A tool marked as changing state
+    /// retains a pre-execution limit on consecutive identical changes.
+    ConsecutiveRounds {
+        /// Identify successful waits for external progress. The callback
+        /// receives tool name, actual arguments and elapsed call time.
+        is_wait: fn(&str, &roomkit::model::Metadata, Duration) -> bool,
+    },
+}
+
 /// What [`AiChannel::new`] takes beside its id and its provider, and
 /// [`AiChannel::routed`] beside its id and its router: Python's `AIChannel`
 /// keywords for the features this implementation has, with Python's
@@ -229,6 +246,8 @@ pub struct AiChannelOptions {
     /// strengthen the static policy. Calls subject to a predicate never start
     /// early. If repair or a hook would require a new barrier, the call is refused.
     pub tool_barriers: BTreeMap<String, fn(&roomkit::model::Metadata) -> bool>,
+    /// How this channel handles repeated tool requests.
+    pub tool_repeat_policy: ToolRepeatPolicy,
     /// Read-only tools allowed to start during structured generation (RFC §6.4).
     /// Empty by default. A later cancellation cannot undo a completed read.
     pub early_tools: HashSet<String>,
@@ -421,6 +440,7 @@ impl Default for AiChannelOptions {
             tool_timeouts: BTreeMap::new(),
             tool_concurrency: BTreeMap::new(),
             tool_barriers: BTreeMap::new(),
+            tool_repeat_policy: ToolRepeatPolicy::default(),
             early_tools: HashSet::new(),
             tool_invalidation: BTreeMap::new(),
             turn_budget_tokens: None,
@@ -560,6 +580,7 @@ pub struct AiChannel<P> {
     speech: Arc<speaking::Speech>,
     bounds: Bounds,
     schedule: Arc<crate::execution::ToolSchedule>,
+    repeat_policy: ToolRepeatPolicy,
     continuation: Option<ContinuationPolicy>,
     external_tool_handler: Option<Arc<dyn ExternalToolHandler>>,
     /// The turn's budget of billed tokens, under its binding's.
@@ -697,6 +718,7 @@ impl<P> Clone for AiChannel<P> {
             speech: Arc::clone(&self.speech),
             bounds: self.bounds.clone(),
             schedule: Arc::clone(&self.schedule),
+            repeat_policy: self.repeat_policy,
             continuation: self.continuation.clone(),
             external_tool_handler: self.external_tool_handler.clone(),
             turn_budget_tokens: self.turn_budget_tokens,
@@ -906,6 +928,7 @@ impl<P: AiProvider> AiChannel<P> {
             tool_handler: surface.tool_handler,
             policy,
             speech: Arc::new(speech),
+            repeat_policy: options.tool_repeat_policy,
             schedule: Arc::new(crate::execution::ToolSchedule {
                 concurrency: options.tool_concurrency,
                 barriers: options.tool_barriers,
@@ -2183,7 +2206,7 @@ impl<P: AiProvider> AiChannel<P> {
             turn_span: None,
             search,
             said: HashMap::new(),
-            repeat_guard: RepeatGuard::default(),
+            repeat_guard: RepeatGuard::new(self.repeat_policy),
             reread_shown: self.eviction.has_evicted(context.room.id.as_str()),
             instruction: kept_instruction(event),
             eviction: Arc::clone(&self.eviction),

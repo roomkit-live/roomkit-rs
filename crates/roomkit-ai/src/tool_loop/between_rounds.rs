@@ -49,6 +49,9 @@ impl Loop {
             return Some(LoopEndReason::Cancelled);
         }
         let steered = read != (messages.len(), system_prompt.clone());
+        if steered || asked {
+            self.repeat_guard.restart_rounds();
+        }
         (submitted && !asked && !steered).then_some(LoopEndReason::Completed)
     }
 

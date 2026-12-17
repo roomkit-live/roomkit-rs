@@ -147,6 +147,7 @@ mod user_text;
 pub use self::agent::{Agent, AgentOptions, BuildIdentityBlockOptions, ConfigOnly};
 pub use self::channel::{
     AiChannel, AiChannelOptions, DrivenTurn, DrivenTurnEvent, DrivenTurnObserver, ToolConcurrency,
+    ToolRepeatPolicy,
 };
 #[doc(inline)]
 pub use self::classifiers::{
@@ -213,7 +214,7 @@ pub use self::speaking::{
     MockThinkerOptions, SpeakDecision, SpeakDecisionEvent, SpeakDecisionOptions, SpeakPolicy,
     SpeakTurn, Thinker, Thought, ThoughtEvent,
 };
-pub use self::steering::SteerOptions;
+pub use self::steering::{SteerOptions, wait_for_steering};
 pub use self::texts::{cut_call_error, partial_call_error, unreadable_call_error};
 #[doc(hidden)]
 pub use self::tool_search::discovery;

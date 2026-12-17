@@ -71,7 +71,7 @@ use tokio::time::Instant;
 use self::generation::{Called, Failed, Generation};
 pub(crate) use self::hooks::Adopted;
 use self::hooks::Ran;
-use self::repeat_guard::FORCE_STOP_NUDGE;
+
 pub(crate) use self::repeat_guard::RepeatGuard;
 pub(crate) use self::resilience::Resilience;
 use self::rules::{Limits, unanswered};
@@ -581,7 +581,7 @@ impl Loop {
             return false;
         }
         tracing::warn!(target: "roomkit::ai", round, "the guard force-stopped a model repeating a call");
-        messages.push(Message::new(Role::User, FORCE_STOP_NUDGE));
+        messages.push(Message::new(Role::User, self.repeat_guard.stop_nudge()));
         true
     }
 
@@ -930,16 +930,20 @@ impl Loop {
             Running::start(self.tool_events(round, !unrun), made)
         };
         let started = Instant::now();
-        let ends = if unrun {
+        let mut ends = if unrun {
             self.unstarted_calls(&generation.calls, early.reads).await
         } else {
-            self.serve_round(&generation.calls, steering, early.reads)
+            steering
+                .within_tools(self.serve_round(&generation.calls, steering, early.reads))
                 .await?
         };
         if running.published() {
             let ended = ends.iter().take(running.len()).map(Ended::from);
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             running.calls_ended(ended.collect(), duration_ms);
+        }
+        if !unrun {
+            self.repeat_guard.observe_round(&mut ends);
         }
         let mut ran = Ran {
             answered: generation

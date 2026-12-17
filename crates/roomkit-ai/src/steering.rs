@@ -60,6 +60,7 @@ struct Running {
     /// Set by a `Cancel` as it is queued: it cuts a generation waiting on
     /// its provider's next event (RFC §21.3).
     cut: Signal,
+    offered: tokio::sync::Notify,
     lifetime: Arc<Turn>,
 }
 
@@ -78,6 +79,7 @@ impl Running {
             return false;
         }
         queue.directives.push_back(directive.clone());
+        self.offered.notify_waiters();
         if matches!(directive, SteeringDirective::Cancel(_)) {
             self.cancelled.store(true, Ordering::Release);
             self.cut.set();
@@ -149,6 +151,7 @@ impl Loops {
             queue: Mutex::new(Queue::default()),
             cancelled: AtomicBool::new(false),
             cut: Signal::default(),
+            offered: tokio::sync::Notify::new(),
             lifetime: Arc::default(),
         });
         lock(&self.running).push(Arc::clone(&running));
@@ -224,7 +227,32 @@ pub(crate) struct Steering {
     running: Arc<Running>,
 }
 
+tokio::task_local! {
+    static TOOL_LOOP: Arc<Running>;
+}
+
+/// Wake a tool waiting for an external event when its loop has a pending
+/// directive. The loop still consumes the directive at its next stop. Outside
+/// a local tool round this stays pending, so callers should race it with the
+/// event and their own deadline.
+pub async fn wait_for_steering() {
+    let Ok(running) = TOOL_LOOP.try_with(Arc::clone) else {
+        return std::future::pending().await;
+    };
+    // Register before looking. All concurrent waits see the same directive.
+    let offered = running.offered.notified();
+    tokio::pin!(offered);
+    offered.as_mut().enable();
+    if lock(&running.queue).directives.is_empty() {
+        offered.await;
+    }
+}
+
 impl Steering {
+    pub(crate) async fn within_tools<F: Future>(&self, work: F) -> F::Output {
+        TOOL_LOOP.scope(Arc::clone(&self.running), work).await
+    }
+
     pub(crate) fn lifetime(&self) -> Arc<Turn> {
         Arc::clone(&self.running.lifetime)
     }

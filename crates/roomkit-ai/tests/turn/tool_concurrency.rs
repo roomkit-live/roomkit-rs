@@ -248,3 +248,94 @@ async fn arguments_split_a_round_and_a_hook_cannot_turn_a_parallel_read_into_a_w
     assert!(results[4].as_text().contains("separate tool round"));
     room.kit.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn progress_guard_runs_changed_observations_and_bounds_an_actual_loop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for different in [true, false] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let mut responses = Vec::new();
+        for id in 0..12 {
+            let mut response = AiResponse::new("");
+            response
+                .tool_calls
+                .push(AiToolCall::new(format!("c{id}"), "status"));
+            response.finish_reason = Some(FinishReason::ToolCalls);
+            responses.push(response);
+        }
+        responses.push(AiResponse::new("done"));
+        let model = MockAiProvider::new(MockAiProviderOptions {
+            ai_responses: Some(responses),
+            ..Default::default()
+        });
+        let options = AiChannelOptions {
+            tool_repeat_policy: roomkit_ai::ToolRepeatPolicy::ConsecutiveRounds {
+                is_wait: |_, _, _| false,
+            },
+            tools: vec![AiTool::new("status", "Inspect state").unwrap().into()],
+            tool_handler: Some(ToolHandler::new(move |_, _| {
+                let index = seen.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Ok(ToolResult::Text(if different {
+                        index.to_string()
+                    } else {
+                        "same".into()
+                    }))
+                }
+            })),
+            max_tool_rounds: 15,
+            ..Default::default()
+        };
+        let room =
+            Room::with_agent(AiChannel::new(channel("assistant"), model, options).unwrap()).await;
+        room.says("Go.").await;
+        assert_eq!(calls.load(Ordering::SeqCst), if different { 12 } else { 8 });
+        room.kit.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn steering_wakes_concurrent_tools_without_consuming_the_message() {
+    use roomkit::model::InjectMessage;
+    let started = Arc::new(tokio::sync::Barrier::new(3));
+    let gate = Arc::clone(&started);
+    let resumed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&resumed);
+    let options = AiChannelOptions {
+        tool_handler: Some(ToolHandler::new(move |_, _| {
+            let gate = Arc::clone(&gate);
+            let seen = Arc::clone(&seen);
+            async move {
+                gate.wait().await;
+                roomkit_ai::wait_for_steering().await;
+                // A late waiter sees it too, until the loop reads it.
+                roomkit_ai::wait_for_steering().await;
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(ToolResult::Text("awake".into()))
+            }
+        })),
+        ..Default::default()
+    };
+    let room = Room::with_agent(agent(false, &["left", "right"], options)).await;
+    let inject = async {
+        started.wait().await;
+        room.kit
+            .steer(
+                &super::support::room_id(),
+                &channel("assistant"),
+                InjectMessage::new("New instructions."),
+                roomkit::SteerOptions::default(),
+            )
+            .await
+            .unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (_, reached) = tokio::join!(room.says("Go."), inject);
+        assert_eq!(reached, 1);
+    })
+    .await
+    .unwrap();
+    assert_eq!(resumed.load(std::sync::atomic::Ordering::SeqCst), 2);
+    room.kit.close().await.unwrap();
+}

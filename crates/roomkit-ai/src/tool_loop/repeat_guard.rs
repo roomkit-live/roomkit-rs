@@ -22,7 +22,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use roomkit::model::Metadata;
 use serde_json::{Map, Value};
 
-use crate::texts;
+use crate::{ToolRepeatPolicy, texts};
+
+mod rounds;
 
 /// The call that repeats at this count is refused: two identical executions
 /// can be legitimate, a retry after a transient failure.
@@ -51,12 +53,21 @@ correction needed; never claim an action succeeded without a successful tool res
 /// through it.
 #[derive(Debug, Default)]
 pub(crate) struct RepeatGuard {
+    policy: ToolRepeatPolicy,
+    streak: Mutex<rounds::Streak>,
     calls: Mutex<HashMap<(String, String), u32>>,
     results: Mutex<HashMap<(String, String), u32>>,
     force_stop: AtomicBool,
 }
 
 impl RepeatGuard {
+    pub(crate) fn new(policy: ToolRepeatPolicy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
+    }
+
     /// Counts a call to `name` with `arguments`, `pure` when the tool reads
     /// what cannot change within the turn: what the model reads in its place
     /// once it repeats past the limit, `None` while it may run.
@@ -88,6 +99,9 @@ impl RepeatGuard {
     /// edit). That call keeps its own count, so the same change made again
     /// and again is still a loop. Python's `_forget_repeats_on_change`.
     pub(super) fn forget_all_but(&self, name: &str, arguments: &Metadata) {
+        if !matches!(self.policy, ToolRepeatPolicy::PerCall) {
+            return;
+        }
         let key = (name.to_owned(), sorted_json(arguments));
         {
             let mut counts = lock(&self.calls);
@@ -113,7 +127,7 @@ impl RepeatGuard {
     /// The guard's own words are left as they are, uncounted. Python's
     /// `_repeated_result_note`.
     pub(super) fn noted(&self, name: &str, result: String, answer: Option<&str>) -> String {
-        if result.contains(ADVISORY_MARKER) {
+        if !matches!(self.policy, ToolRepeatPolicy::PerCall) || result.contains(ADVISORY_MARKER) {
             return result;
         }
         let key = (name.to_owned(), answer.unwrap_or(&result).to_owned());
