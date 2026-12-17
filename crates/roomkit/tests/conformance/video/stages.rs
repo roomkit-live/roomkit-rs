@@ -1,6 +1,7 @@
 use super::{Arc, Engine, STANDARD, Value, field, json, lock, optional};
 use roomkit::{
     ChannelError, ClassedError,
+    model::Metadata,
     video::{
         FilterContext, FilterEvent, VideoDetectionEvent, VideoFilterProvider, VideoFrame,
         VideoFuture, VideoPipelineConfig, VideoRecorder, VideoRecordingConfig,
@@ -8,7 +9,10 @@ use roomkit::{
         VisionProvider, VisionResult,
     },
 };
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Mutex,
+};
 
 pub(super) struct Stage {
     name: String,
@@ -78,6 +82,36 @@ impl VideoFilterProvider for Detections {
         Ok(frame.clone())
     }
 }
+struct Objects {
+    frames: BTreeMap<String, Vec<Metadata>>,
+    previous: Mutex<BTreeMap<String, HashSet<String>>>,
+}
+
+impl VideoFilterProvider for Objects {
+    fn name(&self) -> &'static str {
+        "objects"
+    }
+    fn filter(
+        &self,
+        frame: &VideoFrame,
+        ctx: &mut FilterContext,
+    ) -> Result<VideoFrame, ChannelError> {
+        if let Some(hits) = self.frames.get(&frame.sequence.to_string()) {
+            let mut sessions = lock(&self.previous);
+            let previous = sessions.entry(ctx.session_id.clone()).or_default();
+            ctx.report_objects(frame.sequence, hits, previous)?;
+            previous.clone_from(&ctx.labels_detected);
+        }
+        Ok(frame.clone())
+    }
+    fn reset_session(&self, id: &str) {
+        lock(&self.previous).remove(id);
+    }
+    fn reset(&self) {
+        lock(&self.previous).clear();
+    }
+}
+
 struct Recorder {
     refuses: Vec<String>,
     frames: Mutex<BTreeMap<String, Vec<String>>>,
@@ -123,7 +157,7 @@ impl VisionProvider for Analysis {
         &'a self,
         frame: &'a VideoFrame,
         _: Option<&'a str>,
-        _: Option<&'a roomkit::model::Metadata>,
+        _: Option<&'a Metadata>,
     ) -> VideoFuture<'a, VisionResult> {
         Box::pin(async move {
             let mut calls = lock(&self.calls);
@@ -196,6 +230,12 @@ impl Stages {
                 events.push(event);
             }
             config.filters.push(Arc::new(Detections(events)));
+        }
+        if let Some(frames) = optional(spec, "object_frames")? {
+            config.filters.push(Arc::new(Objects {
+                frames,
+                previous: Mutex::default(),
+            }));
         }
         for t in &self.transforms {
             config.transforms.push(Arc::<Stage>::clone(t));

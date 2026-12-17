@@ -33,6 +33,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "transforms",
             "filters",
             "detections",
+            "object_frames",
             "bridge",
             "recorder",
         ]),

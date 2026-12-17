@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Video filters can call `FilterContext::report_objects` to report the strongest box for each newly visible object category per session.
+
 - Voice channels select synthesis with `tts_mode` (auto, native, adapted or batch). Providers can opt into sentence synthesis with `supports_sentence_synthesis`. Opted-in clip providers can return inline mono PCM16 WAV.
 - Voice channels select recognition with `stt_mode` (auto, batch, native or adapted). Auto keeps native streams and enables local VAD previews only for batch providers declaring `supports_batch_previews`.
 

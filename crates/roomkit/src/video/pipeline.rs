@@ -1,3 +1,4 @@
+mod objects;
 mod stages;
 pub use stages::*;
 
