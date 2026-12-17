@@ -22,16 +22,20 @@ impl DialogueTurn {
         }
     }
 }
-pub(super) fn check(
-    turns: &[DialogueTurn],
+/// Check a complete script and return distinct speakers in order of appearance (RFC §12.2).
+///
+/// # Errors
+/// Refuse unsupported dialogue, empty input, unmapped speakers and excess speakers.
+pub fn check_dialogue<'a>(
+    turns: &'a [DialogueTurn],
     voices: &BTreeMap<String, String>,
-    max: usize,
-    name: &str,
-) -> Result<(), ChannelError> {
-    if max == 0 {
+    max_speakers: usize,
+    provider: &str,
+) -> Result<Vec<&'a str>, ChannelError> {
+    if max_speakers == 0 {
         return Err(super::refusal(
             "NotImplementedError",
-            format!("{name} does not synthesize dialogue"),
+            format!("{provider} does not synthesize dialogue"),
         ));
     }
     if turns.is_empty() {
@@ -40,7 +44,8 @@ pub(super) fn check(
             "a dialogue needs at least one turn",
         ));
     }
-    let mut speakers = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut speakers = Vec::new();
     for turn in turns {
         if !voices.contains_key(&turn.speaker) {
             return Err(super::refusal(
@@ -51,16 +56,27 @@ pub(super) fn check(
                 ),
             ));
         }
-        speakers.insert(&turn.speaker);
+        if seen.insert(turn.speaker.as_str()) {
+            speakers.push(turn.speaker.as_str());
+        }
     }
-    if speakers.len() > max {
+    if speakers.len() > max_speakers {
         return Err(super::refusal(
             "ValueError",
             format!(
-                "{name} voices at most {max} speakers per dialogue, these turns name {}",
+                "{provider} voices at most {max_speakers} speakers per dialogue, these turns name {}",
                 speakers.len()
             ),
         ));
     }
-    Ok(())
+    Ok(speakers)
+}
+
+/// Render the transcript of a scripted exchange, without style directions (RFC §12.2).
+pub fn dialogue_transcript(turns: &[DialogueTurn]) -> String {
+    turns
+        .iter()
+        .map(|t| format!("{}: {}", t.speaker, t.text))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

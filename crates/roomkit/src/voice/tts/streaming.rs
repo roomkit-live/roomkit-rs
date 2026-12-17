@@ -129,6 +129,27 @@ impl TtsProvider for StreamingTtsAdapter {
     ) -> VoiceFuture<'a, Vec<VoiceInfo>> {
         self.provider.list_voices(language, gender, query)
     }
+    /// Accept both complete and incremental scripts for a streaming mix (RFC §12.2).
+    fn supports_dialogue_streaming(&self) -> bool {
+        self.provider.supports_dialogue_streaming()
+    }
+    /// Stream one mix of a complete, validated script (RFC §12.2).
+    fn synthesize_dialogue_stream<'a>(
+        &'a self,
+        turns: &'a [DialogueTurn],
+        voices: &'a BTreeMap<String, String>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        self.provider.synthesize_dialogue_stream(turns, voices)
+    }
+    /// Stream one mix as lines arrive, with the full cast declared up front (RFC §12.2).
+    fn synthesize_dialogue_stream_input<'a>(
+        &'a self,
+        turns: BoxStream<'a, Result<DialogueTurn, ChannelError>>,
+        voices: &'a BTreeMap<String, String>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        self.provider
+            .synthesize_dialogue_stream_input(turns, voices)
+    }
     fn synthesize_dialogue<'a>(
         &'a self,
         turns: &'a [DialogueTurn],

@@ -111,6 +111,7 @@ async fn a_batch_provider_returns_a_clip_and_refuses_both_streaming_modes() {
 async fn scripted_dialogue_is_opt_in_and_context_levels_use_the_rfc_names() {
     let provider = Batch;
     assert_eq!(provider.max_dialogue_speakers(), 0);
+    assert!(!provider.supports_dialogue_streaming());
     let turns = [DialogueTurn::new("Alex", "Bonjour")];
     let err = provider
         .synthesize_dialogue(&turns, &std::collections::BTreeMap::new())
@@ -128,14 +129,29 @@ fn dialogue_validation_preserves_the_error_class() {
     let turns = [DialogueTurn::new("alex", "Hello")];
     let voices = std::collections::BTreeMap::new();
     for error in [
-        dialogue::check(&[], &voices, 1, "test").unwrap_err(),
-        dialogue::check(&turns, &voices, 1, "test").unwrap_err(),
+        check_dialogue(&[], &voices, 1, "test").unwrap_err(),
+        check_dialogue(&turns, &voices, 1, "test").unwrap_err(),
     ] {
         assert_eq!(
             error.downcast_ref::<crate::ClassedError>().unwrap().class(),
             "ValueError"
         );
     }
+}
+
+#[test]
+fn dialogue_follows_first_appearance_and_keeps_every_line() {
+    let turns = [
+        DialogueTurn::new("Z", "One"),
+        DialogueTurn::new("A", "Two"),
+        DialogueTurn::new("Z", "Three"),
+    ];
+    let voices = [("A".into(), "a".into()), ("Z".into(), "z".into())].into();
+    assert_eq!(
+        check_dialogue(&turns, &voices, 2, "test").unwrap(),
+        ["Z", "A"]
+    );
+    assert_eq!(dialogue_transcript(&turns), "Z: One\nA: Two\nZ: Three");
 }
 
 mod adapted {

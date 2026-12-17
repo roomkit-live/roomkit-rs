@@ -52,7 +52,7 @@ pub enum TtsMode {
 }
 
 pub use context::{ConversationTurn, TtsContext, TtsContextLevel};
-pub use dialogue::DialogueTurn;
+pub use dialogue::{DialogueTurn, check_dialogue, dialogue_transcript};
 pub use filter::TtsStreamFilter;
 pub(crate) use filter::spoken;
 pub use library::{
@@ -70,6 +70,36 @@ pub trait TtsProvider: Send + Sync + catalog::Catalog {
     fn max_dialogue_speakers(&self) -> usize {
         0
     }
+    /// Accept both complete and incremental scripts for a streaming mix (RFC §12.2).
+    fn supports_dialogue_streaming(&self) -> bool {
+        false
+    }
+    /// Stream one mix of a complete, validated script (RFC §12.2).
+    fn synthesize_dialogue_stream<'a>(
+        &'a self,
+        _turns: &'a [DialogueTurn],
+        _voices: &'a std::collections::BTreeMap<String, String>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        Box::pin(stream::once(async {
+            Err(refusal(
+                "NotImplementedError",
+                format!("{} does not support streaming dialogue.", self.name()),
+            ))
+        }))
+    }
+    /// Stream one mix as lines arrive, with the full cast declared up front (RFC §12.2).
+    fn synthesize_dialogue_stream_input<'a>(
+        &'a self,
+        _turns: BoxStream<'a, Result<DialogueTurn, ChannelError>>,
+        _voices: &'a std::collections::BTreeMap<String, String>,
+    ) -> BoxStream<'a, Result<AudioChunk, ChannelError>> {
+        Box::pin(stream::once(async {
+            Err(refusal(
+                "NotImplementedError",
+                format!("{} does not support streaming dialogue.", self.name()),
+            ))
+        }))
+    }
     /// Generate a clip of the scripted exchange when supported.
     fn synthesize_dialogue<'a>(
         &'a self,
@@ -77,7 +107,7 @@ pub trait TtsProvider: Send + Sync + catalog::Catalog {
         voices: &'a std::collections::BTreeMap<String, String>,
     ) -> VoiceFuture<'a, AudioContent> {
         Box::pin(async move {
-            dialogue::check(turns, voices, self.max_dialogue_speakers(), self.name())?;
+            check_dialogue(turns, voices, self.max_dialogue_speakers(), self.name())?;
             Err(refusal(
                 "NotImplementedError",
                 format!(

@@ -247,6 +247,21 @@ impl Fixture {
                     })
                     .collect::<Result<Vec<_>, ChannelError>>()?;
                 let voices = field(spec, "voices")?;
+                if let Some(mode) = spec["stream"].as_str() {
+                    use futures_util::{StreamExt, TryStreamExt};
+                    let output = match mode {
+                        "input" => self.tts.synthesize_dialogue_stream_input(
+                            futures_util::stream::iter(turns.into_iter().map(Ok)).boxed(),
+                            &voices,
+                        ),
+                        "output" => self.tts.synthesize_dialogue_stream(&turns, &voices),
+                        _ => return Err("unknown dialogue stream mode".into()),
+                    };
+                    let count = output
+                        .try_fold(0usize, |n, _| async move { Ok(n + 1) })
+                        .await?;
+                    return Ok(json!({"chunks":count}));
+                }
                 let audio = self.tts.synthesize_dialogue(&turns, &voices).await?;
                 Ok(json!(audio))
             }

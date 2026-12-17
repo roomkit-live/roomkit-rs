@@ -143,7 +143,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "voice.set_stt_language" => &["channel_id", "participant_id", "language"],
         "voice.stream" => &["channel_id", "chunks"],
         "voice.list_voices" => &["channel_id", "language", "gender", "query"],
-        "voice.synthesize_dialogue" => &["channel_id", "turns", "voices"],
+        "voice.synthesize_dialogue" => &["channel_id", "turns", "voices", "stream"],
         "voice.reset_pipeline" => &["streams"],
         "voice.debug_takes" => &["takes"],
         "voice.transport_taps" => &["blocks"],
