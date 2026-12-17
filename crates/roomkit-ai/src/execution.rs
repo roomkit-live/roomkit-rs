@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use roomkit::model::Metadata;
+
 use crate::ToolConcurrency;
 
 tokio::task_local! {
@@ -20,6 +22,8 @@ pub const STALE_TOOL_RESULT: &str =
 pub struct ToolSchedule {
     /// Scheduling mode by local name.
     pub concurrency: BTreeMap<String, ToolConcurrency>,
+    /// Predicates that add barriers for individual calls in a model round.
+    pub barriers: BTreeMap<String, fn(&Metadata) -> bool>,
     /// Leading read-only calls allowed during structured generation.
     pub early: HashSet<String>,
     /// Served local writers and the observations they invalidate.
@@ -32,6 +36,7 @@ impl ToolSchedule {
     /// Whether an otherwise eligible read can overlap structured generation.
     pub(crate) fn can_start_early(&self, name: &str) -> bool {
         self.early.contains(name)
+            && !self.barriers.contains_key(name)
             && self.invalidation.get(name).is_none_or(HashSet::is_empty)
             && matches!(
                 self.concurrency.get(name),
@@ -46,6 +51,10 @@ impl ToolSchedule {
             self.concurrency.get(name),
             Some(ToolConcurrency::Sequential)
         )
+    }
+
+    pub(crate) fn barrier_for(&self, name: &str, arguments: &Metadata) -> bool {
+        self.barrier(name) || self.barriers.get(name).is_some_and(|test| test(arguments))
     }
 
     fn group(&self, name: &str) -> Option<&Arc<tokio::sync::Mutex<()>>> {

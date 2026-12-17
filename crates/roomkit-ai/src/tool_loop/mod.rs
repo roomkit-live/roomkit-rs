@@ -310,6 +310,7 @@ impl Loop {
     /// `spent`.
     async fn read_round(
         self: &mut Arc<Self>,
+        spent: &mut Spent,
         early: &mut Early,
         messages: &[Message],
         asked: (Vec<crate::tools::AiTool>, Option<String>),
@@ -324,7 +325,9 @@ impl Loop {
         let mut windows = self.round_windows(round);
         let provider_calls = self.provider_calls(round);
         let reading = (steering, out, prefix, &mut windows, limits, &provider_calls);
+        let generating = Instant::now();
         let read = self.generate(early, messages, asked, reading).await;
+        spent.generation += generating.elapsed();
         read.map(|generation| Generation {
             thinking: windows.thinking.text(),
             ..generation
@@ -423,7 +426,7 @@ impl Loop {
             let reading = (&steering, &out, prefix.as_str(), &limits);
             let mut early = Early::new(round);
             let read = active
-                .read_round(&mut early, &messages, asked, reading)
+                .read_round(&mut spent, &mut early, &messages, asked, reading)
                 .await;
             let read = read.and_then(|read| active.counted(read, &mut spent, &mut limits));
             let mut generation = match read {
@@ -1004,6 +1007,7 @@ struct Spent {
     segments: Vec<String>,
     calls: u32,
     started: Instant,
+    generation: Duration,
     /// Each round's reasoning, those that reasoned.
     thinking: Vec<String>,
 }
@@ -1018,6 +1022,7 @@ impl Spent {
             segments: Vec::new(),
             calls: 0,
             started: Instant::now(),
+            generation: Duration::ZERO,
             thinking: Vec::new(),
         }
     }

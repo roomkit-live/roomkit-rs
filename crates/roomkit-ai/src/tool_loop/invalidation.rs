@@ -69,7 +69,7 @@ impl Observations {
                 if read.local_read
                     && targets.contains(&read.name)
                     && i != writer
-                    && !ordered_after(&ran.results, schedule, i, writer)
+                    && !ordered_after(ran, schedule, i, writer)
                 {
                     read.stale = true;
                 }
@@ -108,13 +108,8 @@ impl Observations {
 
 /// Within a concurrent batch only a common exclusive group establishes
 /// order. A sequential barrier includes the writer and reader themselves.
-fn ordered_after(
-    results: &[AiToolResultPart],
-    schedule: &ToolSchedule,
-    reader: usize,
-    writer: usize,
-) -> bool {
-    let Some(span) = results.get(writer..=reader) else {
+fn ordered_after(ran: &Ran, schedule: &ToolSchedule, reader: usize, writer: usize) -> bool {
+    let Some(span) = ran.results.get(writer..=reader) else {
         return false;
     };
     if let (Some(a), Some(b)) = (span.first(), span.last())
@@ -122,5 +117,9 @@ fn ordered_after(
     {
         return true;
     }
-    span.iter().any(|r| schedule.barrier(&r.name))
+    ran.calls.get(writer..=reader).is_some_and(|calls| {
+        calls
+            .iter()
+            .any(|call| schedule.barrier_for(&call.name, &call.arguments))
+    })
 }

@@ -224,6 +224,11 @@ pub struct AiChannelOptions {
     /// parallel. Clone one [`ToolConcurrency::exclusive`] group for tools
     /// sharing a resource across rooms and channels.
     pub tool_concurrency: BTreeMap<String, ToolConcurrency>,
+    /// Additional per-call barriers in a model round. A pure predicate of the
+    /// original arguments returns true to run the call alone. This can only
+    /// strengthen the static policy. Calls subject to a predicate never start
+    /// early. If repair or a hook would require a new barrier, the call is refused.
+    pub tool_barriers: BTreeMap<String, fn(&roomkit::model::Metadata) -> bool>,
     /// Read-only tools allowed to start during structured generation (RFC §6.4).
     /// Empty by default. A later cancellation cannot undo a completed read.
     pub early_tools: HashSet<String>,
@@ -415,6 +420,7 @@ impl Default for AiChannelOptions {
             tool_timeout: Some(Duration::from_secs(30)),
             tool_timeouts: BTreeMap::new(),
             tool_concurrency: BTreeMap::new(),
+            tool_barriers: BTreeMap::new(),
             early_tools: HashSet::new(),
             tool_invalidation: BTreeMap::new(),
             turn_budget_tokens: None,
@@ -902,6 +908,7 @@ impl<P: AiProvider> AiChannel<P> {
             speech: Arc::new(speech),
             schedule: Arc::new(crate::execution::ToolSchedule {
                 concurrency: options.tool_concurrency,
+                barriers: options.tool_barriers,
                 early: options.early_tools,
                 invalidation: options.tool_invalidation,
                 ..Default::default()

@@ -15,6 +15,7 @@ async fn replay_obeys_barriers_groups_and_the_actual_write_outcome() {
     for mode in [
         "parallel",
         "barrier",
+        "conditional",
         "exclusive",
         "independent",
         "failure",
@@ -42,6 +43,9 @@ async fn replay_obeys_barriers_groups_and_the_actual_write_outcome() {
             options
                 .tool_invalidation
                 .insert("write".into(), ["before".into(), "after".into()].into());
+        }
+        if mode == "conditional" {
+            options.tool_barriers.insert("write".into(), |_| true);
         }
         if mode == "barrier" {
             options

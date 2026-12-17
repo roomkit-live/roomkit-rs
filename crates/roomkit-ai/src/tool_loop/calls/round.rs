@@ -66,7 +66,10 @@ impl Loop {
                     }
                 }
             };
-            if self.schedule.barrier(&called.call.name) {
+            if self
+                .schedule
+                .barrier_for(&called.call.name, &called.call.arguments)
+            {
                 if !batch.is_empty() {
                     ends.extend(try_join_all(std::mem::take(&mut batch)).await?);
                 }

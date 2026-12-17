@@ -278,6 +278,7 @@ impl Loop {
             round_count: rounds,
             loop_end_reason: Some(reason.to_string()),
             latency_ms,
+            generation_ms: u64::try_from(spent.generation.as_millis()).ok(),
             streaming: true,
             segments,
             declared_tools: self.reported_tools(),

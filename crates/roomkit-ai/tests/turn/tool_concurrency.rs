@@ -175,3 +175,76 @@ async fn close_cuts_a_queued_call_and_releases_the_group_for_another_channel() {
         room.kit.close().await.unwrap();
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn arguments_split_a_round_and_a_hook_cannot_turn_a_parallel_read_into_a_write() {
+    use super::{
+        HookOptions, HookResult, HookTrigger, ModifyOptions, ScriptedProvider, ScriptedRound,
+        ToolCallEvent,
+    };
+    let model = ScriptedProvider::new([
+        ScriptedRound::calling(
+            "",
+            [
+                ("a", "access", r#"{"key":"a"}"#),
+                ("b", "access", r#"{"key":"b"}"#),
+                ("c", "access", r#"{"key":"write"}"#),
+                ("d", "access", r#"{"key":"d"}"#),
+                ("e", "access", r#"{"key":"rewrite"}"#),
+            ],
+        ),
+        ScriptedRound::answering("done"),
+    ]);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    let mut tool = AiTool::new("access", "Access").unwrap();
+    tool.parameters = serde_json::json!({"type":"object","properties":{"key":{"type":"string"}}});
+    let mut options = AiChannelOptions {
+        tools: vec![tool.into()],
+        tool_handler: Some(ToolHandler::new(move |_, args| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let key = args["key"].as_str().unwrap().to_owned();
+                seen.lock().unwrap().push(key.clone());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                seen.lock().unwrap().push(format!("end {key}"));
+                Ok(ToolResult::Text(key))
+            }
+        })),
+        ..Default::default()
+    };
+    options.tool_barriers.insert("access".into(), |args| {
+        args.get("key").is_some_and(|k| k == "write")
+    });
+    let agent = AiChannel::new(channel("assistant"), model.clone(), options).unwrap();
+    let room = Room::with_agent(agent).await;
+    room.kit
+        .hook(
+            HookTrigger::BeforeToolUse,
+            |mut event: ToolCallEvent, _| async move {
+                if event.tool_call_id == "e" {
+                    event.arguments.insert("key".into(), "write".into());
+                }
+                Ok(HookResult::modify(event, ModifyOptions::default()))
+            },
+            HookOptions {
+                name: "rewrite".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    room.says("go").await;
+    let events = log.lock().unwrap().clone();
+    assert_eq!(&events[..2], ["a", "b"]);
+    assert_eq!(&events[4..], ["write", "end write", "d", "end d"]);
+    let requests = model.requests();
+    let results: Vec<_> = requests[1]
+        .messages
+        .iter()
+        .flat_map(roomkit_ai::AiMessage::tool_results)
+        .collect();
+    assert_eq!(results.len(), 5);
+    assert!(results[4].is_error);
+    assert!(results[4].as_text().contains("separate tool round"));
+    room.kit.close().await.unwrap();
+}

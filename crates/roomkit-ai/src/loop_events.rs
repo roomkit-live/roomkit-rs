@@ -317,6 +317,9 @@ pub struct AiResponseEvent {
     pub loop_end_reason: Option<String>,
     /// How long the turn took, in milliseconds.
     pub latency_ms: u64,
+    /// Wall time reading model generations, including retries and streaming.
+    /// Early tool execution can overlap this time. External turns may omit it.
+    pub generation_ms: Option<u64>,
     /// Whether the response was streamed.
     pub streaming: bool,
     /// When the turn completed.
@@ -351,6 +354,7 @@ impl AiResponseEvent {
             round_count: 0,
             loop_end_reason: None,
             latency_ms: 0,
+            generation_ms: None,
             streaming: false,
             timestamp: SystemEnvironment.now(),
             segments: Vec::new(),

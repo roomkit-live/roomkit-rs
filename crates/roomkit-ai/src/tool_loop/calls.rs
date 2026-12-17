@@ -161,7 +161,7 @@ impl Loop {
             logs::calling(&called.call);
         }
         let mut span = None;
-        let (ended, asked, invalid_arguments) = match self.gate(called).await {
+        let (ended, asked, invalid_arguments) = match self.scheduled_gate(called).await {
             Gated::CatalogueFailed(error) => {
                 return Err(crate::sandbox::tools::stream_error(error));
             }
@@ -442,6 +442,24 @@ impl Loop {
             self.tool_usage
                 .record(&self.context.room_id, &call.name, asked, result, source);
         }
+    }
+
+    /// Repair and hooks run after scheduling. A rewritten call cannot
+    /// acquire a new barrier once its siblings have started.
+    async fn scheduled_gate(&self, called: &Called) -> Gated {
+        let gated = self.gate(called).await;
+        let original = &called.call;
+        if let Gated::Runs { call, .. } = &gated
+            && call.arguments != original.arguments
+            && self.schedule.barrier_for(&call.name, &call.arguments)
+            && !self
+                .schedule
+                .barrier_for(&original.name, &original.arguments)
+        {
+            let text = texts::error_envelope("Changed arguments require a separate tool round.");
+            return Gated::Refused(ended(call.clone(), ToolCallOutcome::Refused, text));
+        }
+        gated
     }
 
     /// The call `called` may run as, or its refusal: one under an id its round
