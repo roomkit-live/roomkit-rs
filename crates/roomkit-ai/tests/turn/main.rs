@@ -33,6 +33,7 @@ mod support;
 mod thinking;
 mod tool_concurrency;
 mod tool_events;
+mod tool_invalidation;
 mod tool_timeouts;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

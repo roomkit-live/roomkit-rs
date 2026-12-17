@@ -1614,6 +1614,10 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
+    if let Some(config) = spec.get("tool_invalidation") {
+        options.tool_invalidation = serde_json::from_value(config.clone())
+            .map_err(|e| format!("tool_invalidation: {e}"))?;
+    }
     if let Some(config) = spec.get("early_tools") {
         options.early_tools =
             serde_json::from_value(config.clone()).map_err(|e| format!("early_tools: {e}"))?;

@@ -82,6 +82,10 @@ name = "ai_turn_context"
 path = "ai_turn_context.rs"
 
 [[example]]
+name = "desktop_observations"
+path = "desktop_observations.rs"
+
+[[example]]
 name = "realtime_mock"
 path = "realtime_mock.rs"
 

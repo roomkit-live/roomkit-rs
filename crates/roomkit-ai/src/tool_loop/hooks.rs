@@ -33,6 +33,7 @@ use crate::tools::AiTool;
 /// itself (RFC §6.4).
 #[derive(Clone, Default)]
 pub(crate) struct Adopted {
+    pub(crate) observations: super::invalidation::Observations,
     /// The provider's room snapshot and target metadata, as its hook left them.
     pub(crate) room: Option<RoomContext>,
     pub(crate) target_capabilities: Option<ChannelCapabilities>,

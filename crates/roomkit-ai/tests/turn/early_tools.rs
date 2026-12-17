@@ -108,6 +108,7 @@ async fn only_a_complete_eligible_prefix_gets_a_head_start() {
         "exclusive",
         "sequential",
         "budget",
+        "writer",
         "partial",
     ] {
         let script = Script {
@@ -141,6 +142,10 @@ async fn only_a_complete_eligible_prefix_gets_a_head_start() {
                 options.tool_concurrency = [("read".into(), ToolConcurrency::Sequential)].into();
             }
             "budget" => options.turn_budget_tokens = Some(1000),
+            "writer" => {
+                options.tool_invalidation =
+                    [("read".to_owned(), ["tail".to_owned()].into())].into();
+            }
             _ => {}
         }
         let agent = AiChannel::new(channel("assistant"), script, options).unwrap();

@@ -227,6 +227,9 @@ pub struct AiChannelOptions {
     /// Read-only tools allowed to start during structured generation (RFC §6.4).
     /// Empty by default. A later cancellation cannot undo a completed read.
     pub early_tools: HashSet<String>,
+    /// Served local writers and the reads they invalidate for later model
+    /// requests in this turn. Empty by default (RFC §6.4).
+    pub tool_invalidation: BTreeMap<String, HashSet<String>>,
     /// The turn's budget of billed tokens (its input, output, cache and
     /// image tokens, as its generations report them), more than zero: past
     /// it, the loop ends `budget_exceeded` at its next round boundary (RFC
@@ -413,6 +416,7 @@ impl Default for AiChannelOptions {
             tool_timeouts: BTreeMap::new(),
             tool_concurrency: BTreeMap::new(),
             early_tools: HashSet::new(),
+            tool_invalidation: BTreeMap::new(),
             turn_budget_tokens: None,
             turn_budget_usd: None,
             reasoning_effort: None,
@@ -899,6 +903,7 @@ impl<P: AiProvider> AiChannel<P> {
             schedule: Arc::new(crate::tool_loop::ToolSchedule {
                 concurrency: options.tool_concurrency,
                 early: options.early_tools,
+                invalidation: options.tool_invalidation,
             }),
             bounds: loop_bounds(
                 (

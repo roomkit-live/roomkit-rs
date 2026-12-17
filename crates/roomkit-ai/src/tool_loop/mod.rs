@@ -40,6 +40,7 @@ mod generation;
 use early::Early;
 mod hooks;
 mod intents;
+mod invalidation;
 mod provider_calls;
 mod repeat_guard;
 mod resilience;
@@ -200,6 +201,7 @@ impl Bounds {
 pub(crate) struct ToolSchedule {
     pub(crate) concurrency: BTreeMap<String, crate::ToolConcurrency>,
     pub(crate) early: HashSet<String>,
+    pub(crate) invalidation: BTreeMap<String, HashSet<String>>,
 }
 
 /// One turn's loop: what it calls and how, owned, so that the turn's
@@ -765,7 +767,7 @@ impl Loop {
     fn round_context(&self, messages: &[Message], system_prompt: Option<String>) -> AiContext {
         let shown = self.shown(messages);
         // What the hooks or a compaction left holds the replayed images.
-        let asked = if let Some((given, replaced)) = &self.adopted.messages {
+        let mut asked = if let Some((given, replaced)) = &self.adopted.messages {
             given
                 .iter()
                 .cloned()
@@ -776,6 +778,7 @@ impl Loop {
             let asked = after_memory(&self.remembered, shown);
             self.media.with_turn_images(asked, conversation)
         };
+        self.adopted.observations.project(&mut asked);
         AiContext {
             messages: asked,
             system_prompt,
@@ -865,6 +868,7 @@ impl Loop {
             }
         };
         state.said.extend(said.map(|said| (messages.len(), said)));
+        state.adopted.observations.record(&ran, &state.schedule);
         state.keep_round_results(messages.len(), &ran.replayed_results());
         messages.extend(read);
         state.keep_driven_history(messages);

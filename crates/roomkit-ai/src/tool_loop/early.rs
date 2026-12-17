@@ -93,6 +93,11 @@ impl Early {
             || steering.cancelled()
             || owner.repeat_guard.force_stopped()
             || !owner.schedule.early.contains(&call.name)
+            || owner
+                .schedule
+                .invalidation
+                .get(&call.name)
+                .is_some_and(|targets| !targets.is_empty())
             || !matches!(
                 owner.schedule.concurrency.get(&call.name),
                 None | Some(crate::ToolConcurrency::Parallel)
