@@ -35,7 +35,7 @@ rmcp = { version = "3.12", default-features = false, features = ["client", "tran
 # The signal roomkit-mcp stops an MCP server's process group with, on Unix
 # (killpg, without unsafe code here): its minor version pinned.
 nix = { version = "~0.31", default-features = false, features = ["signal"] }
-fancy-regex = "=0.20.2"
+fancy-regex = "=0.21.0"
 # The ECMA-262 engine roomkit-mcp reads an output schema's patterns with
 # (RK-21.2-062), as the reference implementation's regress binding does:
 # pinned with it.
