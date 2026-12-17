@@ -106,7 +106,8 @@ impl Loop {
     /// generation to that failed before it handed anything leaves the turn's
     /// provider's error, its own the source.
     pub(super) async fn generate(
-        &mut self,
+        self: &mut Arc<Self>,
+        early: &mut super::early::Early,
         messages: &[Message],
         (tools, system_prompt): (Vec<AiTool>, Option<String>),
         reading: Reading<'_>,
@@ -137,12 +138,7 @@ impl Loop {
             );
             let stream = request(&*self.provider, &sending);
             let reading = (steering, out, prefix, &mut *window, limits, provider_calls);
-            let asked = Attempt {
-                held: context.response_schema.is_some(),
-                served_by: self.served_by(),
-                told: &mut told,
-                span: self.turn_span.as_ref(),
-            };
+            let asked = self.attempt(&sending, &mut told, early);
             let failure = match Generation::read(stream, reading, asked).await {
                 Ok(generation) => return Ok(generation),
                 Err(failure) => failure,
@@ -162,7 +158,9 @@ impl Loop {
                 // One compacted replay, then the ordinary retries: an error
                 // that only read as an overflow keeps its retries.
                 compacted = true;
-                self.compact(&mut context, messages, &failure.error)
+                Self::idle(self)
+                    .map_err(Failed::before_streaming)?
+                    .compact(&mut context, messages, &failure.error)
                     .map_err(|refused| Failed {
                         received,
                         ..refused
@@ -199,11 +197,32 @@ impl Loop {
             return Err(last);
         };
         let reading = (steering, out, prefix, window, limits, provider_calls);
-        let span = self.turn_span.as_ref();
-        let generation = rerouted(&*other, &context, (last, &mut told, span), reading).await?;
-        // It served the generation: the turn's later rounds stay on it.
-        self.provider = other;
-        Ok(generation)
+        // A fallback can stream early reads too. Install it for their gates,
+        // restoring the original provider if the attempt fails before output.
+        let state = Self::idle(self).map_err(Failed::before_streaming)?;
+        let original = std::mem::replace(&mut state.provider, other);
+        let read = rerouted(self, &context, (last, &mut told), reading, early).await;
+        if read.is_err() && early.reads.is_empty() {
+            Self::idle(self).map_err(Failed::before_streaming)?.provider = original;
+        }
+        read
+    }
+
+    fn attempt<'a>(
+        self: &'a Arc<Self>,
+        context: &'a AiContext,
+        told: &'a mut roomkit::model::Metadata,
+        early: &'a mut super::early::Early,
+    ) -> Attempt<'a> {
+        Attempt {
+            owner: self,
+            declared: self.early_declarations(early.round, &context.tools),
+            early,
+            held: context.response_schema.is_some(),
+            served_by: self.served_by(),
+            told,
+            span: self.turn_span.as_ref(),
+        }
     }
 
     /// The provider the channel's router hands a generation to once the
@@ -245,24 +264,17 @@ fn request<'a>(provider: &'a dyn DynAiProvider, context: &'a AiContext) -> Provi
 /// turn's provider: a failure before it handed anything leaves `spent`'s
 /// error, its own riding as the source; one after is the turn's.
 async fn rerouted(
-    provider: &dyn DynAiProvider,
+    owner: &Arc<Loop>,
     context: &AiContext,
-    (spent, told, span): (
-        Failed,
-        &mut roomkit::model::Metadata,
-        Option<&super::spans::TurnSpan>,
-    ),
+    (spent, told): (Failed, &mut roomkit::model::Metadata),
     reading: Reading<'_>,
+    early: &mut super::early::Early,
 ) -> Result<Generation, Failed> {
+    let provider = &*owner.provider;
     tracing::warn!(target: "roomkit::ai", error = %spent.error, provider = provider.dyn_name(), "retries spent: the router hands the generation over");
     let context = super::deferred::declared_for(provider.dyn_supports_deferred_tools(), context);
     let stream = request(provider, &context);
-    let attempt = Attempt {
-        held: context.response_schema.is_some(),
-        served_by: (provider.dyn_model_name(), provider.dyn_name()),
-        told,
-        span,
-    };
+    let attempt = owner.attempt(&context, told, early);
     let (steering, out, prefix, window, limits, provider_calls) = reading;
     let read = Generation::read(
         stream,

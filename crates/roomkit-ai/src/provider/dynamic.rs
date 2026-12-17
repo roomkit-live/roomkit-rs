@@ -31,6 +31,11 @@ pub trait DynAiProvider: Send + Sync + 'static {
     /// [`AiProvider::context_window`].
     fn dyn_context_window(&self) -> Option<u64>;
 
+    /// [`AiProvider::supports_structured_streaming`].
+    fn dyn_supports_structured_streaming(&self) -> bool {
+        false
+    }
+
     /// [`AiProvider::supports_deferred_tools`].
     fn dyn_supports_deferred_tools(&self) -> bool;
 
@@ -68,6 +73,10 @@ impl<P: AiProvider> DynAiProvider for P {
 
     fn dyn_context_window(&self) -> Option<u64> {
         self.context_window()
+    }
+
+    fn dyn_supports_structured_streaming(&self) -> bool {
+        self.supports_structured_streaming()
     }
 
     fn dyn_supports_deferred_tools(&self) -> bool {

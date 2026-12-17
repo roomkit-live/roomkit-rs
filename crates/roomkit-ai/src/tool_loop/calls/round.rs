@@ -6,6 +6,7 @@ use roomkit::ToolCallReport;
 use roomkit::model::{ToolCall, ToolCallOutcome};
 use serde_json::Value;
 
+use super::super::early::Read;
 use super::super::generation::Called;
 use super::super::{Loop, ToolEnd, place_under_its_id};
 use crate::provider::ProviderError;
@@ -17,11 +18,12 @@ impl Loop {
         &self,
         calls: &[Called],
         steering: &Steering,
+        early: Vec<Read>,
     ) -> Result<Vec<ToolEnd>, ProviderError> {
         // Keep the executed arguments after dropping the futures: a failed gate
         // cuts its pending siblings, whose reports still describe what ran.
         let mut ran: Vec<ToolCall> = calls.iter().map(|called| called.call.clone()).collect();
-        let result = self.serve_batches(calls, steering, &mut ran).await;
+        let result = self.serve_batches(calls, steering, early, &mut ran).await;
         if result.is_err() {
             for (called, ran) in calls.iter().zip(ran) {
                 if !called.report.reported() {
@@ -41,14 +43,31 @@ impl Loop {
         &self,
         calls: &[Called],
         steering: &Steering,
+        early: Vec<Read>,
         ran: &mut [ToolCall],
     ) -> Result<Vec<ToolEnd>, ProviderError> {
+        let mut reads = early.into_iter();
         let mut batch = Vec::new();
         let mut ends = Vec::new();
         for (position, (called, ran)) in calls.iter().zip(ran).enumerate() {
-            let call = self.serve(called, place_under_its_id(calls, position), steering, ran);
+            let read = reads.next();
+            let call = async move {
+                match read {
+                    Some(Read::Pending(task)) => task.await,
+                    Some(Read::Done(result)) => *result,
+                    None => {
+                        self.serve(
+                            called,
+                            place_under_its_id(calls, position),
+                            steering.lifetime(),
+                            ran,
+                        )
+                        .await
+                    }
+                }
+            };
             if matches!(
-                self.tool_concurrency.get(&called.call.name),
+                self.schedule.concurrency.get(&called.call.name),
                 Some(crate::ToolConcurrency::Sequential)
             ) {
                 if !batch.is_empty() {

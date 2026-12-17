@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `AiChannelOptions::early_tools` lets selected read-only tools run during structured generation. It defaults to an empty set. Tool declarations in binding metadata now retain `changes_state`.
 - `AiChannelOptions::tool_concurrency` schedules local tools by name. Independent calls run in parallel by default. `ToolConcurrency::Sequential` separates calls within a round, and clones of `ToolConcurrency::exclusive()` serialize access to a resource across rooms.
 - Video filters can call `FilterContext::report_objects` to report the strongest box for each newly visible object category per session.
 

@@ -224,6 +224,9 @@ pub struct AiChannelOptions {
     /// parallel. Clone one [`ToolConcurrency::exclusive`] group for tools
     /// sharing a resource across rooms and channels.
     pub tool_concurrency: BTreeMap<String, ToolConcurrency>,
+    /// Read-only tools allowed to start during structured generation (RFC §6.4).
+    /// Empty by default. A later cancellation cannot undo a completed read.
+    pub early_tools: HashSet<String>,
     /// The turn's budget of billed tokens (its input, output, cache and
     /// image tokens, as its generations report them), more than zero: past
     /// it, the loop ends `budget_exceeded` at its next round boundary (RFC
@@ -409,6 +412,7 @@ impl Default for AiChannelOptions {
             tool_timeout: Some(Duration::from_secs(30)),
             tool_timeouts: BTreeMap::new(),
             tool_concurrency: BTreeMap::new(),
+            early_tools: HashSet::new(),
             turn_budget_tokens: None,
             turn_budget_usd: None,
             reasoning_effort: None,
@@ -545,7 +549,7 @@ pub struct AiChannel<P> {
     policy: ToolPolicy,
     speech: Arc<speaking::Speech>,
     bounds: Bounds,
-    tool_concurrency: Arc<BTreeMap<String, ToolConcurrency>>,
+    schedule: Arc<crate::tool_loop::ToolSchedule>,
     continuation: Option<ContinuationPolicy>,
     external_tool_handler: Option<Arc<dyn ExternalToolHandler>>,
     /// The turn's budget of billed tokens, under its binding's.
@@ -682,7 +686,7 @@ impl<P> Clone for AiChannel<P> {
             policy: self.policy.clone(),
             speech: Arc::clone(&self.speech),
             bounds: self.bounds.clone(),
-            tool_concurrency: Arc::clone(&self.tool_concurrency),
+            schedule: Arc::clone(&self.schedule),
             continuation: self.continuation.clone(),
             external_tool_handler: self.external_tool_handler.clone(),
             turn_budget_tokens: self.turn_budget_tokens,
@@ -859,7 +863,7 @@ impl<P: AiProvider> AiChannel<P> {
         let speech = speaking::Speech::new(&options)?;
         let media = MediaReading::take_from(&mut options);
         let (provider, router) = serving.split();
-        let resilience = Resilience::checked(options.retry_policy, router)?;
+        let resilience = Resilience::checked(options.retry_policy.take(), router)?;
         refuse_tool_names(&options.tools)?;
         // Then in the order Python's constructor stores them.
         let own = provider.as_deref().map(as_dyn);
@@ -867,16 +871,7 @@ impl<P: AiProvider> AiChannel<P> {
         let instructions = instructions_of(&options.server_instructions)?;
         options.response_schema.as_ref().map(portable).transpose()?;
         refuse_zero_bounds(options.tool_timeout, &options.tool_timeouts)?;
-        let search = ToolSearch::checked(
-            options.tool_search,
-            options.tool_search_pinned,
-            (
-                options.tool_search_threshold,
-                options.tool_search_threshold_pct,
-                options.tool_search_threshold_tokens,
-            ),
-            options.tool_search_miss_hint,
-        )?;
+        let search = take_search(&mut options)?;
         let mut surface = tool_surface(
             (&channel_id, &search, options.evict_threshold_tokens),
             options.tool_handler,
@@ -901,7 +896,10 @@ impl<P: AiProvider> AiChannel<P> {
             tool_handler: surface.tool_handler,
             policy,
             speech: Arc::new(speech),
-            tool_concurrency: Arc::new(options.tool_concurrency),
+            schedule: Arc::new(crate::tool_loop::ToolSchedule {
+                concurrency: options.tool_concurrency,
+                early: options.early_tools,
+            }),
             bounds: loop_bounds(
                 (
                     options.max_tool_rounds,
@@ -2133,7 +2131,7 @@ impl<P: AiProvider> AiChannel<P> {
         let tools = self.tool_context((event, &context), turn.clone(), stands_alone);
         let looped = Loop {
             driven: None,
-            tool_concurrency: Arc::clone(&self.tool_concurrency),
+            schedule: Arc::clone(&self.schedule),
             unavailable: BTreeMap::new(),
             record: record.clone(),
             provider: started.provider,
@@ -2186,6 +2184,19 @@ impl<P: AiProvider> AiChannel<P> {
 /// (RFC §6.7), as Python's constructor raises `ValueError`.
 fn portable(schema: &Map<String, Value>) -> Result<(), AiError> {
     check_portable_schema(&Value::Object(schema.clone()))
+}
+
+fn take_search(options: &mut AiChannelOptions) -> Result<ToolSearch, AiError> {
+    ToolSearch::checked(
+        options.tool_search,
+        std::mem::take(&mut options.tool_search_pinned),
+        (
+            options.tool_search_threshold,
+            options.tool_search_threshold_pct,
+            options.tool_search_threshold_tokens,
+        ),
+        options.tool_search_miss_hint.take(),
+    )
 }
 
 /// The bounds of a channel's loops: its round bound, its deadline (none for

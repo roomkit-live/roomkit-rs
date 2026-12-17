@@ -32,6 +32,16 @@ pub(super) struct Ended {
     pub(super) failed: bool,
 }
 
+impl From<&super::ToolEnd> for Ended {
+    fn from(end: &super::ToolEnd) -> Self {
+        Self {
+            call: end.call.clone(),
+            result: end.result.as_text(),
+            failed: end.outcome != roomkit::model::ToolCallOutcome::Served,
+        }
+    }
+}
+
 impl Ended {
     /// `call` cut while it ran, as Python's `_aborted_results` ends it.
     pub(super) fn aborted(call: ToolCall) -> Self {
@@ -168,6 +178,9 @@ pub(super) struct Running {
     ended: Option<(Vec<Ended>, u64)>,
     /// How many of the ends the reader took.
     taken: usize,
+    /// Outcomes already observed while the provider was streaming. A later
+    /// failure or reader drop must never relabel those reads as aborted.
+    early: std::collections::BTreeMap<usize, Ended>,
 }
 
 impl Running {
@@ -188,6 +201,25 @@ impl Running {
             calls,
             ended: None,
             taken: 0,
+            early: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Add newly announced calls to the same round, closing all of them together.
+    pub(super) fn extend<'a>(&mut self, calls: impl IntoIterator<Item = &'a ToolCall> + Clone) {
+        if let Some(events) = &self.events {
+            events.started(calls.clone());
+            self.calls.extend(calls.into_iter().cloned());
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.calls.len()
+    }
+
+    pub(super) fn finished_early(&mut self, index: usize, end: &super::ToolEnd) {
+        if self.published() {
+            self.early.insert(index, Ended::from(end));
         }
     }
 
@@ -221,14 +253,22 @@ impl Drop for Running {
             return;
         };
         let calls = std::mem::take(&mut self.calls);
-        let ends: Vec<Ended> = match self.ended.take() {
-            None => calls.into_iter().map(Ended::aborted).collect(),
-            Some((ended, _)) => {
-                let taken = self.taken;
-                let rest = calls.into_iter().skip(taken).map(Ended::aborted);
-                ended.into_iter().take(taken).chain(rest).collect()
-            }
-        };
+        let mut taken = self
+            .ended
+            .take()
+            .into_iter()
+            .flat_map(|(ends, _)| ends)
+            .take(self.taken);
+        let ends: Vec<Ended> = calls
+            .into_iter()
+            .enumerate()
+            .map(|(index, call)| {
+                taken
+                    .next()
+                    .or_else(|| self.early.remove(&index))
+                    .unwrap_or_else(|| Ended::aborted(call))
+            })
+            .collect();
         events.ended(&ends, None);
     }
 }

@@ -154,6 +154,7 @@ const CHANNEL: &[&str] = &[
     "tool_timeout_ms",
     "tool_timeouts_ms",
     "tool_concurrency",
+    "early_tools",
     "turn_budget_tokens",
     "reasoning_effort",
     "response_schema",
@@ -289,6 +290,7 @@ const MODEL_ROUND: &[&str] = &[
     "gate",
     "refuses",
     "failure_after_calls",
+    "before_done_gate",
     "failure_after_done",
     "stream",
     "whole_response",
@@ -1799,6 +1801,7 @@ fn scripted_model(model: &Value, path: &str, found: &mut Vec<String>) {
                 "done",
                 "usage_at_start",
                 "failure_after_calls",
+                "before_done_gate",
                 "failure_after_done",
             ] {
                 if round.get(field).is_some() {

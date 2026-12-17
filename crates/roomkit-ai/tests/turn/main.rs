@@ -9,6 +9,7 @@ mod bounds;
 mod composition;
 mod config;
 mod context_fields;
+mod early_tools;
 mod handler_depth;
 mod history;
 mod human_input;

@@ -263,7 +263,9 @@ fn definition(tool: &Value) -> Result<AiTool, ChannelError> {
             .to_owned(),
         parameters: parameters.cloned().unwrap_or_else(|| json!({})),
         tags,
-        changes_state: false,
+        changes_state: fields
+            .get("changes_state")
+            .is_some_and(|value| !is_falsy(value)),
         defer_loading: false,
     })
 }

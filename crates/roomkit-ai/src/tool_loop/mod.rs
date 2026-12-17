@@ -34,8 +34,10 @@ mod continuation;
 mod deferred;
 mod logs;
 pub(crate) use deferred::DeferredTools;
+mod early;
 mod footprint;
 mod generation;
+use early::Early;
 mod hooks;
 mod intents;
 mod provider_calls;
@@ -195,10 +197,15 @@ impl Bounds {
     }
 }
 
+pub(crate) struct ToolSchedule {
+    pub(crate) concurrency: BTreeMap<String, crate::ToolConcurrency>,
+    pub(crate) early: HashSet<String>,
+}
+
 /// One turn's loop: what it calls and how, owned, so that the turn's
 /// stream outlives the turn's `on_event()`, which hands it to the kit.
 pub(crate) struct Loop {
-    pub(crate) tool_concurrency: Arc<BTreeMap<String, crate::ToolConcurrency>>,
+    pub(crate) schedule: Arc<ToolSchedule>,
     /// A voice delegation retaining model-visible history and call outcomes.
     pub(crate) driven: Option<crate::channel::DrivenHost>,
     /// Handover-time reasons for names unavailable to this turn.
@@ -295,24 +302,31 @@ pub(crate) struct Loop {
 }
 
 impl Loop {
+    /// Only an in-flight early read shares the loop. Before mutating the
+    /// conversation all such futures have finished or been dropped.
+    fn idle(owner: &mut Arc<Self>) -> Result<&mut Self, ProviderError> {
+        Arc::get_mut(owner).ok_or_else(|| ProviderError::from("tool round still in flight"))
+    }
+
     /// Round `round`'s generation, its reasoning observed and kept in
     /// `spent`.
     async fn read_round(
-        &mut self,
+        self: &mut Arc<Self>,
+        early: &mut Early,
         messages: &[Message],
         asked: (Vec<crate::tools::AiTool>, Option<String>),
-        (steering, out, prefix, round, limits): (
+        (steering, out, prefix, limits): (
             &Steering,
             &Yielder<Result<TurnItem, ProviderError>>,
             &str,
-            u32,
             &Limits,
         ),
     ) -> Result<Generation, Failed> {
+        let round = early.round;
         let mut windows = self.round_windows(round);
         let provider_calls = self.provider_calls(round);
         let reading = (steering, out, prefix, &mut windows, limits, &provider_calls);
-        let read = self.generate(messages, asked, reading).await;
+        let read = self.generate(early, messages, asked, reading).await;
         read.map(|generation| Generation {
             thinking: windows.thinking.text(),
             ..generation
@@ -394,97 +408,119 @@ impl Loop {
             return self.end(LoopEndReason::Cancelled, 0, spent, ending).await;
         }
         self.hand_instruction(&out).await;
-        for round in 0..=self.bounds.max_rounds {
+        let mut active = Arc::new(self);
+        for round in 0..=active.bounds.max_rounds {
             crate::tools::next_report_round();
             if steering.cancelled() {
                 let ending = (&limits, &steering, &out);
-                return self
+                return active
                     .end(LoopEndReason::Cancelled, tool_rounds, spent, ending)
                     .await;
             }
-            nudged = nudged || self.tell_it_to_stop(round, &mut messages);
+            nudged = nudged || active.tell_it_to_stop(round, &mut messages);
             // Declared as the provider is about to be asked, nothing reported
             // of a round a cancel kept from running (RFC §6.4).
-            let asked = (self.round_tools(), system_prompt.clone());
+            let asked = (active.round_tools(), system_prompt.clone());
             let has_tools = !asked.0.is_empty();
-            let reading = (&steering, &out, prefix.as_str(), round, &limits);
-            let read = self.read_round(&messages, asked, reading).await;
-            let read = read.and_then(|read| self.counted(read, &mut spent, &mut limits));
+            let reading = (&steering, &out, prefix.as_str(), &limits);
+            let mut early = Early::new(round);
+            let read = active
+                .read_round(&mut early, &messages, asked, reading)
+                .await;
+            let read = read.and_then(|read| active.counted(read, &mut spent, &mut limits));
             let mut generation = match read {
                 Ok(generation) => generation,
                 Err(failure) => {
-                    self.refused(round == 0 && !failure.received, &failure.error, &messages);
+                    early.abort(&active, &out).await;
+                    active.refused(round == 0 && !failure.received, &failure.error, &messages);
                     let ending = (&limits, &steering, &out);
                     let failed = (had_tool_round, tool_rounds, spent);
-                    return self.failed(failed, failure, ending).await;
+                    return active.failed(failed, failure, ending).await;
                 }
             };
-            out.give(Ok(TurnItem::Usage(self.usage_of(&generation))))
+            out.give(Ok(TurnItem::Usage(active.usage_of(&generation))))
                 .await;
-            self.take_intents(&mut generation.calls);
+            active.take_intents(generation.later_calls(&early));
             // What the room saw (RFC §6.4, The turn's record).
             spent.segments.push(generation.delivered.clone());
             let ending = (&limits, &steering, &out);
-            if let Some(stop) = self.stop_after_round(&generation, &steering) {
-                return self.end(stop, tool_rounds, spent, ending).await;
+            if let Some(stop) =
+                active.stop_after_round(&generation, &steering, early.reads.is_empty())
+            {
+                early.abort(&active, &out).await;
+                return active.end(stop, tool_rounds, spent, ending).await;
             }
             if generation.calls.is_empty() {
-                let answered = (had_tool_round, &generation, has_tools);
+                let input = (had_tool_round, generation, has_tools);
+                let asked = (&mut messages, &mut system_prompt);
                 let writer = (&steering, &out);
-                let retry = self
-                    .retry_round(&mut limits, answered, &mut messages, writer)
-                    .await;
-                let reason = match retry {
+                let reason = match active
+                    .answer(round, &mut limits, input, asked, writer)
+                    .await
+                {
                     Ok(None) => continue,
                     Ok(Some(reason)) => reason,
-                    Err(error) => return self.fail_unanswered(error, &steering, &out).await,
+                    Err(error) => return active.fail_unanswered(error, &steering, &out).await,
                 };
-                let asked = (&steering, &mut messages, &mut system_prompt);
-                if reason == LoopEndReason::Completed
-                    && round < self.bounds.max_rounds
-                    && self.steered_after_answer(generation, asked)
-                {
-                    out.give(Ok(TurnItem::SegmentBreak)).await;
-                    continue;
-                }
                 let ending = (&limits, &steering, &out);
-                return self.end(reason, tool_rounds, spent, ending).await;
+                return active.end(reason, tool_rounds, spent, ending).await;
             }
-            if round == self.bounds.max_rounds {
+            if round == active.bounds.max_rounds {
                 break;
             }
             if let Some(limit) = limits.reached(tool_rounds) {
+                early.abort(&active, &out).await;
                 let ending = (&limits, &steering, &out);
-                return self.end(limit, tool_rounds, spent, ending).await;
+                return active.end(limit, tool_rounds, spent, ending).await;
             }
             had_tool_round = true;
             limits.warn_if_due(tool_rounds);
             // A later round that opens by replaying this one's words is
             // handed to the room from where it goes on.
-            if !generation.text.is_empty() {
-                prefix.clone_from(&generation.text);
-            }
-            self.said
-                .extend(generation.said().map(|said| (messages.len(), said)));
+            generation.remember_prefix(&mut prefix);
             let usage = generation.done.usage.clone();
             let writing = (&mut messages, &mut spent, &mut tool_rounds);
-            let Some(ran) = self
-                .run_tool_round(generation, (&steering, round), &out, writing)
+            let Some((state, ran)) = active
+                .run_tool_round(early, generation, (&steering, round), &out, writing)
                 .await
             else {
                 return;
             };
             let read = ((&mut messages, &usage), (&steering, &mut system_prompt));
-            if let Some(reason) = self.after_calls(round, ran, read).await {
+            if let Some(reason) = state.after_calls(round, ran, read).await {
                 let ending = (&limits, &steering, &out);
-                return self.end(reason, tool_rounds, spent, ending).await;
+                return active.end(reason, tool_rounds, spent, ending).await;
             }
         }
         // The round bound passed, a try in the last round's place included.
-        tracing::warn!(target: "roomkit::ai", max_rounds = self.bounds.max_rounds, "the tool loop reached its round bound");
+        tracing::warn!(target: "roomkit::ai", max_rounds = active.bounds.max_rounds, "the tool loop reached its round bound");
         let ending = (&limits, &steering, &out);
-        self.end(LoopEndReason::MaxRounds, tool_rounds, spent, ending)
+        active
+            .end(LoopEndReason::MaxRounds, tool_rounds, spent, ending)
             .await;
+    }
+
+    /// A round with no local calls may retry or take a steered follow-up.
+    async fn answer(
+        self: &mut Arc<Self>,
+        round: u32,
+        limits: &mut Limits,
+        (ran_before, generation, has_tools): (bool, Generation, bool),
+        (messages, prompt): (&mut Vec<Message>, &mut Option<String>),
+        (steering, out): (&Steering, &Yielder<Result<TurnItem, ProviderError>>),
+    ) -> Result<Option<LoopEndReason>, ProviderError> {
+        let answered = (ran_before, &generation, has_tools);
+        let reason = self
+            .retry_round(limits, answered, messages, (steering, out))
+            .await?;
+        if reason == Some(LoopEndReason::Completed)
+            && round < self.bounds.max_rounds
+            && Self::idle(self)?.steered_after_answer(generation, (steering, messages, prompt))
+        {
+            out.give(Ok(TurnItem::SegmentBreak)).await;
+            return Ok(None);
+        }
+        Ok(reason)
     }
 
     /// Hands the kit the instruction the turn read, before anything else
@@ -525,11 +561,12 @@ impl Loop {
         &self,
         generation: &Generation,
         steering: &Steering,
+        no_reads: bool,
     ) -> Option<LoopEndReason> {
         if generation.cancelled || steering.cancelled() {
             return Some(LoopEndReason::Cancelled);
         }
-        if self.repeat_guard.force_stopped() {
+        if no_reads && self.repeat_guard.force_stopped() {
             return Some(LoopEndReason::ForceStopped);
         }
         (generation.provider_only() && !crate::is_truncation(generation.done.finish_reason))
@@ -801,27 +838,40 @@ impl Loop {
     }
 
     /// Applies a completed call round, or raises a failed gate before any next round.
-    async fn run_tool_round(
-        &mut self,
+    async fn run_tool_round<'a>(
+        self: &'a mut Arc<Self>,
+        early: Early,
         generation: Generation,
         (steering, round): (&Steering, u32),
         out: &Yielder<Result<TurnItem, ProviderError>>,
         (messages, spent, tool_rounds): (&mut Vec<Message>, &mut Spent, &mut u32),
-    ) -> Option<Ran> {
-        let (read, ran) = match self.run_calls(generation, (steering, round), out).await {
+    ) -> Option<(&'a mut Self, Ran)> {
+        let said = generation.said();
+        let (read, ran) = match self
+            .run_calls(early, generation, (steering, round), out)
+            .await
+        {
             Ok(ran) => ran,
             Err(error) => {
                 out.give(Err(error)).await;
                 return None;
             }
         };
-        self.keep_round_results(messages.len(), &ran.replayed_results());
+        let state = match Self::idle(self) {
+            Ok(state) => state,
+            Err(error) => {
+                out.give(Err(error)).await;
+                return None;
+            }
+        };
+        state.said.extend(said.map(|said| (messages.len(), said)));
+        state.keep_round_results(messages.len(), &ran.replayed_results());
         messages.extend(read);
-        self.keep_driven_history(messages);
+        state.keep_driven_history(messages);
         // A round counts once its calls ran (Python's `_run_announced_calls`).
-        self.count_calls(spent, ran.calls.len());
+        state.count_calls(spent, ran.calls.len());
         *tool_rounds += u32::from(!ran.calls.is_empty());
-        Some(ran)
+        Some((state, ran))
     }
 
     /// The model and the provider of the turn's latest generation: the
@@ -841,50 +891,50 @@ impl Loop {
         }
     }
 
-    /// Runs the round under the host's concurrency policy once the reader
-    /// has read all starts. Hands back ends in call order and returns
-    /// what the next generation reads of the round: its message with its
-    /// calls, then each result. A `Cancel` that came while the calls were
-    /// announced stops them all: none runs, each ends cancelled (RFC
-    /// §21.3). The room's subscribers read the calls' start before they
-    /// run and their end once the reader took their end rows, or, when the
-    /// round is cut, their own end for the end rows the reader asked past
-    /// and an aborted end for the others (RFC §6.4, §8.4).
-    async fn run_calls(
-        &self,
-        generation: Generation,
-        (steering, round): (&Steering, u32),
-        out: &Yielder<Result<TurnItem, ProviderError>>,
-    ) -> Result<(Vec<Message>, Ran), ProviderError> {
-        for called in &generation.calls {
-            out.give(Ok(TurnItem::ToolStart(called.call.clone()))).await;
-        }
-        let unrun = steering.cancelled();
-        // A round a `Cancel` keeps from running publishes nothing of its
-        // calls, as Python's ends before it executes them.
+    fn tool_events(&self, round: u32, run: bool) -> Option<ToolEvents> {
         let ids = (&self.context.room_id, &self.context.channel_id);
-        let answers_room = self.thinking_publication.answers_room && !unrun;
+        let answers_room = self.thinking_publication.answers_room && run;
         let text = self.thinking_publication.publishes_tool_call_text;
-        let events = ToolEvents::new(
+        ToolEvents::new(
             self.context.callbacks.as_ref(),
             ids,
             round,
             (answers_room, text),
-        );
-        let made = generation.calls.iter().map(|called| &called.call);
-        let mut running = Running::start(events, made);
+        )
+    }
+
+    /// Announce the remaining starts, then join early reads with their
+    /// batch. Both the room and the next request see ends in model order.
+    async fn run_calls(
+        &self,
+        early: Early,
+        generation: Generation,
+        (steering, round): (&Steering, u32),
+        out: &Yielder<Result<TurnItem, ProviderError>>,
+    ) -> Result<(Vec<Message>, Ran), ProviderError> {
+        let later = generation.calls.iter().skip(early.reads.len());
+        for called in later.clone() {
+            out.give(Ok(TurnItem::ToolStart(called.call.clone()))).await;
+        }
+        let unrun = steering.cancelled();
+        let made = later.map(|called| &called.call);
+        let mut running = if let Some(mut running) = early.running {
+            if !unrun && early.reads.len() < generation.calls.len() {
+                running.extend(made);
+            }
+            running
+        } else {
+            Running::start(self.tool_events(round, !unrun), made)
+        };
         let started = Instant::now();
         let ends = if unrun {
-            self.unstarted_calls(&generation.calls).await
+            self.unstarted_calls(&generation.calls, early.reads).await
         } else {
-            self.serve_round(&generation.calls, steering).await?
+            self.serve_round(&generation.calls, steering, early.reads)
+                .await?
         };
         if running.published() {
-            let ended = ends.iter().map(|end| Ended {
-                call: end.call.clone(),
-                result: end.result.as_text(),
-                failed: end.outcome != ToolCallOutcome::Served,
-            });
+            let ended = ends.iter().take(running.len()).map(Ended::from);
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             running.calls_ended(ended.collect(), duration_ms);
         }

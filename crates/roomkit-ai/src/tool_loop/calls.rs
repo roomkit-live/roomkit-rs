@@ -15,8 +15,8 @@ use super::generation::{Called, Partial};
 use super::{Loop, ToolEnd, logs};
 use crate::provider::ProviderError;
 use crate::rows::end_row;
+use crate::shutdown::Turn;
 use crate::skills::ACTIVATE_SKILL;
-use crate::steering::Steering;
 use crate::tool_eviction::kept_whole;
 use crate::tool_search::TOOL_SEARCH_INFRA_TOOL_NAMES;
 use crate::tools::{
@@ -44,9 +44,26 @@ enum Gated {
 impl Loop {
     /// Announced calls a stop kept from entering: no gate or result, zero duration.
     /// Their report is the turn's cut, rather than a running call's close.
-    pub(super) async fn unstarted_calls(&self, calls: &[Called]) -> Vec<ToolEnd> {
+    pub(super) async fn unstarted_calls(
+        &self,
+        calls: &[Called],
+        early: Vec<super::early::Read>,
+    ) -> Vec<ToolEnd> {
         let mut ends = Vec::with_capacity(calls.len());
+        // Drop every pending handler before awaiting the first cancellation report.
+        let completed: Vec<_> = early
+            .into_iter()
+            .map(|read| match read {
+                super::early::Read::Done(result) => result.ok(),
+                super::early::Read::Pending(_) => None,
+            })
+            .collect();
+        let mut reads = completed.into_iter();
         for (position, called) in calls.iter().enumerate() {
+            if let Some(Some(end)) = reads.next() {
+                ends.push(end);
+                continue;
+            }
             ends.push(
                 self.unrun(called, super::place_under_its_id(calls, position))
                     .await,
@@ -85,17 +102,16 @@ impl Loop {
         &self,
         called: &Called,
         nth: usize,
-        steering: &Steering,
+        lifetime: Arc<Turn>,
         ran: &mut ToolCall,
     ) -> Result<ToolEnd, ProviderError> {
         let started = Instant::now();
-        match steering
-            .lifetime()
+        match lifetime
             .call(Box::pin(crate::tools::within_reporting(
                 Arc::clone(&called.report),
                 async {
                     // Wait inside the channel lifetime, outside the handler timeout.
-                    let _permit = match self.tool_concurrency.get(&called.call.name) {
+                    let _permit = match self.schedule.concurrency.get(&called.call.name) {
                         Some(crate::ToolConcurrency::Exclusive(group)) => Some(group.lock().await),
                         _ => None,
                     };

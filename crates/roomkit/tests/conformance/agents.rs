@@ -175,7 +175,7 @@ impl AiProvider for Paced {
 impl Paced {
     /// The script's events for `context`, held at its round's gate first.
     fn scripted_stream<'a>(&'a self, context: &'a AiContext) -> ProviderStream<'a> {
-        let (inner, gate, told, served) = {
+        let (inner, gate, before_done_gate, told, served) = {
             let mut methods = crate::run::lock(&self.whole.methods);
             let position = self.whole.script.requests().len();
             let gate = self.whole.gates.get(position).cloned().flatten();
@@ -185,6 +185,11 @@ impl Paced {
             (
                 inner,
                 gate,
+                self.whole
+                    .before_done_gates
+                    .get(position)
+                    .cloned()
+                    .flatten(),
                 told,
                 self.whole.served.get(position).cloned().unwrap_or_default(),
             )
@@ -204,6 +209,7 @@ impl Paced {
             // gate (README, `usage_at_start`).
             told: told.map(|usage| StreamEvent::Usage(StreamUsage { usage })),
             holding,
+            before_done_gate,
             held: None,
             after_text: false,
             served: served.into_iter(),
@@ -219,6 +225,7 @@ impl Paced {
 struct WholeModel {
     script: ScriptedProvider,
     gates: Vec<Option<String>>,
+    before_done_gates: Vec<Option<String>>,
     /// Each round's `usage_at_start`, told before its gate.
     told: Vec<Option<Metadata>>,
     served: Vec<Vec<Option<ServedCall>>>,
@@ -473,6 +480,7 @@ fn labelled(run: &Weak<Run>, arguments: &mut Metadata) {
 /// text delta that follows another held for one poll, each call's
 /// arguments read as the model writes them.
 struct PacedStream<'a> {
+    before_done_gate: Option<String>,
     inner: ProviderStream<'a>,
     told: Option<StreamEvent>,
     holding: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
@@ -503,6 +511,19 @@ impl Stream for PacedStream<'_> {
             if let Some(served) = this.served.next() {
                 call.served = served;
             }
+        }
+        if matches!(next, Some(Ok(StreamEvent::Done(_))))
+            && let Some(gate) = this.before_done_gate.take()
+        {
+            let run = Weak::clone(&this.run);
+            this.holding = Some(Box::pin(async move {
+                if let Some(run) = run.upgrade() {
+                    run.gates.hold(&gate).await;
+                }
+            }));
+            this.held = next;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
         }
         let text = matches!(next, Some(Ok(StreamEvent::TextDelta(_))));
         if text && this.after_text {
@@ -1119,6 +1140,10 @@ pub(crate) fn scripted_model(
         .clone()
         .map(|round| round["gate"].as_str().map(str::to_owned))
         .collect();
+    let before_done_gates = scripted
+        .clone()
+        .map(|round| round["before_done_gate"].as_str().map(str::to_owned))
+        .collect();
     let told = scripted
         .map(|round| round["usage_at_start"].as_object().cloned())
         .collect();
@@ -1134,6 +1159,7 @@ pub(crate) fn scripted_model(
     let whole = WholeModel {
         script: model.clone(),
         gates,
+        before_done_gates,
         told,
         served,
         run: Arc::downgrade(run),
@@ -1588,6 +1614,10 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
+    if let Some(config) = spec.get("early_tools") {
+        options.early_tools =
+            serde_json::from_value(config.clone()).map_err(|e| format!("early_tools: {e}"))?;
+    }
     if let Some(config) = spec.get("tool_concurrency") {
         options.tool_concurrency = tool_concurrency(config)?;
     }

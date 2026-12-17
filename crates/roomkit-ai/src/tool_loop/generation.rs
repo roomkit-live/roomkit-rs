@@ -18,7 +18,7 @@ use crate::stream::{Yielder, next};
 /// The most calls one generation's round runs: far above a model's
 /// legitimate fan-out, far below a looping one's, which can fill its whole
 /// output with calls (roomkit's `_MAX_TOOL_CALLS_PER_ROUND`).
-const MAX_CALLS_PER_ROUND: usize = 32;
+pub(super) const MAX_CALLS_PER_ROUND: usize = 32;
 
 /// A generation, read whole: its text, its calls, how it ended.
 #[derive(Debug)]
@@ -63,6 +63,25 @@ pub(super) struct Called {
 }
 
 impl Called {
+    pub(super) fn announce(given: StreamToolCall, duplicate: bool) -> Self {
+        let partial = match (given.partial, given.garbled) {
+            (false, _) => None,
+            (true, true) => Some(Partial::Unreadable),
+            (true, false) => Some(Partial::Cut),
+        };
+        let mut call = ToolCall::new(given.id, given.name, given.arguments);
+        call.intent = given.intent;
+        let report = crate::tools::announce_tool_call(&call.id);
+        let duplicate = duplicate || report.duplicate();
+        Self {
+            report,
+            call,
+            partial,
+            metadata: given.metadata,
+            duplicate,
+        }
+    }
+
     /// The call as its round's replay and `AFTER_TOOL_ROUND` read it, Python's
     /// `AIToolCall`: its intent, its metadata and why it never runs its own.
     pub(super) fn replayed(&self) -> AiToolCall {
@@ -116,6 +135,9 @@ impl Failed {
 /// round's tries told they used before their end, the latest, which its
 /// tries share as Python's round state does.
 pub(super) struct Attempt<'a> {
+    pub(super) early: &'a mut super::early::Early,
+    pub(super) owner: &'a std::sync::Arc<super::Loop>,
+    pub(super) declared: &'a [crate::tools::AiTool],
     pub(super) held: bool,
     pub(super) served_by: (&'a str, &'a str),
     pub(super) told: &'a mut Metadata,
@@ -134,6 +156,16 @@ pub(super) enum Partial {
 }
 
 impl Generation {
+    pub(super) fn remember_prefix(&self, prefix: &mut String) {
+        if !self.text.is_empty() {
+            prefix.clone_from(&self.text);
+        }
+    }
+
+    pub(super) fn later_calls(&mut self, early: &super::Early) -> &mut [Called] {
+        self.calls.get_mut(early.reads.len()..).unwrap_or_default()
+    }
+
     /// Reads a provider's answer from its `stream`, to the stream's end,
     /// handing its text to `out` as it comes. A stream that ends without its
     /// done event is read whole all the same, its calls kept, with no finish
@@ -185,7 +217,7 @@ impl Generation {
         let mut reports = Vec::new();
         let (mut streamed, mut received, mut unpriced) = (false, false, false);
         loop {
-            let Ok(next_event) = next_unless_cut(&mut stream, steering).await else {
+            let Ok(next_event) = next_unless_cut(&mut stream, steering, attempt.early).await else {
                 window.thinking.end();
                 return Ok(Self::cut(transcript, delivered, (done, reports), told));
             };
@@ -227,6 +259,9 @@ impl Generation {
                         served_calls.push(call);
                         served_results.push(result);
                     } else {
+                        let tools = (attempt.owner, attempt.declared);
+                        let reader = (steering, out, limits);
+                        attempt.early.offer(tools, &call, calls.len(), reader).await;
                         calls.push(call);
                     }
                 }
@@ -250,21 +285,12 @@ impl Generation {
                 }
             }
         }
-        window.thinking.end();
-        // Python's loop raises at a usage it cannot price, past no `finish`.
-        let finished = if unpriced {
-            Vec::new()
-        } else {
-            replayed.finish()
-        };
-        window.text.add(&finished);
-        deliver(finished, &mut delivered, out).await;
-        window.text.flush();
+        finish_stream(window, unpriced, replayed, &mut delivered, out).await;
         let whole = count_told(&mut done, &mut reports, told);
         Ok(Self {
             text: transcript.text(),
             delivered,
-            calls: read_calls(calls),
+            calls: read_calls(calls, attempt.early.calls.clone()),
             provider_calls: served_calls,
             provider_results: served_results,
             done,
@@ -350,11 +376,12 @@ struct Cut;
 async fn next_unless_cut(
     stream: &mut ProviderStream<'_>,
     steering: &Steering,
+    early: &mut super::Early,
 ) -> Result<Option<Result<StreamEvent, ProviderError>>, Cut> {
     let next_event = tokio::select! {
         biased;
         () = steering.cancel_reached() => return Err(Cut),
-        event = next(stream) => event,
+        event = early.during(next(stream)) => event,
     };
     if next_event.is_some() && steering.cancelled() {
         return Err(Cut);
@@ -412,6 +439,25 @@ fn take_done(mut ended: StreamDone, done: &mut StreamDone, reports: &mut Vec<Met
         reports.push(ended.usage.clone());
     }
     *done = ended;
+}
+
+async fn finish_stream(
+    window: &mut RoundWindows,
+    unpriced: bool,
+    mut replayed: Replayed<'_>,
+    delivered: &mut String,
+    out: &Yielder<Result<TurnItem, ProviderError>>,
+) {
+    window.thinking.end();
+    // Python's loop raises at a usage it cannot price, past no `finish`.
+    let finished = if unpriced {
+        Vec::new()
+    } else {
+        replayed.finish()
+    };
+    window.text.add(&finished);
+    deliver(finished, delivered, out).await;
+    window.text.flush();
 }
 
 /// Reads the generation's `texts`, in order, into its `transcript`, past
@@ -510,32 +556,20 @@ impl<'a> Replayed<'a> {
 /// is a duplicate. The calls past the bound are dropped before the round's
 /// assistant message is written, so that no call reaches the model without its
 /// result, and logged.
-fn read_calls(calls: Vec<StreamToolCall>) -> Vec<Called> {
+fn read_calls(calls: Vec<StreamToolCall>, mut prefix: Vec<Called>) -> Vec<Called> {
     log_dropped(&calls);
-    let mut holders = HashSet::new();
-    calls
-        .into_iter()
-        .take(MAX_CALLS_PER_ROUND)
-        .map(|given| {
-            let duplicate = !holders.insert(given.id.clone());
-            let partial = match (given.partial, given.garbled) {
-                (false, _) => None,
-                (true, true) => Some(Partial::Unreadable),
-                (true, false) => Some(Partial::Cut),
-            };
-            let mut call = ToolCall::new(given.id, given.name, given.arguments);
-            call.intent = given.intent;
-            let report = crate::tools::announce_tool_call(&call.id);
-            let duplicate = duplicate || report.duplicate();
-            Called {
-                report,
-                call,
-                partial,
-                metadata: given.metadata,
-                duplicate,
-            }
-        })
-        .collect()
+    let mut holders: HashSet<_> = prefix.iter().map(|c| c.call.id.clone()).collect();
+    prefix.extend(
+        calls
+            .into_iter()
+            .take(MAX_CALLS_PER_ROUND)
+            .skip(prefix.len())
+            .map(|given| {
+                let duplicate = !holders.insert(given.id.clone());
+                Called::announce(given, duplicate)
+            }),
+    );
+    prefix
 }
 
 /// Logs the calls of a round past [`MAX_CALLS_PER_ROUND`], which never run:
@@ -593,7 +627,7 @@ mod tests {
             .iter()
             .map(|id| StreamToolCall::new(*id, "now"))
             .collect();
-        let read: Vec<(String, bool)> = read_calls(calls)
+        let read: Vec<(String, bool)> = read_calls(calls, Vec::new())
             .into_iter()
             .map(|called| (called.call.id, called.duplicate))
             .collect();
