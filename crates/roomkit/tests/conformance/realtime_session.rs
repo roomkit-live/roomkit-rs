@@ -99,6 +99,8 @@ pub(crate) fn validate(channel: &Value, path: &str, found: &mut Vec<String>) {
             "tool_recovery",
             "tool_timeout_ms",
             "tool_timeouts_ms",
+            "tool_concurrency",
+            "tool_invalidation",
             "submit_gate",
             "submit_error",
         ],
@@ -355,7 +357,7 @@ impl Fixture {
                 .transpose()?,
             tool_handler: handler,
             system_prompt: optional(config, "system_prompt")?,
-            ..tools::options_with_timeouts(config)?
+            ..tools::execution_options(config)?
         };
         let backend = Arc::<RecordingTransport>::clone(&transport);
         let engine = Arc::<Provider>::clone(&provider);

@@ -6,7 +6,7 @@ use roomkit::turns::TurnWiring;
 use roomkit::voice::{VoiceBackend, VoiceSession};
 use roomkit::{Channel, ChannelError, RoomKitError};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::RealtimeVoiceProvider;
@@ -64,6 +64,10 @@ pub struct RealtimeVoiceChannelOptions {
     pub tool_timeout_seconds: Option<std::time::Duration>,
     /// Per-tool overrides. An explicit None removes the default time limit.
     pub tool_timeouts: Option<BTreeMap<String, Option<std::time::Duration>>>,
+    /// Admission of local calls within each session (RFC §12.4).
+    pub tool_concurrency: BTreeMap<String, roomkit_ai::ToolConcurrency>,
+    /// Served writers and the outstanding reads they invalidate (RFC §12.4).
+    pub tool_invalidation: BTreeMap<String, HashSet<String>>,
     /// Default temperature.
     pub temperature: Option<f64>,
     /// Optional shared audio stages for capture and playback (RFC §12.4).
@@ -104,6 +108,8 @@ impl std::fmt::Debug for RealtimeVoiceChannelOptions {
             .field("tool_result_max_length", &self.tool_result_max_length)
             .field("tool_timeout_seconds", &self.tool_timeout_seconds)
             .field("tool_timeouts", &self.tool_timeouts)
+            .field("tool_concurrency", &self.tool_concurrency)
+            .field("tool_invalidation", &self.tool_invalidation)
             .field("temperature", &self.temperature)
             .field("pipeline", &self.pipeline)
             .field("transport_sample_rate", &self.transport_sample_rate)
@@ -140,6 +146,8 @@ impl Default for RealtimeVoiceChannelOptions {
             tool_recovery: true,
             tool_timeout_seconds: Some(std::time::Duration::from_secs(10)),
             tool_timeouts: None,
+            tool_concurrency: BTreeMap::new(),
+            tool_invalidation: BTreeMap::new(),
             temperature: None,
             pipeline: None,
             transport_sample_rate: None,
@@ -182,6 +190,7 @@ pub(crate) struct Inner {
     pub(crate) skills: Option<crate::skills::Support>,
     pub(crate) transport: Arc<dyn VoiceBackend>,
     pub(crate) options: Mutex<RealtimeVoiceChannelOptions>,
+    pub(crate) schedule: roomkit_ai::execution::ToolSchedule,
     pub(crate) spared: Mutex<Vec<std::sync::Weak<crate::calls::Execution>>>,
     pub(crate) sessions: Mutex<Sessions>,
     pub(crate) wiring: Mutex<Option<TurnWiring>>,
@@ -274,6 +283,11 @@ impl RealtimeVoiceChannel {
             id: channel_id,
             provider,
             transport,
+            schedule: roomkit_ai::execution::ToolSchedule {
+                concurrency: options.tool_concurrency.clone(),
+                invalidation: options.tool_invalidation.clone(),
+                ..Default::default()
+            },
             options: Mutex::new(options),
             spared: Mutex::default(),
             sessions: Mutex::default(),

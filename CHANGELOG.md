@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `RealtimeVoiceChannelOptions` accepts `tool_concurrency` and `tool_invalidation` for local session calls. Voice and AI share exclusive groups. Delegated agents inherit the session's scheduling defaults and invalidation rules and keep the tool's `changes_state` flag.
 - `AiChannelOptions::tool_invalidation` maps each local writer to the reads it invalidates on success. Subsequent requests in the same turn see a stale notice, while hooks and stored events keep the real results.
 - `AiChannelOptions::early_tools` lets selected read-only tools run during structured generation. It defaults to an empty set. Tool declarations in binding metadata now retain `changes_state`.
 - `AiChannelOptions::tool_concurrency` schedules local tools by name. Independent calls run in parallel by default. `ToolConcurrency::Sequential` separates calls within a round, and clones of `ToolConcurrency::exclusive()` serialize access to a resource across rooms.

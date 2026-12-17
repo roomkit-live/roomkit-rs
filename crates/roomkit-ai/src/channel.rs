@@ -553,7 +553,7 @@ pub struct AiChannel<P> {
     policy: ToolPolicy,
     speech: Arc<speaking::Speech>,
     bounds: Bounds,
-    schedule: Arc<crate::tool_loop::ToolSchedule>,
+    schedule: Arc<crate::execution::ToolSchedule>,
     continuation: Option<ContinuationPolicy>,
     external_tool_handler: Option<Arc<dyn ExternalToolHandler>>,
     /// The turn's budget of billed tokens, under its binding's.
@@ -900,10 +900,11 @@ impl<P: AiProvider> AiChannel<P> {
             tool_handler: surface.tool_handler,
             policy,
             speech: Arc::new(speech),
-            schedule: Arc::new(crate::tool_loop::ToolSchedule {
+            schedule: Arc::new(crate::execution::ToolSchedule {
                 concurrency: options.tool_concurrency,
                 early: options.early_tools,
                 invalidation: options.tool_invalidation,
+                ..Default::default()
             }),
             bounds: loop_bounds(
                 (

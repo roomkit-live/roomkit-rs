@@ -1,18 +1,14 @@
 //! Model-facing copies of observations in this turn (RFC §6.4).
 //! Neither stored outcomes nor hook arguments are rewritten.
 
-use std::sync::Arc;
-
 use roomkit::model::ToolCallOutcome;
 
 use super::ToolSchedule;
 use super::hooks::Ran;
-use crate::ToolConcurrency;
 use crate::provider::{AiContentPart, AiMessage, AiMessageContent, AiRole, AiToolResultPart};
 use crate::tools::ToolResult;
 
-const STALE: &str =
-    "[stale_tool_result] State changed. Read again before relying on this observation.";
+use crate::execution::STALE_TOOL_RESULT;
 
 #[derive(Clone)]
 struct Slot {
@@ -102,7 +98,7 @@ impl Observations {
                 if slot.stale
                     && let AiContentPart::ToolResult(result) = part
                 {
-                    result.result = ToolResult::Text(STALE.to_owned());
+                    result.result = ToolResult::Text(STALE_TOOL_RESULT.to_owned());
                     result.structured_content = None;
                 }
             }
@@ -121,13 +117,10 @@ fn ordered_after(
     let Some(span) = results.get(writer..=reader) else {
         return false;
     };
-    let mode = |r: &AiToolResultPart| schedule.concurrency.get(&r.name);
-    if let (Some(ToolConcurrency::Exclusive(a)), Some(ToolConcurrency::Exclusive(b))) =
-        (span.first().and_then(mode), span.last().and_then(mode))
-        && Arc::ptr_eq(a, b)
+    if let (Some(a), Some(b)) = (span.first(), span.last())
+        && schedule.shares_group(&a.name, &b.name)
     {
         return true;
     }
-    span.iter()
-        .any(|r| matches!(mode(r), Some(ToolConcurrency::Sequential)))
+    span.iter().any(|r| schedule.barrier(&r.name))
 }

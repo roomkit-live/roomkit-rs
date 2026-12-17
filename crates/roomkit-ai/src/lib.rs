@@ -120,6 +120,8 @@ pub use turn_wiring::TurnWiringExt;
 mod shutdown;
 #[doc(hidden)]
 pub use shutdown::ToolCallOrigin;
+#[doc(hidden)]
+pub mod execution;
 mod skills;
 pub mod speaking;
 mod steering;

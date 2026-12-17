@@ -198,11 +198,7 @@ impl Bounds {
     }
 }
 
-pub(crate) struct ToolSchedule {
-    pub(crate) concurrency: BTreeMap<String, crate::ToolConcurrency>,
-    pub(crate) early: HashSet<String>,
-    pub(crate) invalidation: BTreeMap<String, HashSet<String>>,
-}
+use crate::execution::ToolSchedule;
 
 /// One turn's loop: what it calls and how, owned, so that the turn's
 /// stream outlives the turn's `on_event()`, which hands it to the kit.

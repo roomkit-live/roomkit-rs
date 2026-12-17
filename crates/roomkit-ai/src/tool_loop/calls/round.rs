@@ -66,10 +66,7 @@ impl Loop {
                     }
                 }
             };
-            if matches!(
-                self.schedule.concurrency.get(&called.call.name),
-                Some(crate::ToolConcurrency::Sequential)
-            ) {
+            if self.schedule.barrier(&called.call.name) {
                 if !batch.is_empty() {
                     ends.extend(try_join_all(std::mem::take(&mut batch)).await?);
                 }

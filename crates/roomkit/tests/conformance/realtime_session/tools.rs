@@ -37,10 +37,18 @@ pub(super) fn validate(config: &Value, path: &str, found: &mut Vec<String>) {
 }
 
 /// Preserve the channel default when absent and allow a scenario to explicitly remove a bound.
-pub(super) fn options_with_timeouts(
+pub(super) fn execution_options(
     config: &Value,
 ) -> Result<super::RealtimeVoiceChannelOptions, Unreadable> {
-    let mut options = super::RealtimeVoiceChannelOptions::default();
+    let mut options = super::RealtimeVoiceChannelOptions {
+        tool_concurrency: config
+            .get("tool_concurrency")
+            .map(crate::agents::tool_concurrency)
+            .transpose()?
+            .unwrap_or_default(),
+        tool_invalidation: optional(config, "tool_invalidation")?.unwrap_or_default(),
+        ..Default::default()
+    };
     if let Some(bound) = config.get("tool_timeout_ms") {
         options.tool_timeout_seconds = crate::agents::milliseconds(bound, "tool_timeout_ms")?;
     }

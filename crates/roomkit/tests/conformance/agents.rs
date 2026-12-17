@@ -709,7 +709,9 @@ pub(crate) fn scripted_agent_with_skills(
     ))
 }
 
-fn tool_concurrency(config: &Value) -> Result<BTreeMap<String, ToolConcurrency>, String> {
+pub(crate) fn tool_concurrency(
+    config: &Value,
+) -> Result<BTreeMap<String, ToolConcurrency>, String> {
     let mut groups = HashMap::new();
     let mut policy = BTreeMap::new();
     for (name, mode) in config

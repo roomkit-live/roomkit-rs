@@ -111,10 +111,7 @@ impl Loop {
                 Arc::clone(&called.report),
                 async {
                     // Wait inside the channel lifetime, outside the handler timeout.
-                    let _permit = match self.schedule.concurrency.get(&called.call.name) {
-                        Some(crate::ToolConcurrency::Exclusive(group)) => Some(group.lock().await),
-                        _ => None,
-                    };
+                    let _permit = self.schedule.admission(&called.call.name).await;
                     self.serve_call(called, nth, ran).await
                 },
             )))
@@ -639,12 +636,7 @@ impl Loop {
             toolset.bounds_itself() || self.toolbox.sandbox_waits(&call.name),
         );
         let started = Instant::now();
-        let answered = match bound {
-            Some(bound) => tokio::time::timeout(bound, answer)
-                .await
-                .map_err(|_elapsed| bound),
-            None => Ok(answer.await),
-        };
+        let answered = crate::execution::answer_within(bound, answer).await;
         read_answer(call, answered, &structured, started.elapsed())
     }
 }

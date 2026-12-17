@@ -25,7 +25,7 @@ impl Inner {
             let _running = Running(Arc::clone(&active), tools.clone());
             let relay = async {
                 match (backend, handover) {
-                    (Some(backend), Some(handover)) => channel.relay(&active, &id, tools.clone(), handover, &*backend).await,
+                    (Some(backend), Some(handover)) => channel.schedule.delegation(channel.relay(&active, &id, tools.clone(), handover, &*backend)).await,
                     _ => Ok(Some(NO_BACKEND)),
                 }
             };

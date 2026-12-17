@@ -265,12 +265,14 @@ impl Inner {
             why = execution.interrupted() => cancelled(&mut event, why),
             result = async {
                 words.await;
-                self.tool_answer(entry, &mut event, wiring.as_ref(), call.depth, call.refusal, execution).await
+                let run = self.tool_answer(entry, &mut event, wiring.as_ref(), call.depth, call.refusal, execution);
+                reservation.execute(&self.schedule, Box::pin(run)).await
             } => result.unwrap_or_else(|error| {
                 event.error_detail = Some(error.to_string());
                 execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
             })
         };
+        reservation.release_ticket();
         let delivery = self
             .deliver_answer(
                 entry,

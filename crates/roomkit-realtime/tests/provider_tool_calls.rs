@@ -4,6 +4,8 @@
 mod abandoned;
 #[path = "provider_tool_calls/reissue.rs"]
 mod reissue;
+#[path = "provider_tool_calls/schedule.rs"]
+mod schedule;
 #[path = "provider_tool_calls/skills.rs"]
 mod skills;
 #[path = "provider_tool_calls/unmute.rs"]

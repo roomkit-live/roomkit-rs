@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 pub(super) const ENDED: &str = "The session ended";
 const ABANDONED: &str = "The provider abandoned this call";
+mod admission;
 mod endings;
 
 #[derive(Default)]
@@ -81,6 +82,7 @@ impl Book {
 }
 
 pub(crate) struct Execution {
+    ticket: Option<admission::Ticket>,
     id: String,
     session_id: String,
     mutes: bool,
@@ -177,7 +179,13 @@ impl Reservation {
         let mutes = lock(&inner.options).mute_on_tool_call;
         let mut book = lock(&entry.calls);
         let booked = !call.id.is_empty() && !book.owners.contains_key(&call.id);
+        let ticket = if booked {
+            admission::Ticket::reserve(&inner.schedule, &book, call)
+        } else {
+            None
+        };
         let execution = Arc::new(Execution {
+            ticket,
             id: call.id.clone(),
             session_id: entry.session.id.clone(),
             booked,
@@ -233,6 +241,7 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        self.release_ticket();
         let mut book = lock(&self.entry.calls);
         book.release(&self.call);
         book.running.retain(|c| !Arc::ptr_eq(c, &self.call));

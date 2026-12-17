@@ -36,6 +36,27 @@ fn question(session: &Arc<VoiceSession>, first: bool) -> ReasoningRequest {
     request
 }
 
+/// RFC §6.4 and §12.4.1. Delegation must preserve early-read and repeat guards.
+#[tokio::test]
+async fn delegation_keeps_the_state_change_flag() {
+    let model = ScriptedProvider::new([ScriptedRound::answering("Done.")]);
+    let backend = AIProviderReasoningBackend::new(
+        model.clone(),
+        AIProviderReasoningBackendOptions::default(),
+    )
+    .unwrap();
+    let mut request = question(&session().unwrap(), true);
+    request.tools[0]["changes_state"] = json!(true);
+    let _answers: Vec<_> = backend.run(request).try_collect().await.unwrap();
+    let requests = model.requests();
+    let tool = requests[0]
+        .tools
+        .iter()
+        .find(|tool| tool.name == "lookup")
+        .unwrap();
+    assert!(tool.changes_state);
+}
+
 #[tokio::test]
 async fn a_text_provider_keeps_its_tool_round_and_releases_ended_history() {
     let model = ScriptedProvider::new([

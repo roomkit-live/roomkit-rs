@@ -182,12 +182,9 @@ async fn within_timeout(
     timeout: Option<std::time::Duration>,
     answer: impl Future<Output = Result<ToolResult, ToolError>>,
 ) -> Result<ToolResult, ToolError> {
-    let Some(limit) = timeout else {
-        return answer.await;
-    };
-    tokio::time::timeout(limit, answer)
+    roomkit_ai::execution::answer_within(timeout, answer)
         .await
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|limit| {
             let error = roomkit::ToolTimeoutError::new(name, limit.as_secs_f64());
             Err(ToolError::Raised {
                 kind: "ToolTimeoutError".into(),

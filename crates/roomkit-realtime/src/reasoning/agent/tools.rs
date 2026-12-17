@@ -27,7 +27,7 @@ impl Relay {
                     .is_some()
             })
             .map(|tool| {
-                ["name", "description", "parameters"]
+                ["name", "description", "parameters", "changes_state"]
                     .into_iter()
                     .filter_map(|key| tool.get(key).map(|value| (key.to_owned(), value.clone())))
                     .collect()

@@ -113,6 +113,10 @@ fn realtime_voice_channel_options_matches_python() {
     );
     // roomkit.RealtimeVoiceChannel.__init__(tool_timeouts) = None
     assert!(defaults.tool_timeouts.is_none());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_concurrency) = None
+    assert!(defaults.tool_concurrency.is_empty());
+    // roomkit.RealtimeVoiceChannel.__init__(tool_invalidation) = None
+    assert!(defaults.tool_invalidation.is_empty());
     // roomkit.RealtimeVoiceChannel.__init__(tool_recovery) = True
     assert!(defaults.tool_recovery);
     // roomkit.RealtimeVoiceChannel.__init__(tool_result_max_length) = 16384
