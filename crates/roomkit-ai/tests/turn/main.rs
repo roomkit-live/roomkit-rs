@@ -17,6 +17,7 @@ mod inputs;
 mod intents;
 mod kept_open;
 mod mock;
+mod observations;
 mod observer_bodies;
 mod observer_depth;
 mod observer_tools;

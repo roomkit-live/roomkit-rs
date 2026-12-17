@@ -1616,6 +1616,29 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
+    if let Some(config) = spec.get("observations") {
+        let samples = Mutex::new(
+            config["samples"]
+                .as_array()
+                .ok_or("missing samples")?
+                .clone()
+                .into_iter(),
+        );
+        let mut policy = roomkit_ai::ObservationPolicy::new(move |_| {
+            let sample = samples.lock().unwrap().next();
+            async move {
+                let item = sample?;
+                Some(roomkit_ai::ModelObservation {
+                    sequence: item["sequence"].as_u64()?,
+                    description: item["description"].as_str()?.to_owned(),
+                    ..Default::default()
+                })
+            }
+        });
+        policy.invalidate_after = serde_json::from_value(config["invalidate_after"].clone())
+            .map_err(|e| format!("observations: {e}"))?;
+        options.observations = Some(policy);
+    }
     if let Some(config) = spec.get("tool_invalidation") {
         options.tool_invalidation = serde_json::from_value(config.clone())
             .map_err(|e| format!("tool_invalidation: {e}"))?;

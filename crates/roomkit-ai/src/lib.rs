@@ -122,6 +122,8 @@ mod shutdown;
 pub use shutdown::ToolCallOrigin;
 #[doc(hidden)]
 pub mod execution;
+mod observations;
+pub use self::observations::{ModelObservation, ObservationPolicy, ObservationRequest};
 mod skills;
 pub mod speaking;
 mod steering;

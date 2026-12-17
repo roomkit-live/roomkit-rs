@@ -9,6 +9,8 @@ pub(crate) fn is_realtime_voice(kind: &crate::model::ChannelType) -> bool {
     .contains(kind)
 }
 
+mod speech_gate;
+pub use speech_gate::SpeechGate;
 mod aec;
 pub use aec::AecProvider;
 mod audio;

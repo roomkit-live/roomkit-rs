@@ -254,6 +254,8 @@ pub struct AiChannelOptions {
     /// Served local writers and the reads they invalidate for later model
     /// requests in this turn. Empty by default (RFC §6.4).
     pub tool_invalidation: BTreeMap<String, HashSet<String>>,
+    /// Request-only host view sampled once per generation (RFC §6.4).
+    pub observations: Option<crate::ObservationPolicy>,
     /// The turn's budget of billed tokens (its input, output, cache and
     /// image tokens, as its generations report them), more than zero: past
     /// it, the loop ends `budget_exceeded` at its next round boundary (RFC
@@ -443,6 +445,7 @@ impl Default for AiChannelOptions {
             tool_repeat_policy: ToolRepeatPolicy::default(),
             early_tools: HashSet::new(),
             tool_invalidation: BTreeMap::new(),
+            observations: None,
             turn_budget_tokens: None,
             turn_budget_usd: None,
             reasoning_effort: None,
@@ -580,6 +583,7 @@ pub struct AiChannel<P> {
     speech: Arc<speaking::Speech>,
     bounds: Bounds,
     schedule: Arc<crate::execution::ToolSchedule>,
+    observations: Option<crate::ObservationPolicy>,
     repeat_policy: ToolRepeatPolicy,
     continuation: Option<ContinuationPolicy>,
     external_tool_handler: Option<Arc<dyn ExternalToolHandler>>,
@@ -717,6 +721,7 @@ impl<P> Clone for AiChannel<P> {
             policy: self.policy.clone(),
             speech: Arc::clone(&self.speech),
             bounds: self.bounds.clone(),
+            observations: self.observations.clone(),
             schedule: Arc::clone(&self.schedule),
             repeat_policy: self.repeat_policy,
             continuation: self.continuation.clone(),
@@ -881,6 +886,22 @@ impl<P: AiProvider> AiChannel<P> {
         Self::built(channel_id, Serving::Provider(provider), options)
     }
 
+    /// Writers that invalidate a view cannot start as speculative reads.
+    fn take_schedule(options: &mut AiChannelOptions) -> Arc<crate::execution::ToolSchedule> {
+        if let Some(policy) = &options.observations {
+            options
+                .early_tools
+                .retain(|name| !policy.invalidate_after.contains(name));
+        }
+        Arc::new(crate::execution::ToolSchedule {
+            concurrency: std::mem::take(&mut options.tool_concurrency),
+            barriers: std::mem::take(&mut options.tool_barriers),
+            early: std::mem::take(&mut options.early_tools),
+            invalidation: std::mem::take(&mut options.tool_invalidation),
+            ..Default::default()
+        })
+    }
+
     /// The channel `channel_id`, as `options` configure it, serving each
     /// turn on what `serving` gives: its provider, or the provider its
     /// router picks.
@@ -903,6 +924,7 @@ impl<P: AiProvider> AiChannel<P> {
         let instructions = instructions_of(&options.server_instructions)?;
         options.response_schema.as_ref().map(portable).transpose()?;
         refuse_zero_bounds(options.tool_timeout, &options.tool_timeouts)?;
+        let schedule = Self::take_schedule(&mut options);
         let search = take_search(&mut options)?;
         let mut surface = tool_surface(
             (&channel_id, &search, options.evict_threshold_tokens),
@@ -929,13 +951,8 @@ impl<P: AiProvider> AiChannel<P> {
             policy,
             speech: Arc::new(speech),
             repeat_policy: options.tool_repeat_policy,
-            schedule: Arc::new(crate::execution::ToolSchedule {
-                concurrency: options.tool_concurrency,
-                barriers: options.tool_barriers,
-                early: options.early_tools,
-                invalidation: options.tool_invalidation,
-                ..Default::default()
-            }),
+            observations: options.observations,
+            schedule,
             bounds: loop_bounds(
                 (
                     options.max_tool_rounds,
@@ -2164,8 +2181,8 @@ impl<P: AiProvider> AiChannel<P> {
             }
             (policy, prompt, adopted)
         };
-        let tools = self.tool_context((event, &context), turn.clone(), stands_alone);
         let looped = Loop {
+            views: crate::observations::Cursor::new(self.observations.clone()),
             driven: None,
             schedule: Arc::clone(&self.schedule),
             unavailable: BTreeMap::new(),
@@ -2190,7 +2207,7 @@ impl<P: AiProvider> AiChannel<P> {
             reasoning_effort: settings.reasoning_effort.clone(),
             response_schema: settings.response_schema.clone(),
             turn: turn.clone(),
-            context: tools,
+            context: self.tool_context((event, &context), turn.clone(), stands_alone),
             intents: self.intents.on,
             intents_required: self.intents.required,
             intents_only: self.intents.only.clone(),

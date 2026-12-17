@@ -228,6 +228,8 @@ fn ai_channel_options_defaults_as_python() {
     assert!(defaults.early_tools.is_empty());
     // roomkit.AIChannel.__init__(tool_invalidation) = None
     assert!(defaults.tool_invalidation.is_empty());
+    // roomkit.AIChannel.__init__(observations) = None
+    assert!(defaults.observations.is_none());
     // roomkit.AIChannel.__init__(capability_prompt) = None
     assert!(defaults.capability_prompt.is_none());
     // roomkit.AIChannel.__init__(speak_policy) = None

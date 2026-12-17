@@ -203,6 +203,7 @@ use crate::execution::ToolSchedule;
 /// One turn's loop: what it calls and how, owned, so that the turn's
 /// stream outlives the turn's `on_event()`, which hands it to the kit.
 pub(crate) struct Loop {
+    pub(crate) views: crate::observations::Cursor,
     pub(crate) schedule: Arc<ToolSchedule>,
     /// A voice delegation retaining model-visible history and call outcomes.
     pub(crate) driven: Option<crate::channel::DrivenHost>,
@@ -867,6 +868,7 @@ impl Loop {
             }
         };
         state.said.extend(said.map(|said| (messages.len(), said)));
+        state.views.record(&ran.results);
         state.adopted.observations.record(&ran, &state.schedule);
         state.keep_round_results(messages.len(), &ran.replayed_results());
         messages.extend(read);

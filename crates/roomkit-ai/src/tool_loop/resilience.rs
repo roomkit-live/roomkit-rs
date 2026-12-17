@@ -121,6 +121,7 @@ impl Loop {
             max_retries: 0,
             ..RetryPolicy::default()
         });
+        let observation = self.observe(steering).await?;
         let mut compacted = false;
         let mut attempt = 0;
         // What any try received, held text included: the round's, which
@@ -132,10 +133,11 @@ impl Loop {
             if steering.cut_requested() {
                 return Ok(Generation::cut_unread(&told));
             }
-            let sending = super::deferred::declared_for(
+            let mut sending = super::deferred::declared_for(
                 self.provider.dyn_supports_deferred_tools(),
                 &context,
             );
+            sending.messages.extend(observation.iter().cloned());
             let stream = request(&*self.provider, &sending);
             let reading = (steering, out, prefix, &mut *window, limits, provider_calls);
             let asked = self.attempt(&sending, &mut told, early);
@@ -201,11 +203,27 @@ impl Loop {
         // restoring the original provider if the attempt fails before output.
         let state = Self::idle(self).map_err(Failed::before_streaming)?;
         let original = std::mem::replace(&mut state.provider, other);
+        context.messages.extend(observation);
         let read = rerouted(self, &context, (last, &mut told), reading, early).await;
         if read.is_err() && early.reads.is_empty() {
             Self::idle(self).map_err(Failed::before_streaming)?.provider = original;
         }
         read
+    }
+
+    async fn observe(
+        self: &mut Arc<Self>,
+        steering: &Steering,
+    ) -> Result<Option<crate::AiMessage>, Failed> {
+        if self.views.policy.is_none() {
+            return Ok(None);
+        }
+        let state = Self::idle(self).map_err(Failed::before_streaming)?;
+        let sample = state
+            .views
+            .sample(&state.context.room_id, &state.context.channel_id);
+        // The generation checks the cut again before sending a request.
+        Ok(cut_while(steering, sample).await.flatten())
     }
 
     fn attempt<'a>(

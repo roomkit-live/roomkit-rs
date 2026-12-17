@@ -20,11 +20,13 @@ pub use events::*;
 mod models;
 mod pipeline;
 mod recording;
+mod selection;
 mod vision;
 pub use backend::*;
 pub use models::*;
 pub use pipeline::*;
 pub use recording::*;
+pub use selection::{FrameSelection, FrameTrigger};
 pub use vision::*;
 
 use crate::{RoomKitError, model::Metadata};
