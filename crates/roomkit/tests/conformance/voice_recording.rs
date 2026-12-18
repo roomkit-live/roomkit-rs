@@ -129,6 +129,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "participant_id",
             "realtime",
             "refuse",
+            "voice_only",
         ],
         "av.incoming_video" => &[
             "channel_id",

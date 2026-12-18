@@ -9,10 +9,21 @@ use roomkit::{
     voice::JoinOptions,
 };
 use roomkit_realtime::{
-    MockRealtimeAudioVideoProvider, MockRealtimeTransport, RealtimeAudioVideoChannel,
-    RealtimeAudioVideoChannelOptions,
+    MockRealtimeAudioVideoProvider, MockRealtimeProvider, MockRealtimeTransport,
+    RealtimeAudioVideoChannel, RealtimeAudioVideoChannelOptions, RealtimeAudioVideoProvider,
 };
 
+struct Processed;
+impl roomkit::video::VideoTransformProvider for Processed {
+    fn name(&self) -> &'static str {
+        "processed"
+    }
+    fn transform(&self, frame: &VideoFrame) -> Result<VideoFrame, ChannelError> {
+        let mut output = frame.clone();
+        output.data = b"live".as_slice().into();
+        Ok(output)
+    }
+}
 struct Refusal;
 impl VideoRecorder for Refusal {
     fn name(&self) -> &'static str {
@@ -45,6 +56,10 @@ pub(in crate::voice_recording) async fn record_session(
     let room: RoomId = field(spec, "room_id")?;
     let id: ChannelId = field(spec, "channel_id")?;
     let who: ParticipantId = field(spec, "participant_id")?;
+    let voice_only = spec
+        .get("voice_only")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let recorder = Arc::new(MockVideoRecorder::default());
     let config = Some(VideoPipelineConfig {
         recorder: Some(if field(spec, "refuse")? {
@@ -52,19 +67,25 @@ pub(in crate::voice_recording) async fn record_session(
         } else {
             Arc::<MockVideoRecorder>::clone(&recorder)
         }),
+        transforms: vec![Arc::new(Processed)],
         recording_config: Some(VideoRecordingConfig::default()),
         ..Default::default()
     });
-    let frame = VideoFrame::new(b"live".as_slice().into(), VideoFrameOptions::default())?;
+    let frame = VideoFrame::new(b"raw".as_slice().into(), VideoFrameOptions::default())?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let tap: roomkit::video::VideoReceivedCallback = Arc::new(move |_, _| {
         let _ = tx.send(());
     });
     if field(spec, "realtime")? {
         let provider = Arc::new(MockRealtimeAudioVideoProvider::default());
+        let peer: Arc<dyn RealtimeAudioVideoProvider> = if voice_only {
+            Arc::new(MockRealtimeProvider::default())
+        } else {
+            Arc::<MockRealtimeAudioVideoProvider>::clone(&provider)
+        };
         let channel = RealtimeAudioVideoChannel::new(
             id.clone(),
-            Arc::<MockRealtimeAudioVideoProvider>::clone(&provider),
+            peer,
             Arc::new(MockRealtimeTransport::new()),
             RealtimeAudioVideoChannelOptions {
                 video_pipeline: config,
@@ -83,14 +104,17 @@ pub(in crate::voice_recording) async fn record_session(
                 roomkit_realtime::StartSessionOptions::default(),
             )
             .await?;
-        provider.simulate_video(&call, frame).await;
-        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await?
-            .ok_or("missing frame")?;
+        if !voice_only {
+            provider.simulate_video(&call, frame).await;
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await?
+                .ok_or("missing frame")?;
+        }
         channel.end_session(&call).await;
     } else {
         let transport = transport::new(Arc::downgrade(run), spec)?;
-        enable_video(&transport, &json!({"video":[who],"participants":[who]}))?;
+        let tracks = if voice_only { vec![] } else { vec![&who] };
+        enable_video(&transport, &json!({"video": tracks,"participants":[who]}))?;
         let channel = AudioVideoChannel::<crate::Store>::new(
             id.clone(),
             Arc::<Transport>::clone(&transport),
@@ -113,14 +137,31 @@ pub(in crate::voice_recording) async fn record_session(
                 },
             )
             .await?;
-        let video = &transport.video.get().ok_or("missing video")?.sessions;
-        let track = video.get_session(&call.id).ok_or("missing track")?;
-        video.deliver(&track, &frame);
-        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await?
-            .ok_or("missing frame")?;
+        if !voice_only {
+            let video = &transport.video.get().ok_or("missing video")?.sessions;
+            let track = video.get_session(&call.id).ok_or("missing track")?;
+            video.deliver(&track, &frame);
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await?
+                .ok_or("missing frame")?;
+        }
         kit.leave(&call).await?;
     }
-    let recordings:Vec<_>=recorder.recordings().into_values().map(|entry|json!({"state":entry.handle.state,"frames":entry.frames.iter().map(|f|STANDARD.encode(&f.data)).collect::<Vec<_>>()})).collect();
-    Ok(json!({"recordings":recordings}))
+    Ok(snapshot(&recorder))
+}
+
+fn snapshot(recorder: &MockVideoRecorder) -> Value {
+    let recordings: Vec<_> = recorder
+        .recordings()
+        .into_values()
+        .map(|entry| {
+            let frames: Vec<_> = entry
+                .frames
+                .iter()
+                .map(|f| STANDARD.encode(&f.data))
+                .collect();
+            json!({"state":entry.handle.state,"frames":frames})
+        })
+        .collect();
+    json!({"recordings":recordings})
 }
