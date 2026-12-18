@@ -1547,6 +1547,9 @@ fn scripted_handler(tools: Vec<Value>, run: &Arc<Run>, noted: bool) -> ToolHandl
             if let (Some(gate), Some(run)) = (behaviour["gate"].as_str(), run.upgrade()) {
                 run.gates.hold(gate).await;
             }
+            if behaviour["wait_for_steering"] == true {
+                roomkit_ai::wait_for_steering().await;
+            }
             if let Some(script) = behaviour.get("host_calls") {
                 let run = run
                     .upgrade()
@@ -1613,6 +1616,40 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
     Ok(())
 }
 
+/// Per-tool scheduling and repeat detection for a scripted agent (§6.4).
+fn tool_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
+    if let Some(config) = spec.get("tool_invalidation") {
+        options.tool_invalidation = serde_json::from_value(config.clone())
+            .map_err(|e| format!("tool_invalidation: {e}"))?;
+    }
+    if let Some(config) = spec.get("tool_barriers") {
+        let names: Vec<String> =
+            serde_json::from_value(config.clone()).map_err(|e| format!("tool_barriers: {e}"))?;
+        for name in names {
+            options
+                .tool_barriers
+                .insert(name, |args| args.get("barrier") == Some(&Value::Bool(true)));
+        }
+    }
+    if let Some(config) = spec.get("tool_repeat_policy") {
+        options.tool_repeat_policy = match config.as_str() {
+            Some("per_call") => roomkit_ai::ToolRepeatPolicy::PerCall,
+            Some("consecutive_rounds") => roomkit_ai::ToolRepeatPolicy::ConsecutiveRounds {
+                is_wait: |_, _, _| false,
+            },
+            _ => return Err(format!("unknown tool_repeat_policy: {config}")),
+        };
+    }
+    if let Some(config) = spec.get("early_tools") {
+        options.early_tools =
+            serde_json::from_value(config.clone()).map_err(|e| format!("early_tools: {e}"))?;
+    }
+    if let Some(config) = spec.get("tool_concurrency") {
+        options.tool_concurrency = tool_concurrency(config)?;
+    }
+    Ok(())
+}
+
 /// A scripted agent's own `system_prompt`, `temperature` and `max_tokens`
 /// (README, "Scripted agents").
 fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
@@ -1639,17 +1676,7 @@ fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), St
             .map_err(|e| format!("observations: {e}"))?;
         options.observations = Some(policy);
     }
-    if let Some(config) = spec.get("tool_invalidation") {
-        options.tool_invalidation = serde_json::from_value(config.clone())
-            .map_err(|e| format!("tool_invalidation: {e}"))?;
-    }
-    if let Some(config) = spec.get("early_tools") {
-        options.early_tools =
-            serde_json::from_value(config.clone()).map_err(|e| format!("early_tools: {e}"))?;
-    }
-    if let Some(config) = spec.get("tool_concurrency") {
-        options.tool_concurrency = tool_concurrency(config)?;
-    }
+    tool_settings(spec, options)?;
     if let Some(effort) = spec
         .get("reasoning_effort")
         .filter(|effort| !effort.is_null())
@@ -1868,6 +1895,9 @@ fn tools(spec: &Value, run: &Arc<Run>) -> Result<Tools, Unbuilt> {
                         if let (Some(gate), Some(run)) = (behaviour["gate"].as_str(), run.upgrade())
                         {
                             run.gates.hold(gate).await;
+                        }
+                        if behaviour["wait_for_steering"] == true {
+                            roomkit_ai::wait_for_steering().await;
                         }
                         if let Some(script) = behaviour.get("host_calls") {
                             let run = run

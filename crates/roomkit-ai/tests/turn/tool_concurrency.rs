@@ -339,3 +339,41 @@ async fn steering_wakes_concurrent_tools_without_consuming_the_message() {
     assert_eq!(resumed.load(std::sync::atomic::Ordering::SeqCst), 2);
     room.kit.close().await.unwrap();
 }
+
+// Python: test_generation_time_sums_rounds_and_excludes_tools.
+#[tokio::test(start_paused = true)]
+async fn generation_time_excludes_an_ordinary_tool_round() {
+    use roomkit::{HookExecution, HookOptions, HookTrigger};
+    use roomkit_ai::AiResponseEvent;
+
+    let options = AiChannelOptions {
+        tool_handler: Some(ToolHandler::new(|_, _| async {
+            tokio::time::advance(Duration::from_secs(3)).await;
+            Ok(ToolResult::Text("ready".into()))
+        })),
+        ..AiChannelOptions::default()
+    };
+    let room = Room::with_agent(agent(true, &["read"], options)).await;
+    let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+    room.kit
+        .hook(
+            HookTrigger::OnAiResponse,
+            move |event: AiResponseEvent, _| {
+                send.send((event.generation_ms, event.latency_ms)).unwrap();
+                std::future::ready(())
+            },
+            HookOptions {
+                name: "timing".to_owned(),
+                execution: HookExecution::Async,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    room.says("Go.").await;
+    let (generation, total) = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(total >= generation.unwrap() + 3000);
+    room.kit.close().await.unwrap();
+}

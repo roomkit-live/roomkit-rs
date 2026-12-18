@@ -283,6 +283,7 @@ impl Scripted for AiResponseEvent {
             "segments": self.segments,
             "tool_calls_count": self.tool_calls_count,
             "round_count": self.round_count,
+            "generation_within_turn": self.generation_ms.is_some_and(|ms| ms <= self.latency_ms),
             "loop_end_reason": self.loop_end_reason,
             "usage": self.usage,
             "usage_complete": self.usage_complete,
