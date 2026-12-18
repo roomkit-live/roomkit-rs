@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `PlaybackDenoiserProvider` suppresses stereo playback in local microphone audio. `DenoisedVadProvider` can run detection on a copy while keeping the recognition audio aligned.
 - `TtsProvider` can opt into streaming dialogue from complete scripts and incoming lines. The sentence adapter forwards both methods. `check_dialogue` and `dialogue_transcript` share validation and transcript formatting with providers.
 
 - `RealtimeVoiceChannelOptions` accepts `tool_concurrency` and `tool_invalidation` for local session calls. Voice and AI share exclusive groups. Delegated agents inherit the session's scheduling defaults and invalidation rules and keep the tool's `changes_state` flag.

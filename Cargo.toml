@@ -21,6 +21,7 @@ roomkit-core = { path = "crates/roomkit-core" }
 roomkit-mcp = { path = "crates/roomkit-mcp" }
 roomkit-realtime = { path = "crates/roomkit-realtime" }
 bytes = "1"
+rustfft = { version = "6.4", default-features = false }
 
 # The Agent Client Protocol's types (HITL 0e261e51, parity stream L): the
 # schema crate alone, its minor version pinned, without its JSON Schema

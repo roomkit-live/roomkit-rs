@@ -2926,3 +2926,13 @@ fn websocket_defaults() {
     // roomkit.WebSocketChannel.unsubscribe(organization_id) = None
     assert!(defaults.organization_id.is_none());
 }
+
+#[test]
+fn local_playback_defaults() {
+    let playback = roomkit::voice::pipeline::PlaybackDenoiserProviderOptions::default();
+    // roomkit.voice.PlaybackDenoiserProvider.__init__(gain_db) = 12.0
+    assert_eq!(playback.gain_db.to_bits(), 12.0_f64.to_bits());
+    let detection = roomkit::voice::pipeline::DenoisedVadProviderOptions::default();
+    // roomkit.voice.DenoisedVADProvider.__init__(delay_ms) = 0
+    assert_eq!(detection.delay_ms, 0);
+}

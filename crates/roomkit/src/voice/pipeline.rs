@@ -32,7 +32,11 @@ mod simple_agc;
 pub use agc::{AgcConfig, AgcProvider};
 pub use simple_agc::{SimpleAgcProvider, SimpleAgcProviderOptions};
 mod debug_taps;
+mod denoised_vad;
 mod denoiser;
+mod playback;
+pub use denoised_vad::{DenoisedVadProvider, DenoisedVadProviderOptions};
+pub use playback::{PlaybackDenoiserProvider, PlaybackDenoiserProviderOptions};
 mod recorder;
 pub use recorder::{
     AudioRecorder, RecordingChannelMode, RecordingConfig, RecordingEncryption, RecordingHandle,

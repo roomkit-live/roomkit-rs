@@ -10,6 +10,7 @@ mod interruption;
 mod lifecycle;
 mod members;
 mod notifications;
+mod playback;
 pub(crate) mod recognizer;
 mod reset;
 mod session;
@@ -151,6 +152,8 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "voice.outbound_taps" => &["samples"],
         "voice.diagnostic_pcm8" => &["audio_bytes"],
         "voice.recording_lifecycle" => &["actions", "hold_start"],
+        "voice.playback" => &["actions"],
+        "voice.detection_audio" => &["samples", "delay_ms"],
         "voice.aec_lifecycle" => &["provider", "actions", "include_frames"],
         "voice.process_inbound" => &[
             "inputs",
@@ -429,6 +432,8 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
         "voice.outbound_taps" => debug_taps::outbound(spec),
         "voice.debug_takes" => debug_taps::run(spec),
         "voice.reset_pipeline" => reset::run(spec),
+        "voice.playback" => playback::run(spec),
+        "voice.detection_audio" => playback::detection(spec),
         "voice.aec_lifecycle" => lifecycle::run(spec),
         "voice.process_inbound" => capture::process(spec).await,
         "voice.process_outbound" => format::process(spec),
