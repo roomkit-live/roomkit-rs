@@ -65,6 +65,7 @@ impl Inner {
                     if let Some(inner) = weak.upgrade()
                         && let Some(call) = inner.incoming(&session)
                         && call.accepting_audio.load(Ordering::Acquire)
+                        && inner.backend_live(&call)
                     {
                         lock(&call.provider.metadata)
                             .insert("_input_rate".into(), call.input_rate.into());
@@ -162,13 +163,7 @@ impl Inner {
             .cloned()
     }
     async fn play(&self, call: &Arc<Call>, pcm: Bytes) -> Result<(), ChannelError> {
-        if call.backend.state() == VoiceSessionState::Ended
-            || (call.tracked
-                && self
-                    .backend
-                    .get_session(&call.backend.id)
-                    .is_none_or(|s| !Arc::ptr_eq(&s, &call.backend)))
-        {
+        if !self.backend_live(call) {
             call.end(End::Remote);
             return Ok(());
         }

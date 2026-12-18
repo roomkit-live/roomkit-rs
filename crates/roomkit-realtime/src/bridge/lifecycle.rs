@@ -93,6 +93,16 @@ fn capture_rate(session: &VoiceSession) -> Result<u32, ChannelError> {
 }
 
 impl Inner {
+    pub(super) fn backend_live(&self, call: &Call) -> bool {
+        if call.backend.state() == VoiceSessionState::Ended {
+            return false;
+        }
+        match self.backend.get_session(&call.backend.id) {
+            Some(current) => Arc::ptr_eq(&current, &call.backend),
+            None => !call.tracked,
+        }
+    }
+
     fn prepare(
         &self,
         backend: Arc<VoiceSession>,
@@ -204,6 +214,9 @@ impl Inner {
                 result = self.negotiate(&call, &mut attempted) => result,
             }
         };
+        if result.is_ok() && !self.backend_live(&call) {
+            call.end(End::Remote);
+        }
         let failure = match result {
             Ok(()) if call.live() => {
                 if ready.send(Ok(())).is_err() {
@@ -267,7 +280,17 @@ impl Inner {
         call: &Arc<Call>,
         attempted: &mut bool,
     ) -> Result<(), ChannelError> {
+        // The transport may have dropped a waiting caller before emitting
+        // the disconnect callback. Check again after each asynchronous start.
+        if !self.backend_live(call) {
+            call.end(End::Remote);
+            return Err("backend call has ended".into());
+        }
         self.start_avatar(call).await?;
+        if !self.backend_live(call) {
+            call.end(End::Remote);
+            return Err("backend call has ended".into());
+        }
         let options = ConnectOptions {
             system_prompt: self.options.system_prompt.clone(),
             voice: self.options.voice.clone(),

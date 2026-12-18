@@ -206,6 +206,13 @@ async fn async_avatar_remains_exclusive_after_disconnect() -> Result<(), Channel
 #[tokio::test]
 async fn replacement_hangup_during_teardown_prevents_a_second_handshake() -> Result<(), ChannelError>
 {
+    for notification in [true, false] {
+        replacement_hangup(notification).await?;
+    }
+    Ok(())
+}
+
+async fn replacement_hangup(notification: bool) -> Result<(), ChannelError> {
     let (host, provider, backend) = bridge(RealtimeAVBridgeOptions::default());
     let first = session("a")?;
     host.connect(Arc::clone(&first), BridgeConnectOptions::default())
@@ -214,7 +221,11 @@ async fn replacement_hangup_during_teardown_prevents_a_second_handshake() -> Res
     let next = session("a")?;
     let mut joining = Box::pin(host.connect(Arc::clone(&next), BridgeConnectOptions::default()));
     assert!(futures_util::poll!(&mut joining).is_pending());
-    backend.simulate_client_disconnect(&next);
+    if notification {
+        backend.simulate_client_disconnect(&next);
+    } else {
+        next.set_state(roomkit::voice::VoiceSessionState::Ended)?;
+    }
     assert!(joining.await.is_err());
     assert_eq!(
         provider
