@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol-schema",
  "axum",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-acp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol-schema",
  "futures-core",
@@ -1882,7 +1882,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "fancy-regex",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-benchmarks"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "roomkit",
  "roomkit-ai",
@@ -1913,7 +1913,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jiff 0.2.38",
  "pretty_assertions",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-examples"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "roomkit",
@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1974,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "roomkit-realtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures-core",

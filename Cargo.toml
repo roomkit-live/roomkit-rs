@@ -3,14 +3,12 @@ resolver = "3"
 members = ["crates/*", "examples", "benchmarks"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 repository = "https://github.com/roomkit-live/roomkit-rs"
-# Not published to crates.io: a service takes the crates from the
-# repository at a tag, as git dependencies. Whether to publish is decided
-# after 0.1 (step 4, decision 1).
+# Consumers use the same Git reference for all RoomKit engine crates.
 publish = false
 
 [workspace.dependencies]

@@ -92,11 +92,6 @@ async fn video_recording_and_vision_follow_only_the_admitted_binding() -> Result
     let event = events.try_recv()?;
     assert_eq!(event.room_id.as_ref(), Some(&room));
     assert_eq!(event.data["channel_id"], "cam");
-    assert!(first.0.get().is_none());
-    assert_eq!(
-        second.0.get().ok_or("missing recording")?.0.channel_id,
-        "cam"
-    );
     assert_eq!(view(&kit, &origin).await?, None);
     assert!(
         view(&kit, &room)
@@ -105,7 +100,13 @@ async fn video_recording_and_vision_follow_only_the_admitted_binding() -> Result
     );
     kit.leave(&track).await?;
     assert_eq!(view(&kit, &room).await?, None);
+    // The recorder writes on its own worker. Closing the kit drains it.
     kit.close().await?;
+    assert!(first.0.get().is_none());
+    assert_eq!(
+        second.0.get().ok_or("missing recording")?.0.channel_id,
+        "cam"
+    );
     Ok(())
 }
 
