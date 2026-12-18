@@ -433,3 +433,36 @@ fn realtime_audio_video_defaults() {
             .is_none()
     );
 }
+
+#[test]
+fn standalone_bridge_options() {
+    // roomkit.voice.realtime.RealtimeAVBridge.connect(participant_id) = None
+    assert!(BridgeConnectOptions::default().participant_id.is_none());
+    let opts = RealtimeAVBridgeOptions::default();
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(avatar) = None
+    assert!(opts.avatar.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(video_pipeline) = None
+    assert!(opts.video_pipeline.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(encoder) = None
+    assert!(opts.encoder.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(connecting_frame) = None
+    assert!(opts.connecting_frame.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(connecting_fps) = 5
+    assert_eq!(opts.connecting_fps, 5);
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(provider_sample_rate) = 24000
+    assert_eq!(opts.provider_sample_rate, 24000);
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(system_prompt) = None
+    assert!(opts.system_prompt.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(voice) = None
+    assert!(opts.voice.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(video_fps) = 25
+    assert_eq!(opts.video_fps, 25);
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(on_call) = None
+    assert!(opts.on_call.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(on_call_ended) = None
+    assert!(opts.on_call_ended.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(on_transcription) = None
+    assert!(opts.on_transcription.is_none());
+    // roomkit.voice.realtime.RealtimeAVBridge.__init__(on_video_detection) = None
+    assert!(opts.on_video_detection.is_none());
+}

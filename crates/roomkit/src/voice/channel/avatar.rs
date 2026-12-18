@@ -4,7 +4,7 @@ use crate::{
     ChannelError,
     video::{
         AvatarProvider, FeedAudioOptions, VideoBackend, VideoEncoderProvider, VideoFrame,
-        VideoFrameOptions, VideoSession,
+        VideoSession, encoded_avatar_frame as encoded, reserve_async_avatar as reserve,
     },
     voice::AudioChunk,
 };
@@ -17,21 +17,6 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
-
-// A callback carries no session. Key the reservation by the actual provider
-// allocation, even across channels. Weak references leave the provider free
-// to drop and prevent a later allocation reusing its address while claimed.
-fn reserve(provider: &Arc<dyn AvatarProvider>) -> bool {
-    static OWNERS: Mutex<Vec<Weak<dyn AvatarProvider>>> = Mutex::new(Vec::new());
-    let mut owners = lock(&OWNERS);
-    owners.retain(|w| w.strong_count() != 0);
-    let key = Arc::downgrade(provider);
-    if owners.iter().any(|w| Weak::ptr_eq(w, &key)) {
-        return false;
-    }
-    owners.push(key);
-    true
-}
 
 pub(super) struct Avatar {
     provider: Arc<dyn AvatarProvider>,
@@ -274,35 +259,4 @@ impl Avatar {
         }
         Ok(output)
     }
-}
-fn encoded(
-    frame: &VideoFrame,
-    mut units: Vec<Bytes>,
-    sequence: u32,
-    fps: u32,
-) -> Result<VideoFrame, ChannelError> {
-    let keyframe = units
-        .iter()
-        .any(|nal| nal.first().is_some_and(|first| first & 0x1f == 5));
-    let data = if units.len() == 1 {
-        units.pop().unwrap_or_default()
-    } else {
-        let mut data = Vec::new();
-        for unit in units {
-            data.extend_from_slice(&[0, 0, 0, 1]);
-            data.extend_from_slice(&unit);
-        }
-        Bytes::from(data)
-    };
-    Ok(VideoFrame::new(
-        data,
-        VideoFrameOptions {
-            width: frame.width,
-            height: frame.height,
-            keyframe,
-            sequence: u64::from(sequence),
-            timestamp_ms: Some(f64::from(sequence) * 1000.0 / f64::from(fps)),
-            ..Default::default()
-        },
-    )?)
 }

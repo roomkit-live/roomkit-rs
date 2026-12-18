@@ -1,9 +1,11 @@
 //! Realtime speech-to-speech channels and provider contracts (RFC §12.4).
 mod av;
+mod bridge;
 pub use av::{
     RealtimeAudioVideoChannel, RealtimeAudioVideoChannelOptions, RealtimeAudioVideoProvider,
     RealtimeVideoCallback,
 };
+pub use bridge::{BridgeConnectOptions, RealtimeAVBridge, RealtimeAVBridgeOptions};
 mod reasoning;
 pub use reasoning::*;
 mod callbacks;

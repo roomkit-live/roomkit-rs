@@ -2777,3 +2777,9 @@ rust = "roomkit::conference::MockConferenceCall"
 python = "roomkit.conference.MockConferenceCall"
 py_spec = "sha256:4108304c083862e81763cd6161d79929f0d5346da1cea7cb2d00cc788348fe12"
 reason = "Python exports the call record from its conference package only."
+
+[[exception]]
+rust = "roomkit_realtime::RealtimeAVBridgeOptions"
+members = ["video_backend"]
+approved = "2026-12-18"
+reason = "language: a voice trait object cannot discover an optional video extension. Pass the transport’s public video facet explicitly."

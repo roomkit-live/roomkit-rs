@@ -1,0 +1,203 @@
+//! Controlled negotiation and teardown, without polling real time.
+use super::{
+    Arc, AtomicUsize, BridgeConnectOptions, Bytes, ChannelError, MockRealtimeTransport,
+    RealtimeAVBridge, RealtimeAVBridgeOptions, Relaxed, bridge, frame, session,
+};
+use roomkit::{
+    video::{AvatarProvider, AvatarStartOptions, FeedAudioOptions, VideoFrame, VideoFuture},
+    voice::{VoiceFuture, VoiceSession},
+};
+use roomkit_realtime::{
+    ConnectOptions, InjectTextOptions, MockRealtimeProvider, RealtimeAudioVideoProvider,
+    RealtimeErrorCallback, RealtimeVoiceProvider, VoiceInjectionResult,
+};
+use std::sync::OnceLock;
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct Gated {
+    inner: MockRealtimeProvider,
+    starts: AtomicUsize,
+    wait: Notify,
+    release: Notify,
+}
+impl RealtimeAudioVideoProvider for Gated {}
+impl RealtimeVoiceProvider for Gated {
+    fn name(&self) -> &'static str {
+        "gated"
+    }
+    fn connect<'a>(
+        &'a self,
+        session: Arc<VoiceSession>,
+        options: &'a ConnectOptions,
+    ) -> VoiceFuture<'a> {
+        Box::pin(async move {
+            if self.starts.fetch_add(1, Relaxed) == 0 {
+                self.wait.notify_one();
+                self.release.notified().await;
+                return Err("negotiation failed".into());
+            }
+            self.inner.connect(session, options).await
+        })
+    }
+    fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.inner.disconnect(session)
+    }
+    fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
+        self.inner.send_audio(session, audio)
+    }
+    fn inject_text<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        text: &'a str,
+        opts: &'a InjectTextOptions,
+    ) -> VoiceFuture<'a, Option<VoiceInjectionResult>> {
+        self.inner.inject_text(session, text, opts)
+    }
+    fn submit_tool_result<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        id: &'a str,
+        result: &'a str,
+    ) -> VoiceFuture<'a> {
+        self.inner.submit_tool_result(session, id, result)
+    }
+    fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
+        self.inner.interrupt(session)
+    }
+    fn on_error(&self, cb: RealtimeErrorCallback) {
+        self.inner.on_error(cb);
+    }
+}
+fn gated() -> (RealtimeAVBridge, Arc<Gated>) {
+    let provider = Arc::new(Gated::default());
+    let host = RealtimeAVBridge::new(
+        Arc::<Gated>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeAVBridgeOptions::default(),
+    );
+    (host, provider)
+}
+async fn start(host: RealtimeAVBridge, id: &str) -> Result<Arc<VoiceSession>, ChannelError> {
+    host.connect(session(id)?, BridgeConnectOptions::default())
+        .await
+}
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::TestRealtimeAVBridgeSessionInUse::test_a_connect_of_a_session_whose_call_connects_is_refused
+// Python: tests/voice/realtime/test_realtime_bridge.py::TestRealtimeAVBridgeOneConnectPerSession::test_a_connect_under_way_holds_up_no_other_session
+#[tokio::test]
+async fn a_negotiation_holds_only_its_own_id() -> Result<(), ChannelError> {
+    let (host, provider) = gated();
+    let connecting = tokio::spawn(start(host.clone(), "a"));
+    provider.wait.notified().await;
+    assert!(start(host.clone(), "a").await.is_err());
+    start(host.clone(), "b").await?;
+    provider.release.notify_one();
+    assert!(connecting.await?.is_err());
+    assert_eq!(
+        provider
+            .inner
+            .calls()
+            .iter()
+            .filter(|c| c.method == "disconnect")
+            .count(),
+        1
+    );
+    start(host.clone(), "a").await?;
+    host.close().await
+}
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::TestRealtimeAVBridgeClose::test_a_close_while_the_provider_connects_refuses_the_call
+#[tokio::test]
+async fn closing_cancels_the_handshake_and_rolls_it_back_once() -> Result<(), ChannelError> {
+    let (host, provider) = gated();
+    let connecting = tokio::spawn(start(host.clone(), "a"));
+    provider.wait.notified().await;
+    let (a, b) = tokio::join!(host.close(), host.close());
+    a?;
+    b?;
+    assert!(connecting.await?.is_err());
+    assert_eq!(provider.inner.calls().len(), 1);
+    assert_eq!(
+        provider.inner.calls().first().ok_or("no rollback")?.method,
+        "disconnect"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_the_waiter_releases_the_call_before_reuse() -> Result<(), ChannelError> {
+    let (host, provider) = gated();
+    let connecting = tokio::spawn(start(host.clone(), "a"));
+    provider.wait.notified().await;
+    connecting.abort();
+    assert!(connecting.await.is_err());
+    start(host.clone(), "a").await?;
+    let calls = provider.inner.calls();
+    assert_eq!(
+        calls.iter().map(|c| c.method.as_str()).collect::<Vec<_>>(),
+        ["disconnect", "connect"]
+    );
+    host.close().await
+}
+
+#[derive(Default)]
+struct AsyncAvatar {
+    sink: OnceLock<Arc<dyn Fn(VideoFrame) + Send + Sync>>,
+    feeds: AtomicUsize,
+}
+impl AvatarProvider for AsyncAvatar {
+    fn name(&self) -> &'static str {
+        "async"
+    }
+    fn fps(&self) -> u32 {
+        25
+    }
+    fn is_async(&self) -> bool {
+        true
+    }
+    fn start<'a>(&'a self, _: &'a [u8], _: AvatarStartOptions) -> VideoFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> VideoFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+    fn feed_audio(&self, _: &[u8], _: FeedAudioOptions) -> Result<Vec<VideoFrame>, ChannelError> {
+        self.feeds.fetch_add(1, Relaxed);
+        Ok(vec![])
+    }
+    fn on_video(&self, cb: Arc<dyn Fn(VideoFrame) + Send + Sync>) {
+        assert!(self.sink.set(cb).is_ok());
+    }
+}
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::test_bridge_async_avatar_frames_never_reach_another_call
+#[tokio::test]
+async fn async_avatar_remains_exclusive_after_disconnect() -> Result<(), ChannelError> {
+    let avatar = Arc::new(AsyncAvatar::default());
+    let (host, provider, backend) = bridge(RealtimeAVBridgeOptions {
+        avatar: Some(Arc::<AsyncAvatar>::clone(&avatar)),
+        ..Default::default()
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    host.add_video_tap(Arc::new(move |s, _| {
+        drop(tx.send(s.id.clone()));
+    }));
+    let first = start(host.clone(), "a").await?;
+    let second = start(host.clone(), "b").await?;
+    let show = avatar.sink.get().ok_or("callback missing")?;
+    show(frame()?);
+    assert_eq!(rx.try_recv()?, "a");
+    for peer in [&first, &second] {
+        provider
+            .simulate_audio(peer, Bytes::from_static(&[1, 0, 2, 0]))
+            .await?;
+    }
+    host.disconnect("a").await?;
+    start(host.clone(), "a").await?;
+    show(frame()?);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(avatar.feeds.load(Relaxed), 1);
+    assert_eq!(backend.sent_audio().len(), 2);
+    host.close().await
+}
