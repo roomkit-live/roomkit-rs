@@ -26,6 +26,7 @@ use roomkit::HookOptions;
 use roomkit::HostChannelOptions;
 use roomkit::HttpChannelOptions;
 use roomkit::IdentityHookOptions;
+use roomkit::ImessageChannelOptions;
 use roomkit::InMemoryStore;
 use roomkit::ListBindingsOptions;
 use roomkit::ListMembersOptions;
@@ -840,6 +841,12 @@ fn discord_channel_options_defaults_as_python() {
 fn buzz_channel_options_defaults_as_python() {
     // roomkit.BuzzChannel(provider) = None
     assert!(BuzzChannelOptions::default().provider.is_none());
+}
+
+#[test]
+fn imessage_channel_options_defaults_as_python() {
+    // roomkit.IMessageChannel(provider) = None
+    assert!(ImessageChannelOptions::default().provider.is_none());
 }
 
 #[test]

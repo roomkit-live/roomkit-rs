@@ -5,6 +5,7 @@ pub mod buzz;
 pub mod discord;
 pub mod email;
 pub mod http;
+pub mod imessage;
 pub mod messenger;
 pub mod rcs;
 pub mod sms;
