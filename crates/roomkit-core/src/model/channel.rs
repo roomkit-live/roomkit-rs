@@ -41,6 +41,8 @@ impl ChannelType {
     pub const WHATSAPP_PERSONAL: Self = Self(Cow::Borrowed("whatsapp_personal"));
     /// WebSocket real-time connection.
     pub const WEBSOCKET: Self = Self(Cow::Borrowed("websocket"));
+    /// iMessage conversation (RFC Appendix A.19).
+    pub const IMESSAGE: Self = Self(Cow::Borrowed("imessage"));
     /// Facebook Messenger.
     pub const MESSENGER: Self = Self(Cow::Borrowed("messenger"));
     /// Microsoft Teams.

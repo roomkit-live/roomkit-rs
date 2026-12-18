@@ -12,6 +12,7 @@ use roomkit::providers::buzz::MockBuzzProvider;
 use roomkit::providers::discord::MockDiscordProvider;
 use roomkit::providers::email::MockEmailProvider;
 use roomkit::providers::http::MockHttpProvider;
+use roomkit::providers::imessage::MockIMessageProvider;
 use roomkit::providers::messenger::MockMessengerProvider;
 use roomkit::providers::rcs::MockRcsProvider;
 use roomkit::providers::sms::MockSmsProvider;
@@ -20,10 +21,10 @@ use roomkit::providers::telegram::MockTelegramProvider;
 use roomkit::providers::whatsapp::MockWhatsAppProvider;
 use roomkit::{
     BuzzChannelOptions, DiscordChannelOptions, EmailChannelOptions, HttpChannelOptions,
-    MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions, TeamsChannelOptions,
-    TelegramChannelOptions, TransportChannel, TransportProvider, buzz_channel, discord_channel,
-    email_channel, http_channel, messenger_channel, rcs_channel, sms_channel, teams_channel,
-    telegram_channel,
+    ImessageChannelOptions, MessengerChannelOptions, RcsChannelOptions, SmsChannelOptions,
+    TeamsChannelOptions, TelegramChannelOptions, TransportChannel, TransportProvider, buzz_channel,
+    discord_channel, email_channel, http_channel, imessage_channel, messenger_channel, rcs_channel,
+    sms_channel, teams_channel, telegram_channel,
 };
 use roomkit::{
     WhatsappChannelOptions, WhatsappPersonalChannelOptions, whatsapp_channel,
@@ -65,6 +66,7 @@ const TYPES: &[(&str, &[(&str, Kind)])] = &[
     ("email", &[("from_address", Kind::Text)]),
     ("whatsapp", &[]),
     ("whatsapp_personal", &[]),
+    ("imessage", &[]),
     ("messenger", &[]),
     ("teams", &[]),
     ("rcs", &[("fallback", Kind::Boolean)]),
@@ -159,6 +161,14 @@ pub(crate) fn built(
                 default_country_code: None,
             };
             Ok(rcs_channel(channel_id, options))
+        }
+        Some("imessage") => {
+            let mock = MockIMessageProvider::new();
+            kept(run, &channel_id, Mocked::IMessage(mock.clone()));
+            let options = ImessageChannelOptions {
+                provider: Some(TransportProvider::imessage(mock)),
+            };
+            Ok(imessage_channel(channel_id, options))
         }
         Some("messenger") => {
             let mock = MockMessengerProvider::new();
@@ -279,6 +289,7 @@ enum Mocked {
     Email(MockEmailProvider),
     Sms(MockSmsProvider),
     Rcs(MockRcsProvider),
+    IMessage(MockIMessageProvider),
     Messenger(MockMessengerProvider),
     Telegram(MockTelegramProvider),
     WhatsApp(MockWhatsAppProvider),
@@ -293,7 +304,7 @@ impl Mocked {
     /// event as delivered, the recipient and the sender, with the subject
     /// for an email, each the empty string where the channel passed none;
     /// for RCS, the event, the recipient and the fallback setting; for
-    /// Messenger, Telegram, WhatsApp, Teams, the webhook, Discord and Buzz, the event
+    /// iMessage, Messenger, Telegram, WhatsApp, Teams, the webhook, Discord and Buzz, the event
     /// and the recipient.
     fn sends(&self) -> Vec<(String, Value)> {
         match self {
@@ -329,6 +340,11 @@ impl Mocked {
                         json!({"event": call.event, "to": call.to, "fallback": call.fallback});
                     (room, written)
                 })
+                .collect(),
+            Self::IMessage(mock) => mock
+                .sent()
+                .into_iter()
+                .map(|sent| sent_to(&sent.event, &sent.to))
                 .collect(),
             Self::Messenger(mock) => mock
                 .sent()

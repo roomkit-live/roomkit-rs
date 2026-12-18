@@ -14,6 +14,7 @@ use crate::providers::buzz::BuzzRelayProvider;
 use crate::providers::discord::DiscordProvider;
 use crate::providers::email::{self, EmailProvider};
 use crate::providers::http::HttpProvider;
+use crate::providers::imessage::IMessageProvider;
 use crate::providers::messenger::MessengerProvider;
 use crate::providers::rcs::{self, RcsProvider};
 use crate::providers::sms::{self, SmsProvider};
@@ -53,6 +54,11 @@ impl TransportProvider {
     /// (HITL ecd2e2ab).
     pub fn rcs(provider: impl RcsProvider) -> Self {
         Self(Arc::new(Rcs(provider)))
+    }
+
+    /// An iMessage provider (RFC Appendix A.19). The recipient is the chat ID.
+    pub fn imessage(provider: impl IMessageProvider) -> Self {
+        Self(Arc::new(IMessage(provider)))
     }
 
     /// A Messenger provider (Appendix A.5): its send takes no keyword, so
@@ -248,6 +254,31 @@ impl<P: RcsProvider> Sends for Rcs<P> {
 struct Http<P>(P);
 
 impl<P: HttpProvider> Sends for Http<P> {
+    fn name(&self) -> String {
+        self.0.name().to_owned()
+    }
+
+    fn send<'a>(
+        &'a self,
+        event: &'a RoomEvent,
+        to: &'a str,
+        keywords: &'a Metadata,
+    ) -> BoxFuture<'a, Result<ProviderResult, ChannelError>> {
+        Box::pin(async move {
+            options_of(self.0.name(), keywords, &[])?;
+            self.0.send(event, to).await
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.0.close())
+    }
+}
+
+/// An iMessage provider behind the handle.
+struct IMessage<P>(P);
+
+impl<P: IMessageProvider> Sends for IMessage<P> {
     fn name(&self) -> String {
         self.0.name().to_owned()
     }

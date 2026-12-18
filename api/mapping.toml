@@ -69,6 +69,7 @@ roomkit_realtime = ["roomkit.voice.realtime", "roomkit"]
 "roomkit::realtime" = ["roomkit.realtime"]
 "roomkit::providers::sms" = ["roomkit.providers.sms"]
 "roomkit::providers::rcs" = ["roomkit.providers.rcs"]
+"roomkit::providers::imessage" = ["roomkit.providers.imessage"]
 "roomkit::providers::messenger" = ["roomkit.providers.messenger"]
 "roomkit::providers::whatsapp" = ["roomkit.providers.whatsapp"]
 "roomkit::providers::telegram" = ["roomkit.providers.telegram"]
@@ -270,6 +271,12 @@ rust = "roomkit::rcs_channel"
 python = "roomkit.RCSChannel"
 py_spec = "sha256:4b3353e0649590bde6d288b200a531261f8388be5849fa0f5371758e3ba01bfe"
 reason = "language: Python's factory is a function named as a class, RCSChannel(channel_id, *, provider=None, fallback=True, default_country_code=None); Rust names a function in snake case"
+
+[[map]]
+rust = "roomkit::imessage_channel"
+python = "roomkit.IMessageChannel"
+py_spec = "sha256:b1781e3db300a2c5cb8f32e4316f6e92d746dfa0155df305e1e6b7fbb40e3437"
+reason = "language: Python calls the factory IMessageChannel(channel_id, *, provider=None). Rust uses a snake case function with options."
 
 [[map]]
 rust = "roomkit::messenger_channel"
@@ -1986,6 +1993,17 @@ reason = "language: an entry of Python's MockBuzzProvider.sent, a dict {event, t
 rust = "roomkit::providers::buzz::SentReaction"
 approved = "2026-12-02"
 reason = "language: an entry of Python's MockBuzzProvider.reactions, a dict {action, target, emoji} or {action, target} for a reaction retracted, is a struct whose emoji is none for the latter"
+
+[[exception]]
+rust = "roomkit::providers::imessage::MockIMessageProvider"
+approved = "2026-12-18"
+reason = "language: Rust exposes the shared send log through a method. Python records it in the instance attribute sent."
+members = ["sent"]
+
+[[exception]]
+rust = "roomkit::providers::imessage::SentMessage"
+approved = "2026-12-18"
+reason = "language: each record in MockIMessageProvider.sent is a struct in Rust and a dict with event and to in Python"
 
 [[exception]]
 rust = "roomkit::providers::messenger::MockMessengerProvider"

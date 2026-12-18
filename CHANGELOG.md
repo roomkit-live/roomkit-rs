@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `imessage_channel` and `IMessageProvider` support chat-addressed text delivery under RFC Appendix A.19. The mock provider records replies for offline testing.
+
 ## [0.4.0] — 2026-12-18
 
 A room can now carry a voice call, a conference or a video stream alongside

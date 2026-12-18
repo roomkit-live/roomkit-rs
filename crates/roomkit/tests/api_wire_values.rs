@@ -255,6 +255,7 @@ fn channel_type_serializes_to_python_s_values() {
             ("WHATSAPP", ChannelType::WHATSAPP),
             ("WHATSAPP_PERSONAL", ChannelType::WHATSAPP_PERSONAL),
             ("WEBSOCKET", ChannelType::WEBSOCKET),
+            ("IMESSAGE", ChannelType::IMESSAGE),
             ("MESSENGER", ChannelType::MESSENGER),
             ("TEAMS", ChannelType::TEAMS),
             ("DISCORD", ChannelType::DISCORD),
