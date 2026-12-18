@@ -1047,3 +1047,14 @@ fn discussion_classifier_defaults() {
     // roomkit.ClassifierDispatchPolicy.__init__(recent) = 8
     assert_eq!(settings.recent, 8);
 }
+
+#[test]
+fn mock_vision_defaults() {
+    let options = roomkit_ai::vision::MockVisionProviderOptions::default();
+    // roomkit.video.MockVisionProvider.__init__(descriptions) = None
+    assert!(options.descriptions.is_none());
+    // roomkit.video.MockVisionProvider.__init__(labels) = None
+    assert!(options.labels.is_none());
+    // roomkit.video.MockVisionProvider.__init__(response_schema) = False
+    assert!(!options.response_schema);
+}

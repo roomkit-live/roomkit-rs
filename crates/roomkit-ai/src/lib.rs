@@ -110,6 +110,7 @@ pub mod scoring;
 mod server_instructions;
 #[doc(hidden)]
 pub use server_instructions::ServerInstructions;
+pub mod vision;
 mod voice_stage;
 #[doc(hidden)]
 pub use voice_stage::VoiceAgent;

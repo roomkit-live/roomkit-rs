@@ -402,6 +402,7 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit_ai::McpSkillServerFuture`, `McpSkillServerError` | Protocol awaitables and exceptions | Boxed `Send` futures borrow one call's inputs; boxed errors retain concrete transport or host errors for downcasting (HITL 766277b2). |
 | `roomkit::RoomKit::start` | — | Whole type |
 | `roomkit::telemetry::SpanGuard` | — | Whole type |
+| `roomkit_ai::vision::MockVisionProvider` | — | `calls` |
 | `roomkit::video::MockVideoBackend` | — | `calls`, `sent_video` |
 | `roomkit::video::MockRecordingEntry` | — | Typed recording entry |
 | `roomkit::video::MockVideoRecorder` | — | `recordings` |

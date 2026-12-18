@@ -105,3 +105,37 @@ fn pipeline_mocks_expose_snapshots_and_preserve_pixels() -> Result<(), ChannelEr
     assert_eq!(renderer.invalidated(), Vec::<String>::new());
     Ok(())
 }
+
+// Python: tests/test_video.py::TestMockVisionProvider::test_analyze_stream
+// Python: tests/test_video.py::TestMockVisionProvider::test_analyze_stream_without_timestamps
+#[tokio::test]
+async fn scripted_vision_samples_both_timed_and_untimed_frames() -> Result<(), ChannelError> {
+    use futures_util::{StreamExt, TryStreamExt, stream};
+    use roomkit_ai::vision::MockVisionProvider;
+    let mock = MockVisionProvider::default();
+    let mut timed = vec![frame()?; 5];
+    for (index, item) in (0_u32..).zip(&mut timed) {
+        item.timestamp_ms = Some(f64::from(index) * 1000.);
+    }
+    let observed: Vec<_> = mock
+        .analyze_stream(
+            stream::iter(timed).boxed(),
+            VisionAnalyzeStreamOptions::default(),
+        )
+        .try_collect()
+        .await?;
+    assert_eq!(observed.len(), 3);
+    let observed: Vec<_> = mock
+        .analyze_stream(
+            stream::iter(vec![frame()?; 100]).boxed(),
+            VisionAnalyzeStreamOptions {
+                interval_ms: 1000,
+                ..Default::default()
+            },
+        )
+        .try_collect()
+        .await?;
+    assert!((3..=4).contains(&observed.len()));
+    assert_eq!(mock.calls().len(), 3 + observed.len());
+    Ok(())
+}

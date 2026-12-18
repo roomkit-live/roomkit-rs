@@ -10,11 +10,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `RealtimeAVBridge` connects a transport directly to a realtime provider with optional avatar video, filters, detections and H.264 output.
 - In-memory video and conference backends let tests exercise media delivery, recording and injected failures without hardware.
+- `roomkit_ai::vision::MockVisionProvider` scripts descriptions and validates structured responses without a model.
 - `imessage_channel` and `IMessageProvider` support chat-addressed text delivery under RFC Appendix A.19. The mock provider records replies for offline testing.
 
 ### Fixed
 
-- Classic audio-video calls now start the configured session recorder on a negotiated video track and reject admission if it cannot start.
+- Classic and realtime audio-video calls now start the configured session recorder on a negotiated video track and reject admission if it cannot start.
 
 - Realtime voice channels warn once for each tool category unavailable to
   both the voice model and the reasoning backend. They also warn when the

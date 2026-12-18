@@ -58,6 +58,7 @@ roomkit_ai = ["roomkit.providers.ai", "roomkit", "roomkit.tools", "roomkit.skill
 "roomkit_ai::scoring" = ["roomkit.scoring"]
 "roomkit_ai::knowledge" = ["roomkit.knowledge"]
 "roomkit_ai::image" = ["roomkit.providers.image", "roomkit"]
+"roomkit_ai::vision" = ["roomkit.video"]
 "roomkit_ai::sandbox" = ["roomkit.sandbox"]
 "roomkit_ai::speaking" = ["roomkit.speaking", "roomkit"]
 "roomkit_ai::classifiers" = ["roomkit.classifiers", "roomkit"]
@@ -2783,3 +2784,9 @@ rust = "roomkit_realtime::RealtimeAVBridgeOptions"
 members = ["video_backend"]
 approved = "2026-12-18"
 reason = "language: a voice trait object cannot discover an optional video extension. Pass the transport’s public video facet explicitly."
+
+[[exception]]
+rust = "roomkit_ai::vision::MockVisionProvider"
+members = ["calls"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
