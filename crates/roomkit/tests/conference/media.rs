@@ -89,6 +89,8 @@ use roomkit::{
 };
 #[derive(Debug, Default)]
 struct Recorder {
+    output_codec: std::sync::OnceLock<String>,
+    input_codec: std::sync::OnceLock<String>,
     stopped: std::sync::atomic::AtomicBool,
     fail_flush: bool,
 }
@@ -96,13 +98,15 @@ impl MediaRecorder for Recorder {
     fn name(&self) -> &'static str {
         "meeting"
     }
-    fn on_recording_start(&self, _: &Config) -> Result<Handle, ChannelError> {
+    fn on_recording_start(&self, config: &Config) -> Result<Handle, ChannelError> {
+        self.output_codec.set(config.audio_codec.clone()).unwrap();
         Ok(Handle {
             id: "rec".into(),
             ..Handle::default()
         })
     }
-    fn on_track_added(&self, _: &Handle, _: &Track) -> Result<(), ChannelError> {
+    fn on_track_added(&self, _: &Handle, track: &Track) -> Result<(), ChannelError> {
+        self.input_codec.set(track.codec.clone()).unwrap();
         Ok(())
     }
     fn on_track_removed(&self, _: &Handle, _: &Track) -> Result<(), ChannelError> {
@@ -121,11 +125,19 @@ impl MediaRecorder for Recorder {
     }
 }
 async fn recorded(recorder: &Arc<Recorder>) -> Meeting {
+    record_format(recorder, roomkit::ConferenceRecordingConfig::default(), 2).await
+}
+
+async fn record_format(
+    recorder: &Arc<Recorder>,
+    config: roomkit::ConferenceRecordingConfig,
+    sample_width: u16,
+) -> Meeting {
     let mut service = Service::default();
     service.catch_up = true;
     let options = ConferenceChannelOptions {
         recorder: Some(Arc::<Recorder>::clone(recorder)),
-        recording: Some(roomkit::ConferenceRecordingConfig::default()),
+        recording: Some(config),
         ..Default::default()
     };
     let m = Meeting::configured(service, roomkit::RoomKitOptions::default(), options).await;
@@ -139,7 +151,10 @@ async fn recorded(recorder: &Arc<Recorder>) -> Meeting {
     );
     let frame = roomkit::voice::AudioFrame::new(
         vec![0; 640].into(),
-        roomkit::voice::AudioFrameOptions::default(),
+        roomkit::voice::AudioFrameOptions {
+            sample_width,
+            ..Default::default()
+        },
     )
     .unwrap();
     m.service.track_audio.get().unwrap()(track, frame)
@@ -189,4 +204,19 @@ async fn a_failed_track_flush_still_stops_the_file_and_fails_close() {
     let m = recorded(&recorder).await;
     assert!(m.channel.close().await.is_err());
     assert!(recorder.stopped.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn the_container_selects_the_output_codec_without_relabelling_the_source() {
+    for (format, codec) in [("WAV", "pcm_s16le"), ("mp4", "aac")] {
+        let recorder = Arc::new(Recorder::default());
+        let config = roomkit::ConferenceRecordingConfig {
+            format: format.into(),
+            ..Default::default()
+        };
+        let m = record_format(&recorder, config, 4).await;
+        m.kit.close().await.unwrap();
+        assert_eq!(recorder.input_codec.get().unwrap(), "pcm_s32le");
+        assert_eq!(recorder.output_codec.get().unwrap(), codec);
+    }
 }

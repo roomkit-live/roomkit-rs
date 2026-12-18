@@ -64,7 +64,14 @@ impl MediaRecorder for Recorder {
     fn on_recording_start(&self, c: &Config) -> Result<Handle, ChannelError> {
         let mut rec = lock(&self.recordings);
         let id = format!("rec{}", rec.len() + 1);
-        let config = json!({"storage":c.storage,"format":c.format,"metadata":c.metadata,"encryption":c.encryption.as_ref().map(|v|v.name()),"storage_encrypted_at_rest":c.storage_encrypted_at_rest});
+        let config = json!({
+            "storage": c.storage,
+            "format": c.format,
+            "audio_codec": c.audio_codec,
+            "metadata": c.metadata,
+            "encryption": c.encryption.as_ref().map(|v|v.name()),
+            "storage_encrypted_at_rest": c.storage_encrypted_at_rest,
+        });
         rec.insert(
             id.clone(),
             json!({"config":config,"tracks":[],"chunks":[],"stopped":false,"size":0}),

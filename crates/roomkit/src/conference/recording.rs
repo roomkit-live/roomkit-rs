@@ -138,7 +138,7 @@ impl Recordings {
         }
     }
     fn settings(&self, rate: u32) -> MediaRecordingConfig {
-        MediaRecordingConfig {
+        let mut config = MediaRecordingConfig {
             audio_sample_rate: rate,
             format: self.config.format.clone(),
             storage: self.config.storage.clone(),
@@ -146,7 +146,11 @@ impl Recordings {
             encryption: self.config.encryption.clone(),
             storage_encrypted_at_rest: self.config.storage_encrypted_at_rest,
             ..Default::default()
+        };
+        if config.format.eq_ignore_ascii_case("wav") {
+            config.audio_codec = "pcm_s16le".into();
         }
+        config
     }
     pub(super) async fn release<S: ConversationStore>(&self, ch: &ConferenceChannel<S>) -> bool {
         if !ch.0.options.close_providers {
