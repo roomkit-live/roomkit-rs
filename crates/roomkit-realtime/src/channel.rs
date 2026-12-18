@@ -295,6 +295,7 @@ impl RealtimeVoiceChannel {
             unsubscribe: Mutex::default(),
             closed: tokio::sync::watch::Sender::new(false),
         });
+        inner.warn_unavailable_tools();
         inner.subscribe_calls();
         let weak = Arc::downgrade(&inner);
         inner

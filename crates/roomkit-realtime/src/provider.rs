@@ -218,7 +218,8 @@ pub trait RealtimeVoiceProvider: Send + Sync + catalog::Catalog + 'static {
     fn supports_mid_session_reconfigure(&self) -> bool {
         true
     }
-    /// Whether the service can call tools.
+    /// Whether the service can call tools directly (RFC §12.4). An active
+    /// reasoning backend can still use session tools when this is false.
     fn supports_tools(&self) -> bool {
         true
     }

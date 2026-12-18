@@ -11,6 +11,11 @@ use roomkit_realtime::{
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
+#[path = "session_configuration/availability.rs"]
+mod availability;
+#[path = "../../roomkit/tests/support/warnings.rs"]
+mod warnings;
+
 fn room() -> RoomId {
     RoomId::new("room").unwrap()
 }
@@ -83,6 +88,7 @@ async fn start_notification_failure_rolls_back_live_session() {
 
 #[derive(Default)]
 struct Toolless {
+    integrator: bool,
     opened: Mutex<Vec<String>>,
     profiles: Mutex<Vec<(bool, u32, u32)>>,
     mock: MockRealtimeProvider,
@@ -111,6 +117,25 @@ impl RealtimeVoiceProvider for Toolless {
     }
     fn supports_tools(&self) -> bool {
         false
+    }
+    fn supports_integrator_delegation(&self) -> bool {
+        self.integrator
+    }
+    fn on_transcription(&self, callback: roomkit_realtime::RealtimeTranscriptionCallback) {
+        self.mock.on_transcription(callback);
+    }
+    fn on_delegation(&self, callback: roomkit_realtime::RealtimeDelegationCallback) {
+        self.mock.on_delegation(callback);
+    }
+    fn submit_delegation_output<'a>(
+        &'a self,
+        session: &'a VoiceSession,
+        id: &'a str,
+        text: &'a str,
+        spoken: bool,
+    ) -> VoiceFuture<'a> {
+        self.mock
+            .submit_delegation_output(session, id, text, spoken)
     }
     fn connect<'a>(
         &'a self,

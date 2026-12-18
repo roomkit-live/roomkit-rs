@@ -4,6 +4,55 @@ use roomkit::model::ChannelId;
 use serde_json::Value;
 use std::collections::HashSet;
 
+impl crate::channel::Inner {
+    /// Warn once at construction, after resolving the backend for this provider mode
+    /// (RFC §12.4, §12.4.1). Only the voice model can activate channel skills.
+    pub(crate) fn warn_unavailable_tools(&self) {
+        let (configured, application) = {
+            let options = crate::mock::lock(&self.options);
+            (
+                options.reasoning_backend.is_some(),
+                options
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| !tools.is_empty()),
+            )
+        };
+        let channel = &self.id;
+        let provider = self.provider.name();
+        if configured && self.backend.is_none() {
+            tracing::warn!(
+                %channel, provider,
+                "provider cannot delegate to the configured reasoning backend"
+            );
+        }
+        if self.provider.supports_tools() {
+            return;
+        }
+        let warn = |kind: &str| {
+            tracing::warn!(
+                %channel, provider, kind,
+                "provider cannot call tools and no backend serves this category"
+            );
+        };
+        if self.backend.is_none() {
+            if application {
+                warn("application");
+            }
+            if self
+                .human
+                .as_ref()
+                .is_some_and(|h| !h.definitions.is_empty())
+            {
+                warn("human-input");
+            }
+        }
+        if self.skills.is_some() {
+            warn("skill");
+        }
+    }
+}
+
 /// Default settings updated by `RealtimeVoiceChannel.configure` for future sessions.
 #[derive(Clone, Debug, Default)]
 pub struct ConfigureOptions {
