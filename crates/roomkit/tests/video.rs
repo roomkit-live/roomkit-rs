@@ -5,6 +5,8 @@ mod admission;
 mod call;
 #[path = "video/callbacks.rs"]
 mod callbacks;
+#[path = "video/mocks.rs"]
+mod mocks;
 #[path = "video/overlap.rs"]
 mod overlap;
 #[path = "video/overlay.rs"]

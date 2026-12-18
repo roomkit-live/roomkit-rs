@@ -28,7 +28,7 @@ impl FilterEvent {
     }
 }
 /// Mutable state shared by the filters of one source only.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct FilterContext {
     /// Source identifier.
     pub session_id: String,

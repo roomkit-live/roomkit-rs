@@ -8,6 +8,8 @@ mod drain;
 mod identity;
 #[path = "conference/media.rs"]
 mod media;
+#[path = "conference/mocks.rs"]
+mod mocks;
 #[path = "conference/model.rs"]
 mod model;
 #[path = "conference/presence.rs"]

@@ -8,6 +8,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- In-memory video and conference backends let tests exercise media delivery, recording and injected failures without hardware.
 - `imessage_channel` and `IMessageProvider` support chat-addressed text delivery under RFC Appendix A.19. The mock provider records replies for offline testing.
 
 ### Fixed

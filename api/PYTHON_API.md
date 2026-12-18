@@ -401,6 +401,16 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit_ai::McpSkillServerFuture`, `McpSkillServerError` | Protocol awaitables and exceptions | Boxed `Send` futures borrow one call's inputs; boxed errors retain concrete transport or host errors for downcasting (HITL 766277b2). |
 | `roomkit::RoomKit::start` | — | Whole type |
 | `roomkit::telemetry::SpanGuard` | — | Whole type |
+| `roomkit::video::MockVideoBackend` | — | `calls`, `sent_video` |
+| `roomkit::video::MockRecordingEntry` | — | Typed recording entry |
+| `roomkit::video::MockVideoRecorder` | — | `recordings` |
+| `roomkit::video::MockVideoDecoderProvider` | — | `frames`, `call_count` |
+| `roomkit::video::MockVideoResizerProvider` | — | `frames`, `call_count` |
+| `roomkit::video::MockVideoTransformProvider` | — | `last_frame`, `call_count` |
+| `roomkit::video::MockVideoFilterProvider` | — | `last_frame`, `last_context`, `call_count` |
+| `roomkit::video::MockOverlayRenderer` | — | `render_count`, `last_overlay`, `invalidated` |
+| `roomkit::conference::MockConferenceBackend` | — | `calls`, `rooms`, `participants`, `minted_attributes`, `tracks`, `track_formats`, `subscriptions`, `published_audio`, `published_video`, `utterances`, `bots`, `bot_grants`, `playback_stops`, `dropped_frames`, `deliveries`, `faults` |
+| `roomkit::MockConferenceBackend` | — | `calls`, `rooms`, `participants`, `minted_attributes`, `tracks`, `track_formats`, `subscriptions`, `published_audio`, `published_video`, `utterances`, `bots`, `bot_grants`, `playback_stops`, `dropped_frames`, `deliveries`, `faults` |
 | `roomkit::telemetry::MockTelemetryProvider` | — | `completed_spans`, `metrics` |
 | `roomkit::telemetry::Attr` | — | `PROVIDER`, `MODEL`, `ROOM_ID`, `SESSION_ID`, `CHANNEL_ID`, `TTFB_MS`, `DURATION_MS`, `STT_TEXT`, `STT_TEXT_LENGTH`, `STT_CONFIDENCE`, `STT_IS_FINAL`, `STT_MODE`, `TTS_VOICE`, `TTS_CHAR_COUNT`, `TTS_TEXT_LENGTH`, `LLM_INPUT_TOKENS`, `LLM_OUTPUT_TOKENS`, `LLM_TOOL_COUNT`, `LLM_STREAMING`, `HOOK_NAME`, `HOOK_TRIGGER`, `HOOK_RESULT`, `PIPELINE_FRAME_COUNT`, `PIPELINE_BYTES_PROCESSED`, `PIPELINE_STAGES`, `PIPELINE_FRAMES`, `REALTIME_PROVIDER`, `REALTIME_TOOL_NAME`, `REALTIME_TOOL_DENIED`, `DELIVERY_CHANNEL_TYPE`, `DELIVERY_RECIPIENT`, `DELIVERY_SUCCESS`, `DELIVERY_ERROR`, `DELIVERY_MESSAGE_ID`, `STORE_OPERATION`, `STORE_TABLE`, `BACKEND_TYPE`, `DELEGATION_TASK_ID`, `DELEGATION_WORKER_ID`, `DELEGATION_CHILD_ROOM_ID`, `DELEGATION_PARENT_ROOM_ID`, `DELEGATION_STATUS`, `DELEGATION_MODE` |
 | `roomkit_ai::CallIds` | — | `call` |

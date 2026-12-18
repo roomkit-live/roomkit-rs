@@ -17,7 +17,9 @@ pub use channel::{
 };
 mod events;
 pub use events::*;
+mod mock;
 mod models;
+pub use mock::*;
 mod overlay;
 pub use overlay::*;
 mod pipeline;

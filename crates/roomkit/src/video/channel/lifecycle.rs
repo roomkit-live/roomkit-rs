@@ -125,7 +125,6 @@ impl VideoChannel {
             .recorder
             .as_ref()
             .zip(config.recording_config.as_ref())
-            .filter(|_| !self.0.combined)
             .map(|(recorder, options)| recorder.start(session, options))
             .transpose()?;
         let mut state = lock(&self.0.state);

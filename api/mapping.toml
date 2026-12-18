@@ -2712,3 +2712,68 @@ rust = "roomkit::video::SubtitleManager::new"
 params = ["overlay_filter"]
 approved = "2026-12-17"
 reason = "The SDK accepts a supplied filter. The provider's subtitle_overlay helper constructs a default text renderer without introducing a font dependency into RoomKit."
+
+[[exception]]
+rust = "roomkit::video::MockVideoBackend"
+members = ["calls", "sent_video"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::video::MockRecordingEntry"
+approved = "2026-12-18"
+reason = "language: the typed snapshot of a Python mock record."
+
+[[exception]]
+rust = "roomkit::video::MockVideoRecorder"
+members = ["recordings"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::video::MockVideoDecoderProvider"
+members = ["frames", "call_count"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::video::MockVideoResizerProvider"
+members = ["frames", "call_count"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::video::MockVideoTransformProvider"
+members = ["last_frame", "call_count"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::video::MockVideoFilterProvider"
+members = ["last_frame", "last_context", "call_count"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::video::MockOverlayRenderer"
+members = ["render_count", "last_overlay", "invalidated"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::conference::MockConferenceBackend"
+members = ["calls", "rooms", "participants", "minted_attributes", "tracks", "track_formats", "subscriptions", "published_audio", "published_video", "utterances", "bots", "bot_grants", "playback_stops", "dropped_frames", "deliveries", "faults"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::MockConferenceBackend"
+members = ["calls", "rooms", "participants", "minted_attributes", "tracks", "track_formats", "subscriptions", "published_audio", "published_video", "utterances", "bots", "bot_grants", "playback_stops", "dropped_frames", "deliveries", "faults"]
+approved = "2026-12-18"
+reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[map]]
+rust = "roomkit::conference::MockConferenceCall"
+python = "roomkit.conference.MockConferenceCall"
+py_spec = "sha256:4108304c083862e81763cd6161d79929f0d5346da1cea7cb2d00cc788348fe12"
+reason = "Python exports the call record from its conference package only."

@@ -2961,3 +2961,71 @@ fn subtitle_defaults() {
     // roomkit.video.pipeline.overlay.SubtitleManager.__init__(room_id) = None
     assert!(options.room_id.is_none());
 }
+
+#[test]
+fn mock_video_defaults() {
+    // roomkit.video.MockVideoBackend.__init__(capabilities) = <VideoCapability.NONE: 0>
+    assert_eq!(
+        roomkit::video::MockVideoBackendOptions::default().capabilities,
+        roomkit::video::VideoCapability::NONE
+    );
+    // roomkit.video.pipeline.overlay.MockOverlayRenderer.__init__(overlay_type) = 'text'
+    assert_eq!(
+        roomkit::video::MockOverlayRendererOptions::default().overlay_type,
+        "text"
+    );
+    // roomkit.video.MockVideoCall.__init__(args) = <factory>
+    assert!(
+        roomkit::video::MockVideoCall::new("close".into())
+            .args
+            .is_empty()
+    );
+}
+
+#[test]
+fn mock_conference_defaults() {
+    use roomkit::conference::*;
+    // roomkit.MockConferenceBackend.__init__(capabilities) = <ConferenceCapability.NONE: 0>
+    assert_eq!(
+        MockConferenceBackendOptions::default().capabilities,
+        ConferenceCapability::NONE
+    );
+    let frame = FrameForOptions::default();
+    // roomkit.MockConferenceBackend.frame_for(amplitude) = 0.25
+    assert!((frame.amplitude - 0.25).abs() < f64::EPSILON);
+    // roomkit.MockConferenceBackend.frame_for(ms) = 20
+    assert_eq!(frame.ms, 20);
+    let joined = SimulateParticipantJoinedOptions::default();
+    // roomkit.MockConferenceBackend.simulate_participant_joined(asserts_provenance) = True
+    assert!(joined.asserts_provenance);
+    // roomkit.MockConferenceBackend.simulate_participant_joined(client_metadata) = None
+    assert!(joined.client_metadata.is_none());
+    // roomkit.MockConferenceBackend.simulate_participant_joined(display_name) = None
+    assert!(joined.display_name.is_none());
+    // roomkit.MockConferenceBackend.simulate_participant_joined(metadata) = None
+    assert!(joined.metadata.is_none());
+    let track = SimulateTrackPublishedOptions::default();
+    // roomkit.MockConferenceBackend.simulate_track_published(audio_format) = None
+    assert!(track.audio_format.is_none());
+    // roomkit.MockConferenceBackend.simulate_track_published(kind) = <TrackKind.AUDIO: 'audio'>
+    assert_eq!(track.kind, TrackKind::Audio);
+    // roomkit.MockConferenceBackend.simulate_track_published(track_id) = None
+    assert!(track.track_id.is_none());
+    // roomkit.MockConferenceBackend.simulate_bot_disconnected(reason) = 'connection lost'
+    assert_eq!(
+        SimulateBotDisconnectedOptions::default().reason,
+        "connection lost"
+    );
+    // roomkit.MockConferenceBackend.fail(error) = None
+    assert!(FailOptions::default().error.is_none());
+    // roomkit.MockConferenceBackend.fail(times) = None
+    assert!(FailOptions::default().times.is_none());
+    // roomkit.MockFaults.fail(error) = None
+    assert!(FailOptions::default().error.is_none());
+    // roomkit.MockFaults.fail(times) = None
+    assert!(FailOptions::default().times.is_none());
+    // roomkit.MockFaults.clear(operation) = None
+    assert!(ClearOptions::default().operation.is_none());
+    // roomkit.conference.MockConferenceCall.__init__(args) = <factory>
+    assert!(MockConferenceCall::new("close".into()).args.is_empty());
+}

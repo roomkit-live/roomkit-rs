@@ -1,6 +1,8 @@
 //! The same scripted voice transport can negotiate video for selected calls.
 mod avatar;
+mod recording;
 use super::*;
+pub(super) use recording::record_session;
 use roomkit::{
     AudioVideoChannel, AudioVideoChannelOptions,
     video::{

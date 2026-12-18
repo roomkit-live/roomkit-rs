@@ -135,7 +135,8 @@ pub use conference::{
     ConferenceChannel, ConferenceChannelOptions, ConferenceGrants, ConferenceInterruptionConfig,
     ConferenceInterruptionScope, ConferenceParticipant, ConferenceRecordingConfig,
     ConferenceRecordingStarted, ConferenceRecordingStopped, ConferenceTrack,
-    ConferenceTranscription, TrackKind, UtteranceTiming,
+    ConferenceTranscription, MockConferenceBackend, MockDelivery, MockFaults, MockTrackFormat,
+    MockUtterance, TrackKind, UtteranceTiming,
 };
 pub mod voice;
 pub use delivery::voice_record::VoiceDeliveryRecord;
