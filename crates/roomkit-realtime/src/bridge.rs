@@ -164,7 +164,12 @@ impl RealtimeAVBridge {
         options: BridgeConnectOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
         self.0
-            .connect(backend_session, options.participant_id)
+            .begin(
+                backend_session,
+                options.participant_id,
+                &tokio::runtime::Handle::current(),
+            )?
+            .wait()
             .await
     }
     /// Release a provider session. Cancellation leaves its cleanup running.
@@ -196,5 +201,60 @@ impl RealtimeAVBridge {
             });
         }
         lifecycle::wait(&self.0.finished).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MockRealtimeAudioVideoProvider, MockRealtimeTransport};
+    use roomkit::{
+        model::{ChannelId, RoomId},
+        video::{CallVideoBackend, VideoSession, VideoSessionOptions},
+        voice::VoiceSessionOptions,
+    };
+
+    // Python: tests/voice/realtime/test_realtime_bridge.py::test_bridge_discards_old_audio_and_video_when_an_id_is_reused
+    #[tokio::test]
+    async fn a_stale_track_with_identical_fields_is_not_a_video_destination()
+    -> Result<(), ChannelError> {
+        let transport: Arc<dyn VoiceBackend> = Arc::new(MockRealtimeTransport::new());
+        let video = Arc::new(CallVideoBackend::new(Arc::downgrade(&transport)));
+        let caller = || -> Result<_, ChannelError> {
+            Ok(Arc::new(VoiceSession::new(
+                "reused".into(),
+                RoomId::new("room")?,
+                ParticipantId::new("caller")?,
+                ChannelId::new("phone")?,
+                VoiceSessionOptions::default(),
+            )))
+        };
+        let old = caller()?;
+        let track = Arc::new(VideoSession::new(
+            old.id.clone(),
+            old.room_id.clone(),
+            old.participant_id.clone(),
+            old.channel_id.clone(),
+            VideoSessionOptions::default(),
+        ));
+        video.add(&old, track)?;
+        let bridge = RealtimeAVBridge::new(
+            Arc::new(MockRealtimeAudioVideoProvider::default()),
+            transport,
+            RealtimeAVBridgeOptions {
+                video_backend: Some(video),
+                ..Default::default()
+            },
+        );
+        let peer = bridge
+            .connect(caller()?, BridgeConnectOptions::default())
+            .await?;
+        let call = lock(&bridge.0.state)
+            .calls
+            .get(&peer.id)
+            .cloned()
+            .ok_or("missing audio call")?;
+        assert!(call.track.is_none());
+        bridge.close().await
     }
 }

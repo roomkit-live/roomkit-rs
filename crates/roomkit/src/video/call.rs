@@ -168,7 +168,8 @@ impl dyn VideoBackend {
     }
 
     /// Resolve a track and check the shared call identity under the same lock.
-    pub(crate) fn for_call(
+    #[doc(hidden)]
+    pub fn for_call(
         &self,
         call: &VoiceSession,
     ) -> Result<Option<Arc<VideoSession>>, crate::ChannelError> {

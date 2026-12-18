@@ -64,8 +64,10 @@ impl Inner {
                 Box::pin(async move {
                     if let Some(inner) = weak.upgrade()
                         && let Some(call) = inner.incoming(&session)
+                        && call.accepting_audio.load(Ordering::Acquire)
                     {
-                        lock(&call.provider.metadata).insert("_input_rate".into(), 16000.into());
+                        lock(&call.provider.metadata)
+                            .insert("_input_rate".into(), call.input_rate.into());
                         inner.provider.send_audio(&call.provider, pcm).await?;
                     }
                     Ok(())
@@ -91,14 +93,14 @@ impl Inner {
                         .clone()
                         .or_else(|| tokio::runtime::Handle::try_current().ok())
                 {
-                    handle.spawn(inner.answer(session));
+                    inner.answer(session, &handle);
                 }
             }));
             lock(&self.subscriptions).extend(ready);
         }
     }
 
-    async fn answer(self: Arc<Self>, session: Arc<VoiceSession>) {
+    fn answer(self: Arc<Self>, session: Arc<VoiceSession>, handle: &tokio::runtime::Handle) {
         if self.incoming(&session).is_some() {
             return;
         }
@@ -106,7 +108,22 @@ impl Inner {
             .get("caller")
             .and_then(|s| s.as_str())
             .and_then(|name| ParticipantId::new(name).ok());
-        match self.connect(Arc::clone(&session), caller).await {
+        let admission = self.begin(Arc::clone(&session), caller, handle);
+        handle.spawn(async move {
+            let result = match admission {
+                Ok(admission) => admission.wait().await,
+                Err(error) => Err(error),
+            };
+            self.answered(session, result).await;
+        });
+    }
+
+    async fn answered(
+        &self,
+        session: Arc<VoiceSession>,
+        result: Result<Arc<VoiceSession>, ChannelError>,
+    ) {
+        match result {
             Ok(provider) if self.outgoing(&provider).is_some() => {
                 if let Some(cb) = &self.options.on_call
                     && let Err(error) = cb(session).await
@@ -122,8 +139,9 @@ impl Inner {
                         .backend
                         .get_session(&session.id)
                         .is_none_or(|s| Arc::ptr_eq(&s, &session))
+                    && let Err(error) = self.backend.disconnect(&session).await
                 {
-                    self.backend.disconnect(&session).await.ok();
+                    tracing::warn!(%error, "failed to disconnect refused backend call");
                 }
             }
             _ => {}

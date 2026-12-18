@@ -142,9 +142,9 @@ impl Inner {
         let fps = self.options.video_fps.max(1);
         loop {
             let frame = tokio::select! {
-            biased;
-            ()=call.ended()=>return,
-            Some(frame)=frames.recv()=>frame,
+                biased;
+                () = call.ended() => return,
+                Some(frame) = frames.recv() => frame,
             };
             let encoding = Arc::clone(&self.encoding);
             let encoder = Arc::clone(encoder);

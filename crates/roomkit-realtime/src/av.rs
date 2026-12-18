@@ -130,12 +130,34 @@ impl RealtimeAudioVideoChannel {
         transport: Arc<dyn VoiceBackend>,
         options: RealtimeAudioVideoChannelOptions,
     ) -> Result<Self, ChannelError> {
+        // The voice-only extension drops the callback immediately. In that
+        // case there is no video source for a recorder to subscribe to.
+        let target = Arc::new(std::sync::OnceLock::<std::sync::Weak<Inner>>::new());
+        let sink = Arc::clone(&target);
+        let callback: RealtimeVideoCallback = Arc::new(move |call, frame| {
+            if let Some(inner) = sink.get().and_then(std::sync::Weak::upgrade)
+                && let Some(video) = &inner.video
+                && let Some(entry) = inner.entry(&call)
+                && entry.live()
+                && let Some(track) = entry.video.get()
+            {
+                video.tracks.deliver(track, &frame);
+            }
+        });
+        let subscription = Arc::downgrade(&callback);
+        provider.on_video(callback);
+        let mut pipeline = options.video_pipeline;
+        if subscription.upgrade().is_none()
+            && let Some(config) = &mut pipeline
+        {
+            config.recording_config = None;
+        }
         let tracks = Arc::new(CallVideoBackend::new(Arc::downgrade(&transport)));
         let channel = VideoChannel::new(
             channel_id.clone(),
             Arc::<CallVideoBackend>::clone(&tracks),
             VideoChannelOptions {
-                pipeline: options.video_pipeline,
+                pipeline,
                 vision: options.vision,
                 vision_interval_ms: options.vision_interval_ms,
                 ..Default::default()
@@ -145,7 +167,6 @@ impl RealtimeAudioVideoChannel {
             channel: channel.clone(),
             tracks,
         };
-        let subscriber = Arc::clone(&provider);
         let voice = RealtimeVoiceChannel::build(
             channel_id,
             provider,
@@ -154,17 +175,7 @@ impl RealtimeAudioVideoChannel {
             None,
             Some(video),
         )?;
-        let weak = Arc::downgrade(&voice.0);
-        subscriber.on_video(Arc::new(move |call, frame| {
-            if let Some(inner) = weak.upgrade()
-                && let Some(video) = &inner.video
-                && let Some(entry) = inner.entry(&call)
-                && entry.live()
-                && let Some(track) = entry.video.get()
-            {
-                video.tracks.deliver(track, &frame);
-            }
-        }));
+        drop(target.set(Arc::downgrade(&voice.0)));
         Ok(Self(voice, channel))
     }
 

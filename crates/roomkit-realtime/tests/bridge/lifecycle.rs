@@ -201,3 +201,28 @@ async fn async_avatar_remains_exclusive_after_disconnect() -> Result<(), Channel
     assert_eq!(backend.sent_audio().len(), 2);
     host.close().await
 }
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::TestRealtimeAVBridgeOneConnectPerSession::test_a_late_hang_up_of_a_call_found_gone_leaves_the_next_call_up
+#[tokio::test]
+async fn replacement_hangup_during_teardown_prevents_a_second_handshake() -> Result<(), ChannelError>
+{
+    let (host, provider, backend) = bridge(RealtimeAVBridgeOptions::default());
+    let first = session("a")?;
+    host.connect(Arc::clone(&first), BridgeConnectOptions::default())
+        .await?;
+    backend.simulate_client_disconnect(&first);
+    let next = session("a")?;
+    let mut joining = Box::pin(host.connect(Arc::clone(&next), BridgeConnectOptions::default()));
+    assert!(futures_util::poll!(&mut joining).is_pending());
+    backend.simulate_client_disconnect(&next);
+    assert!(joining.await.is_err());
+    assert_eq!(
+        provider
+            .calls()
+            .iter()
+            .filter(|c| c.method == "connect")
+            .count(),
+        1
+    );
+    host.close().await
+}

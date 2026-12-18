@@ -74,6 +74,10 @@ async fn caller_pcm_and_final_words_follow_only_the_connected_call() -> Result<(
         ..Default::default()
     });
     let user = session("a")?;
+    user.metadata
+        .lock()
+        .map_err(|_| "metadata lock")?
+        .insert("transport_sample_rate".into(), 8000.into());
     let peer = bridge
         .connect(
             Arc::clone(&user),
@@ -91,6 +95,14 @@ async fn caller_pcm_and_final_words_follow_only_the_connected_call() -> Result<(
     );
     let pcm = Bytes::from_static(&[0, 0, 5, 0, 10, 0]);
     backend.simulate_client_audio(&user, pcm.clone()).await?;
+    assert_eq!(
+        peer.metadata
+            .lock()
+            .map_err(|_| "metadata lock")?
+            .get("_input_rate")
+            .and_then(serde_json::Value::as_u64),
+        Some(8000)
+    );
     assert_eq!(provider.sent_audio(), vec![("a".into(), pcm.clone())]);
     provider.simulate_audio(&peer, pcm).await?;
     assert_eq!(

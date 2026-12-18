@@ -27,6 +27,8 @@ pub(super) struct Call {
     pub track: Option<Arc<VideoSession>>,
     pub source: Arc<VideoSession>,
     pub tracked: bool,
+    pub input_rate: u32,
+    pub accepting_audio: AtomicBool,
     pub avatar: AtomicBool,
     pub frames: AtomicU64,
     pub audio: AtomicU64,
@@ -58,12 +60,35 @@ pub(super) async fn wait(done: &Completion) -> Result<(), ChannelError> {
     let result = rx.wait_for(Option::is_some).await?.clone();
     result.unwrap_or(Ok(())).map_err(Into::into)
 }
-struct Rollback(Option<Arc<Call>>);
-impl Drop for Rollback {
+pub(super) struct Admission {
+    call: Arc<Call>,
+    ready: oneshot::Receiver<Result<(), ChannelError>>,
+    accepted: bool,
+}
+
+impl Admission {
+    pub(super) async fn wait(mut self) -> Result<Arc<VoiceSession>, ChannelError> {
+        (&mut self.ready).await??;
+        self.accepted = true;
+        Ok(Arc::clone(&self.call.provider))
+    }
+}
+impl Drop for Admission {
     fn drop(&mut self) {
-        if let Some(call) = self.0.take() {
-            call.end(End::Local);
+        if !self.accepted {
+            self.call.end(End::Local);
         }
+    }
+}
+
+fn capture_rate(session: &VoiceSession) -> Result<u32, ChannelError> {
+    match lock(&session.metadata).get("transport_sample_rate") {
+        None | Some(serde_json::Value::Null) => Ok(16_000),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| "invalid transport sample rate".into()),
     }
 }
 
@@ -73,6 +98,7 @@ impl Inner {
         backend: Arc<VoiceSession>,
         participant: Option<ParticipantId>,
         output: mpsc::Sender<VideoFrame>,
+        runtime: tokio::runtime::Handle,
     ) -> Result<Arc<Call>, ChannelError> {
         let provider = Arc::new(VoiceSession::new(
             backend.id.clone(),
@@ -91,7 +117,7 @@ impl Inner {
             .options
             .video_backend
             .as_ref()
-            .and_then(|b| b.get_session(&backend.id))
+            .and_then(|b| b.for_call(&backend).ok().flatten())
             .filter(|s| {
                 s.room_id == backend.room_id
                     && s.channel_id == backend.channel_id
@@ -109,6 +135,8 @@ impl Inner {
         ));
         Ok(Arc::new(Call {
             provider,
+            input_rate: capture_rate(&backend)?,
+            accepting_audio: AtomicBool::new(false),
             backend,
             track,
             source,
@@ -117,42 +145,40 @@ impl Inner {
             avatar: AtomicBool::new(false),
             frames: AtomicU64::default(),
             audio: AtomicU64::default(),
-            runtime: tokio::runtime::Handle::current(),
+            runtime,
             ending: watch::channel(None).0,
             finished: watch::channel(None).0,
         }))
     }
 
-    pub(super) async fn connect(
+    // A hangup can arrive as soon as the transport's ready callback returns,
+    // even when this ID is still waiting for a previous provider disconnect.
+    pub(super) fn begin(
         self: &Arc<Self>,
         backend: Arc<VoiceSession>,
         participant: Option<ParticipantId>,
-    ) -> Result<Arc<VoiceSession>, ChannelError> {
+        runtime: &tokio::runtime::Handle,
+    ) -> Result<Admission, ChannelError> {
         let (output, frames) = mpsc::channel(8);
-        let call = loop {
-            let next = self.prepare(Arc::clone(&backend), participant.clone(), output.clone())?;
-            let previous = {
-                let mut state = lock(&self.state);
-                if state.closed {
-                    return Err("realtime bridge closed".into());
-                }
-                match state.calls.get(&backend.id) {
-                    None => {
-                        state.calls.insert(backend.id.clone(), Arc::clone(&next));
-                        break next;
-                    }
-                    Some(old) if old.live() => return Err("session id in use".into()),
-                    Some(old) => Arc::clone(old),
-                }
-            };
-            wait(&previous.finished).await?;
+        let call = self.prepare(backend, participant, output, runtime.clone())?;
+        let previous = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return Err("realtime bridge closed".into());
+            }
+            let id = &call.backend.id;
+            if state.calls.get(id).is_some_and(|old| old.live()) {
+                return Err("session id in use".into());
+            }
+            state.calls.insert(id.clone(), Arc::clone(&call))
         };
-        let mut guard = Rollback(Some(Arc::clone(&call)));
         let (ready, rx) = oneshot::channel();
-        tokio::spawn(Arc::clone(self).run(Arc::clone(&call), ready, frames));
-        rx.await??;
-        guard.0 = None;
-        Ok(Arc::clone(&call.provider))
+        runtime.spawn(Arc::clone(self).run(Arc::clone(&call), ready, frames, previous));
+        Ok(Admission {
+            call,
+            ready: rx,
+            accepted: false,
+        })
     }
 
     async fn run(
@@ -160,13 +186,23 @@ impl Inner {
         call: Arc<Call>,
         ready: oneshot::Sender<Result<(), ChannelError>>,
         frames: mpsc::Receiver<VideoFrame>,
+        previous: Option<Arc<Call>>,
     ) {
+        // Keep the chain intact even if this call ends before it can start.
+        let predecessor = match previous {
+            Some(old) => wait(&old.finished).await,
+            None => Ok(()),
+        };
         let mut attempted = false;
         let writer = tokio::spawn(Arc::clone(&self).write_video(Arc::clone(&call), frames));
-        let result = tokio::select! {
-        biased;
-        ()=call.ended()=>Err("call ended during negotiation".into()),
-        result=self.negotiate(&call,&mut attempted)=>result,
+        let result = if let Err(error) = predecessor {
+            Err(error)
+        } else {
+            tokio::select! {
+                biased;
+                () = call.ended() => Err("call ended during negotiation".into()),
+                result = self.negotiate(&call, &mut attempted) => result,
+            }
         };
         let failure = match result {
             Ok(()) if call.live() => {
@@ -210,7 +246,16 @@ impl Inner {
             Ok(())
         };
         drop(writer.await);
-        lock(&self.state).calls.remove(&call.backend.id);
+        {
+            let mut state = lock(&self.state);
+            if state
+                .calls
+                .get(&call.backend.id)
+                .is_some_and(|s| Arc::ptr_eq(s, &call))
+            {
+                state.calls.remove(&call.backend.id);
+            }
+        }
         drop(call.finished.send_replace(Some(result)));
         if let Some((sender, error)) = failure {
             drop(sender.send(Err(error)));
@@ -226,6 +271,7 @@ impl Inner {
         let options = ConnectOptions {
             system_prompt: self.options.system_prompt.clone(),
             voice: self.options.voice.clone(),
+            input_sample_rate: call.input_rate,
             output_sample_rate: self.options.provider_sample_rate,
             ..Default::default()
         };
@@ -233,9 +279,10 @@ impl Inner {
             return Err("invalid provider sample rate".into());
         }
         *attempted = true;
+        call.accepting_audio.store(true, Ordering::Release);
         tokio::select! {
-        result=self.provider.connect(Arc::clone(&call.provider),&options)=>result,
-        ()=self.placeholder(call)=>unreachable!(),
+            result = self.provider.connect(Arc::clone(&call.provider), &options) => result,
+            () = self.placeholder(call) => unreachable!(),
         }
     }
 
