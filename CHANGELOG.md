@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add ordered video overlays and live subtitles with optional room selection. Renderers plug into the RGB24 video filter.
+
 - `PlaybackDenoiserProvider` suppresses stereo playback in local microphone audio. `DenoisedVadProvider` can run detection on a copy while keeping the recognition audio aligned.
 - `TtsProvider` can opt into streaming dialogue from complete scripts and incoming lines. The sentence adapter forwards both methods. `check_dialogue` and `dialogue_transcript` share validation and transcript formatting with providers.
 

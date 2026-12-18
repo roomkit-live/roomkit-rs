@@ -1,6 +1,7 @@
 //! Standalone §12.8 scenarios through the public channel and backend.
 mod backend;
 mod hooks;
+mod overlay;
 mod stages;
 use crate::{
     calls::{Called, Unreadable, field, optional},
@@ -19,6 +20,7 @@ use std::sync::Arc;
 pub(crate) struct Fixture {
     backend: Arc<backend::Transport>,
     stages: Arc<stages::Stages>,
+    pixel: Arc<overlay::Pixel>,
     room: RoomId,
 }
 pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
@@ -34,6 +36,8 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
             "filters",
             "detections",
             "object_frames",
+            "overlays",
+            "subtitles",
             "bridge",
             "recorder",
         ]),
@@ -69,8 +73,10 @@ fn bridge(spec: &Value) -> Result<Option<VideoBridgeConfig>, String> {
 async fn open(run: &Run, id: &ChannelId, spec: &Value) -> Result<Called, String> {
     let stages = Arc::new(stages::Stages::new(spec)?);
     let backend = Arc::new(backend::Transport::default());
+    let mut pipeline = stages.config(spec)?;
+    let pixel = overlay::install(run, spec, &mut pipeline)?;
     let options = VideoChannelOptions {
-        pipeline: Some(stages.config(spec)?),
+        pipeline: Some(pipeline),
         vision: stages
             .vision
             .as_ref()
@@ -99,6 +105,7 @@ async fn open(run: &Run, id: &ChannelId, spec: &Value) -> Result<Called, String>
         Fixture {
             backend,
             stages,
+            pixel,
             room: room.clone(),
         },
     );
@@ -165,6 +172,7 @@ async fn replace(
 fn read(run: &Run, id: &ChannelId, f: &Fixture) -> Value {
     run.drain_events();
     let mut result = f.stages.read();
+    result["rendered"] = json!(lock(&f.pixel.0).clone());
     f.backend.read(&mut result);
     result["vision"] = Value::Array(
         lock(&run.observed)

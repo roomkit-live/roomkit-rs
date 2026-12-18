@@ -44,7 +44,7 @@ builtin_payloads = ["roomkit::model::Visibility::Channels"]
 # The Python packages a Rust module's items are looked for in, in order. A
 # module not listed takes its closest listed parent's.
 [rules.packages]
-"roomkit::video" = ["roomkit.video", "roomkit.video.pipeline", "roomkit.video.pipeline.encoder", "roomkit"]
+"roomkit::video" = ["roomkit.video", "roomkit.video.pipeline", "roomkit.video.pipeline.encoder", "roomkit.video.pipeline.overlay", "roomkit"]
 "roomkit::recorder" = ["roomkit.recorder"]
 "roomkit::sources" = ["roomkit.sources"]
 roomkit = ["roomkit"]
@@ -2672,3 +2672,25 @@ rust = "roomkit::video::MockAvatarProvider"
 members = ["feed_count", "total_audio_bytes", "flush_count", "idle_count"]
 approved = "2026-12-15"
 reason = "language: synchronized accessors read the Python test avatar's instance counters."
+
+[[exception]]
+rust = "roomkit::video::OverlayContent"
+approved = "2026-12-17"
+reason = "language: A tagged union distinguishes text or markup from PNG or JPEG bytes."
+
+[[exception]]
+rust = "roomkit::video::OverlayUpdate"
+approved = "2026-12-17"
+reason = "language: Optional fields represent the keyword arguments to update_overlay."
+
+[[exception]]
+rust = "roomkit::video::OverlayFilter::new"
+params = ["renderers"]
+approved = "2026-12-17"
+reason = "language: The empty vector or OverlayFilter::default() supplies no renderers."
+
+[[exception]]
+rust = "roomkit::video::SubtitleManager::new"
+params = ["overlay_filter"]
+approved = "2026-12-17"
+reason = "The SDK accepts a supplied filter. The provider's subtitle_overlay helper constructs a default text renderer without introducing a font dependency into RoomKit."

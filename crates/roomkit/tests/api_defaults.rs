@@ -2936,3 +2936,21 @@ fn local_playback_defaults() {
     // roomkit.voice.DenoisedVADProvider.__init__(delay_ms) = 0
     assert_eq!(detection.delay_ms, 0);
 }
+
+#[test]
+fn subtitle_defaults() {
+    let options = roomkit::video::SubtitleManagerOptions::default();
+    // roomkit.video.pipeline.overlay.SubtitleManager.__init__(position) = <OverlayPosition.BOTTOM_CENTER: 'bottom-center'>
+    assert_eq!(
+        options.position,
+        roomkit::video::OverlayPosition::BottomCenter
+    );
+    // roomkit.video.pipeline.overlay.SubtitleManager.__init__(translate_fn) = None
+    assert!(options.translate_fn.is_none());
+    // roomkit.video.pipeline.overlay.SubtitleManager.__init__(max_lines) = 2
+    assert_eq!(options.max_lines, 2);
+    // roomkit.video.pipeline.overlay.SubtitleManager.__init__(style) = None
+    assert!(options.style.is_none());
+    // roomkit.video.pipeline.overlay.SubtitleManager.__init__(room_id) = None
+    assert!(options.room_id.is_none());
+}

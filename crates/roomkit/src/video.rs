@@ -18,6 +18,8 @@ pub use channel::{
 mod events;
 pub use events::*;
 mod models;
+mod overlay;
+pub use overlay::*;
 mod pipeline;
 mod recording;
 mod selection;

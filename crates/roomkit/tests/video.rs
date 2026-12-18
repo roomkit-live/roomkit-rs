@@ -7,6 +7,8 @@ mod call;
 mod callbacks;
 #[path = "video/overlap.rs"]
 mod overlap;
+#[path = "video/overlay.rs"]
+mod overlay;
 use roomkit::{
     ChannelError, RoomKit, RoomKitOptions, VideoChannel, VideoChannelOptions,
     model::{ChannelId, Metadata, ParticipantId, RoomId},
