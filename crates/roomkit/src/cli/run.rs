@@ -84,18 +84,46 @@ impl CliChannel {
         options: &CliRunOptions,
         input: &Reader,
     ) -> Result<(), ChannelError> {
-        self.read_lines(input, options, |message| async move {
-            kit.process_inbound(
-                message,
-                ProcessInboundOptions {
-                    room_id: Some(room_id.clone()),
-                    ..ProcessInboundOptions::default()
-                },
-            )
-            .await?;
-            Ok(())
-        })
-        .await
+        self.read_lines(input, options, |message| submit(kit, room_id, message))
+            .await
+    }
+
+    /// Submit one line from a custom terminal, using the same command, content,
+    /// visibility and room routing rules as [`run`](Self::run). Returns false for
+    /// a quit command. Await each call in input order.
+    ///
+    /// # Errors
+    /// Reports terminal I/O and inbound processing errors.
+    pub async fn submit_line<S: ConversationStore>(
+        &self,
+        kit: &RoomKit<S>,
+        room_id: &RoomId,
+        options: &CliRunOptions,
+        line: &str,
+    ) -> Result<bool, ChannelError> {
+        self.dispatch_line(options, line, |message| submit(kit, room_id, message))
+            .await
+    }
+
+    async fn dispatch_line<Fut>(
+        &self,
+        options: &CliRunOptions,
+        line: &str,
+        send: impl FnOnce(InboundMessage) -> Fut,
+    ) -> Result<bool, ChannelError>
+    where
+        Fut: Future<Output = Result<(), ChannelError>>,
+    {
+        let line = line.trim();
+        if matches!(line.to_ascii_lowercase().as_str(), "quit" | "exit" | "q") {
+            return Ok(false);
+        }
+        if !line.is_empty()
+            && let Some(message) = self.message(options, line).await?
+        {
+            send(message).await?;
+        }
+        Ok(true)
     }
 
     pub(super) async fn read_lines<F, Fut>(
@@ -122,14 +150,8 @@ impl CliChannel {
                 (self.output)("\n")?;
                 return Ok(());
             };
-            let line = line.trim();
-            if matches!(line.to_ascii_lowercase().as_str(), "quit" | "exit" | "q") {
+            if !self.dispatch_line(options, &line, &mut submit).await? {
                 return Ok(());
-            }
-            if !line.is_empty()
-                && let Some(message) = self.message(options, line).await?
-            {
-                submit(message).await?;
             }
         }
     }
@@ -189,4 +211,20 @@ impl CliChannel {
         }
         Ok(Some(message))
     }
+}
+
+async fn submit<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    room_id: &RoomId,
+    message: InboundMessage,
+) -> Result<(), ChannelError> {
+    kit.process_inbound(
+        message,
+        ProcessInboundOptions {
+            room_id: Some(room_id.clone()),
+            ..ProcessInboundOptions::default()
+        },
+    )
+    .await?;
+    Ok(())
 }

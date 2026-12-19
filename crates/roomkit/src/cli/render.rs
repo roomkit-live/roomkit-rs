@@ -1,6 +1,6 @@
 //! Per-delivery state. Never hold a stdout lock while waiting for a delta.
 
-use super::{CliChannel, terminal_text};
+use super::{CliChannel, CliStreamRenderer, terminal_text};
 use crate::StreamItem;
 use roomkit_core::model::{EventContent, EventType, RoomContext, RoomEvent, ToolCallStatus};
 use roomkit_core::rules::{
@@ -69,26 +69,40 @@ impl<'a> Renderer<'a> {
             tool: false,
         }
     }
-
-    pub(super) fn push(&mut self, item: StreamItem) -> io::Result<()> {
-        match item {
-            StreamItem::Thinking(delta) if self.channel.options.show_thinking => {
-                self.thought(&terminal_text(delta))
-            }
-            StreamItem::Text(delta) => self.answer(&terminal_text(delta)),
-            StreamItem::Row(row) if matches!(row.content, EventContent::ToolCall(_)) => {
-                self.end_thought()?;
-                self.tool = true;
-                (self.channel.output)(&terminal_text(activity(&row)))
-            }
-            StreamItem::Thinking(_)
-            | StreamItem::Row(_)
-            | StreamItem::LoopEnd(_)
-            | StreamItem::Usage(_) => Ok(()),
+    fn end_thought(&mut self) -> io::Result<()> {
+        if std::mem::take(&mut self.thinking) {
+            (self.channel.output)("\n")?;
         }
+        Ok(())
+    }
+}
+
+pub(super) fn push(
+    display: &mut dyn CliStreamRenderer,
+    item: StreamItem,
+    show_thinking: bool,
+) -> io::Result<()> {
+    match item {
+        StreamItem::Thinking(delta) if show_thinking => display.thinking(&terminal_text(delta)),
+        StreamItem::Text(delta) => display.text(&terminal_text(delta)),
+        StreamItem::Row(row) if matches!(row.content, EventContent::ToolCall(_)) => {
+            display.activity(&terminal_text(activity(&row)))
+        }
+        StreamItem::Thinking(_)
+        | StreamItem::Row(_)
+        | StreamItem::LoopEnd(_)
+        | StreamItem::Usage(_) => Ok(()),
+    }
+}
+
+impl CliStreamRenderer for Renderer<'_> {
+    fn activity(&mut self, line: &str) -> io::Result<()> {
+        self.end_thought()?;
+        self.tool = true;
+        (self.channel.output)(line)
     }
 
-    fn thought(&mut self, delta: &str) -> io::Result<()> {
+    fn thinking(&mut self, delta: &str) -> io::Result<()> {
         if self.thinking {
             return (self.channel.output)(delta);
         }
@@ -103,14 +117,7 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
-    fn end_thought(&mut self) -> io::Result<()> {
-        if std::mem::take(&mut self.thinking) {
-            (self.channel.output)("\n")?;
-        }
-        Ok(())
-    }
-
-    fn answer(&mut self, delta: &str) -> io::Result<()> {
+    fn text(&mut self, delta: &str) -> io::Result<()> {
         self.end_thought()?;
         if self.answering {
             return (self.channel.output)(delta);
@@ -123,7 +130,7 @@ impl<'a> Renderer<'a> {
         Ok(())
     }
 
-    pub(super) fn finish(mut self) -> io::Result<()> {
+    fn finish(mut self: Box<Self>) -> io::Result<()> {
         self.end_thought()?;
         if !self.answering && !self.tool {
             (self.channel.output)(&format!("\n{}", self.prefix))?;

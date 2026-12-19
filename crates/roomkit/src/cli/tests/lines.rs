@@ -186,7 +186,21 @@ async fn a_shared_terminal_sends_only_to_the_requested_room() {
     )
     .await
     .unwrap();
-    for (room, expected) in [(&first, vec![]), (&second, vec!["hello".to_owned()])] {
+    let options = CliRunOptions::default();
+    assert!(
+        cli.submit_line(&kit, &second, &options, "  next  ")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !cli.submit_line(&kit, &second, &options, " Quit ")
+            .await
+            .unwrap()
+    );
+    for (room, expected) in [
+        (&first, vec![]),
+        (&second, vec!["hello".to_owned(), "next".to_owned()]),
+    ] {
         let events = kit
             .get_timeline(room, GetTimelineOptions::default())
             .await

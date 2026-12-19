@@ -1,5 +1,6 @@
 //! The classic interactive terminal (RFC Appendix A.14).
 
+mod display;
 mod input;
 mod render;
 mod run;
@@ -17,6 +18,7 @@ use crate::model::{
 };
 use crate::{Channel, ChannelError, ChannelTraces, DeliveryStream};
 
+pub use display::{CliRenderer, CliStreamRenderer};
 pub use run::CliRunOptions;
 
 type Label = dyn Fn(&str) -> String + Send + Sync;
@@ -88,6 +90,7 @@ pub struct CliChannel {
     color: bool,
     traces: ChannelTraces,
     output: Arc<Output>,
+    renderer: Option<Arc<dyn CliRenderer>>,
 }
 
 impl std::fmt::Debug for CliChannel {
@@ -103,23 +106,41 @@ impl CliChannel {
     ///
     /// # Errors
     ///
-    /// Rejects the optional Markdown and console renderers (RMK-2692).
+    /// Markdown and a pinned prompt require [a renderer](Self::with_renderer).
     pub fn new(options: CliChannelOptions) -> Result<Self, ChannelError> {
         if options.console || options.markdown {
             return Err("CLI console and Markdown require an advanced terminal renderer".into());
         }
-        Ok(Self {
+        Ok(Self::terminal(options, None))
+    }
+
+    /// Routes messages and streamed replies to the supplied terminal renderer
+    /// (RFC Appendix A.14). The renderer owns presentation, including Markdown.
+    /// For a custom input loop, pass each line to [`submit_line`](Self::submit_line).
+    #[must_use]
+    pub fn with_renderer(options: CliChannelOptions, renderer: Arc<dyn CliRenderer>) -> Self {
+        Self::terminal(options, Some(renderer))
+    }
+
+    fn terminal(options: CliChannelOptions, renderer: Option<Arc<dyn CliRenderer>>) -> Self {
+        let output: Arc<Output> = if let Some(display) = renderer.clone() {
+            Arc::new(move |text| display.write(text))
+        } else {
+            Arc::new(|text| {
+                let mut out = io::stdout().lock();
+                out.write_all(text.as_bytes())?;
+                out.flush()
+            })
+        };
+        Self {
             color: options
                 .use_color
                 .unwrap_or_else(|| io::stdout().is_terminal()),
             options,
             traces: ChannelTraces::default(),
-            output: Arc::new(|text| {
-                let mut out = io::stdout().lock();
-                out.write_all(text.as_bytes())?;
-                out.flush()
-            }),
-        })
+            output,
+            renderer,
+        }
     }
 
     fn print(
@@ -134,7 +155,12 @@ impl CliChannel {
             }
             let label = terminal_text(self.speaker(event, context));
             let text = terminal_text(body);
-            if !text.is_empty() {
+            if text.is_empty() {
+                return Ok(ChannelOutput::empty());
+            }
+            if let Some(display) = &self.renderer {
+                display.message(&label, &text)?;
+            } else {
                 let prefix = self.colorize(&self.options.agent_color, &format!("{label}:"));
                 (self.output)(&format!("\n{prefix} {text}\n\n"))?;
             }
@@ -214,10 +240,13 @@ impl Channel for CliChannel {
         if event.source.channel_id == self.options.channel_id {
             return Ok(ChannelOutput::empty());
         }
-        let label = self.speaker(&event, &context);
-        let mut renderer = render::Renderer::new(self, &label);
+        let label = terminal_text(self.speaker(&event, &context));
+        let mut renderer: Box<dyn CliStreamRenderer + '_> = match &self.renderer {
+            Some(display) => display.stream(&label)?,
+            None => Box::new(render::Renderer::new(self, &label)),
+        };
         while let Some(item) = text_stream.next().await {
-            renderer.push(item?)?;
+            render::push(renderer.as_mut(), item?, self.options.show_thinking)?;
         }
         renderer.finish()?;
         Ok(ChannelOutput::empty())

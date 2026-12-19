@@ -49,7 +49,7 @@
 
 mod channel;
 mod cli;
-pub use cli::{CliChannel, CliChannelOptions, CliRunOptions};
+pub use cli::{CliChannel, CliChannelOptions, CliRenderer, CliRunOptions, CliStreamRenderer};
 mod websocket;
 /// Transport messages exposed by built-in channels.
 pub mod channels {

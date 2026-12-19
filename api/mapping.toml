@@ -2790,3 +2790,19 @@ rust = "roomkit_ai::vision::MockVisionProvider"
 members = ["calls"]
 approved = "2026-12-18"
 reason = "language: synchronized accessors snapshot the Python mock’s instance attributes."
+
+[[exception]]
+rust = "roomkit::CliChannel"
+members = ["with_renderer", "submit_line"]
+approved = "2026-12-19"
+reason = "language: an external Rust terminal supplies the renderer and hands lines to the same router as run. Python imports the optional console inside CLIChannel."
+
+[[exception]]
+rust = "roomkit::CliRenderer"
+approved = "2026-12-19"
+reason = "language: this trait supplies Python's optional terminal display across the provider crate boundary."
+
+[[exception]]
+rust = "roomkit::CliStreamRenderer"
+approved = "2026-12-19"
+reason = "language: each delivery owns one display until finish or drop, like the renderer Python constructs per stream."

@@ -1,6 +1,7 @@
 //! Python: `tests/test_cli_channel.py`, classic input and output.
 
 mod lines;
+mod renderer;
 
 use std::sync::Mutex;
 
@@ -230,10 +231,16 @@ fn person_labels_use_the_participant_on_the_sending_channel() {
 fn tools_and_thinking_do_not_duplicate_an_answer() {
     let (mut cli, output) = terminal();
     let mut hidden = render::Renderer::new(&cli, "Agent");
-    hidden.push(StreamItem::Thinking("hidden".into())).unwrap();
+    render::push(
+        &mut hidden,
+        StreamItem::Thinking("hidden".into()),
+        cli.options.show_thinking,
+    )
+    .unwrap();
     assert!(output.lock().unwrap().is_empty());
     cli.options.show_thinking = true;
     let mut stream = render::Renderer::new(&cli, "Agent");
+    let mut push = |item| render::push(&mut stream, item, cli.options.show_thinking);
     let mut tool = ToolCallContent::new("search", "id");
     tool.arguments
         .insert("value".into(), serde_json::json!([0.00001]));
@@ -241,26 +248,22 @@ fn tools_and_thinking_do_not_duplicate_an_answer() {
     let mut start = event("ai", "");
     start.r#type = EventType::ToolCallStart;
     start.content = EventContent::ToolCall(tool.clone());
-    stream.push(StreamItem::Thinking("\n  ".into())).unwrap();
-    stream.push(StreamItem::Thinking("  plan".into())).unwrap();
-    stream.push(StreamItem::Text(" ".into())).unwrap();
-    stream
-        .push(StreamItem::Row(Box::new(start.clone())))
-        .unwrap();
+    push(StreamItem::Thinking("\n  ".into())).unwrap();
+    push(StreamItem::Thinking("  plan".into())).unwrap();
+    push(StreamItem::Text(" ".into())).unwrap();
+    push(StreamItem::Row(Box::new(start.clone()))).unwrap();
     tool.status = ToolCallStatus::Completed;
     tool.duration_ms = Some(42);
     start.r#type = EventType::ToolCallEnd;
     start.content = EventContent::ToolCall(tool);
-    stream.push(StreamItem::Row(Box::new(start))).unwrap();
+    push(StreamItem::Row(Box::new(start))).unwrap();
     assert_eq!(
         &*output.lock().unwrap(),
         "\n💭 plan\n\n🔧 search {\"city\": \"Québec\", \"value\": [1e-05]}\n\n✓ search (42 ms)\n"
     );
-    stream.push(StreamItem::Text(" Done".into())).unwrap();
+    push(StreamItem::Text(" Done".into())).unwrap();
     assert!(output.lock().unwrap().ends_with("Agent: Done"));
-    stream
-        .push(StreamItem::Row(Box::new(event("ai", "Done"))))
-        .unwrap();
-    stream.finish().unwrap();
+    push(StreamItem::Row(Box::new(event("ai", "Done")))).unwrap();
+    Box::new(stream).finish().unwrap();
     assert_eq!(output.lock().unwrap().matches("Done").count(), 1);
 }
