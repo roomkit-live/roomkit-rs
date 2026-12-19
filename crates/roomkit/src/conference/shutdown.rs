@@ -241,17 +241,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         issues
     }
     async fn close_vision(&self, issues: &mut Outcome) {
-        let (provider, pipeline, users) = {
+        let (provider, pipeline, users, stages) = {
             let mut state = self.state();
             let video = &mut state.media.video;
             (
                 video.provider.take(),
                 std::sync::Arc::clone(&video.pipeline),
                 std::mem::take(&mut video.users),
+                std::mem::take(&mut video.stages),
             )
         };
         let close = async {
             users.closed().await;
+            stages.closed().await;
             let result = pipeline.aclose().await;
             if let Some(vision) = provider {
                 vision.close().await?;

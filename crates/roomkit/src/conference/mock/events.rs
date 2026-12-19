@@ -188,6 +188,12 @@ impl MockConferenceBackend {
             let track = state.tracks.remove(track_id)?;
             state.subscriptions.remove(track_id);
             state.track_formats.remove(track_id);
+            if let Some(owner) = state.participants.get_mut(&track.room_id).and_then(|r| {
+                r.iter_mut()
+                    .find(|p| p.participant_id == track.participant_id)
+            }) {
+                owner.tracks.retain(|t| t.id != track_id);
+            }
             track
         };
         emit!(self, "track_unpublished", unpublished, track.room_id, track);

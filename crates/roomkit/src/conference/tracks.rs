@@ -1,5 +1,7 @@
 //! Subscribe only while the bot, binding and publication are all current.
-use super::{ConferenceChannel, ConferenceTrack, TrackKind, lane::ConferenceLane};
+use super::{
+    ConferenceChannel, ConferenceTrack, TrackKind, lane::ConferenceLane, observations::Snapshot,
+};
 use crate::{ChannelError, ConversationStore, model::RoomId, voice::AudioFrame};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::watch;
@@ -14,7 +16,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .collect()
     }
 
-    pub(super) fn reserve(&self, track: &ConferenceTrack) -> Option<Pending<S>> {
+    pub(super) fn observe(&self, room: &RoomId) -> Snapshot {
+        self.state()
+            .rooms
+            .get_mut(room)
+            .map(|a| a.meeting.video.observations.start())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn reserve(
+        &self,
+        track: &ConferenceTrack,
+        snapshot: &Snapshot,
+    ) -> Option<Pending<S>> {
         let mut state = self.state();
         if !state.media.consumes(track.kind)
             || track.participant_id.as_str() == self.0.options.bot_identity
@@ -35,6 +49,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         Some(Pending {
             channel: self.clone(),
             track: track.clone(),
+            snapshot: snapshot.clone(),
             token,
         })
     }
@@ -101,6 +116,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
             };
+            a.meeting.video.observations.left(publisher);
             let ids = a
                 .meeting
                 .tracks
@@ -125,6 +141,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
             };
+            a.meeting.video.observations.removed(id);
             a.meeting.video.remove(id);
             a.meeting.model.mixer.remove(id);
             a.meeting.pending.remove(id);
@@ -209,6 +226,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
         self.restart_video(room);
         self.start_missing_lanes(room);
+        let snapshot = self.observe(room);
         let people = {
             let _lease = self.0.operations.read().await;
             self.activity(room, lifetime)?;
@@ -217,7 +235,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         for track in people.into_iter().flat_map(|p| p.tracks) {
             if &track.room_id == room
                 && self.activity(room, lifetime).is_ok()
-                && let Some(token) = self.reserve(&track)
+                && let Some(token) = self.reserve(&track, &snapshot)
             {
                 self.subscribe(token, lifetime).await?;
             }
@@ -229,6 +247,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 pub(super) struct Pending<S: ConversationStore> {
     channel: ConferenceChannel<S>,
     track: ConferenceTrack,
+    snapshot: Snapshot,
     token: Arc<()>,
 }
 impl<S: ConversationStore> Pending<S> {
@@ -240,29 +259,36 @@ impl<S: ConversationStore> Pending<S> {
                 .is_some_and(|t| Arc::ptr_eq(t, &self.token))
     }
     fn current(&self) -> bool {
-        self.channel
-            .state()
-            .rooms
-            .get(&self.track.room_id)
-            .is_some_and(|a| self.owns(a))
+        self.snapshot.muted(&self.track).is_some()
+            && self
+                .channel
+                .state()
+                .rooms
+                .get(&self.track.room_id)
+                .is_some_and(|a| self.owns(a))
     }
     fn accept(&self, bot: &Arc<super::BotSession>) -> bool {
         let mut state = self.channel.state();
         if !state.media.consumes(self.track.kind) {
             return false;
         }
+        let state = &mut *state;
         let pipeline = state.media.pipeline.clone();
-        let video = Arc::clone(&state.media.video.pipeline);
         let Some(a) = state.rooms.get_mut(&self.track.room_id).filter(|a| {
             self.owns(a) && a.meeting.bot.as_ref().is_some_and(|b| Arc::ptr_eq(b, bot))
         }) else {
             return false;
         };
-        a.meeting
-            .tracks
-            .insert(self.track.id.clone(), self.track.clone());
-        if self.track.kind != TrackKind::Audio {
-            a.meeting.video.start(&self.channel, &self.track, &video);
+        let mut track = self.track.clone();
+        let Some(muted) = self.snapshot.muted(&track) else {
+            return false;
+        };
+        track.muted = muted;
+        a.meeting.tracks.insert(track.id.clone(), track.clone());
+        if track.kind != TrackKind::Audio {
+            a.meeting
+                .video
+                .start(&self.channel, &track, &state.media.video);
         } else if let Some(pipe) = pipeline {
             a.meeting.lanes.insert(
                 self.track.id.clone(),

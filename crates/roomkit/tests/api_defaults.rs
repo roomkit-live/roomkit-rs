@@ -2640,7 +2640,7 @@ fn conference_vision_defaults_match_python() {
     // roomkit.ConferenceChannel.__init__(vision_kinds) = None
     assert!(options.vision_kinds.is_none());
     // roomkit.ConferenceChannel.__init__(vision_interval_ms) = 2000
-    assert_eq!(options.vision_interval_ms, 2_000);
+    assert_eq!(options.vision_interval_ms, 2_000.0);
     // roomkit.ConferenceChannel.__init__(max_concurrent_analyses) = 2
     assert_eq!(options.max_concurrent_analyses, 2);
 }

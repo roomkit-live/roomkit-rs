@@ -22,6 +22,7 @@ pub(super) struct Vision {
     pub pipeline: Arc<VideoPipeline>,
     pub kinds: Vec<TrackKind>,
     pub users: watch::Sender<()>,
+    pub stages: watch::Sender<()>,
 }
 
 impl Vision {
@@ -35,6 +36,9 @@ impl Vision {
             return Err(RoomKitError::Value(
                 "vision_kinds must select video or screen_share".into(),
             ));
+        }
+        if !options.vision_interval_ms.is_finite() || options.vision_interval_ms < 0. {
+            return Err(RoomKitError::Value("invalid vision_interval_ms".into()));
         }
         if !(1..=Semaphore::MAX_PERMITS).contains(&options.max_concurrent_analyses) {
             return Err(RoomKitError::Value(
@@ -59,12 +63,14 @@ impl Vision {
             pipeline: Arc::new(VideoPipeline::new(config)),
             kinds,
             users: watch::Sender::new(()),
+            stages: watch::Sender::new(()),
         })
     }
 }
 
 #[derive(Default)]
 pub(super) struct VideoTracks {
+    pub observations: super::observations::Observations,
     lanes: BTreeMap<String, Lane>,
     slots: Option<Arc<Semaphore>>,
     view: Option<View>,
@@ -73,6 +79,7 @@ pub(super) struct VideoTracks {
 struct Lane {
     session: Arc<VideoSession>,
     feed: watch::Sender<Option<VideoFrame>>,
+    active: watch::Receiver<()>,
     // Dropping the sender cancels a queued or in-flight analysis.
     _stop: oneshot::Sender<()>,
 }
@@ -83,6 +90,7 @@ impl VideoTracks {
     }
 
     pub(super) fn clear(&mut self) {
+        self.observations.revoke();
         self.lanes.clear();
         self.view = None;
     }
@@ -103,7 +111,7 @@ impl VideoTracks {
         &mut self,
         ch: &ConferenceChannel<S>,
         track: &ConferenceTrack,
-        pipeline: &Arc<VideoPipeline>,
+        vision: &Vision,
     ) {
         if track.muted || self.lanes.contains_key(&track.id) {
             return;
@@ -128,9 +136,11 @@ impl VideoTracks {
             track: track.clone(),
             session: Arc::clone(&session),
             slots: Arc::clone(slots),
-            pipeline: Arc::clone(pipeline),
+            pipeline: Arc::clone(&vision.pipeline),
         };
         let weak = Arc::downgrade(&ch.0);
+        let (drain, active) = watch::channel(());
+        let stages = vision.stages.subscribe();
         tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -138,13 +148,17 @@ impl VideoTracks {
                 () = worker.run(weak, frames) => {}
             }
             worker.session.state.send_replace(VideoSessionState::Ended);
+            // A synchronous decoder can still be using the session on another thread.
+            drain.closed().await;
             worker.pipeline.reset(&worker.session.id);
+            drop(stages);
         });
         self.lanes.insert(
             track.id.clone(),
             Lane {
                 session,
                 feed,
+                active,
                 _stop: stop,
             },
         );
@@ -188,12 +202,16 @@ impl Worker {
             let now = frame
                 .timestamp_ms
                 .unwrap_or_else(|| epoch.elapsed().as_secs_f64() * 1000.);
-            let interval = f64::from(ch.0.options.vision_interval_ms);
-            if last.is_some_and(|t| (0.0..interval).contains(&(now - t))) {
+            let interval = ch.0.options.vision_interval_ms;
+            if interval > 0. && last.is_some_and(|t| now - t < interval) {
                 continue;
             }
-            last = Some(now);
             self.analyze(&ch, &frame).await;
+            last = Some(
+                frame
+                    .timestamp_ms
+                    .unwrap_or_else(|| epoch.elapsed().as_secs_f64() * 1000.),
+            );
         }
     }
 
@@ -279,6 +297,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Some(a) = state.rooms.get_mut(&track.room_id) else {
             return;
         };
+        a.meeting.video.observations.mute(track, muted);
         let Some(t) = a.meeting.tracks.get_mut(&track.id) else {
             return;
         };
@@ -289,7 +308,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         if muted {
             a.meeting.video.remove(&track.id);
         } else if a.collecting && state.media.consumes(t.kind) {
-            a.meeting.video.start(self, t, &state.media.video.pipeline);
+            a.meeting.video.start(self, t, &state.media.video);
         }
     }
 
@@ -301,15 +320,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         };
         for track in a.meeting.tracks.values() {
             if track.kind != TrackKind::Audio && state.media.consumes(track.kind) {
-                a.meeting
-                    .video
-                    .start(self, track, &state.media.video.pipeline);
+                a.meeting.video.start(self, track, &state.media.video);
             }
         }
     }
 
     pub(super) fn video(&self, track: &ConferenceTrack, frame: VideoFrame) {
-        let (session, feed, pipeline) = {
+        let (session, feed, pipeline, _active) = {
             let state = self.state();
             let Some(a) = state.rooms.get(&track.room_id).filter(|a| a.collecting) else {
                 return;
@@ -330,13 +347,21 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 Arc::clone(&lane.session),
                 lane.feed.clone(),
                 Arc::clone(&state.media.video.pipeline),
+                lane.active.clone(),
             )
         };
         let processed = pipeline.process_inbound(&session.id, frame);
         for event in pipeline.drain_events(&session.id) {
             if let Some(mut data) = event.data
                 && let Ok(kit) = self.kit()
-                && !feed.is_closed()
+                && self.state().rooms.get(&track.room_id).is_some_and(|a| {
+                    a.collecting
+                        && a.meeting
+                            .video
+                            .lanes
+                            .get(&track.id)
+                            .is_some_and(|lane| Arc::ptr_eq(&lane.session, &session))
+                })
             {
                 data.session = Some(Arc::clone(&session));
                 kit.inner

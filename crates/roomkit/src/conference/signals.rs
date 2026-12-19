@@ -165,6 +165,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         track: ConferenceTrack,
     ) -> Result<(), ChannelError> {
         let room = &track.room_id;
+        let snapshot = self.observe(room);
         let Ok(lifetime) = self.attachment(room) else {
             return Ok(());
         };
@@ -180,7 +181,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             self.mute_video(&track, matches!(signal, Signal::Muted));
         }
         let token = if matches!(signal, Signal::Published) {
-            self.reserve(&track)
+            self.reserve(&track, &snapshot)
         } else {
             None
         };

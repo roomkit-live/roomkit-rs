@@ -23,7 +23,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             })
             .collect();
         for (id, sessions) in &state.leaving {
-            let room=rooms.entry(id.to_string()).or_insert_with(||json!({"detaching":true,"collecting":false,"active_lanes":0,"stt_active":false,"recording_active":false,"realtime_active":false}));
+            let room=rooms.entry(id.to_string()).or_insert_with(||json!({"detaching":true,"collecting":false,"active_lanes":0,"vision_active":false,"stt_active":false,"recording_active":false,"realtime_active":false}));
             room["bot_present"] = json!(true);
             room["leaving_session_ids"] = json!(sessions.keys().collect::<Vec<_>>());
             room["leave_failed"] = json!(

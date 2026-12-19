@@ -28,6 +28,7 @@ mod recording;
 pub use recording::{
     ConferenceRecordingConfig, ConferenceRecordingStarted, ConferenceRecordingStopped,
 };
+mod observations;
 mod session;
 mod shutdown;
 mod signals;
@@ -75,7 +76,7 @@ pub struct ConferenceChannelOptions {
     /// Decode, resize, transform and filter before sampling.
     pub video_pipeline: Option<crate::video::VideoPipelineConfig>,
     /// Minimum sampling interval per publication, in milliseconds (default 2000).
-    pub vision_interval_ms: u32,
+    pub vision_interval_ms: f64,
     /// Camera and screen share by default.
     pub vision_kinds: Option<Vec<TrackKind>>,
     /// Concurrent vision requests per room (default 2).
@@ -125,7 +126,7 @@ impl Default for ConferenceChannelOptions {
             interruption: None,
             vision: None,
             video_pipeline: None,
-            vision_interval_ms: 2_000,
+            vision_interval_ms: 2_000.,
             vision_kinds: None,
             max_concurrent_analyses: 2,
             stt: None,

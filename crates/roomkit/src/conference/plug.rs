@@ -171,12 +171,21 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             (provider, std::mem::take(&mut state.media.video.users))
         };
+        // A hook may unplug its own source. Cancelling that worker must
+        // not cancel the retirement of the provider it already removed.
+        let close = self.0.options.close_providers.then(|| {
+            tokio::spawn(async move {
+                users.closed().await;
+                if provider.close().await.is_err() {
+                    tracing::warn!("conference vision provider close failed");
+                }
+            })
+        });
         self.refresh_rooms(Change::Unplug).await;
-        if self.0.options.close_providers {
-            users.closed().await;
-            if provider.close().await.is_err() {
-                tracing::warn!("conference vision provider close failed");
-            }
+        if let Some(task) = close
+            && task.await.is_err()
+        {
+            tracing::warn!("conference vision provider close interrupted");
         }
     }
 

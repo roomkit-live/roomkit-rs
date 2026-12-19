@@ -228,7 +228,7 @@ async fn per_room_bound_and_latest_pending_frame() -> Result<(), ChannelError> {
     let mut m = Meeting::new(ConferenceChannelOptions {
         vision: Some(Arc::<Delayed>::clone(&vision)),
         max_concurrent_analyses: 1,
-        vision_interval_ms: 0,
+        vision_interval_ms: 0.,
         ..Default::default()
     })
     .await?;
@@ -306,15 +306,21 @@ async fn decode_precedes_per_track_sampling() -> Result<(), ChannelError> {
     .await?;
     let cam = m.publish(TrackKind::Video).await?;
     let screen = m.publish(TrackKind::ScreenShare).await?;
-    for (track, ts) in [(&cam, 0), (&cam, 1999), (&screen, 1999), (&cam, 2000)] {
+    for (track, ts) in [
+        (&cam, 0),
+        (&cam, 1999),
+        (&screen, 1999),
+        (&screen, 1),
+        (&cam, 2000),
+    ] {
         let mut encoded = frame(ts)?;
         encoded.codec = "h264".into();
         assert!(m.backend.simulate_video(track, &encoded).await);
-        if ts != 1999 || track.id == screen.id {
+        if ts == 0 || ts == 2000 || (track.id == screen.id && ts == 1999) {
             assert_eq!(m.result().await?.data["track_id"], track.id);
         }
     }
-    assert_eq!(decoder.0.load(std::sync::atomic::Ordering::Relaxed), 4);
+    assert_eq!(decoder.0.load(std::sync::atomic::Ordering::Relaxed), 5);
     let calls = vision.calls();
     assert_eq!(
         calls.iter().map(|v| v.sequence).collect::<Vec<_>>(),
@@ -349,5 +355,114 @@ fn refuse_encrypted_video_and_invalid_limits() -> Result<(), ChannelError> {
         );
         assert!(matches!(result, Err(roomkit::RoomKitError::Value(_))));
     }
+    Ok(())
+}
+
+// Python: tests/conference/test_conference_vision.py::test_departure_during_video_subscription
+#[tokio::test(start_paused = true)]
+async fn departure_during_video_subscription() -> Result<(), ChannelError> {
+    let m = Meeting::new(ConferenceChannelOptions {
+        vision: Some(Arc::new(MockVisionProvider::new(
+            MockVisionProviderOptions::default(),
+        ))),
+        ..Default::default()
+    })
+    .await?;
+    m.backend.delay("subscribe_track", 10.)?;
+    let publish = m.publish(TrackKind::Video);
+    tokio::pin!(publish);
+    tokio::select! {
+        biased;
+        _ = &mut publish => panic!("subscription did not wait"),
+        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+    }
+    m.backend.simulate_participant_left(&m.room, &m.alice).await;
+    let track = publish.await?;
+    assert!(!m.backend.subscriptions().contains(&track.id));
+    m.kit.close().await?;
+    Ok(())
+}
+
+// Python: tests/conference/test_conference_vision.py::test_unpublished_screen_is_not_recovered_by_hotplug
+#[tokio::test]
+async fn unplugged_screen_is_not_recovered_by_hotplug() -> Result<(), ChannelError> {
+    let m = Meeting::new(ConferenceChannelOptions::default()).await?;
+    let screen = m.publish(TrackKind::ScreenShare).await?;
+    m.backend.simulate_track_unpublished(&screen.id).await;
+    m.channel
+        .plug_vision(Arc::new(MockVisionProvider::new(
+            MockVisionProviderOptions::default(),
+        )))
+        .await?;
+    assert!(!m.backend.subscriptions().contains(&screen.id));
+    m.kit.close().await?;
+    Ok(())
+}
+
+struct HeldDecoder {
+    entered: Notify,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    events: mpsc::UnboundedSender<&'static str>,
+}
+
+impl roomkit::video::VideoDecoderProvider for HeldDecoder {
+    fn name(&self) -> &'static str {
+        "held-decoder"
+    }
+    fn decode(&self, _input: &VideoFrame) -> Result<Option<VideoFrame>, ChannelError> {
+        self.entered.notify_one();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))?;
+        self.events.send("decoded")?;
+        Ok(None)
+    }
+    fn reset_session(&self, _session_id: &str) {
+        drop(self.events.send("reset"));
+    }
+    fn close(&self) -> Result<(), ChannelError> {
+        self.events.send("closed")?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_frame_in_decode_holds_the_session_until_its_callback_returns() -> Result<(), ChannelError>
+{
+    let (events, mut history) = mpsc::unbounded_channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let decoder = Arc::new(HeldDecoder {
+        entered: Notify::new(),
+        release: std::sync::Mutex::new(wait),
+        events,
+    });
+    let m = Meeting::new(ConferenceChannelOptions {
+        vision: Some(Arc::new(MockVisionProvider::default())),
+        video_pipeline: Some(VideoPipelineConfig {
+            decoder: Some(Arc::<HeldDecoder>::clone(&decoder)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await?;
+    let cam = m.publish(TrackKind::Video).await?;
+    let id = cam.id.clone();
+    let mut encoded = frame(1)?;
+    encoded.codec = "h264".into();
+    let backend = Arc::clone(&m.backend);
+    let delivery = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(backend.simulate_video(&cam, &encoded))
+    });
+    tokio::time::timeout(Duration::from_secs(2), decoder.entered.notified()).await?;
+    m.backend.simulate_track_unpublished(&id).await;
+    tokio::task::yield_now().await;
+    release.send(())?;
+    assert!(delivery.await?);
+    m.channel.close().await?;
+    assert_eq!(history.try_recv()?, "decoded");
+    assert_eq!(history.try_recv()?, "reset");
+    assert_eq!(history.try_recv()?, "closed");
+    m.kit.close().await?;
     Ok(())
 }
