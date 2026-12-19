@@ -129,19 +129,31 @@ enum Media {
 }
 
 impl Media {
-    fn parse(
-        line: &str,
-        video: bool,
-        sections: &[(Media, Option<&str>)],
-    ) -> Result<Self, ChannelError> {
+    fn direction(self, answer: bool) -> &'static str {
+        match self {
+            Self::Video if answer => "recvonly",
+            Self::Video => "sendonly",
+            Self::Audio | Self::Data => "sendrecv",
+        }
+    }
+}
+
+struct Section<'a> {
+    kind: Media,
+    direction: Option<&'a str>,
+    disabled: bool,
+}
+
+impl Section<'_> {
+    fn parse(line: &str, video: bool, sections: &[Section<'_>]) -> Result<Self, ChannelError> {
         let mut parts = line.split(space).filter(|word| !word.is_empty());
         let kind = match parts.next() {
-            Some("audio") => Self::Audio,
-            Some("application") => Self::Data,
-            Some("video") if video => Self::Video,
+            Some("audio") => Media::Audio,
+            Some("application") => Media::Data,
+            Some("video") if video => Media::Video,
             _ => return Err(invalid("Unexpected WebRTC media section")),
         };
-        if sections.iter().any(|(seen, _)| *seen == kind) {
+        if sections.iter().any(|seen| seen.kind == kind) {
             return Err(invalid("Unexpected WebRTC media section"));
         }
         let (Some(port), Some(protocol)) = (parts.next(), parts.next()) else {
@@ -153,27 +165,22 @@ impl Media {
         }
         // Match Python's default integer conversion limit even when a
         // peer pads a small port number with leading zeroes.
-        if port.len() > 4_300
-            || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().unwrap_or(0) == 0
-        {
-            return Err(invalid("Disabled WebRTC media section"));
-        }
-        if kind == Self::Data
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|_| port.len() <= 4_300 && port.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| invalid("Invalid WebRTC media port"))?;
+        if kind == Media::Data
             && (!protocol.split('/').any(|p| p == "SCTP")
                 || !formats.any(|format| format == "webrtc-datachannel"))
         {
             return Err(invalid("Expected a WebRTC data channel"));
         }
-        Ok(kind)
-    }
-
-    fn direction(self, answer: bool) -> &'static str {
-        match self {
-            Self::Video if answer => "recvonly",
-            Self::Video => "sendonly",
-            Self::Audio | Self::Data => "sendrecv",
-        }
+        Ok(Self {
+            kind,
+            direction: None,
+            disabled: port == 0,
+        })
     }
 }
 
@@ -191,19 +198,28 @@ fn media(sdp: &str, video: bool, answer: bool) -> Result<Vec<Media>, ChannelErro
         return Err(invalid("Invalid WebRTC description"));
     }
     let mut default = None;
-    let mut sections: Vec<(Media, Option<&str>)> = Vec::new();
+    let mut sections = Vec::new();
     for line in lines {
         if let Some(line) = line.strip_prefix("m=") {
-            let kind = Media::parse(line, video, &sections)?;
-            sections.push((kind, None));
+            sections.push(Section::parse(line, video, &sections)?);
+        } else if !answer && line == "a=bundle-only" {
+            // Only the current offered section can use another section's port.
+            if let Some(section) = sections.last_mut() {
+                section.disabled = false;
+            }
         } else if let Some(direction @ ("sendonly" | "recvonly" | "sendrecv" | "inactive")) =
             line.strip_prefix("a=")
         {
-            let slot = sections.last_mut().map_or(&mut default, |(_, value)| value);
+            let slot = sections
+                .last_mut()
+                .map_or(&mut default, |section| &mut section.direction);
             if slot.replace(direction).is_some() {
                 return Err(invalid("Conflicting WebRTC directions"));
             }
         }
+    }
+    if sections.iter().any(|section| section.disabled) {
+        return Err(invalid("Disabled WebRTC media section"));
     }
     if sections.len() != 2 + usize::from(video) {
         return Err(invalid("Missing WebRTC media section"));
@@ -211,9 +227,9 @@ fn media(sdp: &str, video: bool, answer: bool) -> Result<Vec<Media>, ChannelErro
     let default = default.unwrap_or("sendrecv");
     if sections
         .iter()
-        .any(|(kind, dir)| dir.unwrap_or(default) != kind.direction(answer))
+        .any(|s| s.direction.unwrap_or(default) != s.kind.direction(answer))
     {
         return Err(invalid("Wrong WebRTC media direction"));
     }
-    Ok(sections.into_iter().map(|(kind, _)| kind).collect())
+    Ok(sections.into_iter().map(|s| s.kind).collect())
 }
