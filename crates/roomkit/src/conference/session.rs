@@ -128,15 +128,18 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 .and_then(crate::WeakRoomKit::upgrade)
                 .is_some_and(|kit| self.registered(&kit))
             && bot.room_id == *room
-            && let Some(a) = self
-                .state()
-                .rooms
-                .get_mut(room)
-                .filter(|a| lifetime.same_channel(&a.lifetime.subscribe()))
         {
-            a.meeting.bot = Some(Arc::clone(&bot));
-            a.meeting.grants = Some(grants);
-            return Ok(bot);
+            let mut state = self.state();
+            if state.media.needed()
+                && let Some(a) = state
+                    .rooms
+                    .get_mut(room)
+                    .filter(|a| lifetime.same_channel(&a.lifetime.subscribe()))
+            {
+                a.meeting.bot = Some(Arc::clone(&bot));
+                a.meeting.grants = Some(grants);
+                return Ok(bot);
+            }
         }
         self.depart(&bot).await;
         Err(RoomKitError::RoomNotAttached(room.clone()).into())

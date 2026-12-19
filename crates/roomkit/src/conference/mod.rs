@@ -358,7 +358,9 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
                 return Ok(());
             }
             a.collecting = collect;
-            if !collect {
+            // Before the first join there are no subscribed images to
+            // discard. The pending publication rechecks access at admission.
+            if !collect && a.meeting.bot.is_some() {
                 a.meeting.video.clear();
             }
             let lifetime = a.lifetime.subscribe();

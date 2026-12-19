@@ -70,13 +70,13 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     ) -> Result<(), ChannelError> {
         let track = &pending.track;
         let room = &track.room_id;
-        if !pending.current() {
+        if !self.state().media.consumes(track.kind) || !pending.current() {
             return Ok(());
         }
         let bot = self.connect(room, lifetime).await?;
         let _gate = pending.token.gate.lock().await;
         let _lease = self.0.operations.read().await;
-        if !pending.current() {
+        if !self.state().media.consumes(track.kind) || !pending.current() {
             return Ok(());
         }
         self.0.backend.subscribe_track(&bot, &track.id).await?;

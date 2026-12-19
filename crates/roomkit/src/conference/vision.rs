@@ -142,11 +142,7 @@ impl VideoTracks {
         let (drain, active) = watch::channel(());
         let stages = vision.stages.subscribe();
         tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = cancel => {},
-                () = worker.run(weak, frames) => {}
-            }
+            worker.run(weak, frames, cancel).await;
             worker.session.state.send_replace(VideoSessionState::Ended);
             // A synchronous decoder can still be using the session on another thread.
             drain.closed().await;
@@ -186,12 +182,18 @@ impl Worker {
         &self,
         weak: Weak<super::Inner<S>>,
         mut frames: watch::Receiver<Option<VideoFrame>>,
+        mut cancel: oneshot::Receiver<()>,
     ) {
         let epoch = Instant::now();
         let mut last = None;
         while frames.changed().await.is_ok() {
-            let Ok(_slot) = self.slots.acquire().await else {
-                return;
+            let permit = tokio::select! {
+                biased;
+                _ = &mut cancel => return,
+                result = self.slots.acquire() => {
+                    let Ok(permit) = result else {return};
+                    permit
+                }
             };
             let Some(ch) = weak.upgrade().map(ConferenceChannel) else {
                 return;
@@ -206,7 +208,17 @@ impl Worker {
             if interval > 0. && last.is_some_and(|t| now - t < interval) {
                 continue;
             }
-            self.analyze(&ch, &frame, epoch, &mut last).await;
+            let event = tokio::select! {
+                biased;
+                _ = &mut cancel => return,
+                result = self.analyze(&ch, &frame, epoch, &mut last) => result,
+            };
+            drop(permit);
+            // Once moderation starts it can finish even if it mutes its
+            // own track. publish checks the lane again before sharing a view.
+            if let Some(event) = event {
+                self.publish(&ch, event).await;
+            }
         }
     }
 
@@ -216,16 +228,12 @@ impl Worker {
         frame: &VideoFrame,
         epoch: Instant,
         last: &mut Option<f64>,
-    ) {
+    ) -> Option<VisionEvent> {
         let (provider, lease) = {
             let mut state = ch.state();
-            if self.current(&mut state).is_none() {
-                return;
-            }
+            self.current(&mut state)?;
             let video = &state.media.video;
-            let Some(provider) = video.provider.clone() else {
-                return;
-            };
+            let provider = video.provider.clone()?;
             (provider, video.users.subscribe())
         };
         let start = Instant::now();
@@ -239,20 +247,18 @@ impl Worker {
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Ok(result) = result else {
             tracing::warn!("conference vision analysis failed");
-            return;
+            return None;
         };
-        if self.current(&mut ch.state()).is_none() {
-            return;
-        }
+        self.current(&mut ch.state())?;
         self.pipeline
             .update_filter_context(&self.session.id, &result);
         if result.description.is_empty() {
             if let Some(video) = self.current(&mut ch.state()) {
                 video.forget(&self.session.id);
             }
-            return;
+            return None;
         }
-        let event = VisionEvent {
+        Some(VisionEvent {
             session: Arc::clone(&self.session),
             participant_id: Some(self.track.participant_id.clone()),
             track_id: Some(self.track.id.clone()),
@@ -262,11 +268,20 @@ impl Worker {
             confidence: result.confidence,
             text: result.text,
             faces: result.faces,
-        };
-        self.publish(ch, event).await;
+        })
     }
 
     async fn publish<S: ConversationStore>(&self, ch: &ConferenceChannel<S>, event: VisionEvent) {
+        let Some((unit, _work)) = ch.vision_activity(&self.track, &self.session) else {
+            return;
+        };
+        crate::tasks::Marks::current()
+            .with(unit)
+            .scoped(self.report(ch, event))
+            .await;
+    }
+
+    async fn report<S: ConversationStore>(&self, ch: &ConferenceChannel<S>, event: VisionEvent) {
         let Ok(kit) = ch.kit() else { return };
         let wiring = kit.inner.wiring();
         let room = &self.track.room_id;
@@ -331,6 +346,19 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
     }
 
+    // Work already inside a hook belongs to the meeting until it returns.
+    // A queued hook must still belong to this exact publication when it starts.
+    fn vision_activity(
+        &self,
+        track: &ConferenceTrack,
+        session: &Arc<VideoSession>,
+    ) -> Option<(crate::tasks::Unit, watch::Receiver<()>)> {
+        let state = self.state();
+        let a = state.rooms.get(&track.room_id).filter(|a| a.collecting)?;
+        let lane = a.meeting.video.lanes.get(&track.id)?;
+        Arc::ptr_eq(&lane.session, session).then(|| (a.unit, a.work.subscribe()))
+    }
+
     pub(super) fn video(&self, track: &ConferenceTrack, frame: VideoFrame) {
         let (session, feed, pipeline, _active) = {
             let state = self.state();
@@ -360,20 +388,25 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         for event in pipeline.drain_events(&session.id) {
             if let Some(mut data) = event.data
                 && let Ok(kit) = self.kit()
-                && self.state().rooms.get(&track.room_id).is_some_and(|a| {
-                    a.collecting
-                        && a.meeting
-                            .video
-                            .lanes
-                            .get(&track.id)
-                            .is_some_and(|lane| Arc::ptr_eq(&lane.session, &session))
-                })
             {
-                data.session = Some(Arc::clone(&session));
-                kit.inner
-                    .wiring()
-                    .channel_hooks(&track.room_id, &self.0.id, &ChannelType::CONFERENCE)
-                    .observe(&data, || {});
+                let channel = self.clone();
+                let track = track.clone();
+                let session = Arc::clone(&session);
+                self.background(async move {
+                    let Some((unit, _work)) = channel.vision_activity(&track, &session) else {
+                        return;
+                    };
+                    data.session = Some(session);
+                    let hooks = kit.inner.wiring().channel_hooks(
+                        &track.room_id,
+                        &channel.0.id,
+                        &ChannelType::CONFERENCE,
+                    );
+                    crate::tasks::Marks::current()
+                        .with(unit)
+                        .scoped(hooks.observe_and_wait(&data))
+                        .await;
+                });
             }
         }
         if let Some(frame) = processed

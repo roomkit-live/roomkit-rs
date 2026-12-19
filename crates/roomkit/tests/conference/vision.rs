@@ -241,6 +241,7 @@ async fn per_room_bound_and_latest_pending_frame() -> Result<(), ChannelError> {
     );
     for i in 2..5 {
         assert!(m.backend.simulate_video(&b, &frame(i)?).await);
+        tokio::task::yield_now().await;
     }
     let other = m.kit.create_room(CreateRoomOptions::default()).await?.id;
     m.kit
@@ -496,5 +497,108 @@ async fn restoring_access_during_subscribe_preserves_the_new_subscription()
     assert!(m.backend.simulate_video(&track, &frame(0)?).await);
     assert_eq!(m.result().await?.data["track_id"], track.id);
     m.kit.close().await?;
+    Ok(())
+}
+
+// Python: tests/conference/test_conference_vision.py::test_a_result_hook_outlives_its_source_but_not_its_result
+#[tokio::test]
+async fn a_hook_can_finish_after_its_camera_is_muted() -> Result<(), ChannelError> {
+    let mut m = Meeting::new(ConferenceChannelOptions {
+        vision: Some(Arc::new(MockVisionProvider::new(
+            MockVisionProviderOptions {
+                descriptions: Some(vec!["private".into()]),
+                ..Default::default()
+            },
+        ))),
+        ..Default::default()
+    })
+    .await?;
+    let model = m.agent().await?;
+    let cam = m.publish(TrackKind::Video).await?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let resume = Arc::new(Notify::new());
+    let wait = Arc::clone(&resume);
+    m.kit.hook(
+        roomkit::HookTrigger::OnVisionResult,
+        move |_: roomkit::video::VisionEvent, _| {
+            let (tx, wait) = (tx.clone(), Arc::clone(&wait));
+            async move {
+                assert!(tx.send("started").is_ok());
+                wait.notified().await;
+                assert!(tx.send("finished").is_ok());
+            }
+        },
+        roomkit::HookOptions {
+            name: "moderate".into(),
+            ..Default::default()
+        },
+    )?;
+    assert!(m.backend.simulate_video(&cam, &frame(0)?).await);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?,
+        Some("started")
+    );
+    m.backend.simulate_track_muted(&cam.id).await?;
+    resume.notify_one();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?,
+        Some("finished")
+    );
+    assert!(!m.ask(&model).await?.contains("<vision>"));
+    assert!(m.results.try_recv().is_err());
+    m.kit.close().await?;
+    Ok(())
+}
+
+// Python: tests/conference/test_conference_vision.py::test_a_publication_pending_on_the_join_follows_what_the_channel_consumes_after_it
+#[tokio::test(start_paused = true)]
+async fn a_publication_pending_on_the_first_join_follows_the_current_binding()
+-> Result<(), ChannelError> {
+    use roomkit::model::Access;
+    for unplug in [false, true] {
+        let kit = RoomKit::new(RoomKitOptions::default());
+        let backend = Arc::new(MockConferenceBackend::default());
+        let id = ChannelId::new("pending")?;
+        let channel = ConferenceChannel::new(
+            id.clone(),
+            Arc::<MockConferenceBackend>::clone(&backend),
+            ConferenceChannelOptions {
+                vision: Some(Arc::new(MockVisionProvider::default())),
+                ..Default::default()
+            },
+        )?;
+        kit.register_channel(framework_aware(channel.clone()))?;
+        let room = kit.create_room(CreateRoomOptions::default()).await?.id;
+        kit.attach_channel(&room, &id, AttachChannelOptions::default())
+            .await?;
+        roomkit::testing::idle(&kit).await;
+        backend.delay("join_as_bot", 10.)?;
+        let alice = ParticipantId::new("alice")?;
+        let join = backend.simulate_track_published(
+            &room,
+            &alice,
+            SimulateTrackPublishedOptions {
+                kind: TrackKind::Video,
+                ..Default::default()
+            },
+        );
+        let change = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if unplug {
+                tokio::time::timeout(Duration::from_secs(2), channel.unplug_vision()).await?;
+            } else {
+                for access in [Access::None, Access::ReadWrite] {
+                    kit.set_access(&room, &id, access, roomkit::SetAccessOptions::default())
+                        .await?;
+                    tokio::task::yield_now().await;
+                }
+            }
+            Ok::<_, ChannelError>(())
+        };
+        let (track, changed) = tokio::join!(join, change);
+        changed?;
+        assert_eq!(backend.simulate_video(&track?, &frame(0)?).await, !unplug);
+        kit.close().await?;
+    }
     Ok(())
 }

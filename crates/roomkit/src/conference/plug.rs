@@ -160,8 +160,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     /// Stop analyzing video and release tracks the channel no longer uses.
     pub async fn unplug_vision(&self) {
-        // A result hook can unplug its own source. Its worker is cancelled
-        // by clear(), so the entire retirement needs an independent owner.
+        // Retirement must finish even if the caller is cancelled.
         let channel = self.clone();
         let (finished, done) = tokio::sync::oneshot::channel();
         self.background(async move {
@@ -377,6 +376,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             .state()
             .rooms
             .iter()
+            // No live subscriptions to retire during the first join. The
+            // pending bot and each track recheck consumers before admission.
+            .filter(|(_, a)| change != Change::Unplug || a.meeting.bot.is_some())
             .map(|(id, a)| {
                 (
                     id.clone(),
