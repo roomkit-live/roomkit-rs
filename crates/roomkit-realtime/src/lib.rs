@@ -27,6 +27,8 @@ mod ending;
 pub use ending::HangUpOptions;
 mod events;
 mod lifecycle;
+// Shared with the companion providers for synchronous error dispatch.
+#[doc(hidden)]
 pub use lifecycle::notify_realtime_error;
 mod text;
 pub use events::{

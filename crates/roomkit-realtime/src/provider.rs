@@ -366,7 +366,7 @@ pub trait RealtimeVoiceProvider: Send + Sync + catalog::Catalog + 'static {
     /// Subscribe to usage reports from this provider.
     fn on_usage(&self, _callback: crate::RealtimeUsageCallback) {}
     /// Subscribe to errors reported by the provider. Use
-    /// [`crate::notify_realtime_error`] to notify subscribers as a group.
+    /// `roomkit_realtime::notify_realtime_error` to notify subscribers as a group.
     fn on_error(&self, callback: RealtimeErrorCallback);
     /// Apply a new configuration, reconnecting by default (RFC §12.2).
     fn reconfigure<'a>(
