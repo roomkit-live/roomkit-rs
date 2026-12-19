@@ -12,6 +12,36 @@ use tokio::sync::{Mutex, watch};
 
 tokio::task_local! {
     static ENDING: String;
+    static LOSSES: std::cell::RefCell<Vec<PendingLoss>>;
+}
+
+/// Notify all error subscribers, including any that immediately reconnect.
+///
+/// Providers should snapshot the subscribers and release their locks before
+/// calling this function. A terminal loss takes effect after the synchronous
+/// callbacks return, even when another runtime worker is ready to tear down
+/// the session. A reconnect started later cannot revive a closed transport.
+pub fn notify_realtime_error(
+    callbacks: Vec<crate::RealtimeErrorCallback>,
+    session: &Arc<VoiceSession>,
+    code: &str,
+    message: &str,
+) {
+    LOSSES.sync_scope(std::cell::RefCell::default(), || {
+        for callback in callbacks {
+            callback(Arc::clone(session), code.to_owned(), message.to_owned());
+        }
+    });
+}
+
+struct PendingLoss(Arc<Inner>, Arc<Entry>);
+
+impl Drop for PendingLoss {
+    fn drop(&mut self) {
+        if self.1.session.state() == VoiceSessionState::Ended {
+            self.0.begin_end(&self.1, None);
+        }
+    }
 }
 
 pub(crate) struct Entry {
@@ -242,7 +272,10 @@ impl Inner {
             wiring.voice_provider_error(session, self.provider.name(), code, message);
         }
         if session.state() == VoiceSessionState::Ended {
-            self.begin_end(&entry, None);
+            let loss = PendingLoss(Arc::clone(self), entry);
+            // Outside a notification batch, the callback is the boundary.
+            // The guard checks the session again when that boundary closes.
+            let _ = LOSSES.try_with(|pending| pending.borrow_mut().push(loss));
         }
     }
 

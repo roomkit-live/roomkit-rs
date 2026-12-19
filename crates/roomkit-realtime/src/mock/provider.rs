@@ -83,9 +83,7 @@ impl MockRealtimeProvider {
     /// Report a recoverable or terminal error to every subscriber.
     pub fn simulate_error(&self, session: &Arc<VoiceSession>, code: &str, message: &str) {
         let callbacks = lock(&self.errors).clone();
-        for callback in callbacks {
-            callback(Arc::clone(session), code.to_owned(), message.to_owned());
-        }
+        crate::notify_realtime_error(callbacks, session, code, message);
     }
 }
 

@@ -27,6 +27,7 @@ mod ending;
 pub use ending::HangUpOptions;
 mod events;
 mod lifecycle;
+pub use lifecycle::notify_realtime_error;
 mod text;
 pub use events::{
     DelegationTarget, RealtimeDelegationEvent, RealtimeErrorEvent, RealtimeSpeechEvent,

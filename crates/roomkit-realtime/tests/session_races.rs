@@ -379,3 +379,72 @@ async fn closing_from_a_transcript_hook_drains_words_received_during_the_hook() 
     assert_eq!(words, ["one", "two"]);
     kit.close().await.unwrap();
 }
+
+// Python: tests/test_realtime_voice.py::test_a_session_connected_again_as_its_loss_is_told
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_connected_again_as_its_loss_is_told() {
+    use roomkit_realtime::{ConnectOptions, RealtimeVoiceProvider};
+    for immediate in [true, false] {
+        let (kit, channel, provider, transport) = setup().await;
+        let session = start(&channel).await.unwrap();
+        provider.disconnect(&session).await.unwrap();
+        if immediate {
+            // Hold the second subscriber while another runtime worker is free
+            // to run teardown. The notification is still in progress.
+            let (entered, waiting) = tokio::sync::oneshot::channel();
+            let entered = std::sync::Mutex::new(Some(entered));
+            let resume = Arc::new(std::sync::Barrier::new(2));
+            let gate = Arc::clone(&resume);
+            provider.on_error(Arc::new(move |s, _, _| {
+                entered.lock().unwrap().take().unwrap().send(()).unwrap();
+                gate.wait();
+                s.renegotiate();
+            }));
+            let device = Arc::clone(&provider);
+            let lost = Arc::clone(&session);
+            let notifying = tokio::task::spawn_blocking(move || {
+                device.simulate_error(&lost, "closed", "peer closed");
+            });
+            waiting.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            resume.wait();
+            notifying.await.unwrap();
+        } else {
+            provider.simulate_error(&session, "closed", "peer closed");
+        }
+        if !immediate {
+            within(async {
+                while !transport.calls().iter().any(|c| c.method == "disconnect") {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            session.renegotiate();
+        }
+        provider
+            .connect(Arc::clone(&session), &ConnectOptions::default())
+            .await
+            .unwrap();
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            channel.get_room_sessions(&room()).len(),
+            usize::from(immediate)
+        );
+        assert_eq!(
+            transport
+                .calls()
+                .iter()
+                .filter(|c| c.method == "disconnect")
+                .count(),
+            usize::from(!immediate)
+        );
+        if immediate {
+            channel.end_session(&session).await;
+        } else {
+            provider.disconnect(&session).await.unwrap();
+        }
+        kit.close().await.unwrap();
+    }
+}
