@@ -14,12 +14,12 @@ impl<S: ConversationStore> RoomKit<S> {
         channel_type: Option<ChannelType>,
         organization_id: Option<String>,
     ) -> Result<bool, RoomKitError> {
-        if room_id != session.routing_room() {
+        if room_id != &session.routing_room() {
             return Err(RoomKitError::Value(
                 "The greeting session belongs to a different room".into(),
             ));
         }
-        let channel = self.get_channel(&session.channel_id);
+        let channel = self.get_channel(session.routing_channel());
         let host = channel.as_ref().and_then(|ch| ch.realtime_model_host());
         if host.is_none() && channel_type != Some(ChannelType::VOICE) {
             return Ok(false);
@@ -49,10 +49,10 @@ impl<S: ConversationStore> RoomKit<S> {
             host.inject_text(session, text, &options)
                 .await
                 .map_err(|err| RoomKitError::Channel {
-                    channel_id: session.channel_id.clone(),
+                    channel_id: session.routing_channel().clone(),
                     error: crate::turns::record_of(err.as_ref()),
                 })?;
-        } else if let Some(channel) = self.inner.channel(&session.channel_id) {
+        } else if let Some(channel) = self.inner.channel(session.routing_channel()) {
             let voice = self
                 .inner
                 .channel(agent_id)
@@ -60,7 +60,7 @@ impl<S: ConversationStore> RoomKit<S> {
                 .and_then(|profile| profile.voice());
             if let Some(greet) = channel.classic_greeting(session, text, voice.as_deref()) {
                 greet.await.map_err(|err| RoomKitError::Channel {
-                    channel_id: session.channel_id.clone(),
+                    channel_id: session.routing_channel().clone(),
                     error: crate::turns::record_of(err.as_ref()),
                 })?;
             }

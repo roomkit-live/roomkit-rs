@@ -15,8 +15,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
+type Ready = Arc<dyn Fn(Arc<VoiceSession>) + Send + Sync>;
+type OnInterrupt = Box<dyn FnOnce(&VoiceSession) + Send>;
+
 pub(super) struct Calls {
+    ready: std::sync::OnceLock<Ready>,
+    pub(super) on_interrupt: std::sync::Mutex<Option<OnInterrupt>>,
     pub(super) tracks: Arc<CallVideoBackend>,
+    pub(super) audio: tokio::sync::broadcast::Sender<String>,
     pub(super) disconnects: AtomicUsize,
 }
 impl Calls {
@@ -28,7 +34,10 @@ impl Calls {
             }
             Self {
                 tracks: Arc::new(video),
+                ready: std::sync::OnceLock::new(),
+                on_interrupt: std::sync::Mutex::default(),
                 disconnects: AtomicUsize::new(0),
+                audio: tokio::sync::broadcast::channel(16).0,
             }
         })
     }
@@ -38,7 +47,15 @@ impl Calls {
         who: &str,
         video: bool,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
-        let id = ChannelId::new("call")?;
+        self.incoming_on(room, who, video, ChannelId::new("call")?)
+    }
+    pub(super) fn incoming_on(
+        &self,
+        room: &RoomId,
+        who: &str,
+        video: bool,
+        id: ChannelId,
+    ) -> Result<Arc<VoiceSession>, ChannelError> {
         let pid = ParticipantId::new(who)?;
         let call = Arc::new(VoiceSession::new(
             who.into(),
@@ -64,6 +81,9 @@ impl Calls {
             self.tracks.add(&call, Arc::clone(&session))?;
             self.tracks.ready(&session);
         }
+        if let Some(ready) = self.ready.get() {
+            ready(Arc::clone(&call));
+        }
         Ok(call)
     }
 }
@@ -79,6 +99,28 @@ impl VoiceBackend for Calls {
             }
             Ok(())
         })
+    }
+    fn send_audio_sync(
+        self: Arc<Self>,
+        session: Arc<VoiceSession>,
+        _: roomkit::voice::AudioChunk,
+    ) -> Result<(), ChannelError> {
+        drop(self.audio.send(session.id.clone()));
+        Ok(())
+    }
+    fn on_session_ready(&self, callback: Ready) -> Option<Box<dyn FnOnce() + Send>> {
+        drop(self.ready.set(callback));
+        Some(Box::new(|| {}))
+    }
+    fn interrupt(&self, session: &VoiceSession) {
+        let callback = self
+            .on_interrupt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(callback) = callback {
+            callback(session);
+        }
     }
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         Box::pin(async move {

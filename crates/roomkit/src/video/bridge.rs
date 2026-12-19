@@ -47,6 +47,7 @@ pub type BridgeVideoFrameProcessor =
 type Peer = (Arc<VideoSession>, Arc<dyn VideoBackend>);
 
 struct Member {
+    admission: Arc<()>,
     peer: Peer,
     room: RoomId,
     active: bool,
@@ -74,6 +75,7 @@ impl Member {
 #[derive(Default)]
 struct State {
     members: Vec<Member>,
+    seats: crate::voice::seats::Seats,
     filter: Option<BridgeVideoFrameFilter>,
     processor: Option<BridgeVideoFrameProcessor>,
 }
@@ -125,6 +127,11 @@ impl VideoBridge {
         Ok(())
     }
 
+    pub(super) fn hold(&self, seat: &Arc<crate::voice::seats::Seat>) -> Result<(), ChannelError> {
+        let mut state = lock(&self.state);
+        let used = state.members.iter().filter(|m| m.room == seat.room).count();
+        state.seats.hold(seat, used, self.config.max_participants)
+    }
     // Hold a slot while the recorder decides. No traffic may reach a peer
     // before its session is admitted, even from another transport thread.
     pub(super) fn reserve(
@@ -137,17 +144,13 @@ impl VideoBridge {
         if state.members.iter().any(|m| m.peer.0.id == session.id) {
             return Err("video session already bridged".into());
         }
-        let members = state.members.iter().filter(|m| m.room == *room_id);
-        if members.clone().count() >= self.config.max_participants {
-            return Err(crate::voice::refusal(
-                "BridgeFull",
-                format!(
-                    "Room {room_id} has reached max bridge participants ({})",
-                    self.config.max_participants
-                ),
-            ));
-        }
+        let used = state.members.iter().filter(|m| m.room == *room_id).count();
+        state
+            .seats
+            .check(&session.id, room_id, used, self.config.max_participants)?;
+        state.seats.consume(&session.id, room_id);
         state.members.push(Member {
+            admission: Arc::new(()),
             active: false,
             peer: (session, backend),
             room: room_id.clone(),
@@ -206,9 +209,15 @@ impl VideoBridge {
     }
     /// Relay one source frame.
     pub fn forward(&self, session: &VideoSession, frame: VideoFrame) {
-        self.forward_at(session, frame, Instant::now());
+        self.forward_at(session, frame, Instant::now(), None);
     }
-    pub(super) fn forward_at(&self, session: &VideoSession, mut frame: VideoFrame, now: Instant) {
+    pub(super) fn forward_at(
+        &self,
+        session: &VideoSession,
+        mut frame: VideoFrame,
+        now: Instant,
+        life: Option<&tokio::sync::watch::Receiver<()>>,
+    ) {
         if !self.config.enabled {
             return;
         }
@@ -224,6 +233,9 @@ impl VideoBridge {
         let interval = self.config.keyframe_interval_s;
         let processor = {
             let mut state = lock(&self.state);
+            if life.is_some_and(|rx| rx.has_changed().is_err()) {
+                return;
+            }
             let Some(source) = state
                 .members
                 .iter()
@@ -247,17 +259,19 @@ impl VideoBridge {
                 if m.peer.0.id != session.id
                     && m.accepts(&session.id, &frame, now, self.config.keyframe_wait_s)
                 {
-                    targets.push(m.peer.clone());
+                    targets.push((m.peer.clone(), Arc::downgrade(&m.admission)));
                 }
             }
             state.processor.clone()
         };
         request(refresh);
-        for (target, backend) in targets {
+        for ((target, backend), admission) in targets {
             let output = processor
                 .as_ref()
                 .map_or_else(|| frame.clone(), |p| p(&target, &frame));
-            backend.send_video_sync(target, output);
+            if admission.strong_count() != 0 && life.is_none_or(|rx| rx.has_changed().is_ok()) {
+                backend.send_video_sync(target, output);
+            }
         }
     }
     /// Release all peer references.

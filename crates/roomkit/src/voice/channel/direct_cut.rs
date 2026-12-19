@@ -69,7 +69,7 @@ pub(super) fn request<S: ConversationStore>(
     let hooks =
         kit.inner
             .wiring()
-            .channel_hooks(s.routing_room(), &s.channel_id, &bound.channel_type);
+            .channel_hooks(&bound.room_id, s.routing_channel(), &bound.channel_type);
     let pending = Pending::begin(bound);
     let bound = Arc::clone(bound);
     let work = hooks.clone();
@@ -97,6 +97,7 @@ pub(super) fn request<S: ConversationStore>(
 }
 
 pub(super) struct Replacement {
+    room: crate::model::RoomId,
     kind: ChannelType,
     event: TtsCancelledEvent,
     note: Option<crate::model::RoomEvent>,
@@ -118,6 +119,7 @@ pub(super) fn replacement(bound: &Bound, backend: &dyn VoiceBackend) -> Replacem
         u64::try_from(heard.as_millis()).unwrap_or(u64::MAX),
     );
     Replacement {
+        room: bound.room_id.clone(),
         event,
         note,
         kind: bound.channel_type.clone(),
@@ -128,18 +130,23 @@ pub(super) async fn report_replacement<S: ConversationStore>(
     kit: Option<&WeakRoomKit<S>>,
     replaced: Option<Replacement>,
 ) -> Result<(), crate::ChannelError> {
-    if let Some(Replacement { event, note, kind }) = replaced
+    if let Some(Replacement {
+        event,
+        note,
+        kind,
+        room,
+    }) = replaced
         && let Some(kit) = kit.and_then(WeakRoomKit::upgrade)
     {
         let session = &event.session;
         if let Some(note) = note {
-            kit.commit_event(session.routing_room(), note, CommitEventOptions::default())
+            kit.commit_event(&room, note, CommitEventOptions::default())
                 .await?;
         }
-        let hooks =
-            kit.inner
-                .wiring()
-                .channel_hooks(session.routing_room(), &session.channel_id, &kind);
+        let hooks = kit
+            .inner
+            .wiring()
+            .channel_hooks(&room, session.routing_channel(), &kind);
         hooks.observe_after_context(&event).await;
     }
     Ok(())
@@ -183,21 +190,21 @@ async fn finish<S: ConversationStore>(
     snapshot: Snapshot,
 ) {
     let session = &bound.session;
+    let room = bound.room_id.clone();
     let Snapshot { heard, words, note } = snapshot;
     cut.drained().await;
     if let Some(note) = note
         && let Err(error) = kit
-            .commit_event(session.routing_room(), note, CommitEventOptions::default())
+            .commit_event(&room, note, CommitEventOptions::default())
             .await
     {
         tracing::warn!(session = %session.id, %error, "could not record interrupted speech");
     }
     drop(pending);
-    let hooks = kit.inner.wiring().channel_hooks(
-        session.routing_room(),
-        &session.channel_id,
-        &bound.channel_type,
-    );
+    let hooks =
+        kit.inner
+            .wiring()
+            .channel_hooks(&room, session.routing_channel(), &bound.channel_type);
     let cancelled = TtsCancelledEvent::new(
         event.session,
         "barge_in".into(),
@@ -270,6 +277,7 @@ impl<S: ConversationStore> super::VoiceChannel<S> {
             u64::try_from(snapshot.heard.as_millis()).unwrap_or(u64::MAX),
         );
         let report = Replacement {
+            room: bound.room_id.clone(),
             kind: bound.channel_type.clone(),
             event,
             note: snapshot.note,

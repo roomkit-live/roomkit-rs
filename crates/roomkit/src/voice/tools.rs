@@ -23,14 +23,14 @@ impl OwnerCall {
             .owner_context();
         let session = crate::get_current_voice_session().ok_or_else(no_call_room)?;
         Ok(Self {
-            room_id: session.room_id.clone(),
+            room_id: session.routing_room(),
             room_metadata: Arc::new(
                 ctx.room
                     .as_ref()
                     .map(|room| room.metadata.clone())
                     .unwrap_or_default(),
             ),
-            channel_id: session.channel_id.clone(),
+            channel_id: session.routing_channel().clone(),
             tool_call_id: ctx.call.map(|call| call.tool_call_id).unwrap_or_default(),
             requester: ctx.requester,
             arguments,

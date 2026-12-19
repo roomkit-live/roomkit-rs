@@ -87,6 +87,12 @@ session. The channel routes those frames through the video pipeline and
 retires the track before disconnecting the provider. `setup_realtime_vision`
 sends changed descriptions as silent context to live sessions of one room.
 
+A classic call keeps its original `VoiceSession` when `RoomKit::join` moves it
+between rooms. The public `room_id` and `channel_id` describe the transport at
+connection time. Routing, recording, replies and hangup use the admitted binding.
+An incoming call answered on another channel can join an `AudioVideoChannel`
+only when its video transport confirms the same session by reference.
+
 On a combined `AudioVideoChannel`, avatar generation runs outside audio
 delivery. Each negotiated video track has its own clock. A synchronous
 avatar returns the frames for each call directly. Since an asynchronous

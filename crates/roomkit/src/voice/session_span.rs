@@ -27,9 +27,9 @@ impl TurnWiring {
             );
         }
         let options = StartSpanOptions {
-            room_id: Some(session.room_id.to_string()),
+            room_id: Some(session.routing_room().to_string()),
             session_id: Some(session.id.clone()),
-            channel_id: Some(session.channel_id.to_string()),
+            channel_id: Some(session.routing_channel().to_string()),
             attributes,
             ..Default::default()
         };
@@ -76,9 +76,9 @@ impl TurnWiring {
     ) -> Option<RecoveredToolSpan> {
         let telemetry = self.kit.telemetry()?;
         let options = StartSpanOptions {
-            room_id: Some(session.room_id.to_string()),
+            room_id: Some(session.routing_room().to_string()),
             session_id: Some(session.id.clone()),
-            channel_id: Some(session.channel_id.to_string()),
+            channel_id: Some(session.routing_channel().to_string()),
             attributes: Metadata::from_iter([
                 (Attr::REALTIME_TOOL_NAME.into(), name.into()),
                 ("tool_call_id".into(), call_id.into()),

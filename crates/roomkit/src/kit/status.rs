@@ -605,8 +605,8 @@ impl<S: ConversationStore> Inner<S> {
         channel_type: ChannelType,
     ) {
         let mut event = crate::SessionStartedEvent::new(
-            session.routing_room().clone(),
-            session.channel_id.clone(),
+            session.routing_room(),
+            session.routing_channel().clone(),
             channel_type,
             session.participant_id.to_string(),
         );

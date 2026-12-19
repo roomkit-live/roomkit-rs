@@ -13,6 +13,8 @@ use std::sync::Arc;
 #[derive(Default, Clone)]
 pub struct JoinOptions {
     /// Already connected session. Its transport is already listening.
+    /// Joining a live classic call to another room on the same channel
+    /// moves its audio and any associated camera without reconnecting.
     pub session: Option<Arc<VoiceSession>>,
     /// Caller identity to use when originating a new connection.
     pub participant_id: Option<ParticipantId>,
@@ -71,11 +73,11 @@ impl JoinOptions {
             )
             .await?;
         // Only an incoming connection can predate the application's choice of room.
-        if session.room_id != binding.room_id {
+        if session.room_id != binding.room_id || session.channel_id != binding.channel_id {
             if let Err(error) = backend.disconnect(&session).await {
                 tracing::warn!(%error, "closing refused voice connection");
             }
-            return Err("voice backend connected to a different room".into());
+            return Err("voice backend connected to a different room or channel".into());
         }
         Ok((session, Some(Arc::clone(backend))))
     }
@@ -149,38 +151,38 @@ impl<S: ConversationStore> RoomKit<S> {
         mut options: JoinOptions,
     ) -> Result<Arc<VoiceSession>, ChannelError> {
         let (session, created) = options.session_or_connect(channel, &binding).await?;
-        if let Err(error) = channel.bind_using(
-            Arc::clone(&session),
-            &admitted.id,
-            binding,
-            options.backend,
-            Some(&self.downgrade()),
-        ) {
-            if let Some(backend) = &created
-                && let Err(error) = backend.disconnect(&session).await
-            {
-                tracing::warn!(%error,"closing refused voice connection");
-            }
-            return Err(error);
-        }
         let mut pending = PendingJoin {
-            channel,
-            session: Arc::clone(&session),
+            channel: channel.clone(),
+            session,
             created,
-            armed: true,
+            input: None,
+            feeds: None,
         };
-        if let Err(error) = pending.listen_and_admit(self, admitted).await {
-            pending.release();
-            if let Some(backend) = pending.created.take()
-                && let Err(error) = backend.disconnect(&session).await
-            {
-                tracing::warn!(%error, "closing failed voice connection");
-            }
-            return Err(error);
+        let moving = channel
+            .prepare_move(&pending.session, &binding, options.backend.as_ref())
+            .await;
+        if let Ok(Some(transfer)) = moving {
+            pending.feeds = Some(
+                pending
+                    .prepare_feeds(self, admitted, &transfer.previous)
+                    .await?,
+            );
+            // Once the old stages stop, cancellation of the caller must not
+            // strand the transport between rooms. Own the handoff to its end.
+            let kit = self.clone();
+            let admitted = admitted.clone();
+            return tokio::spawn(async move {
+                pending
+                    .handoff(&kit, &admitted, transfer, options.organization_id)
+                    .await
+            })
+            .await?;
         }
-        pending.armed = false;
-        Ok(session)
+        pending
+            .bind(self, admitted, binding, options.backend, moving)
+            .await
     }
+
     /// Detach a voice participant and release its transport connection.
     ///
     /// # Errors
@@ -189,7 +191,7 @@ impl<S: ConversationStore> RoomKit<S> {
         if self.inner.tasks.is_closing() {
             return Ok(());
         }
-        let Some(registered) = self.inner.channel(&session.channel_id) else {
+        let Some(registered) = self.inner.channel(session.routing_channel()) else {
             tracing::warn!("leaving a voice session on an unregistered channel");
             return Ok(());
         };
@@ -210,12 +212,11 @@ impl<S: ConversationStore> VoiceChannel<S> {
         &self,
         session: &VoiceSession,
     ) -> Result<(), ChannelError> {
-        let Some(input) = self.bound_input(session) else {
+        let Some(bound) = self.take_binding(session) else {
             return Ok(());
         };
-        let backend = input.0.backend.clone();
-        self.unbind_session(session);
-        if let Some(backend) = backend {
+        self.stop(&bound);
+        if let Some(backend) = &bound.backend {
             backend.disconnect(session).await?;
         }
         Ok(())
@@ -235,47 +236,149 @@ impl<S: ConversationStore> VoiceChannel<S> {
 
 // A cancelled join must not occupy a bridge slot or leak a pulled call.
 // The caller still owns a pushed transport until admission succeeds.
-struct PendingJoin<'a, S: ConversationStore> {
-    channel: &'a VoiceChannel<S>,
+struct PendingJoin<S: ConversationStore> {
+    channel: VoiceChannel<S>,
     session: Arc<VoiceSession>,
     created: Option<Arc<dyn VoiceBackend>>,
-    armed: bool,
+    input: Option<VoiceChannelSession>,
+    feeds: Option<RoomFeeds>,
 }
 
-impl<S: ConversationStore> PendingJoin<'_, S> {
-    async fn listen_and_admit(
+struct RoomFeeds {
+    audio: Option<crate::recorder::SessionAudio>,
+    video: Option<crate::recorder::RoomRecordingFeed>,
+}
+
+impl<S: ConversationStore> PendingJoin<S> {
+    async fn handoff(
+        mut self,
+        kit: &RoomKit<S>,
+        destination: &RoomKey,
+        mut transfer: super::transfer::Transfer,
+        scope: Option<String>,
+    ) -> Result<Arc<VoiceSession>, ChannelError> {
+        let previous = kit
+            .get_room(&transfer.previous.room_id, crate::GetRoomOptions::default())
+            .await?;
+        let backend = transfer.previous.backend.clone();
+        transfer.commit(&self.channel).await?;
+        let binding = self.current_binding(kit, destination, scope).await;
+        match binding {
+            Ok(binding) => {
+                self.bind(kit, destination, binding, backend, Ok(Some(transfer)))
+                    .await
+            }
+            Err(error) => {
+                // The destination was detached while the old workers drained.
+                // Reopen the old room only for this generation of the call.
+                self.feeds = None;
+                let original = RoomKey::from(&previous);
+                let binding = self
+                    .current_binding(kit, &original, previous.organization_id)
+                    .await?;
+                self.bind(kit, &original, binding, backend, Ok(Some(transfer)))
+                    .await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn current_binding(
         &self,
         kit: &RoomKit<S>,
         admitted: &RoomKey,
+        scope: Option<String>,
+    ) -> Result<ChannelBinding, ChannelError> {
+        let room = kit
+            .get_room(
+                &admitted.id,
+                crate::GetRoomOptions {
+                    organization_id: scope.clone(),
+                },
+            )
+            .await?;
+        if !admitted.matches(&room) {
+            return Err(RoomKitError::RoomNotFound(admitted.id.clone()).into());
+        }
+        kit.get_binding(
+            &admitted.id,
+            &self.channel.0.id,
+            crate::GetBindingOptions {
+                organization_id: scope,
+            },
+        )
+        .await
+        .map_err(Into::into)
+    }
+
+    async fn bind(
+        mut self,
+        kit: &RoomKit<S>,
+        admitted: &RoomKey,
+        binding: ChannelBinding,
+        backend: Option<Arc<dyn VoiceBackend>>,
+        moving: Result<Option<super::transfer::Transfer>, ChannelError>,
+    ) -> Result<Arc<VoiceSession>, ChannelError> {
+        let transferred = matches!(moving, Ok(Some(_)));
+        let bound = moving.and_then(|transfer| {
+            self.channel.bind_using(
+                Arc::clone(&self.session),
+                &admitted.id,
+                binding,
+                backend,
+                Some(&kit.downgrade()),
+                transfer,
+            )
+        });
+        let result = match bound {
+            Ok(input) => {
+                self.input = Some(input);
+                self.listen_and_admit(kit, admitted, transferred).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            self.release();
+            if let Some(backend) = self.created.take()
+                && let Err(error) = backend.disconnect(&self.session).await
+            {
+                tracing::warn!(%error,"closing refused voice connection");
+            }
+            return Err(error);
+        }
+        self.created = None;
+        self.input = None;
+        Ok(Arc::clone(&self.session))
+    }
+
+    async fn listen_and_admit(
+        &mut self,
+        kit: &RoomKit<S>,
+        admitted: &RoomKey,
+        transferred: bool,
     ) -> Result<(), ChannelError> {
         if let Some(backend) = &self.created {
             backend.start_listening(&self.session).await?;
         }
         let input = self
-            .channel
-            .bound_input(&self.session)
-            .ok_or("voice session closed before admission")?;
-        crate::voice::admit(
-            Arc::clone(&kit.inner),
-            &admitted.id,
-            &self.session.participant_id,
-            &self.session.channel_id,
-            None,
-        )
-        .await?;
-        if self
-            .channel
-            .0
-            .options
-            .recording
+            .input
             .as_ref()
-            .is_none_or(|c| c.audio)
-            && let Some(audio) = kit
-                .inner
-                .wiring()
-                .recording_audio(&self.session, 16_000, Some(admitted))
-                .await?
-        {
+            .ok_or("voice session closed before admission")?;
+        if !transferred {
+            crate::voice::admit(
+                Arc::clone(&kit.inner),
+                &admitted.id,
+                &self.session.participant_id,
+                &self.channel.0.id,
+                None,
+            )
+            .await?;
+        }
+        let feeds = match self.feeds.take() {
+            Some(feeds) => feeds,
+            None => self.prepare_feeds(kit, admitted, &input.0).await?,
+        };
+        if let Some(audio) = feeds.audio {
             drop(input.0.room_audio.set(audio));
             let stopped = *input.0.stopped.borrow();
             if stopped && let Some(audio) = input.0.room_audio.get() {
@@ -283,22 +386,48 @@ impl<S: ConversationStore> PendingJoin<'_, S> {
             }
         }
         if let Some(track) = input.0.video.get() {
-            track.record(kit, admitted).await?;
+            track.install_feed(feeds.video)?;
         }
         self.channel.activate(&input.0)
     }
 
+    async fn prepare_feeds(
+        &self,
+        kit: &RoomKit<S>,
+        admitted: &RoomKey,
+        bound: &super::Bound,
+    ) -> Result<RoomFeeds, ChannelError> {
+        let audio = if self
+            .channel
+            .0
+            .options
+            .recording
+            .as_ref()
+            .is_none_or(|c| c.audio)
+        {
+            kit.inner
+                .wiring()
+                .recording_audio_on(&self.session, &self.channel.0.id, 16_000, Some(admitted))
+                .await?
+        } else {
+            None
+        };
+        let video = match bound.video.get() {
+            Some(track) => track.prepare_feed(kit, admitted).await?,
+            None => None,
+        };
+        Ok(RoomFeeds { audio, video })
+    }
+
     fn release(&mut self) {
-        self.armed = false;
-        self.channel.unbind_session(&self.session);
+        if let Some(input) = self.input.take() {
+            self.channel.stop(&input.0);
+        }
     }
 }
 
-impl<S: ConversationStore> Drop for PendingJoin<'_, S> {
+impl<S: ConversationStore> Drop for PendingJoin<S> {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
         self.release();
         if let Some(backend) = self.created.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()

@@ -59,8 +59,19 @@ impl TurnWiring {
         rate: u32,
         admitted: Option<&super::RoomKey>,
     ) -> Result<Option<SessionAudio>, RoomKitError> {
+        self.recording_audio_on(session, session.routing_channel(), rate, admitted)
+            .await
+    }
+
+    pub(crate) async fn recording_audio_on(
+        &self,
+        session: &VoiceSession,
+        channel: &crate::model::ChannelId,
+        rate: u32,
+        admitted: Option<&super::RoomKey>,
+    ) -> Result<Option<SessionAudio>, RoomKitError> {
         // A pushed call can be recorded before its start hook publishes the binding.
-        let room_id = admitted.map_or_else(|| session.routing_room(), |key| &key.id);
+        let room_id = &admitted.map_or_else(|| session.routing_room(), |key| key.id.clone());
         let Some(tracks) = self.kit.recording_room(room_id)? else {
             return Ok(None);
         };
@@ -72,7 +83,7 @@ impl TurnWiring {
             id: format!("audio:{}", session.id),
             kind: "audio".into(),
             participant_id: Some(session.participant_id.to_string()),
-            channel_id: session.channel_id.to_string(),
+            channel_id: channel.to_string(),
             codec: "pcm_s16le".into(),
             sample_rate: Some(rate),
             ..Default::default()

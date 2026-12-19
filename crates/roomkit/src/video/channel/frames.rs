@@ -99,7 +99,7 @@ impl VideoChannel {
         if life.has_changed().is_err() {
             return;
         }
-        self.relay(&session, &frame, hooks.as_ref());
+        self.relay(&session, &frame, hooks.as_ref(), life.clone());
         if sample {
             let channel = self.clone();
             let mut cancel = life.clone();
@@ -122,10 +122,11 @@ impl VideoChannel {
         session: &Arc<VideoSession>,
         frame: &VideoFrame,
         hooks: Option<&ChannelTurnHooks>,
+        life: watch::Receiver<()>,
     ) {
         let Some(bridge) = &self.0.bridge else { return };
         let Some(hooks) = hooks.filter(|h| h.has_turn_hooks::<BridgeVideoEvent>()) else {
-            bridge.forward_at(session, frame.clone(), self.now());
+            bridge.forward_at(session, frame.clone(), self.now(), Some(&life));
             return;
         };
         let event = BridgeVideoEvent {
@@ -142,7 +143,7 @@ impl VideoChannel {
             if result.blocked.is_none()
                 && let Some(bridge) = &channel.0.bridge
             {
-                bridge.forward_at(&source, result.payload.frame, channel.now());
+                bridge.forward_at(&source, result.payload.frame, channel.now(), Some(&life));
             }
         }));
     }

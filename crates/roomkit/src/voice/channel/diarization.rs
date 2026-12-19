@@ -187,8 +187,8 @@ pub(super) async fn analyze<S: ConversationStore>(
         && let Some(kit) = kit.upgrade()
     {
         let hooks = kit.inner.wiring().channel_hooks(
-            bound.session.routing_room(),
-            &bound.session.channel_id,
+            &bound.room_id,
+            bound.session.routing_channel(),
             &bound.channel_type,
         );
         hooks.observe_after_context(&event).await;

@@ -122,7 +122,7 @@ impl VoiceChannelOptions {
             StartSpanOptions {
                 session_id: Some(session.id.clone()),
                 room_id: Some(room.to_string()),
-                channel_id: Some(session.channel_id.to_string()),
+                channel_id: Some(session.routing_channel().to_string()),
                 attributes,
                 ..StartSpanOptions::default()
             },

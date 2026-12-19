@@ -462,7 +462,7 @@ async fn playback<'a, S: ConversationStore, F: Future<Output = Result<(), Channe
                 .then(|| bound.session.playback.announce());
             *lock(&bound.playing) =
                 Playback::new(id, event, words, backend.rendered_audio(&bound.session));
-            let speaker = event.map_or(bound.session.channel_id.as_str(), |e| {
+            let speaker = event.map_or(bound.session.routing_channel().as_str(), |e| {
                 e.source.channel_id.as_str()
             });
             let context = bound.dialogue.begin(&bound.session.id, speaker);

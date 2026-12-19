@@ -97,7 +97,7 @@ impl TurnWiring {
         from: Option<&RoomEvent>,
     ) {
         let mut event = RoomEvent::new(
-            session.routing_room().clone(),
+            session.routing_room(),
             source(session, provider),
             TextContent::new(text),
         );
@@ -144,7 +144,7 @@ impl TurnWiring {
         depth: u32,
     ) -> Result<(), RoomKitError> {
         let mut event = roomkit_core::model::DirectEvent::new(
-            session.channel_id.clone(),
+            session.routing_channel().clone(),
             TextContent::new(text.to_owned()),
         );
         event.provider = Some(provider.to_owned());
@@ -154,7 +154,7 @@ impl TurnWiring {
             ("role".into(), json!("assistant")),
         ]);
         self.kit
-            .send_event(session.routing_room().clone(), event)
+            .send_event(session.routing_room(), event)
             .await
             .map(|_| ())
     }
@@ -172,7 +172,7 @@ impl TurnWiring {
         depth: u32,
     ) -> Result<(), RoomKitError> {
         let mut event = roomkit_core::model::DirectEvent::new(
-            session.channel_id.clone(),
+            session.routing_channel().clone(),
             TextContent::new(text),
         );
         event.provider = Some(provider.to_owned());
@@ -193,7 +193,7 @@ impl TurnWiring {
             ),
         ]);
         self.kit
-            .send_event(session.routing_room().clone(), event)
+            .send_event(session.routing_room(), event)
             .await
             .map(|_| ())
     }
@@ -205,10 +205,7 @@ impl TurnWiring {
         session: &VoiceSession,
     ) -> Result<Option<&'static str>, RoomKitError> {
         self.kit
-            .voice_participant_role(
-                session.routing_room().clone(),
-                session.participant_id.clone(),
-            )
+            .voice_participant_role(session.routing_room(), session.participant_id.clone())
             .await
     }
 
@@ -244,7 +241,7 @@ impl TurnWiring {
             session,
             Metadata::from_iter([
                 ("session_id".into(), json!(session.id)),
-                ("channel_id".into(), json!(session.channel_id)),
+                ("channel_id".into(), json!(session.routing_channel())),
             ]),
         )
         .await;
@@ -253,7 +250,7 @@ impl TurnWiring {
     /// Publish the teardown of a realtime voice session (RFC §12.4).
     #[doc(hidden)]
     pub async fn voice_session_ended(&self, session: &VoiceSession) {
-        let ending = Some((session.channel_id.clone(), session.id.clone()));
+        let ending = Some((session.routing_channel().clone(), session.id.clone()));
         let mut data = session_data(session);
         if let Some(reason) = session.end_reason() {
             data.insert("reason".into(), json!(reason));
@@ -268,8 +265,8 @@ impl TurnWiring {
 
     pub(super) async fn voice_event(&self, kind: &str, session: &VoiceSession, data: Metadata) {
         let options = EmitOptions {
-            room_id: Some(session.routing_room().clone()),
-            channel_id: (kind != "session_started").then(|| session.channel_id.clone()),
+            room_id: Some(session.routing_room()),
+            channel_id: (kind != "session_started").then(|| session.routing_channel().clone()),
             data: Some(data),
             ..Default::default()
         };
@@ -301,7 +298,7 @@ impl TurnWiring {
         message: String,
     ) {
         let mut event = RoomEvent::new(
-            session.routing_room().clone(),
+            session.routing_room(),
             source(session, provider),
             TextContent::new(&message),
         );
@@ -358,7 +355,7 @@ pub(crate) async fn admit<S: ConversationStore>(
 
 fn source(session: &VoiceSession, provider: &str) -> EventSource {
     let channel_type = session.realtime_channel_type();
-    let mut source = EventSource::new(session.channel_id.clone(), channel_type);
+    let mut source = EventSource::new(session.routing_channel().clone(), channel_type);
     source.participant_id = Some(session.participant_id.clone());
     source.provider = Some(provider.to_owned());
     source
@@ -368,7 +365,7 @@ pub(super) fn session_data(session: &VoiceSession) -> Metadata {
     Metadata::from_iter([
         ("session_id".into(), json!(session.id)),
         ("participant_id".into(), json!(session.participant_id)),
-        ("channel_id".into(), json!(session.channel_id)),
+        ("channel_id".into(), json!(session.routing_channel())),
     ])
 }
 

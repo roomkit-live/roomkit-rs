@@ -149,6 +149,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             if *bound.stopped.borrow() || bound.session.state() == VoiceSessionState::Ended {
                 return Err("voice session closed during admission".into());
             }
+            if matches!(*state, Readiness::Announced) {
+                return bound.publish();
+            }
             // Reserve an already-live start before leave can claim the end.
             let ready = path_ready(bound, by_state);
             // A started hook may play a greeting immediately.
@@ -193,9 +196,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let weak = Arc::downgrade(&self.0);
         backend.on_session_ready(Arc::new(move |session| {
             let Some(inner) = weak.upgrade() else { return };
-            if session.channel_id != inner.id {
-                return;
-            }
+            // An incoming call may be ready before its channel is chosen.
+            // The binding and path_ready both check the backend by identity.
             let channel = Self(inner);
             let input = channel.bound_input(&session);
             if let Some(input) = &input

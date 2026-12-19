@@ -290,8 +290,8 @@ pub(super) async fn boundary_hook<S: ConversationStore, const START: bool>(
     let session = &bound.session;
     answer_bridge(&kit, bound);
     let hooks = kit.inner.wiring().channel_hooks(
-        session.routing_room(),
-        &session.channel_id,
+        &bound.room_id,
+        session.routing_channel(),
         &bound.channel_type,
     );
     if hooks.has_turn_hooks::<crate::voice::SpeechBoundary<START>>() {
@@ -445,7 +445,7 @@ async fn turn_hook<S: ConversationStore, P: crate::TurnPayload>(
     let hooks =
         kit.inner
             .wiring()
-            .channel_hooks(s.routing_room(), &s.channel_id, &bound.channel_type);
+            .channel_hooks(&bound.room_id, s.routing_channel(), &bound.channel_type);
     if !kit.inner.tasks.is_closing() && hooks.has_turn_hooks::<P>() {
         hooks.observe_after_context(&event()).await;
     }
@@ -463,7 +463,7 @@ async fn partial<S: ConversationStore>(
     let hooks =
         kit.inner
             .wiring()
-            .channel_hooks(s.routing_room(), &s.channel_id, &bound.channel_type);
+            .channel_hooks(&bound.room_id, s.routing_channel(), &bound.channel_type);
     if !result.text.trim().is_empty() {
         bound.activity.heard();
         answer_bridge(&kit, bound);
@@ -515,7 +515,7 @@ async fn prepare<S: ConversationStore>(
     }
     let cancel = bound.unheard.resolve(&resumed, !turns.is_empty());
     if cancel && let Some(handle) = bound.unheard.concurrent(&resumed) {
-        super::interruption::supersede(&kit, &bound.session, &handle).await?;
+        super::interruption::supersede(&kit, &bound.room_id, &handle).await?;
     }
     Ok(Recognition::Resumed(turns, frame, cancel))
 }
@@ -599,7 +599,7 @@ async fn route<S: ConversationStore>(
         let cut = superseded || turns.during_playback("", || false, wait(&handle)).await?;
         awaiting_reply.store(false, std::sync::atomic::Ordering::Release);
         if cut && registration.superseded() {
-            super::interruption::supersede(&kit, &bound.session, &handle).await?;
+            super::interruption::supersede(&kit, &bound.room_id, &handle).await?;
         } else if cut && turns.take_direct_cut() {
             // A direct utterance owns its cut and note. Supersede only the older model turn.
             turns
@@ -739,9 +739,12 @@ pub(super) async fn submit<'a, S: ConversationStore>(
         };
         event
     };
+    if *bound.stopped.borrow() {
+        return Ok(None);
+    }
     bound.media.transcript(bound, &event.text).await;
     let mut message = InboundMessage::new(
-        session.channel_id.clone(),
+        session.routing_channel().clone(),
         speaker.sender(&event, &session.participant_id),
         TextContent::new(event.text.clone()),
     );
@@ -752,19 +755,22 @@ pub(super) async fn submit<'a, S: ConversationStore>(
         kit.inner
             .wiring()
             .channel_hooks(
-                session.routing_room(),
-                &session.channel_id,
+                &bound.room_id,
+                session.routing_channel(),
                 &bound.channel_type,
             )
             .observe_after_context(&event)
             .await;
+    }
+    if *bound.stopped.borrow() {
+        return Ok(None);
     }
     let result = crate::voice::within_voice_session(
         Some(Arc::clone(session)),
         kit.process_inbound(
             message,
             ProcessInboundOptions {
-                room_id: Some(session.routing_room().clone()),
+                room_id: Some(bound.room_id.clone()),
                 defer_delivery: true,
                 ..Default::default()
             },
@@ -812,8 +818,8 @@ async fn transcription<S: ConversationStore>(
 ) -> Result<Option<crate::voice::TranscriptionEvent>, ChannelError> {
     let session = &bound.session;
     let hooks = kit.inner.wiring().channel_hooks(
-        session.routing_room(),
-        &session.channel_id,
+        &bound.room_id,
+        session.routing_channel(),
         &bound.channel_type,
     );
     let mut decision = hooks.run(event).await;
@@ -836,10 +842,10 @@ fn answer_bridge<S: ConversationStore>(kit: &RoomKit<S>, bound: &Bound) {
         .media
         .bridge
         .as_ref()
-        .is_some_and(|bridge| bridge.get_participant_count(session.routing_room()) > 1)
-        && let Ok(channel) = kit.voice_channel(&session.channel_id)
+        .is_some_and(|bridge| bridge.get_participant_count(&bound.room_id) > 1)
+        && let Ok(channel) = kit.voice_channel(session.routing_channel())
     {
-        for peer in channel.sessions(session.routing_room()) {
+        for peer in channel.sessions(&bound.room_id) {
             peer.activity.answered();
         }
     }

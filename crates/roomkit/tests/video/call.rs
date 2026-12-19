@@ -62,7 +62,7 @@ impl Room {
         self.kit
             .join(
                 &self.id,
-                &call.channel_id.clone(),
+                &self.channel.channel_id(),
                 JoinOptions {
                     session: Some(call),
                     ..Default::default()
@@ -411,3 +411,5 @@ async fn a_call_shares_its_view_only_with_its_own_room_until_hangup() -> Result<
     r.kit.close().await?;
     Ok(())
 }
+
+mod transfer;

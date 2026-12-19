@@ -93,8 +93,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
         let bound = self.speech_binding(session)?;
         let hooks = self.0.kit.get().and_then(WeakRoomKit::upgrade).map(|kit| {
             kit.inner.wiring().channel_hooks(
-                session.routing_room(),
-                &session.channel_id,
+                &session.routing_room(),
+                session.routing_channel(),
                 &crate::Channel::channel_type(self),
             )
         });
@@ -114,6 +114,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
             if text.is_empty() {
                 return Ok(());
             }
+        }
+        if bound.as_ref().is_some_and(|b| *b.stopped.borrow()) {
+            return Ok(());
         }
         // The disabled strategy defers incoming turns through the AFTER_TTS notification.
         let _announcement = session.playback.announce();
@@ -220,7 +223,8 @@ impl<S: ConversationStore> VoiceChannel<S> {
                     }
                     let context = if matches!(source, Source::Speech(..)) {
                         bound.and_then(|b| {
-                            b.dialogue.begin(&session.id, session.channel_id.as_str())
+                            b.dialogue
+                                .begin(&session.id, session.routing_channel().as_str())
                         })
                     } else {
                         None
@@ -272,7 +276,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         if state.closed {
             return Err("voice channel is closed".into());
         }
-        if self.0.id != session.channel_id {
+        if &self.0.id != session.routing_channel() {
             return Err("voice session belongs to another channel".into());
         }
         let bound = state.sessions.get(&session.id);

@@ -95,6 +95,7 @@ impl Drop for Room {
 }
 struct State {
     rooms: HashMap<RoomId, Room>,
+    seats: super::seats::Seats,
     filter: Option<Filter>,
     processor: Option<Processor>,
     clock: Arc<dyn Clock>,
@@ -130,6 +131,7 @@ impl AudioBridge {
             config: config.unwrap_or_default(),
             state: Mutex::new(State {
                 rooms: HashMap::new(),
+                seats: super::seats::Seats::default(),
                 filter: None,
                 processor: None,
                 clock: Arc::new(TokioClock),
@@ -162,10 +164,15 @@ impl AudioBridge {
         room_id: &RoomId,
         backend: Arc<dyn VoiceBackend>,
     ) -> Result<(), ChannelError> {
-        if session.routing_room() != room_id {
+        if &session.routing_room() != room_id {
             return Err("bridge session belongs to another room".into());
         }
         self.reserve(session, room_id, backend, Arc::new(AtomicBool::new(true)))
+    }
+    pub(super) fn hold(&self, seat: &Arc<super::seats::Seat>) -> Result<(), ChannelError> {
+        let mut state = lock(&self.0.state);
+        let used = state.rooms.get(&seat.room).map_or(0, |r| r.members.len());
+        state.seats.hold(seat, used, self.config().max_participants)
     }
     pub(super) fn reserve(
         &self,
@@ -190,15 +197,15 @@ impl AudioBridge {
         }) {
             return Err("another bridge session already owns this id".into());
         }
-        let room = state.rooms.entry(room_id.clone()).or_default();
-        if !room.members.contains_key(&session.id)
-            && room.members.len() >= self.config().max_participants
-        {
-            return Err(crate::voice::tts::refusal(
-                "BridgeFull",
-                "room has reached max bridge participants",
-            ));
+        let room = state.rooms.get(room_id);
+        if !room.is_some_and(|r| r.members.contains_key(&session.id)) {
+            let used = room.map_or(0, |r| r.members.len());
+            state
+                .seats
+                .check(&session.id, room_id, used, self.config().max_participants)?;
         }
+        state.seats.consume(&session.id, room_id);
+        let room = state.rooms.entry(room_id.clone()).or_default();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             room.runtime = Some(handle);
         }
@@ -262,6 +269,18 @@ impl AudioBridge {
 
     /// Route a processed source frame to each other listener in the same room.
     pub fn forward(&self, session: &VoiceSession, frame: AudioFrame) {
+        self.forward_in(session, frame, &session.routing_room(), None);
+    }
+
+    // Retain the sending admission across user hooks. Even a return trip to
+    // the same room must not deliver frames from the previous conversation.
+    pub(super) fn forward_in(
+        &self,
+        session: &VoiceSession,
+        frame: AudioFrame,
+        room_id: &RoomId,
+        admission: Option<&Arc<AtomicBool>>,
+    ) {
         if !self.config().enabled {
             return;
         }
@@ -278,14 +297,14 @@ impl AudioBridge {
         {
             let mut state = lock(&self.0.state);
             let clock = Arc::clone(&state.clock);
-            let Some(room) = state.rooms.get_mut(session.routing_room()) else {
+            let Some(room) = state.rooms.get_mut(room_id) else {
                 return;
             };
-            if room
-                .members
-                .get(&session.id)
-                .is_none_or(|m| !m.active() || !std::ptr::eq(m.session.as_ref(), session))
-            {
+            if room.members.get(&session.id).is_none_or(|m| {
+                !m.active()
+                    || !std::ptr::eq(m.session.as_ref(), session)
+                    || admission.is_some_and(|a| !Arc::ptr_eq(a, &m.admitted))
+            }) {
                 return;
             }
             for (id, listener) in &room.members {
@@ -319,7 +338,7 @@ impl AudioBridge {
                 && room.members.len() > 1
                 && room.timer.is_none()
             {
-                self.start(session.routing_room(), room, clock);
+                self.start(room_id, room, clock);
             }
         }
         for (target, frame) in jobs {
@@ -328,7 +347,13 @@ impl AudioBridge {
     }
 
     fn deliver(&self, target: Listener, frame: AudioFrame) {
-        let processor = lock(&self.0.state).processor.clone();
+        let processor = {
+            let state = lock(&self.0.state);
+            if !state.contains(&target) {
+                return;
+            }
+            state.processor.clone()
+        };
         let chunk = match processor {
             Some(process) => process(&target.session, frame),
             None => Ok(AudioChunk {
@@ -337,6 +362,9 @@ impl AudioBridge {
                 ..AudioChunk::new(frame.data)
             }),
         };
+        if !lock(&self.0.state).contains(&target) {
+            return;
+        }
         if let Err(error) = chunk.and_then(|c| target.backend.send_audio_sync(target.session, c)) {
             tracing::warn!(%error,"bridge delivery failed");
         }
@@ -399,5 +427,15 @@ impl AudioBridge {
                 })
                 .abort_handle(),
         );
+    }
+}
+
+impl State {
+    fn contains(&self, listener: &Listener) -> bool {
+        self.rooms.values().any(|room| {
+            room.members
+                .get(&listener.session.id)
+                .is_some_and(|m| m.active() && Arc::ptr_eq(&m.admitted, &listener.admitted))
+        })
     }
 }

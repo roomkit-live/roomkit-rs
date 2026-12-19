@@ -20,6 +20,7 @@ use crate::{
 };
 pub(crate) use frames::publish as publish_vision;
 pub use realtime::{SetupRealtimeVisionOptions, setup_realtime_vision};
+pub(crate) use source::PendingVideo;
 use source::Source;
 use std::{
     collections::HashMap,

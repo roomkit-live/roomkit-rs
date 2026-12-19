@@ -175,8 +175,8 @@ pub(super) async fn record<S: ConversationStore>(
     });
     let ms = heard.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let hooks = kit.inner.wiring().channel_hooks(
-        session.routing_room(),
-        &session.channel_id,
+        &bound.room_id,
+        session.routing_channel(),
         &bound.channel_type,
     );
     let words = answer.map_or_else(String::new, |_| playback.words.clone());
@@ -195,13 +195,14 @@ pub(super) async fn record<S: ConversationStore>(
         {
             answers.retain(|row| playback.matches(row));
         }
-        return mark_unheard(kit, session, answers).await;
+        return mark_unheard(kit, &bound.room_id, answers).await;
     }
     if bound.playback_history.keep_partial
         && answer.is_some()
-        && let Some(note) = playback.cut_note(session, &bound.channel_type, heard)
+        && let Some(mut note) = playback.cut_note(session, &bound.channel_type, heard)
     {
-        kit.commit_event(session.routing_room(), note, CommitEventOptions::default())
+        note.room_id.clone_from(&bound.room_id);
+        kit.commit_event(&bound.room_id, note, CommitEventOptions::default())
             .await?;
     }
     Ok(())
@@ -209,7 +210,7 @@ pub(super) async fn record<S: ConversationStore>(
 
 pub(super) async fn supersede<S: ConversationStore>(
     kit: &RoomKit<S>,
-    session: &VoiceSession,
+    room: &crate::model::RoomId,
     handle: &DeliveryHandle,
 ) -> Result<(), ChannelError> {
     let result = handle
@@ -218,12 +219,12 @@ pub(super) async fn supersede<S: ConversationStore>(
             ..Default::default()
         })
         .await?;
-    mark_unheard(kit, session, result.response_events).await
+    mark_unheard(kit, room, result.response_events).await
 }
 
 async fn mark_unheard<S: ConversationStore>(
     kit: &RoomKit<S>,
-    session: &VoiceSession,
+    room: &crate::model::RoomId,
     answers: Vec<RoomEvent>,
 ) -> Result<(), ChannelError> {
     for answer in answers {
@@ -234,7 +235,7 @@ async fn mark_unheard<S: ConversationStore>(
         metadata.insert("cancelled".into(), true.into());
         metadata.insert("cancellation_reason".into(), crate::SUPERSEDED.into());
         kit.update_event(
-            session.routing_room(),
+            room,
             &answer.id,
             UpdateEventOptions {
                 metadata: Some(metadata),
@@ -289,8 +290,8 @@ fn interruption_note(
     total: Option<Duration>,
 ) -> RoomEvent {
     let mut event = RoomEvent::new(
-        session.routing_room().clone(),
-        EventSource::new(session.channel_id.clone(), kind.clone()),
+        session.routing_room(),
+        EventSource::new(session.routing_channel().clone(), kind.clone()),
         TextContent::new(words),
     );
     event.visibility = Visibility::Internal;

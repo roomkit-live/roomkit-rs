@@ -245,7 +245,7 @@ impl Session for VideoSession {
                 let call = channel.backend().call_for_video(self);
                 channel.disconnect_session(self, &room).await?;
                 if let Some(call) = call
-                    && let Ok(voice) = kit.voice_channel(&call.channel_id)
+                    && let Ok(voice) = kit.voice_channel(call.routing_channel())
                 {
                     voice.unbind_session(&call);
                 }
@@ -264,6 +264,17 @@ impl VideoChannel {
         admitted: &crate::recorder::RoomKey,
         scope: Option<&str>,
     ) -> Result<(), ChannelError> {
+        let feed = self.prepare_feed(kit, session, admitted, scope).await?;
+        self.set_feed(session, feed)
+    }
+
+    pub(crate) async fn prepare_feed<S: ConversationStore>(
+        &self,
+        kit: &RoomKit<S>,
+        session: &VideoSession,
+        admitted: &crate::recorder::RoomKey,
+        scope: Option<&str>,
+    ) -> Result<Option<crate::recorder::RoomRecordingFeed>, ChannelError> {
         let feed = if self.records_video() {
             let track = RecordingTrack {
                 id: format!("video:{}", session.id),
@@ -283,6 +294,6 @@ impl VideoChannel {
         } else {
             None
         };
-        self.set_feed(session, feed)
+        Ok(feed)
     }
 }

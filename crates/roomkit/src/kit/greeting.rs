@@ -242,7 +242,7 @@ impl<S: ConversationStore> RoomKit<S> {
             .filter(|session| {
                 event.channel_type == ChannelType::VOICE
                     || self
-                        .get_channel(&session.channel_id)
+                        .get_channel(session.routing_channel())
                         .is_some_and(|ch| ch.realtime_model_host().is_some())
             })
             .map(|_| self.inner.greeting_gates.enter(room_id));

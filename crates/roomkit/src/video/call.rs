@@ -84,6 +84,7 @@ impl CallVideoBackend {
         {
             return Err("video does not belong to this call".into());
         }
+        self.retire_ended(&session.id);
         let mut state = lock(&self.state);
         if state.tracks.contains_key(&session.id) {
             return Err("call already has video".into());
@@ -120,6 +121,22 @@ impl CallVideoBackend {
             .get(&session.id)
             .filter(|t| std::ptr::eq(t.session.as_ref(), session))
             .and_then(|t| t.call.upgrade())
+    }
+    // A transport can end the voice leg without sending a camera callback.
+    fn retire_ended(&self, id: &str) {
+        let old = lock(&self.state)
+            .tracks
+            .get(id)
+            .filter(|track| {
+                track
+                    .call
+                    .upgrade()
+                    .is_none_or(|owner| owner.state() == crate::voice::VoiceSessionState::Ended)
+            })
+            .map(|track| Arc::clone(&track.session));
+        if let Some(old) = old {
+            self.end_track(&old);
+        }
     }
     fn end_track(&self, session: &VideoSession) {
         let (callbacks, session) = {
@@ -176,6 +193,7 @@ impl dyn VideoBackend {
         let Some(facet) = self.call_facet() else {
             return Ok(self.get_session(&call.id));
         };
+        facet.retire_ended(&call.id);
         let state = lock(&facet.state);
         let Some(track) = state.tracks.get(&call.id) else {
             return Ok(None);

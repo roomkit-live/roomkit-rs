@@ -79,6 +79,16 @@ impl VideoChannel {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<(), ChannelError> {
+        self.bind_call(session, room_id, binding, None)
+    }
+
+    pub(crate) fn bind_call(
+        &self,
+        session: &Arc<VideoSession>,
+        room_id: &RoomId,
+        binding: ChannelBinding,
+        pending: Option<&mut super::PendingVideo>,
+    ) -> Result<(), ChannelError> {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             drop(self.0.runtime.set(runtime));
         }
@@ -100,7 +110,7 @@ impl VideoChannel {
                 .admitting
                 .insert(session.id.clone(), Arc::downgrade(session));
         }
-        let result = self.admit(session, room_id, binding, active);
+        let result = self.admit(session, room_id, binding, active, pending);
         if result.is_err() {
             if let Some(bridge) = &self.0.bridge {
                 bridge.remove_session(&session.id);
@@ -110,23 +120,61 @@ impl VideoChannel {
         }
         result
     }
+    fn start_recording(
+        &self,
+        session: &VideoSession,
+    ) -> Result<Option<super::VideoRecordingHandle>, ChannelError> {
+        let config = &self.0.pipeline.config;
+        config
+            .recorder
+            .as_ref()
+            .zip(config.recording_config.as_ref())
+            .map(|(recorder, options)| recorder.start(session, options))
+            .transpose()
+    }
+
+    pub(crate) fn prepare_move(
+        &self,
+        session: &Arc<VideoSession>,
+        seat: &Arc<crate::voice::seats::Seat>,
+    ) -> Result<super::PendingVideo, ChannelError> {
+        self.hold(seat)?;
+        let (released, announced) = {
+            let state = lock(&self.0.state);
+            let old = state
+                .sessions
+                .get(&session.id)
+                .filter(|b| Arc::ptr_eq(&b.session, session))
+                .ok_or("video session ended before transfer")?;
+            (old.source.released.subscribe(), old.ready && old.attached)
+        };
+        Ok(super::PendingVideo {
+            recording: self.start_recording(session)?,
+            released,
+            announced,
+            session: Arc::clone(session),
+            channel: self.clone(),
+        })
+    }
     fn admit(
         &self,
         session: &Arc<VideoSession>,
         room_id: &RoomId,
         binding: ChannelBinding,
         active: watch::Receiver<()>,
+        pending: Option<&mut super::PendingVideo>,
     ) -> Result<(), ChannelError> {
         if let Some(bridge) = &self.0.bridge {
             bridge.reserve(Arc::clone(session), room_id, Arc::clone(self.backend()))?;
         }
-        let config = &self.0.pipeline.config;
-        let recording = config
-            .recorder
-            .as_ref()
-            .zip(config.recording_config.as_ref())
-            .map(|(recorder, options)| recorder.start(session, options))
-            .transpose()?;
+        let recording = if let Some(pending) = pending {
+            if !Arc::ptr_eq(session, &pending.session) {
+                return Err("video session changed during transfer".into());
+            }
+            pending.recording.take()
+        } else {
+            self.start_recording(session)?
+        };
         let mut state = lock(&self.0.state);
         if state.closed
             || state
@@ -175,7 +223,7 @@ impl VideoChannel {
         Ok(())
     }
     // Keep the bridge reservation private until voice admission has also succeeded.
-    pub(crate) fn activate_call(&self, session: &Arc<VideoSession>) {
+    pub(crate) fn activate_call(&self, session: &Arc<VideoSession>, moved: bool) {
         {
             let mut state = lock(&self.0.state);
             let Some(bound) = state
@@ -186,7 +234,7 @@ impl VideoChannel {
                 return;
             };
             bound.attached = true;
-            if bound.ready {
+            if bound.ready && !moved {
                 bound.announce::<true>(self.0.wiring.get(), true, true);
             }
         }
@@ -247,16 +295,27 @@ impl VideoChannel {
     }
     /// Remove this session only. Stale callbacks cannot release a replacement.
     pub fn unbind_session(&self, session: &VideoSession) {
-        if let Err(error) = self.remove(session, false) {
+        if let Err(error) = self.remove(session, false, false) {
             tracing::warn!(%error,"video recorder failed to stop");
         }
     }
-    pub(crate) fn release_call(&self, session: &VideoSession) {
-        if let Err(error) = self.remove(session, true) {
+    fn hold(&self, seat: &Arc<crate::voice::seats::Seat>) -> Result<(), ChannelError> {
+        if let Some(bridge) = &self.0.bridge {
+            bridge.hold(seat)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn release_call(&self, session: &VideoSession, moving: bool) {
+        if let Err(error) = self.remove(session, true, moving) {
             tracing::warn!(%error, "call video failed to stop");
         }
     }
-    fn remove(&self, session: &VideoSession, release_call: bool) -> Result<bool, ChannelError> {
+    fn remove(
+        &self,
+        session: &VideoSession,
+        release_call: bool,
+        moving: bool,
+    ) -> Result<bool, ChannelError> {
         let mut bound = {
             let mut state = lock(&self.0.state);
             if let Some(pending) = state
@@ -284,7 +343,7 @@ impl VideoChannel {
             state.forget_view(&bound.binding.room_id, session);
             // An incoming call can be retried after voice admission failed.
             // Only an explicit transport end invalidates its readiness.
-            if release_call && !bound.attached && bound.ready {
+            if release_call && (!bound.attached || moving) && bound.ready {
                 state.ready.insert(
                     Arc::as_ptr(&bound.session).addr(),
                     Arc::downgrade(&bound.session),
@@ -298,7 +357,7 @@ impl VideoChannel {
         if let Some(feed) = bound.feed.take() {
             feed.close();
         }
-        if bound.attached && (bound.ready || !bound.announce_on_ready(self.0.combined)) {
+        if !moving && bound.attached && (bound.ready || !bound.announce_on_ready(self.0.combined)) {
             bound.announce::<false>(self.0.wiring.get(), true, true);
         }
         Source::release(bound.source).map(|()| true)
@@ -329,7 +388,7 @@ impl VideoChannel {
         session: &VideoSession,
         _room_id: &RoomId,
     ) -> Result<(), ChannelError> {
-        match self.remove(session, false) {
+        match self.remove(session, false, false) {
             Ok(false) => return Ok(()),
             Err(error) => tracing::warn!(%error,"video recorder failed to stop"),
             Ok(true) => {}

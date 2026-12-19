@@ -299,3 +299,38 @@ async fn a_pending_video_track_cannot_expose_audio_to_a_refused_call() -> Result
     assert!(recorder.data.lock().unwrap().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn transfer_refused_by_room_recorder_preserves_original_feed() -> Result<(), ChannelError> {
+    let kit = RoomKit::new(RoomKitOptions::default());
+    let id = ChannelId::new("phone")?;
+    let voice = VoiceChannel::new(
+        id.clone(),
+        VoiceChannelOptions {
+            backend: Some(Arc::new(MockRealtimeTransport::new())),
+            ..Default::default()
+        },
+    )?;
+    kit.register_channel(framework_aware(voice.clone()))?;
+    let original = Arc::new(Recorder::default());
+    let session = join(&kit, &id, &original, "alice").await?;
+    let destination = start(
+        &kit,
+        &Arc::new(Recorder {
+            refuse_track: true,
+            ..Default::default()
+        }),
+    )
+    .await?;
+    kit.attach_channel(&destination, &id, AttachChannelOptions::default())
+        .await?;
+    let options = JoinOptions {
+        session: Some(Arc::clone(&session)),
+        ..Default::default()
+    };
+    assert!(kit.join(&destination, &id, options).await.is_err());
+    speak(&voice, &session, 1000).await?;
+    assert_eq!(original.data.lock().unwrap().len(), 1);
+    kit.close().await?;
+    Ok(())
+}

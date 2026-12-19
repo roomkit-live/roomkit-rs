@@ -32,6 +32,7 @@ mod sentences;
 mod session;
 mod signals;
 mod speakers;
+mod transfer;
 mod unheard;
 mod wav;
 pub use batch::FlushSttOptions;
@@ -317,6 +318,7 @@ struct State {
     ready_on_activation: Vec<std::sync::Weak<dyn VoiceBackend>>,
     closed: bool,
     sessions: HashMap<String, Arc<Bound>>,
+    transfers: HashMap<String, transfer::Handoff>,
     unsubscribe: Vec<Box<dyn FnOnce() + Send>>,
 }
 
@@ -646,14 +648,15 @@ impl<S: ConversationStore> VoiceChannel<S> {
         session: &VoiceSession,
         room_id: &RoomId,
         binding: &ChannelBinding,
+        moving: bool,
     ) -> Result<(), ChannelError> {
         if session.state() == super::VoiceSessionState::Ended {
             return Err("cannot bind an ended voice session".into());
         }
-        if !session.accepts_room(room_id)
+        if (!moving && !session.accepts_room(room_id))
             || binding.room_id != *room_id
             || binding.channel_id != self.0.id
-            || session.channel_id != self.0.id
+            || (session.routing_channel() != &self.0.id && self.0.video.get().is_none())
         {
             return Err("voice session and binding must belong to this channel and room".into());
         }
@@ -671,7 +674,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         room_id: &RoomId,
         binding: ChannelBinding,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.bind_using(session, room_id, binding, None, None)
+        self.bind_using(session, room_id, binding, None, None, None)
     }
     /// Bind an incoming session to an explicit transport instead of inferring it.
     ///
@@ -684,7 +687,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         binding: ChannelBinding,
         backend: Arc<dyn VoiceBackend>,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.bind_using(session, room_id, binding, Some(backend), None)
+        self.bind_using(session, room_id, binding, Some(backend), None, None)
     }
 
     fn bind_using(
@@ -694,10 +697,16 @@ impl<S: ConversationStore> VoiceChannel<S> {
         binding: ChannelBinding,
         backend: Option<Arc<dyn VoiceBackend>>,
         joining: Option<&WeakRoomKit<S>>,
+        mut moving: Option<transfer::Transfer>,
     ) -> Result<VoiceChannelSession, ChannelError> {
-        self.check_binding(&session, room_id, &binding)?;
+        lock(&self.0.state).check_handoff(&session.id, moving.as_ref())?;
+        self.check_binding(&session, room_id, &binding, moving.is_some())?;
+        if moving.is_none() {
+            self.release_ended(&session)?;
+        }
         let mut options = self.0.options.clone();
         options.backend = backend.or_else(|| self.backend_for(&session));
+        let mut pending = moving.as_mut().and_then(|m| m.video.take());
         let track = av::Track::reserve(
             self.0.video.get().filter(|_| {
                 self.backend()
@@ -706,11 +715,21 @@ impl<S: ConversationStore> VoiceChannel<S> {
             }),
             &session,
             &binding,
+            moving.as_ref().and_then(|m| m.previous.video.get()),
+            pending.as_mut(),
         )?;
+        if session.routing_channel() != &self.0.id && track.is_none() {
+            return Err("no matching video connection on the requested channel".into());
+        }
         let mut state = lock(&self.0.state);
         state.check_can_bind(&session.id)?;
+        state.check_handoff(&session.id, moving.as_ref())?;
         let (audio, rx) = mpsc::channel(500);
         let prepared = self.prepare_session(&session, room_id, &options, joining)?;
+        if moving.is_some() {
+            state.transfers.remove(&session.id);
+            session.move_to(room_id);
+        }
         let kit = prepared.kit;
         let recognizer = prepared.recognizer;
         let bound = self.build_session(
@@ -721,6 +740,14 @@ impl<S: ConversationStore> VoiceChannel<S> {
             &recognizer,
             audio,
         );
+        if let Some(old) = moving.as_ref().map(|m| &m.previous)
+            && matches!(
+                *lock(&old.readiness),
+                signals::Readiness::Announced | signals::Readiness::Announcing
+            )
+        {
+            *lock(&bound.readiness) = signals::Readiness::Announced;
+        }
         if let Some(track) = track {
             drop(bound.video.set(track));
         }
@@ -776,7 +803,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
         // Reserve capacity immediately, but keep both media and transcripts private
         // until the recorder has accepted both tracks of a combined call.
         let admitted = Arc::new(AtomicBool::new(
-            self.0.video.get().is_none() && session.routing_room() == room_id,
+            self.0.video.get().is_none() && &session.routing_room() == room_id,
         ));
         if let (Some(bridge), Some(backend)) = (&self.0.media.bridge, &options.backend) {
             bridge.reserve(
@@ -956,6 +983,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
     }
 
     fn activate(&self, bound: &Arc<Bound>) -> Result<(), ChannelError> {
+        bound.session.admit_channel(&self.0.id)?;
         let kit = self.0.kit.get();
         if let Some(kit) = kit {
             self.when_ready(kit, bound)?;
@@ -988,22 +1016,21 @@ impl<S: ConversationStore> VoiceChannel<S> {
     /// Unbind only this session and cancel its input and playback.
     /// Its id stays reserved until its audio stages release their stream state.
     pub fn unbind_session(&self, session: &VoiceSession) {
-        let bound = lock(&self.0.state)
-            .sessions
-            .get(&session.id)
-            .filter(|b| std::ptr::eq(b.session.as_ref(), session))
-            .cloned();
-        if let Some(bound) = bound {
+        if let Some(bound) = self.take_binding(session) {
             self.stop(&bound);
         }
     }
 
     fn stop(&self, bound: &Arc<Bound>) {
+        self.retire(bound, false, false);
+    }
+
+    fn retire(&self, bound: &Arc<Bound>, moving: bool, synchronous: bool) -> bool {
         if bound.stopped.send_replace(true) {
-            return;
+            return false;
         }
         if let Some(video) = bound.video.get() {
-            video.stop();
+            video.release(moving);
         }
         lock(&bound.audio).take();
         if let Some(buffer) = &bound.batch {
@@ -1023,16 +1050,19 @@ impl<S: ConversationStore> VoiceChannel<S> {
         }
         // Native inference can outlive cancellation. Allow other microphones to
         // run on a single-thread executor while this id remains reserved.
-        if let Some(runtime) = &bound.release_runtime {
+        if let Some(runtime) = &bound.release_runtime
+            && !synchronous
+        {
             let channel = self.clone();
             let bound = Arc::clone(bound);
-            runtime.spawn_blocking(move || channel.release(&bound));
+            runtime.spawn_blocking(move || channel.release(&bound, moving));
         } else {
-            self.release(bound);
+            self.release(bound, moving);
         }
+        true
     }
 
-    fn release(&self, bound: &Bound) {
+    fn release(&self, bound: &Bound, moving: bool) {
         if let Some(result) = bound.recording.as_ref().and_then(|r| r.stop())
             && let Some(kit) = self.0.kit.get().and_then(WeakRoomKit::upgrade)
         {
@@ -1045,6 +1075,7 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 .inner
                 .tasks
                 .spawn_recording_report(recording::announce_stop(
+                    bound.room_id.clone(),
                     Arc::clone(&bound.session),
                     result,
                     hooks,
@@ -1054,7 +1085,9 @@ impl<S: ConversationStore> VoiceChannel<S> {
                 self.0.recording_reports.track(task);
             }
         }
-        bound.announce_end();
+        if !moving {
+            bound.announce_end();
+        }
         bound.language.forget(&bound.session.id);
         bound.release_stages();
         lock(&self.0.state).sessions.remove(&bound.session.id);

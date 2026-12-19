@@ -8,6 +8,7 @@ pub(super) struct Source {
     owner: Weak<Inner>,
     id: String,
     _active: watch::Receiver<()>,
+    pub(super) released: watch::Sender<()>,
 }
 
 impl Source {
@@ -22,6 +23,7 @@ impl Source {
             id,
             recording,
             _active: active,
+            released: watch::Sender::new(()),
         })
     }
 
@@ -49,6 +51,29 @@ impl Drop for Source {
     fn drop(&mut self) {
         if let Err(error) = self.finish() {
             tracing::warn!(%error,"video recorder failed to stop");
+        }
+    }
+}
+
+/// A failed start leaves the old recorder and both live bridges untouched.
+/// Cancellation before adoption closes only this tentative recording.
+pub(crate) struct PendingVideo {
+    pub(super) recording: Option<VideoRecordingHandle>,
+    pub(super) released: watch::Receiver<()>,
+    pub(super) channel: VideoChannel,
+    pub(super) session: Arc<super::VideoSession>,
+    pub(crate) announced: bool,
+}
+
+impl PendingVideo {
+    pub(crate) async fn drained(&mut self) {
+        let _ = self.released.changed().await;
+    }
+}
+impl Drop for PendingVideo {
+    fn drop(&mut self) {
+        if let Err(error) = self.channel.finish_recording(self.recording.take()) {
+            tracing::warn!(%error, "could not close unused video recording");
         }
     }
 }

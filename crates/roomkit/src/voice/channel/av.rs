@@ -274,13 +274,16 @@ pub(super) struct Track {
     channel: VideoChannel,
     session: Arc<VideoSession>,
     stopped: AtomicBool,
-    tap: std::sync::OnceLock<avatar::Tap>,
+    tap: std::sync::OnceLock<Arc<avatar::Tap>>,
+    moved: bool,
 }
 impl Track {
     pub(super) fn reserve(
         video: Option<&VideoChannel>,
         call: &VoiceSession,
         binding: &ChannelBinding,
+        previous: Option<&Self>,
+        pending: Option<&mut crate::video::PendingVideo>,
     ) -> Result<Option<Self>, ChannelError> {
         let Some(channel) = video else {
             return Ok(None);
@@ -291,11 +294,23 @@ impl Track {
         if session.id != call.id || session.participant_id != call.participant_id {
             return Err("video session does not match the voice call".into());
         }
-        channel.bind_session(&session, &binding.room_id, binding.clone())?;
+        // A camera lookup by id alone cannot authorize a different channel.
+        if call.routing_channel() != &binding.channel_id
+            && !channel
+                .backend()
+                .call_for_video(&session)
+                .is_some_and(|owner| std::ptr::eq(owner.as_ref(), call))
+        {
+            return Err("video transport cannot verify the incoming call".into());
+        }
+        let previous = previous.filter(|p| Arc::ptr_eq(&p.session, &session));
+        let moved = pending.as_ref().is_some_and(|p| p.announced);
+        channel.bind_call(&session, &binding.room_id, binding.clone(), pending)?;
         Ok(Some(Self {
             channel: channel.clone(),
             stopped: AtomicBool::new(false),
-            tap: std::sync::OnceLock::new(),
+            tap: previous.map(|p| p.tap.clone()).unwrap_or_default(),
+            moved,
             session,
         }))
     }
@@ -305,40 +320,55 @@ impl Track {
         }
     }
     pub(super) fn activate(&self, avatar: Option<&Arc<avatar::Avatar>>) {
-        if let Some(avatar) = avatar
+        if self.tap.get().is_none()
+            && let Some(avatar) = avatar
             && let Some(tap) = avatar.bind(self.channel.backend(), &self.session)
         {
-            drop(self.tap.set(tap));
+            drop(self.tap.set(Arc::new(tap)));
             if self.stopped.load(Ordering::Acquire) {
                 self.stop_tap();
             }
         }
-        self.channel.activate_call(&self.session);
+        self.channel.activate_call(&self.session, self.moved);
     }
     fn stop_tap(&self) {
         if let Some(tap) = self.tap.get() {
             tap.stop();
         }
     }
-    pub(super) fn stop(&self) {
+    pub(super) fn prepare_move(
+        &self,
+        seat: &Arc<crate::voice::seats::Seat>,
+    ) -> Result<crate::video::PendingVideo, ChannelError> {
+        self.channel.prepare_move(&self.session, seat)
+    }
+    pub(super) fn release(&self, moving: bool) {
         // A delayed voice worker may drop its handle after an explicit unbind.
         if !self.stopped.swap(true, Ordering::AcqRel) {
-            self.stop_tap();
-            self.channel.release_call(&self.session);
+            if !moving {
+                self.stop_tap();
+            }
+            self.channel.release_call(&self.session, moving);
         }
     }
-    pub(super) async fn record<S: ConversationStore>(
+    pub(super) async fn prepare_feed<S: ConversationStore>(
         &self,
         kit: &crate::RoomKit<S>,
         admitted: &crate::recorder::RoomKey,
-    ) -> Result<(), ChannelError> {
+    ) -> Result<Option<crate::recorder::RoomRecordingFeed>, ChannelError> {
         self.channel
-            .record_in_room(kit, &self.session, admitted, None)
+            .prepare_feed(kit, &self.session, admitted, None)
             .await
+    }
+    pub(super) fn install_feed(
+        &self,
+        feed: Option<crate::recorder::RoomRecordingFeed>,
+    ) -> Result<(), ChannelError> {
+        self.channel.set_feed(&self.session, feed)
     }
 }
 impl Drop for Track {
     fn drop(&mut self) {
-        self.stop();
+        self.release(false);
     }
 }

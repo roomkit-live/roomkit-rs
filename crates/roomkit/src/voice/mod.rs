@@ -47,6 +47,7 @@ pub use ending::{SessionEndReason, SessionEnding};
 pub mod tools;
 pub use context::{get_current_voice_session, within_voice_session};
 mod bridge;
+pub(crate) mod seats;
 pub use bridge::{AudioBridge, AudioBridgeConfig, MixerProvider};
 mod capabilities;
 mod host;

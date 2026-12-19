@@ -57,7 +57,7 @@ impl Media {
                 .unwrap_or_else(|| session.participant_id.as_str())
                 .to_owned()
         };
-        for (peer, backend) in bridge.get_bridged_sessions(session.routing_room()) {
+        for (peer, backend) in bridge.get_bridged_sessions(&bound.room_id) {
             if peer.id != session.id
                 && let Err(error) = backend
                     .send_transcription(&peer, text, Some(&speaker))
@@ -98,24 +98,31 @@ impl Media {
             .as_ref()
             .filter(|h| h.has_turn_hooks::<BridgeAudioEvent>())
         else {
-            bridge.forward(&bound.session, frame.clone());
+            bridge.forward_in(
+                &bound.session,
+                frame.clone(),
+                &bound.room_id,
+                Some(&bound.admitted),
+            );
             return;
         };
         let event = BridgeAudioEvent::new(
             Arc::clone(&bound.session),
             frame.clone(),
             BridgeAudioEventOptions {
-                room_id: bound.session.routing_room().to_string(),
+                room_id: bound.room_id.to_string(),
                 ..Default::default()
             },
         );
         let bridge = bridge.clone();
         let session = Arc::clone(&bound.session);
         let gate = hooks.clone();
+        let room_id = bound.room_id.clone();
+        let admitted = Arc::clone(&bound.admitted);
         hooks.spawn(Box::pin(async move {
             let result = gate.decide(event).await;
             if result.blocked.is_none() {
-                bridge.forward(&session, result.payload.frame);
+                bridge.forward_in(&session, result.payload.frame, &room_id, Some(&admitted));
             }
         }));
     }

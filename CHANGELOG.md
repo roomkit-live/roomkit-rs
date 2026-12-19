@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- WebRTC offers accept port zero on a section marked `a=bundle-only`. Answers still require active ports.
+- Conference vision keeps the latest frame while waiting for a slot. Unplugging vision during admission takes effect immediately. A moderation hook can mute its own camera and finish.
+- `RoomKit::join` can move a live call between rooms on the same channel. The original room keeps the call if the destination bridge is full or a recorder refuses the new track. Late frames stay out of the new room.
+- Incoming calls can join a different audio-video channel when its transport confirms the original session.
+- Realtime calls keep their last transcript during hangup. An audio-only call or a failed handshake without audio leaves the asynchronous avatar available.
+
 ## [0.5.0] — 2026-12-19
 
 ### Added
