@@ -164,7 +164,7 @@ async fn a_skip_handler_that_sends_into_the_room_holds_no_delivery() {
     let handler_kit = kit.downgrade();
     let observed = recorder.clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let tx = std::sync::Mutex::new(Some(tx));
+    let tx = Mutex::new(Some(tx));
     kit.on("delivery_skipped", move |_event| {
         let kit = handler_kit.upgrade().unwrap();
         let observed = observed.clone();
