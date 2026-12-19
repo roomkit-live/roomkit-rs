@@ -23,6 +23,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Delivery rounds now report a refused regeneration before the preceding
+  event's `event_processed` and finish buffered answers and injections
+  before running a regeneration requested by their hooks.
 - Classic and realtime audio-video calls now start the configured session recorder on a negotiated video track and reject admission if it cannot start.
 
 - Realtime voice channels warn once for each tool category unavailable to

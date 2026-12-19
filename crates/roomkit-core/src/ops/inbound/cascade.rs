@@ -301,9 +301,12 @@ impl Machine {
         // from the room's lane, as Python's sections do (RFC §9.4): queued
         // behind the set, the answer would wait for the set and for every
         // set ahead of it in the lane, and the event that awaits it with it.
-        let (owed, then): (Vec<Job>, Vec<Job>) =
-            injected.into_iter().partition(|job| job.owed().is_some());
-        for job in owed {
+        // A buffered answer's injections also commit in this round. Its
+        // delivery is in the next one and cannot release those passes.
+        let (now, then): (Vec<Job>, Vec<Job>) = injected
+            .into_iter()
+            .partition(|job| in_round || job.owed().is_some());
+        for job in now {
             self.cascade.queue(job);
         }
         self.cascade.queue_set(Delivery {

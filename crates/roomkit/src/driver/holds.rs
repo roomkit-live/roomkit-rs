@@ -27,7 +27,7 @@
 //! (`take_host_lease`), as Python's, unless that section is taken for a
 //! pass in the round of a set the lane ran (its buffered answer's, or an
 //! event that answer's work sent or injected): the regeneration waits for
-//! that section, where Python's waits for the whole round
+//! the whole round, including the passes following that section
 //! (`ExecutionContext::hooks_in_a_lane_round`).
 //!
 //! The run reads the execution context of the task that runs it:
@@ -68,8 +68,9 @@ use roomkit_core::ops::{EffectId, HoldOutcome, HoldRequest, Outcome};
 use tokio::time::Instant;
 
 use crate::context::{ExecutionContext, Lease, RunShared};
+use crate::cursors::RoomCreatedAt;
 use crate::error::RoomKitError;
-use crate::gaps::Turned;
+use crate::gaps::{SetTurn, Turned};
 use crate::locks::{HeldLock, KitLocks};
 use crate::queues::{Place, RoomLanes, RoomTickets, Ticket};
 
@@ -113,6 +114,9 @@ pub(super) enum Waited<'kit> {
     /// A hold carried out at once, answered once the room's delivery cursor
     /// caught up with the turns it ended (gap G-091).
     Answered(Outcome),
+    /// Every ready set has run. Keep this place through its reports and
+    /// the passes its buffered answers cause.
+    Reporting(Place<'kit>, Outcome),
     /// A place with no index of its own taken, answered `Outcome` once the
     /// room's latest index, its anchor, was read under the lock, or the
     /// failure of that read (RFC §13.5).
@@ -207,6 +211,7 @@ pub(super) struct Held<'kit> {
     /// The rooms' delivery claims held for the places whose turn came, until
     /// they leave (RFC §13.5).
     turns: HashMap<(RoomId, EventId), Turned>,
+    reporting: Option<(Arc<RoomId>, Place<'kit>)>,
 }
 
 impl<'kit> Held<'kit> {
@@ -220,13 +225,44 @@ impl<'kit> Held<'kit> {
             leased: HashMap::new(),
             tickets: HashMap::new(),
             turns: HashMap::new(),
+            reporting: None,
         }
     }
 
-    /// The delivery claim held for the place of `event_id` in `room_id`,
-    /// which leaves: the claim goes once the cursor moved past its index.
-    pub(super) fn take_turn(&mut self, room_id: &RoomId, event_id: &EventId) -> Option<Turned> {
-        self.turns.remove(&(room_id.clone(), event_id.clone()))
+    /// Take the claim and place together. An unclaimed place (dropped on
+    /// close or stale) simply leaves when the operation releases it.
+    pub(super) fn take_turn(
+        &mut self,
+        room_id: &RoomId,
+        event_id: &EventId,
+    ) -> Option<(Turned, Place<'kit>)> {
+        let key = (room_id.clone(), event_id.clone());
+        Some((self.turns.remove(&key)?, self.places.remove(&key)?))
+    }
+
+    /// A set waiting only for its turn can join the current round. One
+    /// waiting for a lease must not hold up the work that releases it.
+    pub(super) fn ready(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        turn: SetTurn,
+        created_at: RoomCreatedAt,
+    ) {
+        let key = (room_id.clone(), event_id.clone());
+        if !self.leased.contains_key(&key)
+            && let Some(place) = self.places.get(&key)
+        {
+            place.ready(turn, created_at);
+        }
+    }
+
+    pub(super) fn reporting(&self) -> Option<&Arc<RoomId>> {
+        self.reporting.as_ref().map(|(room, _)| room)
+    }
+
+    pub(super) fn reported(&mut self) {
+        self.reporting = None;
     }
 
     /// Takes `guard`, `room_id`'s lock its caller's code handed the call (a
@@ -484,6 +520,10 @@ impl<'kit> Held<'kit> {
                 }
             }
             // The anchor is the run's indexes', which the driver keeps.
+            Waited::Reporting(place, outcome) => {
+                self.reporting = Some((Arc::new(place.room_id().clone()), place));
+                outcome
+            }
             Waited::Answered(outcome) | Waited::Anchored(_, _, outcome) => outcome,
         }
     }

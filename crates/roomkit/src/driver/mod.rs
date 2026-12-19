@@ -674,6 +674,9 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             for notice in step.notices {
                 self.notice(notice).await;
             }
+            if !operation.finishing_lane_round() {
+                self.held.reported();
+            }
             for settled in step.settled {
                 self.answer(settled);
             }
@@ -1002,7 +1005,13 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .push((room_id.clone(), held));
                 }
-                if let Some(handled) = perform(self.inner, notice) {
+                let handled = match (notice, self.held.reporting()) {
+                    (Notice::FrameworkEvent(event), Some(room)) => self
+                        .inner
+                        .emit_with_context(event, ExecutionContext::reporting(room)),
+                    (notice, _) => perform(self.inner, notice),
+                };
+                if let Some(handled) = handled {
                     handled.wait().await;
                 }
             }
@@ -1535,12 +1544,9 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
         id: EffectId,
         answer: Answer,
         over: Option<(RoomId, Vec<(u64, RoomCreatedAt)>)>,
-        turned: Option<Turned>,
+        turned: Option<(Turned, crate::queues::Place<'kit>)>,
     ) -> Option<(EffectId, Outcome)> {
-        let skipped = turned
-            .as_ref()
-            .is_some_and(|turned| !turned.skipped.is_empty());
-        if over.is_none() && !skipped {
+        if over.is_none() && turned.is_none() {
             let answer = match answer {
                 Answer::Now(outcome) => return Some((id, outcome)),
                 release @ Answer::Release(_) => release,
@@ -1568,21 +1574,25 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             if let Some(room_id) = room_id {
                 inner.cursors.catch_up(&*inner.store, &room_id).await;
             }
-            // The room's delivery claim goes once the cursor moved past the
-            // set's index; the handlers of the skips its wait emitted are
-            // waited for once it left its place (RFC §13.5).
-            if let Some(Turned {
+            let Some((turned, place)) = turned else {
+                return (id, Waited::Answered(outcome));
+            };
+            let Turned {
                 claim,
                 skipped,
                 runs,
-            }) = turned
-            {
-                drop((claim, runs));
+            } = turned;
+            drop(runs);
+            if !skipped.is_empty() {
+                // Skip handlers can themselves call into this room.
+                drop((claim, place));
                 for handled in skipped {
                     handled.wait().await;
                 }
+                return (id, Waited::Answered(outcome));
             }
-            (id, Waited::Answered(outcome))
+            place.delivered(claim).await;
+            (id, Waited::Reporting(place, outcome))
         };
         self.waits.push((id, Wait::Other, Box::pin(caught_up)));
         None
@@ -1597,6 +1607,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             return None;
         };
         let (turn, created_at) = self.indexes.turn_of(room_id, event_id)?;
+        self.held.ready(room_id, event_id, turn, created_at);
         Some((room_id.clone(), turn, created_at))
     }
 
@@ -1618,12 +1629,14 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             let Waited::Place(key, place, true) = waited else {
                 return (effect, waited);
             };
-            match within(
+            let previous = place.handoff();
+            let result = within(
                 deadline,
                 crate::gaps::cursor_turn(inner, &room_id, turn, created_at),
             )
-            .await
-            {
+            .await;
+            drop(previous);
+            match result {
                 Some(CursorTurn::Turn(mut turned)) => {
                     // Known to the kit's close until its cursor write.
                     if let SetTurn::Index(index) = turn {

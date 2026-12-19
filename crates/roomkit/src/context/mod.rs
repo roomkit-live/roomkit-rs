@@ -155,6 +155,9 @@ pub(crate) struct ExecutionContext {
     floor: Option<floors::Floor>,
     tool_depth: Option<floors::Floor>,
     hand: Option<Hand>,
+    // A framework handler awaited by the lane can commit into that room,
+    // but cannot wait for the next round. No lock or budget is lent.
+    reporting: Option<std::sync::Weak<RoomId>>,
 }
 
 /// A room's lock that code holds outside every run and hands the run of the
@@ -370,6 +373,7 @@ impl ExecutionContext {
             body: self.body.clone(),
             floor: self.floor.clone(),
             tool_depth: self.tool_depth.clone(),
+            reporting: self.reporting.clone(),
             hand: None,
         }
     }
@@ -477,9 +481,7 @@ impl ExecutionContext {
         Self {
             frames: Arc::default(),
             body: Some(body),
-            floor: None,
-            tool_depth: None,
-            hand: None,
+            ..Self::default()
         }
     }
 
@@ -561,12 +563,16 @@ impl ExecutionContext {
     /// §10.1 step 18). A frame kept past its call's end, as a run started
     /// from a delivery carries it, stands for no work.
     pub(crate) fn detaches(&self, room_id: &RoomId) -> bool {
-        self.lease(room_id).is_some()
-            || self.frames.iter().any(|frame| {
-                (frame.runs() && frame.work.delivering.as_ref() == Some(room_id))
-                    || frame.is_admitted_to(room_id)
-            })
-            || self.body_in(room_id).is_some_and(|body| body.detaches)
+        self.is_admitted_to(room_id) || self.waits_for_itself(room_id)
+    }
+
+    /// A reporting lane waits for the framework handlers it invokes. The
+    /// exemption expires when that place is released, even for kept contexts.
+    pub(crate) fn reporting(room: &Arc<RoomId>) -> Self {
+        Self {
+            reporting: Some(Arc::downgrade(room)),
+            ..Self::default()
+        }
     }
 
     /// Whether a wait in this context on a delivery in `room_id` would wait
@@ -577,6 +583,12 @@ impl ExecutionContext {
     /// §9.5.1).
     pub(crate) fn waits_for_itself(&self, room_id: &RoomId) -> bool {
         self.lease(room_id).is_some()
+            || self
+                .reporting
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+                .as_deref()
+                == Some(room_id)
             || self
                 .frames
                 .iter()

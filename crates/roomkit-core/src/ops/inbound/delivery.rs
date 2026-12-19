@@ -412,6 +412,11 @@ impl DeliverySet {
         self.place != Place::Missing
     }
 
+    /// Delivery is over but its effects are still being recorded.
+    pub(super) fn reporting(&self) -> bool {
+        self.place == Place::Left
+    }
+
     /// Where the answers to its event may go: the event's
     /// `response_visibility` as committed (RFC §5.2, §8.5, gap G-073);
     /// `None` for anywhere.

@@ -586,6 +586,13 @@ pub trait Operation {
         Vec::new()
     }
 
+    /// The current set still has reports or buffered answer passes to
+    /// finish. A driver keeps the next delivery round behind them.
+    #[doc(hidden)]
+    fn finishing_lane_round(&self) -> bool {
+        false
+    }
+
     /// The kit's close sealed the rooms' delivery lanes (RFC §12.10.4): a
     /// delivery set the operation holds queued with a place there, not yet
     /// waiting for its turn, is dropped as the lane drops the sets it holds,

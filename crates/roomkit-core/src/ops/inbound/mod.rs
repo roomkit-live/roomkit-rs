@@ -594,6 +594,10 @@ impl Operation for Inbound {
             .cut_turns(&mut self.io, Lineage::Entry(entry))
     }
 
+    fn finishing_lane_round(&self) -> bool {
+        self.machine.cascade.finishing_lane_round()
+    }
+
     fn locks_held_back(&self) -> Vec<(RoomId, usize)> {
         self.io.locks_held_back()
     }

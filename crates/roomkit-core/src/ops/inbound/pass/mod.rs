@@ -357,7 +357,7 @@ pub(super) struct CommitPass {
     /// buffered answer of that set, an event a hook of such a pass sent
     /// (adopted in its section) or one their hooks injected, as Python's
     /// lane runs it: its hooks are marked so (`Effect::in_lane_round`).
-    in_lane_round: bool,
+    pub(super) in_lane_round: bool,
 }
 
 /// What the hooks decided, which the pass applies once it has read the room

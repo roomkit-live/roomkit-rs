@@ -842,6 +842,14 @@ impl<S> Inner<S> {
     /// Emits the framework event `notice` reports, now: the end of its
     /// handlers, which the call that emitted it waits for.
     pub(crate) fn emit(&self, notice: CoreEvent) -> Option<Handled> {
+        self.emit_with_context(notice, crate::context::ExecutionContext::default())
+    }
+
+    pub(crate) fn emit_with_context(
+        &self,
+        notice: CoreEvent,
+        context: crate::context::ExecutionContext,
+    ) -> Option<Handled> {
         if let CoreEvent::RoomClosed { room_id, .. } | CoreEvent::RoomArchived { room_id, .. } =
             &notice
         {
@@ -850,7 +858,8 @@ impl<S> Inner<S> {
             (self.on_presence_room_close)(room_id);
         }
         let event = FrameworkEvent::of(notice, self.environment.now());
-        self.events.emit(&self.tasks, event)
+        self.events
+            .emit_with_context(&self.tasks, event, None, crate::tasks::Unit::new(), context)
     }
 
     /// Logs what an observer of `room_id` raised, and reports its timeout

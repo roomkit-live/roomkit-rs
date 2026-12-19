@@ -1,10 +1,9 @@
 //! The rooms' ordered queues, in one process: the admission tickets (RFC
 //! §9.5.1) and the places of the delivery lanes (RFC §10.2).
 //!
-//! A room's queue holds what was taken in the order it was taken, and the
-//! turn of each comes once everything taken before it is released. Taking
-//! never waits. What is taken is released when its holder drops it, so a
-//! call that ends on any path, cancelled among them, never leaves it held.
+//! Taking a place never waits. Dropping it releases it, including on
+//! cancellation. Admissions advance on release. Deliveries can pass the
+//! turn to the next ready set before reporting in order (see `lanes`).
 //!
 //! - An event whose off-lock checks run before the room lock takes a ticket
 //!   of its room, then waits for its turn before it asks for the lock:
@@ -12,8 +11,8 @@
 //!   finishes first.
 //! - An event committed takes its place in its room's lane under the room
 //!   lock, and its delivery set waits for that place's turn: the sets run in
-//!   the order of the commits, one event's set completing before the next
-//!   one's begins.
+//!   commit order. In one round the lane executes the ready sets, then
+//!   reports each result and commits its buffered answers in that order.
 
 use std::collections::{HashMap, VecDeque};
 use std::pin::pin;
@@ -61,17 +60,8 @@ pub(crate) struct RoomTickets {
 /// A ticket of a room's admission order.
 pub(crate) type Ticket<'tickets> = Slot<'tickets, u64>;
 
-/// The rooms' delivery lanes (RFC §10.2): one place per set to deliver, each
-/// its own: a discussion's turn on an event takes a place behind the event's
-/// own (RFC §19.7.5).
-#[derive(Debug, Default)]
-pub(crate) struct RoomLanes {
-    queues: RoomQueues<u64>,
-    next: AtomicU64,
-}
-
-/// A set's place in its room's delivery lane.
-pub(crate) type Place<'lanes> = Slot<'lanes, u64>;
+mod lanes;
+pub(crate) use lanes::{Place, RoomLanes};
 
 impl<K> Default for RoomQueues<K> {
     fn default() -> Self {
@@ -101,16 +91,8 @@ impl<K: Clone + PartialEq> RoomQueues<K> {
     /// Waits until everything of the room taken before `slot` is released.
     /// Cancelled, it leaves the slot where it stands.
     pub(crate) async fn turn(&self, slot: &Slot<'_, K>) {
-        loop {
-            // Listening before looking: a release between the look and the
-            // wait still wakes this one.
-            let mut released = pin!(slot.released.notified());
-            released.as_mut().enable();
-            if self.is_first(slot) {
-                return;
-            }
-            released.await;
-        }
+        slot.wait_until(|held| held.front() == Some(&slot.key))
+            .await;
     }
 
     /// Whether nothing of the room taken before `slot` is held.
@@ -134,6 +116,29 @@ impl<K: Clone + PartialEq> RoomQueues<K> {
     }
 }
 
+impl<K: Clone + PartialEq> Slot<'_, K> {
+    pub(crate) fn room_id(&self) -> &RoomId {
+        &self.room_id
+    }
+
+    async fn wait_until(&self, ready: impl Fn(&VecDeque<K>) -> bool) {
+        loop {
+            // Listen before looking so that a release in between wakes us.
+            let mut released = pin!(self.released.notified());
+            released.as_mut().enable();
+            if self
+                .queues
+                .rooms()
+                .get(&self.room_id)
+                .is_none_or(|queue| ready(&queue.held))
+            {
+                return;
+            }
+            released.await;
+        }
+    }
+}
+
 impl<K: PartialEq> Drop for Slot<'_, K> {
     fn drop(&mut self) {
         let mut rooms = self
@@ -141,34 +146,19 @@ impl<K: PartialEq> Drop for Slot<'_, K> {
             .rooms
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let mut removed = None;
         if let Some(queue) = rooms.get_mut(&self.room_id) {
             if let Some(at) = queue.held.iter().position(|key| *key == self.key) {
-                queue.held.remove(at);
+                removed = queue.held.remove(at);
             }
             if queue.held.is_empty() {
                 rooms.remove(&self.room_id);
             }
         }
+        drop(rooms);
+        // A cancelled place may still hold a delivery claim.
+        drop(removed);
         self.released.notify_waiters();
-    }
-}
-
-impl RoomLanes {
-    /// Takes the room's next place: it never waits.
-    pub(crate) fn take(&self, room_id: &RoomId) -> Place<'_> {
-        let number = self.next.fetch_add(1, Ordering::Relaxed);
-        self.queues.take(room_id, number)
-    }
-
-    /// Waits until every place of the room taken before `place` is left.
-    /// Cancelled, it leaves the place where it stands.
-    pub(crate) async fn turn(&self, place: &Place<'_>) {
-        self.queues.turn(place).await;
-    }
-
-    /// Whether no place of the room taken before `place` is held.
-    pub(crate) fn is_first(&self, place: &Place<'_>) -> bool {
-        self.queues.is_first(place)
     }
 }
 

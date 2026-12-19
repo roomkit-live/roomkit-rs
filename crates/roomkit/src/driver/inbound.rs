@@ -1472,10 +1472,8 @@ fn under_host(lease: Lease, held: WhileHeld) -> Under {
 /// creator held. Not under a hook on a pass in the round of a set the
 /// room's lane ran, its buffered answer's or an event that answer's work
 /// sent or injected ([`ExecutionContext::hooks_in_a_lane_round`]):
-/// Python's lane runs that pass in the set's round, which the regeneration
-/// waits for; here it waits for that section's work, granted the lock on
-/// the lease, as a release's answer's does (RFC §11.7.6), and not for the
-/// rest of the round, which is not ported (RMK-2331).
+/// that pass runs during reporting. Its regeneration waits behind the
+/// reporting place through all the round's remaining commit passes.
 fn lent_under(
     room_id: Option<&RoomId>,
     context: &ExecutionContext,

@@ -233,6 +233,18 @@ pub(crate) enum SetTurn {
 }
 
 impl SetTurn {
+    /// Whether `next` can follow in this claim without crossing a gap.
+    pub(crate) fn precedes(self, next: Self) -> bool {
+        let after = match self {
+            Self::Index(index) => index.saturating_add(1),
+            Self::After(_) => self.bound(),
+        };
+        match next {
+            Self::Index(index) => index == after,
+            Self::After(_) => next.bound() <= after,
+        }
+    }
+
     /// The first index the set's turn does not wait for: its own, or the
     /// one after its anchor.
     fn bound(self) -> u64 {

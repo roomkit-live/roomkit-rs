@@ -856,3 +856,32 @@ fn every_row() -> roomkit::store::ListEventsOptions {
         ..roomkit::store::ListEventsOptions::default()
     }
 }
+
+/// An event handler awaited by the lane must be able to send into that
+/// lane even while the first agent's buffered answer still has to commit.
+#[tokio::test]
+async fn a_report_handler_can_commit_before_the_next_delivery_round() {
+    let kit = room_with_agent().await;
+    let weak = kit.downgrade();
+    let sent = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&sent);
+    kit.on("event_processed", move |_| {
+        let weak = weak.clone();
+        let done = Arc::clone(&done);
+        async move {
+            if !done.load(Ordering::SeqCst) {
+                let nested = next_call_goes_through(&weak.upgrade().unwrap()).await;
+                assert!(nested.response_events.is_empty());
+                done.store(true, Ordering::SeqCst);
+            }
+        }
+    })
+    .unwrap();
+    let result = next_call_goes_through(&kit).await;
+    assert!(sent.load(Ordering::SeqCst));
+    assert_eq!(result.response_events.len(), 1);
+    tokio::time::timeout(BOUND, roomkit::testing::idle(&kit))
+        .await
+        .unwrap();
+    kit.close().await.unwrap();
+}

@@ -207,12 +207,6 @@ pub(crate) fn process_kit_of_its_own(
 /// `conformance/README.md`, "Known failures").
 pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
     (
-        "regenerate/a-regeneration-the-lane-refuses-behind-a-set-is-reported-before-that-set-s-event-processed",
-        "RFC §13.6, §8.2 (RK-13.6-028, RK-8.2-020): the lane's round is not ported (RMK-2331): \
-         a set leaves its place before its reports, so the regeneration behind it is refused \
-         after that set's event_processed",
-    ),
-    (
         "mcp/an-output-schema-pattern-nothing-applies-is-not-read-in-draft-4-to-7",
         "RFC RK-21.2-022, RK-21.2-062: jsonschema checks a Draft 4 to 7 schema against its \
          meta-schema with the regex format asserted, and no option turns that off, so a pattern \

@@ -108,10 +108,9 @@ impl<S: ConversationStore> RoomKit<S> {
     /// once the section released the lock, after the hook's event. A hook
     /// on a pass in the round of a set the room's lane ran, the set's
     /// buffered answer or an event that answer's work sent or injected, is
-    /// the work of that set: there the turn starts once the hook's section
-    /// is over. Python's starts once the whole round is over, the passes
-    /// that follow that section in it included: the lane's round is not
-    /// ported (RMK-2331). A hook on an event a message's own pass injected,
+    /// the work of that set. The turn then waits for the entire round,
+    /// including later buffered answers and their injections. A hook on
+    /// an event a message's own pass injected,
     /// on a delegated task's answer or on a streamed answer's row is no
     /// set's work, whatever the event responds to: there the turn starts
     /// while the body runs.

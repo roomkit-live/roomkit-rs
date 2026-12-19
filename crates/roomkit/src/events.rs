@@ -250,6 +250,17 @@ impl Handlers {
         floor: Option<u32>,
         unit: Unit,
     ) -> Option<Handled> {
+        self.emit_with_context(tasks, event, floor, unit, ExecutionContext::default())
+    }
+
+    pub(crate) fn emit_with_context(
+        &self,
+        tasks: &Arc<Tasks>,
+        event: FrameworkEvent,
+        floor: Option<u32>,
+        unit: Unit,
+        context: ExecutionContext,
+    ) -> Option<Handled> {
         tracing::debug!(target: "roomkit::events", r#type = %event.r#type, "framework event");
         let handlers: Vec<Handler> = self
             .registered
@@ -275,15 +286,11 @@ impl Handlers {
             for handler in handlers {
                 // The handler's whole call runs within its floor, the code
                 // before its future too, as Python awaits the coroutine.
+                let delivered = event.clone();
+                let call = async move { handler(delivered).await };
                 let handling: BoxFuture<'static, ()> = match floor {
-                    Some(floor) => {
-                        let event = event.clone();
-                        Box::pin(
-                            ExecutionContext::default()
-                                .observing(floor, async move { handler(event).await }),
-                        )
-                    }
-                    None => handler(event.clone()),
+                    Some(floor) => Box::pin(context.clone().observing(floor, call)),
+                    None => Box::pin(context.clone().scope(call)),
                 };
                 if let Err(panic) = unwinding(handling).await {
                     tracing::error!(

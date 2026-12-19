@@ -401,6 +401,17 @@ impl Cascade {
             && !self.holds(Lineage::Call)
     }
 
+    /// Keep the room in its reporting phase until the last buffered
+    /// answer and its injections have finished their commit passes.
+    pub(super) fn finishing_lane_round(&self) -> bool {
+        self.delivery.as_ref().is_some_and(|d| d.set.reporting())
+            || self
+                .pass
+                .iter()
+                .chain(&self.passes)
+                .any(|job| matches!(job, Job::Pass(pass, _) if pass.in_lane_round))
+    }
+
     /// Whether the cascade has nothing queued nor running, no stream to
     /// read included.
     pub(super) fn is_idle(&self) -> bool {
