@@ -8,7 +8,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `WebRtcOffer` and `WebRtcAnswer` check the media and direction of direct audio and caller-video offers against their answers (RFC §12.4.3).
+- `WebRtcOffer` checks the media and direction of direct offers and answers
+  (RFC §12.4.3). Caller video requires explicit permission. Read the
+  validated `WebRtcAnswer` through `session_id()` and `sdp()` instead of
+  accessing its fields directly.
 
 - `ConferenceChannel` can analyse cameras and shared screens on demand or from startup. The next AI turn receives the latest view with its publisher. Applications constructing `VisionEvent` must supply `participant_id` and `track_id` (both `None` outside conferences).
 

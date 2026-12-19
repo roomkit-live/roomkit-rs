@@ -230,7 +230,7 @@ pub(super) fn webrtc(spec: &Value) -> Result<Value, ChannelError> {
     let answer: String = field(spec, "answer")?;
     Ok(match offer.accept(id, answer) {
         Ok(reply) => {
-            json!({"outcome":"accepted","sent":sent,"session_id":reply.session_id,"sdp":reply.sdp})
+            json!({"outcome":"accepted","sent":sent,"session_id":reply.session_id(),"sdp":reply.sdp()})
         }
         Err(_) => json!({"outcome":"invalid_answer","sent":sent}),
     })
