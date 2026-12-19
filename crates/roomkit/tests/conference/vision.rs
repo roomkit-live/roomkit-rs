@@ -466,3 +466,35 @@ async fn a_frame_in_decode_holds_the_session_until_its_callback_returns() -> Res
     m.kit.close().await?;
     Ok(())
 }
+
+// Python: tests/conference/test_conference_vision.py::test_restoring_access_during_subscribe_preserves_the_new_subscription
+#[tokio::test(start_paused = true)]
+async fn restoring_access_during_subscribe_preserves_the_new_subscription()
+-> Result<(), ChannelError> {
+    use roomkit::model::Access;
+    let mut m = Meeting::new(ConferenceChannelOptions {
+        vision: Some(Arc::new(MockVisionProvider::default())),
+        ..Default::default()
+    })
+    .await?;
+    m.backend.delay("subscribe_track", 10.)?;
+    let publish = m.publish(TrackKind::Video);
+    let change = async {
+        let id = ChannelId::new("call")?;
+        for access in [Access::None, Access::ReadWrite] {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            m.kit
+                .set_access(&m.room, &id, access, Default::default())
+                .await?;
+        }
+        Ok::<_, ChannelError>(())
+    };
+    let (track, changes) = tokio::join!(publish, change);
+    changes?;
+    let track = track?;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(m.backend.simulate_video(&track, &frame(0)?).await);
+    assert_eq!(m.result().await?.data["track_id"], track.id);
+    m.kit.close().await?;
+    Ok(())
+}

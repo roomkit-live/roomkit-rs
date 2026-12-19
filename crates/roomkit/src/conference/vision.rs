@@ -206,16 +206,17 @@ impl Worker {
             if interval > 0. && last.is_some_and(|t| now - t < interval) {
                 continue;
             }
-            self.analyze(&ch, &frame).await;
-            last = Some(
-                frame
-                    .timestamp_ms
-                    .unwrap_or_else(|| epoch.elapsed().as_secs_f64() * 1000.),
-            );
+            self.analyze(&ch, &frame, epoch, &mut last).await;
         }
     }
 
-    async fn analyze<S: ConversationStore>(&self, ch: &ConferenceChannel<S>, frame: &VideoFrame) {
+    async fn analyze<S: ConversationStore>(
+        &self,
+        ch: &ConferenceChannel<S>,
+        frame: &VideoFrame,
+        epoch: Instant,
+        last: &mut Option<f64>,
+    ) {
         let (provider, lease) = {
             let mut state = ch.state();
             if self.current(&mut state).is_none() {
@@ -230,6 +231,11 @@ impl Worker {
         let start = Instant::now();
         let result = provider.analyze_frame(frame, None, None).await;
         drop(lease);
+        *last = Some(
+            frame
+                .timestamp_ms
+                .unwrap_or_else(|| epoch.elapsed().as_secs_f64() * 1000.),
+        );
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Ok(result) = result else {
             tracing::warn!("conference vision analysis failed");

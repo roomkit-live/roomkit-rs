@@ -36,20 +36,29 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return None;
         }
         let a = state.rooms.get_mut(&track.room_id)?;
-        if !a.collecting
-            || a.meeting.tracks.contains_key(&track.id)
-            || a.meeting.pending.contains_key(&track.id)
-        {
+        if !a.collecting || a.meeting.tracks.contains_key(&track.id) {
             return None;
         }
-        let token = Arc::new(());
+        // A revoked attempt may still owe the service an unsubscribe. The
+        // replacement owns the reservation but waits for that operation.
+        let gate = if let Some(prev) = a.meeting.pending.get(&track.id) {
+            if prev.snapshot.muted(track).is_some() {
+                return None;
+            }
+            Arc::clone(&prev.gate)
+        } else {
+            Arc::default()
+        };
+        let token = Arc::new(Reservation {
+            gate,
+            snapshot: snapshot.clone(),
+        });
         a.meeting
             .pending
             .insert(track.id.clone(), Arc::clone(&token));
         Some(Pending {
             channel: self.clone(),
             track: track.clone(),
-            snapshot: snapshot.clone(),
             token,
         })
     }
@@ -65,6 +74,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return Ok(());
         }
         let bot = self.connect(room, lifetime).await?;
+        let _gate = pending.token.gate.lock().await;
         let _lease = self.0.operations.read().await;
         if !pending.current() {
             return Ok(());
@@ -244,11 +254,15 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     }
 }
 
+pub(super) struct Reservation {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    snapshot: Snapshot,
+}
+
 pub(super) struct Pending<S: ConversationStore> {
     channel: ConferenceChannel<S>,
     track: ConferenceTrack,
-    snapshot: Snapshot,
-    token: Arc<()>,
+    token: Arc<Reservation>,
 }
 impl<S: ConversationStore> Pending<S> {
     fn owns(&self, a: &super::Attachment) -> bool {
@@ -259,7 +273,7 @@ impl<S: ConversationStore> Pending<S> {
                 .is_some_and(|t| Arc::ptr_eq(t, &self.token))
     }
     fn current(&self) -> bool {
-        self.snapshot.muted(&self.track).is_some()
+        self.token.snapshot.muted(&self.track).is_some()
             && self
                 .channel
                 .state()
@@ -280,7 +294,7 @@ impl<S: ConversationStore> Pending<S> {
             return false;
         };
         let mut track = self.track.clone();
-        let Some(muted) = self.snapshot.muted(&track) else {
+        let Some(muted) = self.token.snapshot.muted(&track) else {
             return false;
         };
         track.muted = muted;

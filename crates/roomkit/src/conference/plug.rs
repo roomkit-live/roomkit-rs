@@ -160,6 +160,20 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     /// Stop analyzing video and release tracks the channel no longer uses.
     pub async fn unplug_vision(&self) {
+        // A result hook can unplug its own source. Its worker is cancelled
+        // by clear(), so the entire retirement needs an independent owner.
+        let channel = self.clone();
+        let (finished, done) = tokio::sync::oneshot::channel();
+        self.background(async move {
+            channel.retire_vision().await;
+            let _ = finished.send(());
+        });
+        if done.await.is_err() {
+            tracing::warn!("conference vision retirement interrupted");
+        }
+    }
+
+    async fn retire_vision(&self) {
         let _change = self.0.changes.lock().await;
         let (provider, users) = {
             let mut state = self.state();
@@ -171,21 +185,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             (provider, std::mem::take(&mut state.media.video.users))
         };
-        // A hook may unplug its own source. Cancelling that worker must
-        // not cancel the retirement of the provider it already removed.
-        let close = self.0.options.close_providers.then(|| {
-            tokio::spawn(async move {
-                users.closed().await;
-                if provider.close().await.is_err() {
-                    tracing::warn!("conference vision provider close failed");
-                }
-            })
-        });
         self.refresh_rooms(Change::Unplug).await;
-        if let Some(task) = close
-            && task.await.is_err()
-        {
-            tracing::warn!("conference vision provider close interrupted");
+        if self.0.options.close_providers {
+            users.closed().await;
+            if provider.close().await.is_err() {
+                tracing::warn!("conference vision provider close failed");
+            }
         }
     }
 

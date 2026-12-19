@@ -23,7 +23,7 @@ pub(super) struct Meeting {
     pub grants: Option<ConferenceGrants>,
     pub tracks: BTreeMap<String, ConferenceTrack>,
     pub lanes: BTreeMap<String, Arc<ConferenceLane>>,
-    pub pending: BTreeMap<String, Arc<()>>,
+    pub pending: BTreeMap<String, Arc<super::tracks::Reservation>>,
 }
 
 impl<S: ConversationStore> ConferenceChannel<S> {
