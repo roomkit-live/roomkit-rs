@@ -1927,21 +1927,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "roomkit-examples"
-version = "0.4.0"
-dependencies = [
- "futures-util",
- "roomkit",
- "roomkit-acp",
- "roomkit-ai",
- "roomkit-mcp",
- "roomkit-realtime",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "roomkit-mcp"
 version = "0.4.0"
 dependencies = [

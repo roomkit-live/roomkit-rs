@@ -220,7 +220,7 @@ async fn a_provider_not_connected_has_no_current_tools() {
     ));
 }
 
-/// End to end, as `examples/mcp_tool_source.py` shows it in Python: an
+/// End to end, as `roomkit-examples/python/tools/mcp/mcp_tool_source.py` shows it in Python: an
 /// agent given the provider among its tools offers, from the next turn on,
 /// a tool its server adds and announces, and the provider serves its call.
 #[tokio::test]

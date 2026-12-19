@@ -106,17 +106,17 @@ pass writes no file.
 
 ## Examples
 
-- An example is one file, `examples/<name>.rs`, declared in
-  `examples/Cargo.toml`. It takes the name of the Python example that
-  covers the same, when one does.
-- It shows the roomkit calls first: what is not roomkit, the kit's clock,
-  stand-in agents and transports, waiting and printing, lives in
-  `examples/shared/`.
-- It checks what it shows with `shared::Checks` and returns its exit code,
-  so `make examples` fails when it no longer holds. It needs no network and
-  no key.
-- Its header comment says what it shows, the RFC sections, and how to run
-  it.
+Clone [roomkit-examples](https://github.com/roomkit-live/roomkit-examples)
+beside the SDK before running `make all`. Set `EXAMPLES_DIR` if your checkout
+is elsewhere. `make examples` builds the catalogue with the SDK in this
+working tree. The runner uses a temporary manifest and leaves both lockfiles
+untouched. CI pins the catalogue revision in its workflow.
+
+Keep regression tests here. Add runnable programs to the [Rust catalogue](examples/README.md).
+Use the same name as the Python scenario when the two show the same task.
+Keep the SDK calls visible and put reusable fixtures in `rust/shared/`.
+Return the exit code from `shared::Checks`. Include a run command and the
+relevant RFC sections in the header.
 
 ## Dependencies
 

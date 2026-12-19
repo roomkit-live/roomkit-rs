@@ -4,8 +4,7 @@ CARGO ?= cargo
 # The minimum supported Rust version is written once, as the workspace's
 # `rust-version`; its toolchain is that version's first release.
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"$$/\1/p' Cargo.toml).0
-# The examples: every file of examples/, each declared in examples/Cargo.toml.
-EXAMPLES := $(sort $(basename $(notdir $(wildcard examples/*.rs))))
+EXAMPLES_DIR ?= ../roomkit-examples
 
 .PHONY: all fmt fmt-check clippy test test-core doc deny check-core-deps examples msrv msrv-toolchain hooks conformance-sync conformance-check turns-fixture api-sync api-check-pin api-test api-parity
 
@@ -52,13 +51,9 @@ deny:
 check-core-deps:
 	scripts/check-core-deps.sh
 
-# Each example checks what it shows and exits non-zero when a check fails.
+# Run the catalogue against this checkout, including uncommitted SDK changes.
 examples:
-	$(CARGO) build --examples --locked --package roomkit-examples
-	@for example in $(EXAMPLES); do \
-		echo "== $$example"; \
-		$(CARGO) run --quiet --locked --example "$$example" || exit 1; \
-	done
+	CARGO="$(CARGO)" python3 "$(EXAMPLES_DIR)/scripts/check_rust.py" --sdk "$(CURDIR)"
 
 msrv:
 	$(CARGO) +$(MSRV) check --workspace --all-targets --all-features --locked

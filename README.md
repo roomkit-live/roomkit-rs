@@ -16,31 +16,29 @@ Your application chooses which channels see the result.
 
 ## Try it locally
 
-Install [Rust](https://rustup.rs/) and run a conversation without credentials
-or hardware. The checkout selects the development toolchain.
+Install [Rust](https://rustup.rs/) 1.92 or later. Start with a simulated
+conversation in the [Rust catalogue](https://github.com/roomkit-live/roomkit-examples/tree/main/rust).
+It runs without credentials or hardware.
 
 ```sh
-git clone --branch v0.4.0 https://github.com/roomkit-live/roomkit-rs.git
-cd roomkit-rs
+git clone https://github.com/roomkit-live/roomkit-examples.git
+cd roomkit-examples/rust
 cargo run --locked --example echo_room
 ```
 
 The example sends a simulated SMS, checks the room's timeline and verifies
-the reply delivered to the sender. Each example checks its own result.
-Change the last argument to try another path.
+the reply delivered to the sender. Change the last argument to try another task.
 
 | Example | What to look for |
 | --- | --- |
-| [hook_moderation](examples/hook_moderation.rs) | A hook decides which messages reach the room. |
-| [file_event_source](examples/file_event_source.rs) | Report a file change to one agent. Pass `-- path/to/file` to wait for a real edit. |
-| [agent_chain](examples/agent_chain.rs) | Two agents take turns within a depth limit. |
-| [desktop_observations](examples/desktop_observations.rs) | An agent checks the effect of a tool on a simulated desktop. |
-| [mcp_tasks](examples/mcp_tasks.rs) | Follow a tool call that an MCP server runs as a task. |
-| [realtime_mock](examples/realtime_mock.rs) | Send microphone audio and receive a model reply. |
-| [room_recording](examples/room_recording.rs) | Finalize two independent audio tracks in memory. |
-| [conference_quickstart](examples/conference_quickstart.rs) | Admit two people, then add a shared realtime model to the meeting. |
-| [video_pipeline](examples/video_pipeline.rs) | Verify the transformed pixels at a media tap. |
-| [audio_video](examples/audio_video.rs) | Attach an optional video track to a participant's voice call. |
+| [file_event_source](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/infrastructure/file_event_source.rs) | Report a file change to one agent. Pass `-- path/to/file` to wait for a real edit. |
+| [agent_chain](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/orchestration/agent_chain.rs) | Two agents take turns within a depth limit. |
+| [mcp_tasks](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/tools/mcp/mcp_tasks.rs) | Follow a tool call that an MCP server runs as a task. |
+| [realtime_mock](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/realtime/realtime_mock.rs) | Send microphone audio and receive a model reply. |
+| [room_recording](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/media/recording/room_recording.rs) | Finalize two independent audio tracks in memory. |
+| [conference_quickstart](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/conferencing/conference_quickstart.rs) | Admit two people, then add a shared realtime model to the meeting. |
+| [video_pipeline](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/media/video/video_pipeline.rs) | Verify the transformed pixels at a media tap. |
+| [audio_video](https://github.com/roomkit-live/roomkit-examples/blob/main/rust/media/video/audio_video.rs) | Attach an optional video track to a participant's voice call. |
 
 ## Add it to a Rust application
 
@@ -145,7 +143,7 @@ A `DistributedTurnBackend` connects a room owner to workers through a
 `TurnBroker` and a `TurnRegistry`. The owner registers a remote channel with
 `ChannelDeclaration`. Each worker serves a `TurnExecutor` with a channel
 factory. The owner stores the resulting events. Try the in-memory version
-with `cargo run --locked --example turns_executor_organizations`.
+from `roomkit-examples/rust/` with `cargo run --locked --example turns_executor_organizations`.
 The [Redis adapter](https://github.com/roomkit-live/roomkit-providers/tree/main/crates/roomkit-providers-redis)
 implements both ports for deployments across processes.
 

@@ -17,6 +17,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `roomkit_ai::vision::MockVisionProvider` scripts descriptions and validates structured responses without a model.
 - `imessage_channel` and `IMessageProvider` support chat-addressed text delivery under RFC Appendix A.19. The mock provider records replies for offline testing.
 
+### Changed
+
+- Runnable Rust examples moved to [roomkit-examples](https://github.com/roomkit-live/roomkit-examples/tree/main/rust). The [migration table](https://github.com/roomkit-live/roomkit-examples/blob/main/MIGRATION.md) maps the previous paths to the new topic directories.
+
 ### Fixed
 
 - Classic and realtime audio-video calls now start the configured session recorder on a negotiated video track and reject admission if it cannot start.

@@ -56,7 +56,14 @@ jobs:
       # The core's tests without its default-off features: the
       # system-environment constructors must stay optional.
       - run: make test-core
-      - run: make examples
+      - name: Check out the Rust example suite
+        uses: actions/checkout@v7
+        with:
+          repository: roomkit-live/roomkit-examples
+          ref: cf1e8b6718a2696737a996c37e5800100dbc02ab
+          path: .ci-examples
+          persist-credentials: false
+      - run: make examples EXAMPLES_DIR=.ci-examples
       - run: make doc
       - run: make check-core-deps
       # The pinned Python snapshot's copies match their fingerprint; their
