@@ -245,7 +245,7 @@ async fn arguments_split_a_round_and_a_hook_cannot_turn_a_parallel_read_into_a_w
         .collect();
     assert_eq!(results.len(), 5);
     assert!(results[4].is_error);
-    assert!(results[4].as_text().contains("separate tool round"));
+    assert!(results[4].as_text().contains("changed before it ran"));
     room.kit.close().await.unwrap();
 }
 
@@ -376,4 +376,50 @@ async fn generation_time_excludes_an_ordinary_tool_round() {
         .unwrap();
     assert!(total >= generation.unwrap() + 3000);
     room.kit.close().await.unwrap();
+}
+
+// Python: tests/test_tool_concurrency.py::test_a_cancel_ends_the_wait_for_a_group_another_channel_holds
+#[tokio::test]
+async fn a_cancel_ends_the_wait_for_a_group_another_channel_holds() {
+    for streaming in [false, true] {
+        let group = Arc::new(tokio::sync::Mutex::new(()));
+        let held = group.lock().await;
+        let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let options = AiChannelOptions {
+            tool_handler: Some(ToolHandler::new(move |name, _| {
+                tx.send(name.clone()).unwrap();
+                async move { Ok(ToolResult::Text(name)) }
+            })),
+            tool_concurrency: [(
+                "click".into(),
+                ToolConcurrency::Exclusive(Arc::clone(&group)),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let waiter = agent(streaming, &["click", "look"], options);
+        let room = Room::with_agent(waiter.clone()).await;
+        let cancel = async {
+            assert_eq!(calls.recv().await.as_deref(), Some("look"));
+            for _ in 0..2 {
+                waiter
+                    .steer(
+                        roomkit::model::Cancel::default(),
+                        roomkit_ai::SteerOptions {
+                            room_id: Some(super::support::room_id()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(room.says("Wait."), cancel);
+        })
+        .await
+        .unwrap();
+        drop(held);
+        room.kit.close().await.unwrap();
+        assert!(calls.try_recv().is_err());
+    }
 }

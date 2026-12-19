@@ -196,7 +196,9 @@ impl<P: AiProvider> AiChannel<P> {
             history: Arc::default(),
         };
         looped.driven = Some(driven.clone());
-        looped.schedule = looped.schedule.for_delegation();
+        looped.schedule = looped
+            .schedule
+            .for_delegation(looped.toolbox.relayed_names().cloned().collect());
         looped.adopted.messages = Some((input.prior, 0));
         looped.unavailable = input.unavailable;
         looped.bounds.tool_timeout = None;

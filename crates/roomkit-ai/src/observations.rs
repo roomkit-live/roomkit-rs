@@ -135,9 +135,13 @@ impl Cursor {
             served_tools: std::mem::take(&mut self.served),
             needs_fresh: self.invalid,
         };
-        let view = tokio::time::timeout(policy.timeout, (policy.observe)(request))
-            .await
-            .ok()??;
+        // Both constructing the future and polling it can run host code.
+        let mut sample = crate::execution::host_decision("observe", || (policy.observe)(request))?;
+        let guarded = std::future::poll_fn(|cx| {
+            crate::execution::host_decision("observe", || sample.as_mut().poll(cx))
+                .unwrap_or(std::task::Poll::Ready(None))
+        });
+        let view = tokio::time::timeout(policy.timeout, guarded).await.ok()??;
         if self
             .sequence
             .is_some_and(|s| view.sequence < s || (self.invalid && view.sequence == s))
@@ -147,12 +151,13 @@ impl Cursor {
         }
         self.sequence = Some(view.sequence);
         self.invalid = false;
+        let text = roomkit_core::rules::transcript::without_mark_copies(&view.description);
         let Some(image) = view.image else {
-            return Some(AiMessage::new(AiRole::User, view.description));
+            return Some(AiMessage::new(AiRole::User, text));
         };
         let mut parts = Vec::new();
         if !view.description.is_empty() {
-            parts.push(AiContentPart::Text(AiTextPart::new(view.description)));
+            parts.push(AiContentPart::Text(AiTextPart::new(text)));
         }
         parts.push(AiContentPart::Image(image));
         Some(AiMessage::new(AiRole::User, AiMessageContent::Parts(parts)))

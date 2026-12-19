@@ -59,7 +59,7 @@ struct Running {
     cancelled: AtomicBool,
     /// Set by a `Cancel` as it is queued: it cuts a generation waiting on
     /// its provider's next event (RFC §21.3).
-    cut: Signal,
+    cut: Arc<Signal>,
     offered: tokio::sync::Notify,
     lifetime: Arc<Turn>,
 }
@@ -150,7 +150,7 @@ impl Loops {
             turn_id,
             queue: Mutex::new(Queue::default()),
             cancelled: AtomicBool::new(false),
-            cut: Signal::default(),
+            cut: Arc::default(),
             offered: tokio::sync::Notify::new(),
             lifetime: Arc::default(),
         });
@@ -251,6 +251,10 @@ pub async fn wait_for_steering() {
 impl Steering {
     pub(crate) async fn within_tools<F: Future>(&self, work: F) -> F::Output {
         TOOL_LOOP.scope(Arc::clone(&self.running), work).await
+    }
+
+    pub(crate) fn admission(&self) -> (Arc<Turn>, Arc<Signal>) {
+        (self.lifetime(), Arc::clone(&self.running.cut))
     }
 
     pub(crate) fn lifetime(&self) -> Arc<Turn> {

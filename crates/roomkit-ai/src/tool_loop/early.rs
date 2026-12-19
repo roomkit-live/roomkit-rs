@@ -27,6 +27,8 @@ pub(super) struct Early {
     pub(super) round: u32,
     pub(super) calls: Vec<Called>,
     pub(super) reads: Vec<Read>,
+    /// Bytes already delivered at the latest early announcement.
+    pub(super) announced_at: usize,
     pub(super) running: Option<Running>,
 }
 
@@ -117,11 +119,11 @@ impl Early {
         } else {
             self.running = Some(Running::start(owner.tool_events(self.round, true), single));
         }
-        let lifetime = steering.lifetime();
+        let admission = steering.admission();
         let owner = Arc::clone(owner);
         self.reads.push(Read::Pending(Box::pin(async move {
             let mut ran = called.call.clone();
-            owner.serve(&called, 0, lifetime, &mut ran).await
+            owner.serve(&called, 0, admission, &mut ran).await
         })));
     }
 

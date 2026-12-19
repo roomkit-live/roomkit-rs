@@ -75,9 +75,9 @@ impl GenerationsRead {
         }
     }
 
-    /// The loop goes on after a round without a call.
+    /// A segment can also end while earlier reads are still open.
     pub(super) fn next_generation(&mut self) {
-        self.in_flight = true;
+        self.in_flight = self.open_calls == 0;
     }
 
     /// The record of a turn cut here, as its loop's end would have written

@@ -152,7 +152,7 @@ impl Segments {
         self.generations.told(marker);
     }
 
-    /// The loop goes on after a round without a call: a new generation.
+    /// A text boundary, possibly before the last early read ends.
     pub(super) fn segment_break(&mut self) {
         self.generations.next_generation();
     }

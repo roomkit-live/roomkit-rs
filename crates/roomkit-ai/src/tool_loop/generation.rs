@@ -262,6 +262,9 @@ impl Generation {
                         let tools = (attempt.owner, attempt.declared);
                         let reader = (steering, out, limits);
                         attempt.early.offer(tools, &call, calls.len(), reader).await;
+                        if attempt.early.reads.len() == calls.len() + 1 {
+                            attempt.early.announced_at = delivered.len();
+                        }
                         calls.push(call);
                     }
                 }

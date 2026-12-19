@@ -136,6 +136,8 @@ pub(crate) struct ToolEnd {
     pub(crate) duration: Duration,
     /// Announced but never entered: its end has no result and zero duration.
     pub(crate) announced_only: bool,
+    /// Fingerprint before eviction. A preview can contain a different id on each read.
+    pub(crate) whole_answer: Option<u64>,
     /// The structured copy a surface renders of its result, which the model
     /// never reads: what the kit's hooks left of it (RFC §9.3).
     pub(crate) structured_content: Option<Value>,
@@ -918,6 +920,14 @@ impl Loop {
         out: &Yielder<Result<TurnItem, ProviderError>>,
     ) -> Result<(Vec<Message>, Ran), ProviderError> {
         let later = generation.calls.iter().skip(early.reads.len());
+        // A later announcement normally closes the text. If all calls
+        // started early, end the trailing text before the next answer.
+        if !early.reads.is_empty()
+            && later.len() == 0
+            && generation.delivered.len() > early.announced_at
+        {
+            out.give(Ok(TurnItem::SegmentBreak)).await;
+        }
         for called in later.clone() {
             out.give(Ok(TurnItem::ToolStart(called.call.clone()))).await;
         }
@@ -1082,6 +1092,7 @@ mod tests {
                 result: "body".into(),
                 duration: Duration::ZERO,
                 announced_only: false,
+                whole_answer: None,
                 structured_content: Some(serde_json::json!({"page": 3})),
                 references: vec!["x".to_owned()],
             };

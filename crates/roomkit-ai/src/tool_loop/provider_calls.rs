@@ -154,6 +154,7 @@ impl ProviderCalls {
             result,
             duration,
             announced_only: false,
+            whole_answer: None,
             structured_content: None,
             references: Vec::new(),
         }

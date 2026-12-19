@@ -141,8 +141,14 @@ impl Toolbox {
         kept
     }
 
-    /// Whether the toolset at `at` serves the host's tools: its handler's,
-    /// or a tool source's the turn read.
+    /// In a driven turn the host source forwards its tools to the session.
+    pub(crate) fn relayed_names(&self) -> impl Iterator<Item = &String> {
+        self.served
+            .iter()
+            .filter_map(|(name, at)| self.host_sources.contains(at).then_some(name))
+    }
+
+    /// Whether this toolset is the host handler or a tool source the turn read.
     fn serves_host(&self, at: usize) -> bool {
         self.handler == Some(at) || self.host_sources.contains(&at)
     }

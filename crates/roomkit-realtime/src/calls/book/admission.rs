@@ -4,12 +4,18 @@
 use super::{Book, Call, Reservation, lock};
 use crate::calls::execute::Answer;
 use roomkit::model::ToolCallOutcome;
-use roomkit_ai::execution::{STALE_TOOL_RESULT, ToolSchedule};
+use roomkit_ai::{
+    ToolConcurrency,
+    execution::{Relay, STALE_TOOL_RESULT, ToolSchedule},
+};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 
 pub(super) struct Ticket {
     name: String,
+    relay: Option<Relay>,
+    groups: Vec<Arc<tokio::sync::Mutex<()>>>,
     earlier: Vec<watch::Receiver<bool>>,
     finished: watch::Sender<bool>,
     active: AtomicBool,
@@ -18,10 +24,25 @@ pub(super) struct Ticket {
 
 impl Ticket {
     pub(super) fn reserve(schedule: &ToolSchedule, book: &Book, call: &Call) -> Option<Self> {
-        if schedule.concurrency.is_empty() && schedule.invalidation.is_empty() {
+        let relay = if matches!(call.destination, super::super::Destination::Backend(_)) {
+            Relay::take()
+        } else {
+            None
+        };
+        if relay.is_none() && schedule.concurrency.is_empty() && schedule.invalidation.is_empty() {
             return None;
         }
         let name = &call.name;
+        let mut groups = Vec::new();
+        if let Some(ToolConcurrency::Exclusive(group)) = schedule.concurrency.get(name) {
+            groups.push(Arc::clone(group));
+        }
+        if let Some(group) = relay.as_ref().and_then(|r| r.group.as_ref()) {
+            groups.push(Arc::clone(group));
+        }
+        // Two sessions may need the same two locks in opposite roles.
+        groups.sort_unstable_by_key(Arc::as_ptr);
+        groups.dedup_by(|a, b| Arc::ptr_eq(a, b));
         let earlier = book
             .running
             .iter()
@@ -29,17 +50,33 @@ impl Ticket {
             .filter(|prior| {
                 schedule.barrier(name)
                     || schedule.barrier(&prior.name)
-                    || schedule.shares_group(name, &prior.name)
+                    || groups
+                        .iter()
+                        .any(|group| prior.groups.iter().any(|held| Arc::ptr_eq(group, held)))
             })
             .map(|prior| prior.finished.subscribe())
             .collect();
         Some(Self {
             name: name.clone(),
+            groups,
+            relay,
             earlier,
             finished: watch::Sender::new(false),
             active: AtomicBool::new(false),
             stale: AtomicBool::new(false),
         })
+    }
+
+    async fn enter(&self) -> Vec<tokio::sync::MutexGuard<'_, ()>> {
+        // Do not hold a lock needed by a call ahead of this one.
+        for mut earlier in self.earlier.iter().cloned() {
+            drop(earlier.wait_for(|done| *done).await);
+        }
+        let mut held = Vec::new();
+        for group in &self.groups {
+            held.push(group.lock().await);
+        }
+        held
     }
 
     pub(super) fn release(&self) {
@@ -60,18 +97,32 @@ impl Reservation {
     pub(in crate::calls) async fn execute(
         &self,
         schedule: &ToolSchedule,
+        words: impl Future<Output = ()>,
         run: impl Future<Output = Result<Answer, roomkit::ChannelError>>,
-    ) -> Result<Answer, roomkit::ChannelError> {
+    ) -> Result<Option<Answer>, roomkit::ChannelError> {
         let Some(ticket) = &self.call.ticket else {
-            return run.await;
+            words.await;
+            return run.await.map(Some);
         };
-        for mut earlier in ticket.earlier.iter().cloned() {
-            drop(earlier.wait_for(|done| *done).await);
-        }
-        let _permit = schedule.admission(&ticket.name).await;
+        let enter = async {
+            words.await;
+            ticket.enter().await
+        };
+        let _held = if let Some(relay) = &ticket.relay {
+            tokio::select! {
+                biased;
+                () = relay.cancelled() => return Ok(None),
+                held = enter => held,
+            }
+        } else {
+            enter.await
+        };
         {
             // The same lock linearizes a reader's start and a writer's completion.
             let _book = lock(&self.entry.calls);
+            if ticket.relay.as_ref().is_some_and(Relay::is_cancelled) {
+                return Ok(None);
+            }
             ticket.active.store(true, Ordering::Release);
         }
         let mut answer = run.await?;
@@ -92,6 +143,6 @@ impl Reservation {
                 answer.whole = false;
             }
         }
-        Ok(answer)
+        Ok(Some(answer))
     }
 }

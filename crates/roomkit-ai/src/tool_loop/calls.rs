@@ -65,27 +65,34 @@ impl Loop {
                 continue;
             }
             ends.push(
-                self.unrun(called, super::place_under_its_id(calls, position))
+                self.unrun(called, super::place_under_its_id(calls, position), None)
                     .await,
             );
         }
         ends
     }
 
-    async fn unrun(&self, called: &Called, nth: usize) -> ToolEnd {
+    // A call cut at announcement has no result. Once scheduled, even a
+    // cancellation while waiting for a permit is a timed tool outcome.
+    async fn unrun(&self, called: &Called, nth: usize, elapsed: Option<Duration>) -> ToolEnd {
         let call = called.call.clone();
         let tool = serde_json::to_string(&call.name).unwrap_or_default();
         let text = format!(
             "{{\"error\": \"Tool call cancelled\", \"tool\": {tool}, \"hint\": \"The turn ended before its result.\"}}"
         );
-        let report = ended(call.clone(), ToolCallOutcome::Cancelled, text)
+        let report = ended(call.clone(), ToolCallOutcome::Cancelled, text.clone())
             .with_error_detail("cancelled".to_owned());
         let end = ToolEnd {
             call,
             outcome: ToolCallOutcome::Cancelled,
-            result: ToolResult::Json(Value::Null),
-            duration: Duration::ZERO,
-            announced_only: true,
+            result: if elapsed.is_some() {
+                ToolResult::Text(text)
+            } else {
+                ToolResult::Json(Value::Null)
+            },
+            duration: elapsed.unwrap_or_default(),
+            announced_only: elapsed.is_none(),
+            whole_answer: None,
             structured_content: None,
             references: Vec::new(),
         };
@@ -102,7 +109,7 @@ impl Loop {
         &self,
         called: &Called,
         nth: usize,
-        lifetime: Arc<Turn>,
+        (lifetime, cut): (Arc<Turn>, Arc<crate::shutdown::Signal>),
         ran: &mut ToolCall,
     ) -> Result<ToolEnd, ProviderError> {
         let started = Instant::now();
@@ -111,8 +118,20 @@ impl Loop {
                 Arc::clone(&called.report),
                 async {
                     // Wait inside the channel lifetime, outside the handler timeout.
-                    let _permit = self.schedule.admission(&called.call.name).await;
-                    self.serve_call(called, nth, ran).await
+                    let name = &called.call.name;
+                    let _permit = tokio::select! {
+                        biased;
+                        () = cut.wait() => return Ok(self.unrun(called, nth, Some(started.elapsed())).await),
+                        permit = self.schedule.admission(name) => permit,
+                    };
+                    if cut.is_set() {
+                        return Ok(self.unrun(called, nth, Some(started.elapsed())).await);
+                    }
+                    Box::pin(
+                        self.schedule
+                            .with_relay(name, cut, self.serve_call(called, nth, ran)),
+                    )
+                    .await
                 },
             )))
             .await
@@ -143,6 +162,7 @@ impl Loop {
             result: ToolResult::Text(text),
             duration,
             announced_only: false,
+            whole_answer: None,
             structured_content: None,
             references: Vec::new(),
         };
@@ -213,6 +233,8 @@ impl Loop {
         // The call's own answer, neither replaced nor withheld by a hook.
         let served = outcome == ToolCallOutcome::Served && own.as_ref() == Some(&ended.result);
         let shown = self.model_copy(called, &ended.call, &result, served);
+        let whole_answer = (self.repeat_guard.guards_rounds() && result != shown)
+            .then(|| super::repeat_guard::answer_digest(&result));
         let reported = ended.ended(outcome, result.clone().into_value());
         // Any call past its gates, whatever its outcome: what it may show is
         // settled first.
@@ -239,6 +261,7 @@ impl Loop {
             result,
             duration: started.elapsed(),
             announced_only: false,
+            whole_answer,
             structured_content: reported.structured_content.clone(),
         };
         if let (None, Some(hooks)) = (&self.turn, &self.context.callbacks) {
@@ -464,7 +487,11 @@ impl Loop {
                 .schedule
                 .barrier_for(&original.name, &original.arguments)
         {
-            let text = texts::error_envelope("Changed arguments require a separate tool round.");
+            let text = texts::error_envelope(
+                "This call was not run: its arguments were changed before it ran, and the changed call must \
+                 run in sequence, which the arguments you sent did not ask for. Repeating it the same way \
+                 will be refused again.",
+            );
             return Gated::Refused(ended(call.clone(), ToolCallOutcome::Refused, text));
         }
         gated

@@ -264,13 +264,16 @@ impl Inner {
             biased;
             why = execution.interrupted() => cancelled(&mut event, why),
             result = async {
-                words.await;
                 let run = self.tool_answer(entry, &mut event, wiring.as_ref(), call.depth, call.refusal, execution);
-                reservation.execute(&self.schedule, Box::pin(run)).await
-            } => result.unwrap_or_else(|error| {
-                event.error_detail = Some(error.to_string());
-                execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
-            })
+                reservation.execute(&self.schedule, words, Box::pin(run)).await
+            } => match result {
+                Ok(Some(answer)) => answer,
+                Ok(None) => cancelled(&mut event, "The turn that made the call was cancelled"),
+                Err(error) => {
+                    event.error_detail = Some(error.to_string());
+                    execute::Answer::failure(texts::failed(&event.name, "RoomKitError"))
+                }
+            }
         };
         reservation.release_ticket();
         let delivery = self

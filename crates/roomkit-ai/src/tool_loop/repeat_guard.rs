@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 use crate::{ToolRepeatPolicy, texts};
 
 mod rounds;
+pub(super) use rounds::answer_digest;
 
 /// The call that repeats at this count is refused: two identical executions
 /// can be legitimate, a retry after a transient failure.

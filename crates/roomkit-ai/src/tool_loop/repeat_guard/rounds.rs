@@ -34,17 +34,26 @@ fn fingerprint(ends: &[ToolEnd]) -> u64 {
         end.call.name.hash(&mut hash);
         sorted_json(&end.call.arguments).hash(&mut hash);
         end.outcome.hash(&mut hash);
-        std::mem::discriminant(&end.result).hash(&mut hash);
-        match &end.result {
-            ToolResult::Text(text) => text.hash(&mut hash),
-            ToolResult::Json(data) => data.hash(&mut hash),
-            ToolResult::Parts(parts) => {
-                for part in parts {
-                    std::mem::discriminant(part).hash(&mut hash);
-                    match part {
-                        ToolResultPart::Text(text) => text.text.hash(&mut hash),
-                        ToolResultPart::Image(image) => image.url.hash(&mut hash),
-                    }
+        end.structured_content.hash(&mut hash);
+        end.whole_answer
+            .unwrap_or_else(|| answer_digest(&end.result))
+            .hash(&mut hash);
+    }
+    hash.finish()
+}
+
+pub(in crate::tool_loop) fn answer_digest(result: &ToolResult) -> u64 {
+    let mut hash = DefaultHasher::new();
+    std::mem::discriminant(result).hash(&mut hash);
+    match result {
+        ToolResult::Text(text) => text.hash(&mut hash),
+        ToolResult::Json(data) => data.hash(&mut hash),
+        ToolResult::Parts(parts) => {
+            for part in parts {
+                std::mem::discriminant(part).hash(&mut hash);
+                match part {
+                    ToolResultPart::Text(text) => text.text.hash(&mut hash),
+                    ToolResultPart::Image(image) => image.url.hash(&mut hash),
                 }
             }
         }
@@ -85,7 +94,10 @@ impl RepeatGuard {
         if ends.is_empty()
             || ends.iter().any(|end| {
                 end.outcome == ToolCallOutcome::Served
-                    && is_wait(&end.call.name, &end.call.arguments, end.duration)
+                    && crate::execution::host_decision("is_wait", || {
+                        is_wait(&end.call.name, &end.call.arguments, end.duration)
+                    })
+                    .unwrap_or(false)
             })
         {
             self.restart_rounds();
@@ -96,10 +108,15 @@ impl RepeatGuard {
         if count == WARN {
             // The advisory is for the model only. Never replace a structured
             // result or an image, or let this note feed the next comparison.
-            if let Some(text) = ends.iter_mut().rev().find_map(|end| match &mut end.result {
-                ToolResult::Text(text) => Some(text),
-                ToolResult::Json(_) | ToolResult::Parts(_) => None,
-            }) {
+            if let Some(text) = ends
+                .iter_mut()
+                .rev()
+                .filter(|end| end.structured_content.is_none())
+                .find_map(|end| match &mut end.result {
+                    ToolResult::Text(text) => Some(text),
+                    ToolResult::Json(_) | ToolResult::Parts(_) => None,
+                })
+            {
                 text.push_str(WARNING);
             }
         } else if count >= STOP {
@@ -144,8 +161,25 @@ mod tests {
             outcome: ToolCallOutcome::Served,
             duration: Duration::ZERO,
             announced_only: false,
+            whole_answer: None,
             structured_content: None,
             references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn structured_progress_is_neither_lost_on_eviction_nor_rewritten() {
+        for changing in [true, false] {
+            let guard = guard();
+            for n in 1..=STOP {
+                let mut page = call("read", "evicted");
+                page.whole_answer = Some(answer_digest(&ToolResult::Text("large".into())));
+                page.structured_content =
+                    Some(serde_json::json!({"page": if changing { n } else { 1 }}));
+                guard.observe_round(std::slice::from_mut(&mut page));
+                assert_eq!(page.result.as_text(), "evicted");
+            }
+            assert_eq!(guard.force_stopped(), !changing);
         }
     }
 

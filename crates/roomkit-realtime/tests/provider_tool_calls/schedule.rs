@@ -179,21 +179,7 @@ async fn the_session_owns_the_shared_group_and_the_agent_invalidates_its_replay(
         ..Default::default()
     });
     let target = session(&channel, "alice").await;
-    provider
-        .simulate_transcription(
-            &target,
-            "Look up X",
-            SimulateTranscriptionOptions {
-                is_final: false,
-                role: TranscriptionRole::User,
-            },
-        )
-        .await
-        .unwrap();
-    provider
-        .simulate_delegation(&target, "d", SimulateDelegationOptions::default())
-        .await
-        .unwrap();
+    delegate(&provider, &target).await;
     within(async {
         while provider.delegation_outputs().is_empty() {
             tokio::task::yield_now().await;
@@ -213,4 +199,135 @@ async fn the_session_owns_the_shared_group_and_the_agent_invalidates_its_replay(
     assert!(results[0].as_text().starts_with("[stale_tool_result]"));
     assert_eq!(results[1].as_text(), "click");
     channel.end_session(&target).await;
+}
+
+// Python: tests/test_realtime_tool_schedule.py::test_an_agents_group_never_blocks_the_calls_queued_ahead_of_it
+#[tokio::test]
+async fn a_later_read_never_takes_the_group_from_an_earlier_click() {
+    let (tool, mut calls, release) = handler();
+    let group = ToolConcurrency::exclusive();
+    let agent = AiChannel::new(
+        "reasoner".parse().unwrap(),
+        ScriptedProvider::new([
+            ScriptedRound::calling(
+                "",
+                [
+                    ("c1", "read", "{}"),
+                    ("c2", "click", "{}"),
+                    ("c3", "read", "{}"),
+                ],
+            ),
+            ScriptedRound::answering("Finished."),
+        ]),
+        AiChannelOptions {
+            tool_concurrency: [("read".into(), group.clone())].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let backend =
+        AgentReasoningBackend::new(agent, AgentReasoningBackendOptions::default()).unwrap();
+    let (channel, provider) = setup(RealtimeVoiceChannelOptions {
+        reasoning_backend: Some(Arc::new(backend)),
+        tools: Some(
+            ["read", "click"]
+                .map(|name| json!({"name":name,"description":name}))
+                .into(),
+        ),
+        tool_handler: Some(tool),
+        tool_concurrency: [
+            ("read".into(), ToolConcurrency::Sequential),
+            ("click".into(), group),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let target = session(&channel, "alice").await;
+    delegate(&provider, &target).await;
+    assert_eq!(within(calls.recv()).await.as_deref(), Some("read"));
+    release.notify_one();
+    assert_eq!(within(calls.recv()).await.as_deref(), Some("click"));
+    assert_eq!(within(calls.recv()).await.as_deref(), Some("read"));
+    release.notify_one();
+    within(channel.drain_media(&target)).await;
+    channel.end_session(&target).await;
+}
+
+async fn delegate(provider: &MockRealtimeProvider, target: &Arc<VoiceSession>) {
+    provider
+        .simulate_transcription(
+            target,
+            "Look up X",
+            SimulateTranscriptionOptions {
+                is_final: false,
+                role: TranscriptionRole::User,
+            },
+        )
+        .await
+        .unwrap();
+    provider
+        .simulate_delegation(target, "d", SimulateDelegationOptions::default())
+        .await
+        .unwrap();
+}
+
+// Python: tests/test_realtime_tool_schedule.py::test_a_cancel_stops_a_relayed_call_still_held_back
+#[tokio::test]
+async fn a_cancel_stops_a_relayed_call_still_held_back() {
+    let (tool, mut calls, release) = handler();
+    let keyboard = ToolConcurrency::exclusive();
+    let agent = AiChannel::new(
+        "reasoner".parse().unwrap(),
+        ScriptedProvider::new([
+            ScriptedRound::calling("", [("c1", "click", "{}"), ("c2", "probe", "{}")]),
+            ScriptedRound::answering("Finished."),
+        ]),
+        AiChannelOptions::default(),
+    )
+    .unwrap();
+    let backend =
+        AgentReasoningBackend::new(agent.clone(), AgentReasoningBackendOptions::default()).unwrap();
+    let (channel, provider) = setup(RealtimeVoiceChannelOptions {
+        reasoning_backend: Some(Arc::new(backend)),
+        tools: Some(
+            ["read", "click", "probe"]
+                .map(|name| json!({"name":name,"description":name}))
+                .into(),
+        ),
+        tool_handler: Some(tool),
+        tool_concurrency: [
+            ("read".into(), keyboard.clone()),
+            ("click".into(), keyboard),
+        ]
+        .into(),
+        ..Default::default()
+    });
+    let target = session(&channel, "alice").await;
+    provider
+        .simulate_tool_call(&target, "holder", "read", None)
+        .await
+        .unwrap();
+    assert_eq!(within(calls.recv()).await.as_deref(), Some("read"));
+    delegate(&provider, &target).await;
+    assert_eq!(within(calls.recv()).await.as_deref(), Some("probe"));
+    let reached = agent
+        .steer(
+            roomkit::model::Cancel::default(),
+            roomkit_ai::SteerOptions {
+                room_id: Some(target.room_id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(reached, 1);
+    within(async {
+        while roomkit::Channel::active_turns(&agent) != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    release.notify_one();
+    within(channel.drain_media(&target)).await;
+    channel.end_session(&target).await;
+    assert!(calls.try_recv().is_err());
 }
