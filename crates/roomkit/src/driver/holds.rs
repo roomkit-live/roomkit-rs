@@ -350,7 +350,7 @@ impl<'kit> Held<'kit> {
             HoldRequest::EnterLane { room_id, event_id } => {
                 let place = rooms.lanes.take(&room_id);
                 let key = (room_id, event_id);
-                if rooms.lanes.is_first(&place) {
+                if place.placed_idle() {
                     self.running.insert(key.clone());
                 }
                 if let Some(LockHold::Granted(lease)) = self.locks.get(&key.0) {

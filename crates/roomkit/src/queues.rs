@@ -72,13 +72,14 @@ impl<K> Default for RoomQueues<K> {
 }
 
 impl<K: Clone + PartialEq> RoomQueues<K> {
-    /// Takes `key` at the back of the room's queue: it never waits.
-    pub(crate) fn take(&self, room_id: &RoomId, key: K) -> Slot<'_, K> {
+    /// Observe the preceding slots and append the new one under the same lock.
+    fn take(&self, room_id: &RoomId, make_key: impl FnOnce(&VecDeque<K>) -> K) -> Slot<'_, K> {
         let mut rooms = self.rooms();
         let queue = rooms.entry(room_id.clone()).or_insert_with(|| Queue {
             held: VecDeque::new(),
             released: Arc::new(Notify::new()),
         });
+        let key = make_key(&queue.held);
         queue.held.push_back(key.clone());
         Slot {
             room_id: room_id.clone(),
@@ -158,7 +159,7 @@ impl RoomTickets {
     /// Takes the room's next ticket: it never waits.
     pub(crate) fn take(&self, room_id: &RoomId) -> Ticket<'_> {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        self.queues.take(room_id, number)
+        self.queues.take(room_id, |_| number)
     }
 
     /// Waits until every ticket of the room taken before `ticket` is

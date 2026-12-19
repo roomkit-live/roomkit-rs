@@ -23,8 +23,8 @@ async fn ready_sets_execute_before_either_reports_and_report_in_order() {
     let claims = claims();
     let first = lanes.take(&room);
     let rerun = lanes.take(&room);
-    assert!(lanes.is_first(&first));
-    assert!(!lanes.is_first(&rerun));
+    assert!(first.placed_idle());
+    assert!(!rerun.placed_idle());
     first.ready(SetTurn::Index(3), None);
     rerun.ready(SetTurn::After(3), None);
     let mut second_report;
@@ -41,11 +41,12 @@ async fn ready_sets_execute_before_either_reports_and_report_in_order() {
     }
     let next = lanes.take(&room);
     next.ready(SetTurn::Index(4), None);
-    assert!(lanes.is_first(&next));
+    assert!(next.placed_idle());
     let queued = lanes.take(&room);
-    assert!(!lanes.is_first(&queued));
+    assert!(!queued.placed_idle());
     assert!(poll(pin!(lanes.turn(&next))).is_pending());
     drop(first);
+    assert!(!rerun.placed_idle());
     assert!(poll(second_report.as_mut()).is_ready());
     drop(second_report);
     assert!(poll(pin!(lanes.turn(&next))).is_pending());

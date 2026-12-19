@@ -29,6 +29,7 @@ enum Phase {
 #[derive(Clone, Debug)]
 pub(crate) struct Seat {
     number: u64,
+    placed_idle: bool,
     ready: Option<(SetTurn, RoomCreatedAt)>,
     phase: Phase,
     claim: Option<Arc<ClaimHold>>,
@@ -44,15 +45,13 @@ pub(crate) type Place<'lanes> = Slot<'lanes, Seat>;
 
 impl RoomLanes {
     pub(crate) fn take(&self, room_id: &RoomId) -> Place<'_> {
-        self.queues.take(
-            room_id,
-            Seat {
-                number: self.next.fetch_add(1, Ordering::Relaxed),
-                ready: None,
-                phase: Phase::Waiting,
-                claim: None,
-            },
-        )
+        self.queues.take(room_id, |seats| Seat {
+            number: self.next.fetch_add(1, Ordering::Relaxed),
+            placed_idle: seats.iter().all(|seat| seat.phase == Phase::Reporting),
+            ready: None,
+            phase: Phase::Waiting,
+            claim: None,
+        })
     }
 
     pub(crate) async fn turn(&self, place: &Place<'_>) {
@@ -65,25 +64,16 @@ impl RoomLanes {
             })
             .await;
     }
-
-    /// For closing, the first placement after the last send runs from
-    /// placement, even while the previous round still reports its results.
-    /// It waits for those reports in `turn` like any other placement.
-    pub(crate) fn is_first(&self, place: &Place<'_>) -> bool {
-        self.queues
-            .rooms()
-            .get(place.room_id())
-            .and_then(|queue| {
-                queue
-                    .held
-                    .iter()
-                    .find(|seat| seat.phase != Phase::Reporting)
-            })
-            .is_some_and(|first| *first == place.key)
-    }
 }
 
 impl Place<'_> {
+    /// For closing, the first placement after the last send runs from
+    /// placement, even while the previous round still reports its results.
+    /// It waits for those reports in `turn` like any other placement.
+    pub(crate) fn placed_idle(&self) -> bool {
+        self.key.placed_idle
+    }
+
     /// An entry still waiting for its hook or queued behind the operation's
     /// own set cannot run yet. A round must never wait on such an entry.
     pub(crate) fn ready(&self, turn: SetTurn, created_at: RoomCreatedAt) {
