@@ -419,7 +419,7 @@ impl roomkit::video::VideoDecoderProvider for HeldDecoder {
         Ok(None)
     }
     fn reset_session(&self, _session_id: &str) {
-        drop(self.events.send("reset"));
+        let _ = self.events.send("reset");
     }
     fn close(&self) -> Result<(), ChannelError> {
         self.events.send("closed")?;
