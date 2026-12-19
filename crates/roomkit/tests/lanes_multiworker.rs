@@ -154,24 +154,28 @@ async fn a_hole_no_lane_runs_is_skipped_after_the_gap_timeout() {
 }
 
 // Python: tests/test_lanes.py::test_gap_skips_after_timeout_and_emits_delivery_skipped,
-// with a handler that sends into the room: its call is not held behind the
-// set that emitted the skip, which waits for the handlers once it left its
-// place (Python's lane awaits them before it runs the set, the handler's
-// call into the room not waiting for its delivery there).
+// with a handler that sends into the room. The lane waits for the handler
+// before delivering the set, so its nested send must return at commit.
 #[tokio::test(start_paused = true)]
 async fn a_skip_handler_that_sends_into_the_room_holds_no_delivery() {
     let store = Arc::new(InMemoryStore::new());
     let (kit, recorder) = worker(&store, Duration::from_millis(50));
     room(&kit).await;
-    let handler_kit = kit.clone();
+    let handler_kit = kit.downgrade();
+    let observed = recorder.clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = std::sync::Mutex::new(Some(tx));
     kit.on("delivery_skipped", move |_event| {
-        let kit = handler_kit.clone();
+        let kit = handler_kit.upgrade().unwrap();
+        let observed = observed.clone();
+        let tx = tx.lock().unwrap().take().unwrap();
         async move {
             let options = SendEventOptions::default();
             let notice = TextContent::new("notice: messages lost");
             kit.send_event(&room_id(), &channel("src"), notice, options)
                 .await
                 .unwrap();
+            tx.send(observed.texts()).unwrap();
         }
     })
     .unwrap();
@@ -182,6 +186,7 @@ async fn a_skip_handler_that_sends_into_the_room_holds_no_delivery() {
         .expect("the inbound call returns")
         .unwrap();
     roomkit::testing::idle(&kit).await;
+    assert_eq!(rx.await.unwrap(), Vec::<String>::new());
     assert_eq!(recorder.texts(), ["after", "notice: messages lost"]);
     kit.close().await.unwrap();
 }

@@ -85,8 +85,8 @@ impl Place<'_> {
 
     /// The cursor has advanced. Hand the claim to the next ready neighbour
     /// before releasing it, or end the execution phase at a gap.
-    pub(crate) async fn delivered(&self, claim: ClaimHold) {
-        self.pass_claim(claim);
+    pub(crate) async fn delivered(&self, claim: ClaimHold, reached: Option<i64>) {
+        self.pass_claim(claim, reached);
         self.released.notify_waiters();
         self.wait_until(|seats| {
             seats.front() == Some(&self.key) && !seats.iter().any(|seat| seat.joined)
@@ -94,7 +94,7 @@ impl Place<'_> {
         .await;
     }
 
-    fn pass_claim(&self, claim: ClaimHold) {
+    fn pass_claim(&self, claim: ClaimHold, reached: Option<i64>) {
         let mut rooms = self.queues.rooms();
         let Some(queue) = rooms.get_mut(&self.room_id) else {
             return;
@@ -107,7 +107,7 @@ impl Place<'_> {
         let Some(next) = seats.next() else { return };
         if let (Some((turn, room)), Some((following, other))) = (sent.ready, next.ready)
             && room == other
-            && turn.precedes(following)
+            && turn.precedes(following, reached)
         {
             next.joined = true;
             next.claim = Some(Arc::new(claim));

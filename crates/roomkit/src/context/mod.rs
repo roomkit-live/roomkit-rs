@@ -157,7 +157,7 @@ pub(crate) struct ExecutionContext {
     hand: Option<Hand>,
     // A framework handler awaited by the lane can commit into that room,
     // but cannot wait for the next round. No lock or budget is lent.
-    reporting: Option<std::sync::Weak<RoomId>>,
+    reporting: Arc<[std::sync::Weak<RoomId>]>,
 }
 
 /// A room's lock that code holds outside every run and hands the run of the
@@ -373,7 +373,7 @@ impl ExecutionContext {
             body: self.body.clone(),
             floor: self.floor.clone(),
             tool_depth: self.tool_depth.clone(),
-            reporting: self.reporting.clone(),
+            reporting: Arc::clone(&self.reporting),
             hand: None,
         }
     }
@@ -568,9 +568,20 @@ impl ExecutionContext {
 
     /// A reporting lane waits for the framework handlers it invokes. The
     /// exemption expires when that place is released, even for kept contexts.
-    pub(crate) fn reporting(room: &Arc<RoomId>) -> Self {
+    pub(crate) fn reporting(&self, room: Option<&Arc<RoomId>>) -> Self {
+        let Some(room) = room else {
+            return Self {
+                reporting: Arc::clone(&self.reporting),
+                ..Self::default()
+            };
+        };
+        // A handler in A may await a send in B whose handler sends back
+        // into A. Keep the live ancestors without carrying their leases.
+        let mut reporting = self.reporting.to_vec();
+        reporting.retain(|lane| lane.strong_count() != 0);
+        reporting.push(Arc::downgrade(room));
         Self {
-            reporting: Some(Arc::downgrade(room)),
+            reporting: reporting.into(),
             ..Self::default()
         }
     }
@@ -585,10 +596,8 @@ impl ExecutionContext {
         self.lease(room_id).is_some()
             || self
                 .reporting
-                .as_ref()
-                .and_then(std::sync::Weak::upgrade)
-                .as_deref()
-                == Some(room_id)
+                .iter()
+                .any(|lane| lane.upgrade().as_deref() == Some(room_id))
             || self
                 .frames
                 .iter()

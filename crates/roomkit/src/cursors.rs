@@ -272,21 +272,33 @@ impl RoomCursors {
     /// whose turn is not. A store that fails is logged, and the cursor
     /// is retried when a set next asks for its turn or finishes its own.
     pub(crate) async fn catch_up<S: ConversationStore>(&self, store: &S, room_id: &RoomId) {
-        let Some(cursor) = self.rooms().get(room_id).cloned() else {
-            return;
-        };
+        self.catch_up_to(store, room_id).await;
+    }
+
+    /// The position reached, including contiguous records that needed no
+    /// delivery set. No position is inferred from a failed store write.
+    pub(crate) async fn catch_up_to<S: ConversationStore>(
+        &self,
+        store: &S,
+        room_id: &RoomId,
+    ) -> Option<i64> {
+        let cursor = self.rooms().get(room_id).cloned()?;
         let writing = cursor.writing.lock().await;
-        if let Err(error) = Self::advance(&cursor, store, room_id).await {
-            tracing::warn!(
-                target: "roomkit::cursor",
-                room_id = %room_id,
-                %error,
-                "the room's delivery cursor could not be moved; its delivery goes on"
-            );
-        }
+        let reached = Self::advance(&cursor, store, room_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    target: "roomkit::cursor",
+                    room_id = %room_id,
+                    %error,
+                    "the room's delivery cursor could not be moved; its delivery goes on"
+                );
+                None
+            });
         Self::forget_stale(&cursor, store, room_id).await;
         drop(writing);
         self.forget_if_idle(room_id, &cursor);
+        reached
     }
 
     /// Forgets the indexes above the room's latest one, which are none of
@@ -317,13 +329,13 @@ impl RoomCursors {
         cursor: &Cursor,
         store: &S,
         room_id: &RoomId,
-    ) -> Result<(), crate::store::StoreError> {
+    ) -> Result<Option<i64>, crate::store::StoreError> {
         let Some(mut at) = Self::cursor_of(cursor, store, room_id).await? else {
             // The room is gone, or created again: its indexes are written
             // nowhere (RFC §13.5).
             cursor.ready().clear();
             cursor.local().clear();
-            return Ok(());
+            return Ok(None);
         };
         while let Some(next) = cursor.next_after(at) {
             let options = AdvanceDeliveredIndexOptions::default();
@@ -335,14 +347,14 @@ impl RoomCursors {
                 // Another writer moved it, or the room is gone: nothing
                 // this one can do moves it from here.
                 if moved == at {
-                    return Ok(());
+                    return Ok(Some(at));
                 }
                 at = moved;
                 continue;
             }
             at = i64::try_from(next).unwrap_or(i64::MAX);
         }
-        Ok(())
+        Ok(Some(at))
     }
 
     /// The cursor of the room the indexes of `cursor` were committed in;

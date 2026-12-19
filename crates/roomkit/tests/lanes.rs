@@ -871,7 +871,7 @@ async fn a_report_handler_can_commit_before_the_next_delivery_round() {
         async move {
             if !done.load(Ordering::SeqCst) {
                 let nested = next_call_goes_through(&weak.upgrade().unwrap()).await;
-                assert!(nested.response_events.is_empty());
+                assert_eq!(nested.response_events.len(), 0);
                 done.store(true, Ordering::SeqCst);
             }
         }
@@ -880,6 +880,103 @@ async fn a_report_handler_can_commit_before_the_next_delivery_round() {
     let result = next_call_goes_through(&kit).await;
     assert!(sent.load(Ordering::SeqCst));
     assert_eq!(result.response_events.len(), 1);
+    tokio::time::timeout(BOUND, roomkit::testing::idle(&kit))
+        .await
+        .unwrap();
+    kit.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_handler_in_another_room_can_send_back_to_the_waiting_lane() {
+    let kit = room_with_agent().await;
+    let other = RoomId::new("room_2").unwrap();
+    kit.create_room(CreateRoomOptions {
+        room_id: Some(other.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    for id in ["sms", "ai"] {
+        kit.attach_channel(&other, &channel(id), AttachChannelOptions::default())
+            .await
+            .unwrap();
+    }
+    let weak = kit.downgrade();
+    let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = Arc::clone(&step);
+    kit.on("event_processed", move |_| {
+        let weak = weak.clone();
+        let target = match observed.fetch_add(1, Ordering::SeqCst) {
+            0 => Some(other.clone()),
+            1 => Some(room_id()),
+            _ => None,
+        };
+        async move {
+            if let Some(target) = target {
+                weak.upgrade()
+                    .unwrap()
+                    .process_inbound(
+                        message("sms", "+15551234567", "Follow up"),
+                        ProcessInboundOptions {
+                            room_id: Some(target),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+    .unwrap();
+    next_call_goes_through(&kit).await;
+    tokio::time::timeout(BOUND, roomkit::testing::idle(&kit))
+        .await
+        .unwrap();
+    assert_eq!(step.load(Ordering::SeqCst), 3);
+    kit.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_close_notification_keeps_the_calling_handlers_lane() {
+    let kit = room_with_agent().await;
+    let other = RoomId::new("room_2").unwrap();
+    kit.create_room(CreateRoomOptions {
+        room_id: Some(other.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let once = AtomicBool::new(false);
+    let weak = kit.downgrade();
+    kit.on("event_processed", move |_| {
+        let close = !once.swap(true, Ordering::SeqCst);
+        let weak = weak.clone();
+        let other = other.clone();
+        async move {
+            if close {
+                weak.upgrade()
+                    .unwrap()
+                    .close_room(&other, roomkit::CloseRoomOptions::default())
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+    .unwrap();
+    let weak = kit.downgrade();
+    let notified = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&notified);
+    kit.on("room_closed", move |_| {
+        let weak = weak.clone();
+        let done = Arc::clone(&done);
+        async move {
+            next_call_goes_through(&weak.upgrade().unwrap()).await;
+            done.store(true, Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    next_call_goes_through(&kit).await;
+    assert!(notified.load(Ordering::SeqCst));
     tokio::time::timeout(BOUND, roomkit::testing::idle(&kit))
         .await
         .unwrap();

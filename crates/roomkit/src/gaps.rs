@@ -41,8 +41,9 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::Instant;
 
+use crate::context::ExecutionContext;
 use crate::cursors::{RoomCreatedAt, Runs};
-use crate::events::{FrameworkEvent, Handled};
+use crate::events::FrameworkEvent;
 use crate::kit::Inner;
 use crate::locks::{HeldLock, KitLocks};
 use crate::store::{AdvanceDeliveredIndexOptions, ConversationStore};
@@ -234,11 +235,12 @@ pub(crate) enum SetTurn {
 
 impl SetTurn {
     /// Whether `next` can follow in this claim without crossing a gap.
-    pub(crate) fn precedes(self, next: Self) -> bool {
+    pub(crate) fn precedes(self, next: Self, reached: Option<i64>) -> bool {
         let after = match self {
             Self::Index(index) => index.saturating_add(1),
             Self::After(_) => self.bound(),
         };
+        let after = reached.map_or(after, |at| after.max(Self::After(at).bound()));
         match next {
             Self::Index(index) => index == after,
             Self::After(_) => next.bound() <= after,
@@ -274,12 +276,9 @@ pub(crate) enum CursorTurn {
     Stale,
 }
 
-/// The room's delivery claim held for a set, and the handlers of the
-/// skips its wait emitted, which the set waits for once it left its place:
-/// a handler that calls into the room is not held behind the set.
+/// The room's delivery claim held for a set.
 pub(crate) struct Turned {
     pub(crate) claim: ClaimHold,
-    pub(crate) skipped: Vec<Handled>,
     /// The set's place among the running sets, which the kit's close reads
     /// (`RoomCursors::pass_spared`): a set with an index of its own.
     pub(crate) runs: Option<Runs>,
@@ -299,9 +298,9 @@ pub(crate) async fn cursor_turn<S: ConversationStore>(
     room_id: &RoomId,
     turn: SetTurn,
     created_at: RoomCreatedAt,
+    context: &ExecutionContext,
 ) -> CursorTurn {
     let index = turn.bound();
-    let mut skipped = Vec::new();
     let mut waited_since: Option<(i64, Instant)> = None;
     let mut backoff = GAP_BACKOFF_INITIAL;
     loop {
@@ -316,11 +315,7 @@ pub(crate) async fn cursor_turn<S: ConversationStore>(
             AtCursor::Stale => return CursorTurn::Stale,
             AtCursor::Turn => {
                 let claim = inner.claims.hold(room_id).await;
-                return CursorTurn::Turn(Turned {
-                    claim,
-                    skipped,
-                    runs: None,
-                });
+                return CursorTurn::Turn(Turned { claim, runs: None });
             }
             AtCursor::Wait => {}
         }
@@ -337,16 +332,11 @@ pub(crate) async fn cursor_turn<S: ConversationStore>(
             let claim = inner.claims.hold(room_id).await;
             // Never a skip of the cursor of a room created again.
             if room_gone(inner, room_id, created_at).await {
-                return CursorTurn::Turn(Turned {
-                    claim,
-                    skipped,
-                    runs: None,
-                });
+                return CursorTurn::Turn(Turned { claim, runs: None });
             }
-            let skip = skip_gap(inner, room_id, index).await;
+            let skip = skip_gap(inner, room_id, index, context).await;
             drop(claim);
-            if let Some(handled) = skip {
-                skipped.extend(handled);
+            if skip.is_some() {
                 continue;
             }
         }
@@ -452,14 +442,14 @@ pub(crate) async fn anchor<S: ConversationStore>(
 /// holds: reads the cursor again, and forces it past the indexes before
 /// `index`, the first the set does not wait for, that are not this
 /// process's, up to the first that is, then has the indexes this process's
-/// sets ended past them move it on. `None` when the cursor did not move;
-/// else the handlers of the `delivery_skipped` the kit emitted, when it has
-/// any.
+/// sets ended past them move it on. Wait for handlers before running the
+/// set. Like other lane callbacks they can send without waiting on it.
 async fn skip_gap<S: ConversationStore>(
     inner: &Inner<S>,
     room_id: &RoomId,
     index: u64,
-) -> Option<Option<Handled>> {
+    context: &ExecutionContext,
+) -> Option<()> {
     let cursor = read_cursor(inner, room_id).await?;
     let target = inner.cursors.skip_target(room_id, cursor, index);
     let to = u64::try_from(target).ok()?;
@@ -498,9 +488,18 @@ async fn skip_gap<S: ConversationStore>(
         timestamp: inner.environment().now(),
         data,
     };
-    let handled = inner.events.emit(&inner.tasks, event);
+    let room = Arc::new(room_id.clone());
+    if let Some(handled) = inner.events.emit_with_context(
+        &inner.tasks,
+        event,
+        None,
+        crate::tasks::Unit::new(),
+        context.reporting(Some(&room)),
+    ) {
+        handled.wait().await;
+    }
     inner.cursors.catch_up(&*inner.store, room_id).await;
-    Some(handled)
+    Some(())
 }
 
 /// The room's cursor, `None` when the store fails its read.
@@ -629,7 +628,8 @@ mod tests {
         let moved = store.advance_delivered_index(&room, 3, options);
         assert!(moved.await.unwrap());
         let created_at = Some(deleted.created_at);
-        let turn = cursor_turn(&kit.inner, &room, SetTurn::Index(2), created_at);
+        let context = ExecutionContext::default();
+        let turn = cursor_turn(&kit.inner, &room, SetTurn::Index(2), created_at, &context);
         let turn = tokio::time::timeout(Duration::from_secs(5), turn)
             .await
             .unwrap();

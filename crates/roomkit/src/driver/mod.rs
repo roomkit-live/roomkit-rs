@@ -993,11 +993,12 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                 let receives = caller_logs && self.caller.as_deref().is_none_or(Caller::reads);
                 failure_log::log_failure(log, &error, &what, receives);
             }
-            notice @ (Notice::FrameworkEvent(_) | Notice::AsyncHooks { .. }) => {
-                if let Notice::FrameworkEvent(
-                    FrameworkEvent::RoomClosed { room_id, .. }
-                    | FrameworkEvent::RoomArchived { room_id, .. },
-                ) = &notice
+            notice @ Notice::AsyncHooks { .. } => {
+                drop(perform(self.inner, notice));
+            }
+            Notice::FrameworkEvent(event) => {
+                if let FrameworkEvent::RoomClosed { room_id, .. }
+                | FrameworkEvent::RoomArchived { room_id, .. } = &event
                 {
                     let held = self.inner.room_strategies.closed(room_id);
                     self.closed_rooms
@@ -1005,12 +1006,9 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
                         .unwrap_or_else(PoisonError::into_inner)
                         .push((room_id.clone(), held));
                 }
-                let handled = match (notice, self.held.reporting()) {
-                    (Notice::FrameworkEvent(event), Some(room)) => self
-                        .inner
-                        .emit_with_context(event, ExecutionContext::reporting(room)),
-                    (notice, _) => perform(self.inner, notice),
-                };
+                let handled = self
+                    .inner
+                    .emit_with_context(event, self.context.reporting(self.held.reporting()));
                 if let Some(handled) = handled {
                     handled.wait().await;
                 }
@@ -1571,27 +1569,16 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
         });
         let caught_up = async move {
             let outcome = answer.outcome().await;
-            if let Some(room_id) = room_id {
-                inner.cursors.catch_up(&*inner.store, &room_id).await;
-            }
+            let reached = match room_id {
+                Some(room_id) => inner.cursors.catch_up_to(&*inner.store, &room_id).await,
+                None => None,
+            };
             let Some((turned, place)) = turned else {
                 return (id, Waited::Answered(outcome));
             };
-            let Turned {
-                claim,
-                skipped,
-                runs,
-            } = turned;
+            let Turned { claim, runs } = turned;
             drop(runs);
-            if !skipped.is_empty() {
-                // Skip handlers can themselves call into this room.
-                drop((claim, place));
-                for handled in skipped {
-                    handled.wait().await;
-                }
-                return (id, Waited::Answered(outcome));
-            }
-            place.delivered(claim).await;
+            place.delivered(claim, reached).await;
             (id, Waited::Reporting(place, outcome))
         };
         self.waits.push((id, Wait::Other, Box::pin(caught_up)));
@@ -1622,6 +1609,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
         created_at: RoomCreatedAt,
         deadline: Option<Instant>,
     ) -> Waiting<'kit> {
+        let context = self.context.clone();
         let inner: &'kit Arc<Inner<S>> = self.inner;
         let marks = self.marks.clone();
         Box::pin(async move {
@@ -1632,7 +1620,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             let previous = place.handoff();
             let result = within(
                 deadline,
-                crate::gaps::cursor_turn(inner, &room_id, turn, created_at),
+                crate::gaps::cursor_turn(inner, &room_id, turn, created_at, &context),
             )
             .await;
             drop(previous);

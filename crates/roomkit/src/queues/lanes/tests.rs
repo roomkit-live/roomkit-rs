@@ -27,13 +27,13 @@ async fn ready_sets_execute_before_either_reports_and_report_in_order() {
     rerun.ready(SetTurn::After(3), None);
     let mut second_report;
     {
-        let mut first_report = pin!(first.delivered(claims.hold(&room).await));
+        let mut first_report = pin!(first.delivered(claims.hold(&room).await, None));
         assert!(poll(first_report.as_mut()).is_pending());
         assert!(poll(pin!(lanes.turn(&rerun))).is_ready());
         let handoff = rerun.handoff().unwrap();
         let claim = claims.hold(&room).await;
         drop(handoff);
-        second_report = Box::pin(rerun.delivered(claim));
+        second_report = Box::pin(rerun.delivered(claim, None));
         assert!(poll(second_report.as_mut()).is_pending());
         assert!(poll(first_report.as_mut()).is_ready());
     }
@@ -60,7 +60,7 @@ async fn an_unready_place_or_a_cursor_gap_ends_the_round() {
         if let Some(turn) = following {
             next.ready(turn, None);
         }
-        assert!(poll(pin!(first.delivered(claims.hold(&room).await))).is_ready());
+        assert!(poll(pin!(first.delivered(claims.hold(&room).await, None))).is_ready());
         assert!(poll(pin!(lanes.turn(&next))).is_pending());
         drop(first);
         assert!(poll(pin!(lanes.turn(&next))).is_ready());
@@ -76,7 +76,7 @@ async fn cancelling_the_next_delivery_unblocks_the_previous_report() {
     let second = lanes.take(&room);
     first.ready(SetTurn::Index(1), None);
     second.ready(SetTurn::Index(2), None);
-    let mut reporting = pin!(first.delivered(claims.hold(&room).await));
+    let mut reporting = pin!(first.delivered(claims.hold(&room).await, None));
     assert!(poll(reporting.as_mut()).is_pending());
     drop(second);
     assert!(poll(reporting.as_mut()).is_ready());

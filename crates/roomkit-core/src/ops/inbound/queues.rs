@@ -22,9 +22,9 @@
 //!
 //! An event's place is taken at its commit, under the lock (`pass`), so the
 //! places follow the commits; its set joins `sets` once its pass is over,
-//! in the same order. The events its pass's hooks injected are held with
-//! the set and join `passes` once it is over, before the records and the
-//! responses the set produced (RFC §9.4, §10.1 step 14). A cascade that
+//! in the same order. Injections normally follow their set, ahead of its
+//! records and responses. During the buffered answer passes they commit
+//! depth first within the same round (RFC §9.4, §10.1 step 14). A cascade that
 //! stops, failed or past its deadline, runs no pass any more, and still
 //! delivers every event committed (RFC §13.6).
 //!
@@ -211,6 +211,16 @@ impl Cascade {
     pub(super) fn queue(&mut self, job: Job) {
         if !self.stops(job.lineage()) {
             self.passes.push_back(job);
+        }
+    }
+
+    /// Finish the current pass's injections before the next buffered
+    /// answer or sibling. Children keep the order their hook gave them.
+    pub(super) fn inject_in_round(&mut self, jobs: Vec<Job>) {
+        for job in jobs.into_iter().rev() {
+            if !self.stops(job.lineage()) {
+                self.lead(job);
+            }
         }
     }
 
