@@ -95,14 +95,6 @@ impl<K: Clone + PartialEq> RoomQueues<K> {
             .await;
     }
 
-    /// Whether nothing of the room taken before `slot` is held.
-    pub(crate) fn is_first(&self, slot: &Slot<'_, K>) -> bool {
-        self.rooms()
-            .get(&slot.room_id)
-            .and_then(|queue| queue.held.front())
-            .is_none_or(|first| *first == slot.key)
-    }
-
     fn rooms(&self) -> MutexGuard<'_, HashMap<RoomId, Queue<K>>> {
         self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
     }

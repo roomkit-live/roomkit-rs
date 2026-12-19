@@ -17,13 +17,20 @@ pub(crate) struct RoomLanes {
     next: AtomicU64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Waiting,
+    Joined,
+    Reporting,
+}
+
 /// The place's identity never changes. Only the queue's copy tracks its
 /// readiness and a claim passed to it by the preceding set.
 #[derive(Clone, Debug)]
 pub(crate) struct Seat {
     number: u64,
     ready: Option<(SetTurn, RoomCreatedAt)>,
-    joined: bool,
+    phase: Phase,
     claim: Option<Arc<ClaimHold>>,
 }
 
@@ -42,7 +49,7 @@ impl RoomLanes {
             Seat {
                 number: self.next.fetch_add(1, Ordering::Relaxed),
                 ready: None,
-                joined: false,
+                phase: Phase::Waiting,
                 claim: None,
             },
         )
@@ -52,13 +59,27 @@ impl RoomLanes {
         place
             .wait_until(|seats| {
                 seats.front() == Some(&place.key)
-                    || seats.iter().any(|seat| seat == &place.key && seat.joined)
+                    || seats
+                        .iter()
+                        .any(|seat| seat == &place.key && seat.phase == Phase::Joined)
             })
             .await;
     }
 
+    /// For closing, the first placement after the last send runs from
+    /// placement, even while the previous round still reports its results.
+    /// It waits for those reports in `turn` like any other placement.
     pub(crate) fn is_first(&self, place: &Place<'_>) -> bool {
-        self.queues.is_first(place)
+        self.queues
+            .rooms()
+            .get(place.room_id())
+            .and_then(|queue| {
+                queue
+                    .held
+                    .iter()
+                    .find(|seat| seat.phase != Phase::Reporting)
+            })
+            .is_some_and(|first| *first == place.key)
     }
 }
 
@@ -109,7 +130,8 @@ impl Place<'_> {
         self.pass_claim(claim, reached);
         self.released.notify_waiters();
         self.wait_until(|seats| {
-            seats.front() == Some(&self.key) && !seats.iter().any(|seat| seat.joined)
+            seats.front() == Some(&self.key)
+                && !seats.iter().any(|seat| seat.phase == Phase::Joined)
         })
         .await;
     }
@@ -123,13 +145,13 @@ impl Place<'_> {
         let Some(sent) = seats.find(|seat| **seat == self.key) else {
             return;
         };
-        sent.joined = false;
+        sent.phase = Phase::Reporting;
         let Some(next) = seats.next() else { return };
         if let (Some((turn, room)), Some((following, other))) = (sent.ready, next.ready)
             && room == other
             && turn.precedes(following, reached)
         {
-            next.joined = true;
+            next.phase = Phase::Joined;
             next.claim = Some(Arc::new(claim));
         }
     }
