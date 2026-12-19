@@ -8,7 +8,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-const HISTORY_MS: u32 = 30000;
+const MAX_DELAY_MS: u32 = 30_000;
+// Cover the energy detector's longest default segment plus pre-roll.
+const HISTORY_SECONDS: usize = 65;
 /// Timing of the copy used for detection.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct DenoisedVadProviderOptions {
@@ -42,7 +44,8 @@ fn format(frame: &AudioFrame) -> (u32, u16, u16) {
 }
 impl DenoisedVadProvider {
     /// Own both children. The detector includes the triggering frame in
-    /// its buffers. Payloads longer than 30 seconds are omitted.
+    /// its buffers. Speech ends past the 65-second
+    /// recognition history carry an empty buffer so listeners still hear the end.
     ///
     /// # Errors
     /// The detection delay is longer than 30 seconds.
@@ -51,7 +54,7 @@ impl DenoisedVadProvider {
         denoiser: Arc<dyn DenoiserProvider>,
         options: DenoisedVadProviderOptions,
     ) -> Result<Self, ChannelError> {
-        if options.delay_ms > HISTORY_MS {
+        if options.delay_ms > MAX_DELAY_MS {
             return Err("delay_ms must be between 0 and 30000".into());
         }
         Ok(Self {
@@ -73,7 +76,7 @@ impl DenoisedVadProvider {
         let delay =
             usize::try_from(u64::from(frame.sample_rate) * u64::from(self.delay_ms) / 1000)?
                 * stride;
-        let limit = usize::try_from(frame.sample_rate)? * 30 * stride + delay;
+        let limit = usize::try_from(frame.sample_rate)? * HISTORY_SECONDS * stride + delay;
         let changed = {
             let mut guard = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(streams) = guard.as_mut() else {
@@ -123,11 +126,14 @@ impl DenoisedVadProvider {
             } else {
                 boundary
             };
-            event.audio_bytes = boundary
-                .checked_sub(payload.len())
-                .filter(|_| payload.len().is_multiple_of(stride))
-                .and_then(|start| history.data.get(start..end))
-                .map(Bytes::copy_from_slice);
+            event.audio_bytes = if !payload.len().is_multiple_of(stride) {
+                None
+            } else if let Some(start) = boundary.checked_sub(payload.len()) {
+                history.data.get(start..end).map(Bytes::copy_from_slice)
+            } else {
+                tracing::warn!("speech segment exceeds retained recognition audio");
+                (event.r#type == VadEventType::SpeechEnd).then(Bytes::new)
+            };
         }
         Ok(Some(event))
     }
