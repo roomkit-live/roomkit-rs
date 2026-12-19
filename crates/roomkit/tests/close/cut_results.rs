@@ -12,7 +12,7 @@ use roomkit::store::ListTasksOptions;
 use roomkit::{ConversationStore, HookOptions, HookTrigger, RoomKit};
 use roomkit_core::rules::transcoding::text_of;
 
-use crate::held::{Hold, Holding, closed, deferred, kit_of, room, spawn_close};
+use crate::held::{Hold, Holding, closed, closing, deferred, kit_of, room, spawn_close};
 use crate::store::StuckStore;
 use crate::support::channel;
 
@@ -38,16 +38,17 @@ fn hold_first_call_after_its_delivery(kit: &RoomKit<StuckStore>) {
 }
 
 // Python: tests/test_kit_close.py::test_each_call_the_close_cuts_reads_kit_closed_with_what_it_delivered
-// Hold a real side-effect write to establish m0 remains unfinished after
-// its send. A handle already completed before close keeps its original end
-// (tests/deferred.rs), so merely retaining that handle proves no cut.
+// Queue m1 while m0 sends. Its blocked send keeps m0 in the same
+// round, before its handle can settle.
 #[tokio::test(start_paused = true)]
 async fn each_unfinished_call_keeps_what_it_delivered_when_close_cuts_it() {
-    let held = Holding::new("ws", [("m1", Hold::ForEver)]);
+    let held = Holding::new("ws", [("m0", Hold::UntilReleased), ("m1", Hold::ForEver)]);
     let kit = kit_of(StuckStore::default(), &[&held], &["r"]).await;
-    hold_first_call_after_its_delivery(&kit);
     let first = deferred(&kit, "m0", "r").await.delivery.unwrap();
-    kit.store().task_started.notified().await;
+    held.entered("m0").await;
+    let second = deferred(&kit, "m1", "r").await.delivery.unwrap();
+    held.release.notify_one();
+    held.entered("m1").await;
     assert_eq!(held.sent(), ["m0"]);
     let mut first_wait = pin!(first.wait());
     poll_fn(|cx| {
@@ -55,13 +56,10 @@ async fn each_unfinished_call_keeps_what_it_delivered_when_close_cuts_it() {
         Poll::Ready(())
     })
     .await;
-    let second = deferred(&kit, "m1", "r").await.delivery.unwrap();
-    held.entered("m1").await;
     let third = deferred(&kit, "m2", "r").await.delivery.unwrap();
     let close = spawn_close(&kit);
     let third = third.wait().await.unwrap();
     assert_eq!(third.cancellation_reason.as_deref(), Some("kit_closed"));
-    kit.store().release_task.notify_one();
     closed(close).await;
     let results = [
         first_wait.await.unwrap(),
@@ -98,6 +96,25 @@ async fn each_unfinished_call_keeps_what_it_delivered_when_close_cuts_it() {
         .unwrap();
     assert_eq!((error.code.as_str(), error.retryable), ("kit_closed", true));
     assert_eq!(held.sent(), ["m0"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_during_a_side_effect_keeps_the_sent_result_and_the_write() {
+    let held = Holding::new("ws", []);
+    let kit = kit_of(StuckStore::default(), &[&held], &["r"]).await;
+    hold_first_call_after_its_delivery(&kit);
+    let first = deferred(&kit, "m0", "r").await.delivery.unwrap();
+    kit.store().task_started.notified().await;
+    assert_eq!(held.sent(), ["m0"]);
+    let close = closing(&kit).await;
+    kit.store().release_task.notify_one();
+    closed(close).await;
+    let result = first.wait().await.unwrap();
+    assert_eq!(result.cancellation_reason.as_deref(), Some("kit_closed"));
+    assert_eq!(
+        result.delivery_results[&channel("ws")].status,
+        DeliveryResultStatus::Sent
+    );
     assert_eq!(
         kit.store()
             .list_tasks(&room("r"), ListTasksOptions::default())

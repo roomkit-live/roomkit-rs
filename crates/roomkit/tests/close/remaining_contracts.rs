@@ -155,8 +155,6 @@ async fn a_queued_set_that_started_before_close_still_advances_its_cursor() {
     let second = deferred(&kit, "second", "r").await;
     held.release.notify_one();
     bounded("second send", held.entered("second")).await;
-    let first = first.delivery.unwrap().wait().await.unwrap();
-    assert_eq!(first.cancellation_reason, None);
     let mut close = pin!(kit.close());
     poll_fn(|cx| {
         assert!(close.as_mut().poll(cx).is_pending());
@@ -165,6 +163,15 @@ async fn a_queued_set_that_started_before_close_still_advances_its_cursor() {
     .await;
     held.release.notify_one();
     bounded("close", close).await.unwrap();
+    // Both sets executed in one round. Neither handle had settled at close.
+    let first = bounded("first report", first.delivery.unwrap().wait())
+        .await
+        .unwrap();
+    assert_eq!(first.cancellation_reason.as_deref(), Some("kit_closed"));
+    assert_eq!(
+        first.delivery_results[&crate::support::channel("ws")].status,
+        DeliveryResultStatus::Sent
+    );
     let index = second.event.unwrap().index;
     let result = second.delivery.unwrap().wait().await.unwrap();
     assert_eq!(result.cancellation_reason.as_deref(), Some("kit_closed"));
