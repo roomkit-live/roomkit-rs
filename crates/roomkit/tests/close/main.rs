@@ -68,6 +68,7 @@ mod tasks;
 mod tool_cleanup;
 mod tool_rows;
 mod turn_doors;
+mod voice_role;
 mod waiting_metadata;
 #[path = "../support/warnings.rs"]
 mod warnings;

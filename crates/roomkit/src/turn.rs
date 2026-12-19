@@ -1736,7 +1736,14 @@ impl<S: ConversationStore> TurnKit for Weak<Inner<S>> {
             let inner = kit.ok_or(RoomKitError::KitClosed)?;
             inner.open()?;
             let kit = RoomKit { inner };
+            let leases = &kit.inner.tasks.resource_leases;
+            let _read = leases
+                .take(|| format!("participant role read for room {room}"))
+                .ok_or(RoomKitError::KitClosed)?;
             let record = kit.store().get_participant(&room, &participant).await?;
+            if leases.is_sealed() {
+                return Err(RoomKitError::KitClosed);
+            }
             Ok(record.map(|record| roomkit_core::rules::roles::role_name(record.role)))
         })
     }

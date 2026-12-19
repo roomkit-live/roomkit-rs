@@ -402,6 +402,7 @@ impl ConversationStore for StuckStore {
         room_id: &RoomId,
         participant_id: &ParticipantId,
     ) -> Result<Option<Participant>, StoreError> {
+        self.read("get_participant").await;
         self.store.get_participant(room_id, participant_id).await
     }
 
