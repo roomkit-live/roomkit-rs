@@ -88,42 +88,29 @@ impl CliChannel {
             .await
     }
 
-    /// Submit one line from a custom terminal, using the same command, content,
-    /// visibility and room routing rules as [`run`](Self::run). Returns false for
-    /// a quit command. Await each call in input order.
+    /// Prepare one submission with the same rules as [`run`](Self::run).
+    /// Content, visibility and recipients are resolved when this method is
+    /// called. Queue the returned futures and await them in order. A command
+    /// runs only when awaited. Dropping an active submission cancels its
+    /// agent deliveries. A quit command resolves to false.
     ///
     /// # Errors
     /// Reports terminal I/O and inbound processing errors.
-    pub async fn submit_line<S: ConversationStore>(
+    pub fn submit_line<S: ConversationStore>(
         &self,
         kit: &RoomKit<S>,
         room_id: &RoomId,
         options: &CliRunOptions,
         line: &str,
-    ) -> Result<bool, ChannelError> {
-        self.dispatch_line(options, line, |message| submit(kit, room_id, message))
-            .await
-    }
-
-    async fn dispatch_line<Fut>(
-        &self,
-        options: &CliRunOptions,
-        line: &str,
-        send: impl FnOnce(InboundMessage) -> Fut,
-    ) -> Result<bool, ChannelError>
-    where
-        Fut: Future<Output = Result<(), ChannelError>>,
-    {
-        let line = line.trim();
-        if matches!(line.to_ascii_lowercase().as_str(), "quit" | "exit" | "q") {
-            return Ok(false);
-        }
-        if !line.is_empty()
-            && let Some(message) = self.message(options, line).await?
-        {
-            send(message).await?;
-        }
-        Ok(true)
+    ) -> BoxFuture<'static, Result<bool, ChannelError>> {
+        let prepared = self.prepare(options, line);
+        let kit = kit.clone();
+        let room = room_id.clone();
+        Box::pin(async move {
+            prepared?
+                .dispatch(|message| submit(&kit, &room, message))
+                .await
+        })
     }
 
     pub(super) async fn read_lines<F, Fut>(
@@ -150,17 +137,24 @@ impl CliChannel {
                 (self.output)("\n")?;
                 return Ok(());
             };
-            if !self.dispatch_line(options, &line, &mut submit).await? {
+            if !self.prepare(options, &line)?.dispatch(&mut submit).await? {
                 return Ok(());
             }
         }
     }
 
-    pub(super) async fn message(
+    pub(super) fn prepare(
         &self,
         options: &CliRunOptions,
         line: &str,
-    ) -> Result<Option<InboundMessage>, ChannelError> {
+    ) -> Result<Line, ChannelError> {
+        let line = line.trim();
+        if matches!(line.to_ascii_lowercase().as_str(), "quit" | "exit" | "q") {
+            return Ok(Line::Quit);
+        }
+        if line.is_empty() {
+            return Ok(Line::Skip);
+        }
         let scope = options
             .visibility
             .as_ref()
@@ -181,19 +175,20 @@ impl CliChannel {
                     super::terminal_text(error.to_string())
                 };
                 (self.output)(&format!("\n(not sent: {message})\n\n"))?;
-                return Ok(None);
+                return Ok(Line::Skip);
             }
         };
         if let Some(command) = command {
-            if let Err(error) = command(argument.trim().to_owned()).await {
-                tracing::warn!(command = ?name, error_type = ?crate::classed::class_of(&error), "Terminal command failed");
-            }
-            return Ok(None);
+            return Ok(Line::Run(
+                Arc::clone(command),
+                name.to_owned(),
+                argument.trim().to_owned(),
+            ));
         }
         let content = match &options.content_factory {
             Some(factory) => {
                 let Some(content) = factory(line) else {
-                    return Ok(None);
+                    return Ok(Line::Skip);
                 };
                 content
             }
@@ -209,15 +204,67 @@ impl CliChannel {
             message.visibility = scope.clone();
             message.response_visibility = Some(scope);
         }
-        Ok(Some(message))
+        Ok(Line::Send(Box::new(message)))
+    }
+}
+
+pub(super) enum Line {
+    Quit,
+    Skip,
+    Send(Box<InboundMessage>),
+    Run(Command, String, String),
+}
+
+impl Line {
+    async fn dispatch<Fut>(
+        self,
+        send: impl FnOnce(InboundMessage) -> Fut,
+    ) -> Result<bool, ChannelError>
+    where
+        Fut: Future<Output = Result<(), ChannelError>>,
+    {
+        match self {
+            Self::Quit => return Ok(false),
+            Self::Skip => {}
+            Self::Send(message) => send(*message).await?,
+            Self::Run(command, name, argument) => {
+                if let Err(error) = command(argument).await {
+                    tracing::warn!(command = ?name, error_type = ?crate::classed::class_of(&error), "Terminal command failed");
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+// A committed inbound delivery outlives its waiter. A terminal owns only
+// the delivery of the line it is currently submitting.
+struct ActiveLine<'a> {
+    keys: &'a crate::delivery_keys::DeliveryKeys,
+    key: String,
+    completed: bool,
+}
+
+impl Drop for ActiveLine<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.keys
+                .cancel(&self.key, crate::driver::CALLER_CANCELLED, None);
+        }
     }
 }
 
 async fn submit<S: ConversationStore>(
     kit: &RoomKit<S>,
     room_id: &RoomId,
-    message: InboundMessage,
+    mut message: InboundMessage,
 ) -> Result<(), ChannelError> {
+    let mut active = ActiveLine {
+        completed: false,
+        keys: &kit.inner.delivery_keys,
+        key: uuid::Uuid::new_v4().to_string(),
+    };
+    message.delivery_key = Some(active.key.clone());
     kit.process_inbound(
         message,
         ProcessInboundOptions {
@@ -226,5 +273,6 @@ async fn submit<S: ConversationStore>(
         },
     )
     .await?;
+    active.completed = true;
     Ok(())
 }

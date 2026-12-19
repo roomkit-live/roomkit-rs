@@ -1163,3 +1163,24 @@ async fn the_default_target_cut_delivers_nothing_it_buffered() {
         "the text buffered was delivered: {delivered:?}"
     );
 }
+
+#[tokio::test]
+async fn dropping_a_cli_submission_cuts_its_running_delivery() {
+    let target = ReadingOn::flushing(Duration::ZERO);
+    let kit = room(holding(), &target).await;
+    let controls = cancel_controls(&kit);
+    let cli = crate::CliChannel::new(crate::CliChannelOptions::default()).unwrap();
+    bind(&kit, cli.clone()).await;
+    let id = room_id();
+    let options = crate::CliRunOptions::default();
+    {
+        let call = cli.submit_line(&kit, &id, &options, "hello");
+        tokio::select! {
+            () = target.read.notified() => {}
+            result = call => panic!("delivery ended early: {result:?}"),
+            () = tokio::time::sleep(Duration::from_secs(5)) => panic!("no delivery"),
+        }
+    }
+    assert_eq!(*controls.lock().unwrap(), vec![json!("caller_cancelled")]);
+    kit.close().await.unwrap();
+}

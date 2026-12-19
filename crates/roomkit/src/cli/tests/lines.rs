@@ -4,7 +4,7 @@ use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::cli::input::Reader;
+use crate::cli::{input::Reader, run::Line};
 use crate::model::Visibility;
 
 // Python: test_command_failure_does_not_end_the_loop, test_command_is_awaited_by_the_loop,
@@ -90,12 +90,10 @@ async fn invalid_command_visibility_keeps_arguments_private() {
         "/do".into(),
         Arc::new(|_| panic!("invalid visibility must block the command")),
     );
-    assert!(
-        cli.message(&options, "/do private")
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        cli.prepare(&options, "/do private").unwrap(),
+        Line::Skip
+    ));
     let display = output.lock().unwrap();
     assert!(display.contains("not sent"));
     assert!(!display.contains("private"));
@@ -109,7 +107,9 @@ async fn a_list_of_channels_scopes_both_directions() {
         visibility: Some(Arc::new(|_| Some("cli,bot".into()))),
         ..CliRunOptions::default()
     };
-    let input = cli.message(&options, "private").await.unwrap().unwrap();
+    let Line::Send(input) = cli.prepare(&options, "private").unwrap() else {
+        panic!("expected a message")
+    };
     let scope = Visibility::channels([cli.channel_id(), ChannelId::new("bot").unwrap()]).unwrap();
     assert_eq!(input.visibility, scope);
     assert_eq!(input.response_visibility, Some(scope));
@@ -212,5 +212,55 @@ async fn a_shared_terminal_sends_only_to_the_requested_room() {
             .collect();
         assert_eq!(messages, expected);
     }
+    kit.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn queued_cli_input_captures_its_scope_and_recipient_at_entry() {
+    let (cli, _) = terminal();
+    let kit = crate::RoomKit::new(crate::RoomKitOptions::default());
+    kit.register_channel(cli.clone()).unwrap();
+    let room = kit
+        .create_room(crate::CreateRoomOptions::default())
+        .await
+        .unwrap()
+        .id;
+    kit.attach_channel(
+        &room,
+        &cli.channel_id(),
+        crate::AttachChannelOptions::default(),
+    )
+    .await
+    .unwrap();
+    let private = Arc::new(AtomicBool::new(true));
+    let scope = Arc::clone(&private);
+    let recipient = Arc::clone(&private);
+    let options = CliRunOptions {
+        visibility: Some(Arc::new(move |_| {
+            scope.load(Ordering::SeqCst).then(|| "cli,bot".into())
+        })),
+        addressed_to: Some(Arc::new(move |_| {
+            recipient
+                .load(Ordering::SeqCst)
+                .then(|| vec![ChannelId::new("bot").unwrap()])
+        })),
+        ..CliRunOptions::default()
+    };
+    let queued = cli.submit_line(&kit, &room, &options, "private");
+    private.store(false, Ordering::SeqCst);
+    assert!(queued.await.unwrap());
+    let events = kit
+        .get_timeline(&room, crate::GetTimelineOptions::default())
+        .await
+        .unwrap();
+    let event = events
+        .iter()
+        .find(|row| row.r#type == EventType::Message)
+        .unwrap();
+    let bot = ChannelId::new("bot").unwrap();
+    let scope = Visibility::channels([cli.channel_id(), bot.clone()]).unwrap();
+    assert_eq!(event.visibility, scope);
+    assert_eq!(event.response_visibility, Some(scope));
+    assert_eq!(event.addressed_to, Some(vec![bot]));
     kit.close().await.unwrap();
 }
