@@ -81,3 +81,21 @@ async fn cancelling_the_next_delivery_unblocks_the_previous_report() {
     drop(second);
     assert!(poll(reporting.as_mut()).is_ready());
 }
+
+#[tokio::test]
+async fn a_record_can_bridge_the_anchors_of_two_regenerations() {
+    let room = RoomId::new("room").unwrap();
+    let lanes = RoomLanes::default();
+    let claims = claims();
+    let first = lanes.take(&room);
+    first.ready(SetTurn::After(2), None);
+    assert!(!first.needs_cursor());
+    let second = lanes.take(&room);
+    second.ready(SetTurn::After(3), None);
+    assert!(first.needs_cursor());
+    let mut reporting = pin!(first.delivered(claims.hold(&room).await, Some(3)));
+    assert!(poll(reporting.as_mut()).is_pending());
+    assert!(poll(pin!(lanes.turn(&second))).is_ready());
+    drop(second);
+    assert!(poll(reporting.as_mut()).is_ready());
+}

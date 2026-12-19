@@ -1569,7 +1569,7 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
         });
         let caught_up = async move {
             let outcome = answer.outcome().await;
-            let reached = match room_id {
+            let mut reached = match room_id {
                 Some(room_id) => inner.cursors.catch_up_to(&*inner.store, &room_id).await,
                 None => None,
             };
@@ -1578,6 +1578,9 @@ impl<'kit, S: ConversationStore> Driver<'kit, S> {
             };
             let Turned { claim, runs } = turned;
             drop(runs);
+            if reached.is_none() && !inner.tasks.is_closing() && place.needs_cursor() {
+                reached = crate::gaps::read_cursor(inner, place.room_id()).await;
+            }
             place.delivered(claim, reached).await;
             (id, Waited::Reporting(place, outcome))
         };

@@ -83,6 +83,26 @@ impl Place<'_> {
         Some(change(seat))
     }
 
+    /// An unindexed turn makes no cursor write of its own. A lifecycle
+    /// record may have advanced the cursor during its execution, though.
+    pub(crate) fn needs_cursor(&self) -> bool {
+        let rooms = self.queues.rooms();
+        let Some(queue) = rooms.get(&self.room_id) else {
+            return false;
+        };
+        let mut seats = queue.held.iter();
+        let Some((turn @ SetTurn::After(_), room)) = seats
+            .find(|seat| **seat == self.key)
+            .and_then(|seat| seat.ready)
+        else {
+            return false;
+        };
+        seats
+            .next()
+            .and_then(|seat| seat.ready)
+            .is_some_and(|(next, other)| room == other && !turn.precedes(next, None))
+    }
+
     /// The cursor has advanced. Hand the claim to the next ready neighbour
     /// before releasing it, or end the execution phase at a gap.
     pub(crate) async fn delivered(&self, claim: ClaimHold, reached: Option<i64>) {

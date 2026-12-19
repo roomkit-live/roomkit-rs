@@ -503,7 +503,10 @@ async fn skip_gap<S: ConversationStore>(
 }
 
 /// The room's cursor, `None` when the store fails its read.
-async fn read_cursor<S: ConversationStore>(inner: &Inner<S>, room_id: &RoomId) -> Option<i64> {
+pub(crate) async fn read_cursor<S: ConversationStore>(
+    inner: &Inner<S>,
+    room_id: &RoomId,
+) -> Option<i64> {
     match inner.store.get_delivered_index(room_id).await {
         Ok(cursor) => Some(cursor),
         Err(error) => {
