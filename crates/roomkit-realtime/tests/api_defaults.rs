@@ -466,3 +466,9 @@ fn standalone_bridge_options() {
     // roomkit.voice.realtime.RealtimeAVBridge.__init__(on_video_detection) = None
     assert!(opts.on_video_detection.is_none());
 }
+
+#[test]
+fn direct_video_requires_permission() {
+    // roomkit.voice.realtime.WebRTCOffer.__init__(video) = False
+    assert!(!WebRtcOfferOptions::default().video);
+}

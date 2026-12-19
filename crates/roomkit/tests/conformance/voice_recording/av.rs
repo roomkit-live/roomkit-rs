@@ -216,3 +216,22 @@ impl Fixture {
         Ok(Value::Null)
     }
 }
+
+pub(super) fn webrtc(spec: &Value) -> Result<Value, ChannelError> {
+    use roomkit_realtime::{WebRtcOffer, WebRtcOfferOptions};
+    let sdp: String = field(spec, "offer")?;
+    let video = optional::<bool>(spec, "video")?.unwrap_or(false);
+    let offer = WebRtcOffer::new(sdp, WebRtcOfferOptions { video });
+    let Ok(offer) = offer else {
+        return Ok(json!({"outcome":"invalid_offer","sent":[]}));
+    };
+    let sent = [offer.sdp()];
+    let id: String = field(spec, "session_id")?;
+    let answer: String = field(spec, "answer")?;
+    Ok(match offer.accept(id, answer) {
+        Ok(reply) => {
+            json!({"outcome":"accepted","sent":sent,"session_id":reply.session_id,"sdp":reply.sdp})
+        }
+        Err(_) => json!({"outcome":"invalid_answer","sent":sent}),
+    })
+}

@@ -8,6 +8,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `WebRtcOffer` and `WebRtcAnswer` check the media and direction of direct audio and caller-video offers against their answers (RFC §12.4.3).
+
 - `ConferenceChannel` can analyse cameras and shared screens on demand or from startup. The next AI turn receives the latest view with its publisher. Applications constructing `VisionEvent` must supply `participant_id` and `track_id` (both `None` outside conferences).
 
 - `RealtimeAVBridge` connects a transport directly to a realtime provider with optional avatar video, filters, detections and H.264 output.

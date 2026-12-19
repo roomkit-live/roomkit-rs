@@ -1,4 +1,6 @@
 //! Realtime speech-to-speech channels and provider contracts (RFC §12.4).
+mod webrtc;
+pub use webrtc::{WebRtcAnswer, WebRtcOffer, WebRtcOfferOptions};
 mod av;
 mod bridge;
 pub use av::{
