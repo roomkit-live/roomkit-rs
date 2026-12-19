@@ -10,7 +10,7 @@ look at a camera. The agent can delegate a lookup while the call continues.
 Your application chooses which channels see the result.
 
 [Getting started](#add-it-to-a-rust-application) · [Rust guide](https://github.com/roomkit-live/roomkit-docs/blob/main/docs/guides/rust.md) ·
-[Examples](examples/) · [Upgrade from 0.3](CHANGELOG.md#upgrading-from-030) ·
+[Examples](https://github.com/roomkit-live/roomkit-examples/tree/main/rust) · [Upgrade from 0.4](CHANGELOG.md#upgrading-from-040) ·
 [Providers](https://github.com/roomkit-live/roomkit-providers) ·
 [Specification](https://github.com/roomkit-live/roomkit-specs)
 
@@ -48,7 +48,7 @@ project, run `cargo new --edition 2024 first-room` and replace its empty
 
 ```toml
 [dependencies]
-roomkit = { git = "https://github.com/roomkit-live/roomkit-rs", tag = "v0.4.0" }
+roomkit = { git = "https://github.com/roomkit-live/roomkit-rs", tag = "v0.5.0" }
 tokio = { version = "1", features = ["macros", "rt"] }
 ```
 

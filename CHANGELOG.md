@@ -6,7 +6,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-19
+
 ### Added
+
+- Supply a terminal display with `CliChannel::with_renderer`. A custom input
+  loop can call `submit_line` to keep commands, visibility and room selection
+  consistent with the classic terminal.
 
 - `WebRtcOffer` checks the media and direction of direct offers and answers
   (RFC §12.4.3). Caller video requires explicit permission. Read the
@@ -42,6 +48,22 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Realtime voice channels warn once for each tool category unavailable to
   both the voice model and the reasoning backend. They also warn when the
   provider cannot delegate to a configured backend.
+
+### Known limits
+
+The default terminal remains the classic line reader. Rich terminal displays
+are optional integrations. Two MCP output-schema cases remain expected
+failures with `jsonschema` 0.66.1. The validator can reject an unused regular
+expression in Draft 4–7 or a valid ECMA-262 empty class or surrogate escape.
+Upstream merged [the pattern fix](https://github.com/Stranger6667/jsonschema/pull/2195)
+and [the format fix](https://github.com/Stranger6667/jsonschema/pull/2256)
+after that version.
+
+### Upgrading from 0.4.0
+
+- Read validated WebRTC answers with `answer.session_id()` and `answer.sdp()`. Both return borrowed strings.
+- Add `participant_id` and `track_id` to `VisionEvent` literals. Set both to `None` outside conferences.
+- Update paths to runnable examples using the [migration table](https://github.com/roomkit-live/roomkit-examples/blob/main/MIGRATION.md).
 
 ## [0.4.0] — 2026-12-18
 
@@ -975,7 +997,8 @@ repository at the tag `v0.1.0`, as git dependencies, with Rust 1.92 or later
 implementation, each with its card (RMK-1070 to RMK-1077, and the review's
 RMK-1082 to RMK-1106 under RMK-1081), to close after this release.
 
-[Unreleased]: https://github.com/roomkit-live/roomkit-rs/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/roomkit-live/roomkit-rs/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/roomkit-live/roomkit-rs/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/roomkit-live/roomkit-rs/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/roomkit-live/roomkit-rs/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/roomkit-live/roomkit-rs/compare/v0.1.0...v0.2.0
