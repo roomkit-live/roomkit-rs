@@ -14,6 +14,7 @@ use tokio::sync::{Mutex, watch};
 #[derive(Default)]
 pub(super) struct Meeting {
     pub model: Arc<super::model::ModelRoom>,
+    pub video: super::vision::VideoTracks,
     pub captures: super::recording::Captures,
     pub voice: Arc<super::playback::Playback>,
     pub reconcile: Arc<Mutex<()>>,
@@ -277,6 +278,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             a.meeting.voice = Arc::default();
             a.meeting.bot = None;
             a.meeting.pending.clear();
+            a.meeting.video.clear();
             a.meeting.tracks.clear();
             (
                 a.unit,

@@ -106,9 +106,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     pub(super) async fn detach(&self, room: RoomId) -> Result<(), ChannelError> {
         let lease = Arc::clone(&self.0.operations).read_owned().await;
         let attached = self.state().rooms.remove(&room);
-        let Some(attachment) = attached else {
+        let Some(mut attachment) = attached else {
             return Ok(());
         };
+        attachment.meeting.video.clear();
         let registry = self
             .0
             .kit

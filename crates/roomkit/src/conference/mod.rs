@@ -32,6 +32,7 @@ mod session;
 mod shutdown;
 mod signals;
 mod tracks;
+mod vision;
 use crate::voice::{SttProvider, TtsProvider, pipeline::AudioPipelineConfig};
 pub use lane::{ConferenceLane, ConferenceTranscription, UtteranceTiming};
 use media::Media;
@@ -69,6 +70,16 @@ use tokio::sync::{RwLock, watch};
     reason = "Independent admission, disclosure and ownership settings"
 )]
 pub struct ConferenceChannelOptions {
+    /// Analyze inbound video on selected tracks.
+    pub vision: Option<Arc<dyn crate::video::VisionProvider>>,
+    /// Decode, resize, transform and filter before sampling.
+    pub video_pipeline: Option<crate::video::VideoPipelineConfig>,
+    /// Minimum sampling interval per publication, in milliseconds (default 2000).
+    pub vision_interval_ms: u32,
+    /// Camera and screen share by default.
+    pub vision_kinds: Option<Vec<TrackKind>>,
+    /// Concurrent vision requests per room (default 2).
+    pub max_concurrent_analyses: usize,
     /// Permissions and timing for stopping bot speech.
     pub interruption: Option<ConferenceInterruptionConfig>,
     /// Share a realtime speech model across the room's input tracks.
@@ -112,6 +123,11 @@ impl Default for ConferenceChannelOptions {
         Self {
             realtime: None,
             interruption: None,
+            vision: None,
+            video_pipeline: None,
+            vision_interval_ms: 2_000,
+            vision_kinds: None,
+            max_concurrent_analyses: 2,
             stt: None,
             tts: None,
             recording: None,
@@ -341,6 +357,9 @@ impl<S: ConversationStore> Channel for ConferenceChannel<S> {
                 return Ok(());
             }
             a.collecting = collect;
+            if !collect {
+                a.meeting.video.clear();
+            }
             let lifetime = a.lifetime.subscribe();
             let room = room.clone();
             let channel = self.clone();

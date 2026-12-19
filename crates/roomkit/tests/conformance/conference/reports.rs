@@ -17,6 +17,14 @@ pub(super) async fn change(
 ) -> Result<Called, Unreadable> {
     let ch = &fixture.channel;
     let result = match (name, spec["kind"].as_str()) {
+        ("conference.plug", Some("vision")) => {
+            ch.plug_vision(Arc::new(roomkit_ai::vision::MockVisionProvider::default()))
+                .await
+        }
+        ("conference.unplug", Some("vision")) => {
+            ch.unplug_vision().await;
+            Ok(())
+        }
         ("conference.plug", Some("realtime")) => {
             let model = crate::realtime_session::meeting::Model::new(run, spec)?;
             let result = ch
@@ -145,6 +153,7 @@ pub(super) async fn notify(
             };
             callback.get().unwrap()(room.clone(), track).await
         }
+        "conference.frame" => frame(run, fixture, spec).await,
         "conference.feed" => feed(fixture, spec).await,
         "conference.settle" => {
             let names: Option<Vec<String>> = optional(spec, "track_ids")?;
@@ -172,6 +181,42 @@ pub(super) async fn notify(
     Ok(finish(run, name, result.map_err(kit_error), |()| {
         Value::Null
     }))
+}
+
+async fn frame(run: &Run, fixture: &Fixture, spec: &Value) -> Result<(), ChannelError> {
+    use roomkit::video::{VideoFrame, VideoFrameOptions};
+    let service = &fixture.backend;
+    let id = field::<String>(spec, "track_id")?;
+    let track = lock(&service.tracks)
+        .get(&id)
+        .ok_or("unknown track")?
+        .clone();
+    let frame = VideoFrame::new(
+        vec![0; 3].into(),
+        VideoFrameOptions {
+            codec: "raw_rgb24".into(),
+            width: 1,
+            height: 1,
+            ..Default::default()
+        },
+    )?;
+    let count = || {
+        run.drain_events();
+        lock(&run.observed)
+            .media_events
+            .iter()
+            .filter(|e| e["event"] == "video_vision_result" && e["data"]["track_id"] == id)
+            .count()
+    };
+    let before = count();
+    service.track_video.get().unwrap()(track, frame).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while count() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    Ok(())
 }
 
 async fn feed(fixture: &Fixture, spec: &Value) -> Result<(), ChannelError> {

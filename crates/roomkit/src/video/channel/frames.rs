@@ -195,6 +195,8 @@ impl VideoChannel {
         }
         if let (Some(hooks), Some(wiring)) = (hooks, self.0.wiring.get()) {
             let event = VisionEvent {
+                participant_id: None,
+                track_id: None,
                 session: Arc::clone(&session),
                 description: result.description,
                 labels: result.labels,
@@ -210,6 +212,8 @@ impl VideoChannel {
             {
                 let mut accepted = result.payload;
                 accepted.session = session;
+                accepted.participant_id = None;
+                accepted.track_id = None;
                 accepted.elapsed_ms = elapsed_ms;
                 let (_, room, channel, _) = hooks.parts();
                 publish(wiring, room, channel, &accepted).await;
@@ -218,7 +222,7 @@ impl VideoChannel {
         }
     }
 }
-async fn publish(
+pub(crate) async fn publish(
     wiring: &TurnWiring,
     room: &super::RoomId,
     channel: &super::ChannelId,
@@ -234,9 +238,14 @@ async fn publish(
         ("faces".into(), json!(event.faces.len())),
         ("elapsed_ms".into(), json!(event.elapsed_ms)),
     ];
+    let mut data = crate::model::Metadata::from_iter(data);
+    if let (Some(publisher), Some(track)) = (&event.participant_id, &event.track_id) {
+        data.insert("participant_id".into(), json!(publisher));
+        data.insert("track_id".into(), json!(track));
+    }
     let options = EmitOptions {
         room_id: Some(room.clone()),
-        data: Some(crate::model::Metadata::from_iter(data)),
+        data: Some(data),
         ..Default::default()
     };
     if let Err(error) = wiring.emit("video_vision_result", options).await {

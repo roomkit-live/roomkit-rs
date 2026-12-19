@@ -41,6 +41,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         if joined && !self.joining(room) && !self.try_join(room, &lifetime).await {
             return Ok(());
         }
+        if !joined {
+            self.release_video(room, &participant.participant_id).await;
+        }
         let identity = if joined {
             self.identify(&kit, room, &lifetime, &participant).await?
         } else {

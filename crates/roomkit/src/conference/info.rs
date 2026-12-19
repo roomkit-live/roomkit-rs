@@ -57,7 +57,10 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                 "realtime_provider".into(),
                 json!(state.media.model.as_ref().map(|h| h.name())),
             ),
-            ("vision_configured".into(), json!(false)),
+            (
+                "vision_configured".into(),
+                json!(state.media.video.provider.is_some()),
+            ),
             (
                 "recording_configured".into(),
                 json!(state.media.recording.is_some()),
@@ -75,7 +78,7 @@ fn room_info(attachment: &Attachment, recording: bool, stt: bool) -> Value {
         "collecting": attachment.collecting,
         "active_lanes": attachment.meeting.lanes.len(), "stt_active": stt && attachment.collecting && !attachment.meeting.lanes.is_empty(),
         "realtime_active": attachment.meeting.model.current().is_some(), "realtime_dropped_windows": attachment.meeting.model.mixer.dropped(),
-        "vision_active": false, "recording_active": recording && attachment.collecting && attachment.meeting.bot.is_some() && (!attachment.meeting.tracks.is_empty() || !attachment.meeting.captures.writers.is_empty()),
+        "vision_active": attachment.collecting && attachment.meeting.bot.is_some() && attachment.meeting.video.active(), "recording_active": recording && attachment.collecting && attachment.meeting.bot.is_some() && (attachment.meeting.tracks.values().any(|t| t.kind == super::TrackKind::Audio) || !attachment.meeting.captures.writers.is_empty()),
         "recording_dropped_frames":attachment.meeting.captures.dropped.load(std::sync::atomic::Ordering::Relaxed), "bot_track_unterminated": attachment.meeting.voice.unterminated.load(std::sync::atomic::Ordering::Acquire)
     })
 }

@@ -18,6 +18,7 @@ use crate::{
     recorder::{ChannelRecordingConfig, RoomRecordingFeed},
     turns::{ChannelTurnHooks, TurnWiring},
 };
+pub(crate) use frames::publish as publish_vision;
 pub use realtime::{SetupRealtimeVisionOptions, setup_realtime_vision};
 use source::Source;
 use std::{
@@ -26,7 +27,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 use tokio::{sync::watch, time::Instant};
-pub(crate) use view::Cameras;
+pub(crate) use view::{Cameras, View, ViewSource};
 
 /// Video transport options. All frame processing is opt-in.
 #[derive(Clone)]
@@ -79,7 +80,7 @@ struct Bound {
 #[derive(Default)]
 struct State {
     closed: bool,
-    views: HashMap<RoomId, view::View>,
+    views: HashMap<RoomId, View>,
     sessions: HashMap<String, Bound>,
     admitting: HashMap<String, Weak<VideoSession>>,
     // A weak handle keeps the allocation address unique until we drop the

@@ -130,6 +130,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
     }
 
     async fn close_meeting(&self, mut a: super::Attachment) -> (bool, bool, bool) {
+        a.meeting.video.clear();
         a.meeting.voice.cancel();
         let disconnected = a.meeting.model.stop().await;
         for lane in a.meeting.lanes.values() {
@@ -212,6 +213,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             pipeline.close();
         }
         if self.0.options.close_providers {
+            self.close_vision(&mut issues).await;
             if let Some(stt) = stt
                 && !matches!(tokio::time::timeout(DRAIN, stt.close()).await, Ok(Ok(())))
             {
@@ -238,6 +240,34 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
         issues
     }
+    async fn close_vision(&self, issues: &mut Outcome) {
+        let (provider, pipeline, users) = {
+            let mut state = self.state();
+            let video = &mut state.media.video;
+            (
+                video.provider.take(),
+                std::sync::Arc::clone(&video.pipeline),
+                std::mem::take(&mut video.users),
+            )
+        };
+        let close = async {
+            users.closed().await;
+            let result = pipeline.aclose().await;
+            if let Some(vision) = provider {
+                vision.close().await?;
+            }
+            result
+        };
+        if !matches!(tokio::time::timeout(DRAIN, close).await, Ok(Ok(()))) {
+            issues.push(issue(
+                "vision",
+                "close",
+                "failed",
+                "video stages or vision provider failed to close within budget",
+            ));
+        }
+    }
+
     async fn disconnect_service(&self, spent: bool) -> BackendResult {
         let backend = std::sync::Arc::clone(&self.0.backend);
         let mut close = Box::pin(async move { backend.close().await });

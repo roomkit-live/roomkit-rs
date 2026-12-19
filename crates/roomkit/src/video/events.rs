@@ -91,6 +91,10 @@ impl TurnPayload for VideoDetectionEvent {
 /// Published analysis after a vision decision.
 #[derive(Clone, Debug)]
 pub struct VisionEvent {
+    /// Publishing participant for a conference view.
+    pub participant_id: Option<ParticipantId>,
+    /// Service track for a conference view.
+    pub track_id: Option<String>,
     /// Source session.
     pub session: Arc<VideoSession>,
     /// Description for the room.

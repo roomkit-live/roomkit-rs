@@ -2631,6 +2631,21 @@ fn custom_voice_defaults() {
 }
 
 #[test]
+fn conference_vision_defaults_match_python() {
+    let options = roomkit::ConferenceChannelOptions::default();
+    // roomkit.ConferenceChannel.__init__(vision) = None
+    assert!(options.vision.is_none());
+    // roomkit.ConferenceChannel.__init__(video_pipeline) = None
+    assert!(options.video_pipeline.is_none());
+    // roomkit.ConferenceChannel.__init__(vision_kinds) = None
+    assert!(options.vision_kinds.is_none());
+    // roomkit.ConferenceChannel.__init__(vision_interval_ms) = 2000
+    assert_eq!(options.vision_interval_ms, 2_000);
+    // roomkit.ConferenceChannel.__init__(max_concurrent_analyses) = 2
+    assert_eq!(options.max_concurrent_analyses, 2);
+}
+
+#[test]
 fn conference_defaults_match_python() {
     let options = roomkit::ConferenceChannelOptions::default();
     // roomkit.ConferenceChannel.plug_stt(pipeline) = None

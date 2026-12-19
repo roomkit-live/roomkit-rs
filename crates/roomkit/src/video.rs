@@ -11,7 +11,7 @@ pub use join::{JoinRequest, Session};
 mod bridge;
 mod channel;
 pub use bridge::*;
-pub(crate) use channel::Cameras;
+pub(crate) use channel::{Cameras, View, ViewSource, publish_vision};
 pub use channel::{
     SetupRealtimeVisionOptions, VideoChannel, VideoChannelOptions, setup_realtime_vision,
 };

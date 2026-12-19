@@ -133,6 +133,53 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         Ok(())
     }
 
+    /// Subscribe to selected conference video, including existing publications.
+    ///
+    /// # Errors
+    /// The channel is closed, encrypted or already has a vision provider.
+    pub async fn plug_vision(
+        &self,
+        vision: Arc<dyn crate::video::VisionProvider>,
+    ) -> Result<(), RoomKitError> {
+        let _change = self.0.changes.lock().await;
+        {
+            let mut state = self.state();
+            if state.closed {
+                return Err(RoomKitError::KitClosed);
+            }
+            if self.0.options.e2ee || state.media.video.provider.is_some() {
+                return Err(RoomKitError::Value(
+                    "vision needs a free slot and an unencrypted conference".into(),
+                ));
+            }
+            state.media.video.provider = Some(vision);
+        }
+        self.refresh_rooms(Change::Plug).await;
+        Ok(())
+    }
+
+    /// Stop analyzing video and release tracks the channel no longer uses.
+    pub async fn unplug_vision(&self) {
+        let _change = self.0.changes.lock().await;
+        let (provider, users) = {
+            let mut state = self.state();
+            let Some(provider) = state.media.video.provider.take() else {
+                return;
+            };
+            for a in state.rooms.values_mut() {
+                a.meeting.video.clear();
+            }
+            (provider, std::mem::take(&mut state.media.video.users))
+        };
+        self.refresh_rooms(Change::Unplug).await;
+        if self.0.options.close_providers {
+            users.closed().await;
+            if provider.close().await.is_err() {
+                tracing::warn!("conference vision provider close failed");
+            }
+        }
+    }
+
     /// Stop transcription and release its pipeline.
     pub async fn unplug_stt(&self) {
         let _change = self.0.changes.lock().await;
@@ -337,9 +384,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
                     self.retire(&room).await;
                     continue;
                 }
-                if !self.state().media.listens() {
-                    self.release_all(&room).await;
-                }
+                self.release_unused(&room).await;
             }
             let rejoined = self.align(&room, &lifetime, change == Change::Rights).await;
             if (change == Change::Plug || rejoined)
@@ -350,6 +395,23 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
     }
 
+    async fn release_unused(&self, room: &RoomId) {
+        let ids = {
+            let state = self.state();
+            let Some(a) = state.rooms.get(room) else {
+                return;
+            };
+            a.meeting
+                .tracks
+                .values()
+                .filter(|track| !state.media.consumes(track.kind))
+                .map(|t| t.id.clone())
+                .collect::<Vec<_>>()
+        };
+        for id in ids {
+            self.release(room, &id).await;
+        }
+    }
     async fn release_all(&self, room: &RoomId) {
         if let Some(a) = self.state().rooms.get_mut(room) {
             a.meeting.pending.clear();

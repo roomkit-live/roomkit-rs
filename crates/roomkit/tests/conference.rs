@@ -16,6 +16,8 @@ mod model;
 mod presence;
 #[path = "conference/teardown.rs"]
 mod teardown;
+#[path = "conference/vision.rs"]
+mod vision;
 use backend::Service;
 use roomkit::{
     AttachChannelOptions, Channel, ChannelError, ConferenceAccess, ConferenceCapability,

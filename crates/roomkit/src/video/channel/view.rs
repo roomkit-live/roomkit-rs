@@ -13,7 +13,7 @@ const LEAD: &str = "What the room's video (a camera or a shared screen) last sho
 // A sequence number also orders publications under a paused or coarse clock.
 static NEXT_VIEW: AtomicU64 = AtomicU64::new(0);
 
-pub(super) struct View {
+pub(crate) struct View {
     session: String,
     order: u64,
     note: Arc<str>,
@@ -92,22 +92,60 @@ impl VideoChannel {
     }
 }
 
-/// Retain the turn's attached cameras, never the image or a strong channel reference.
+impl View {
+    pub(crate) fn attributed(event: &VisionEvent, origin: &str) -> Self {
+        let description = format!("{origin}: {}", event.description);
+        let text = vision_note(LEAD, &description, &event.labels, event.text.as_deref());
+        Self {
+            session: event.session.id.clone(),
+            order: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
+            note: Arc::from(text),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> (u64, Arc<str>) {
+        (self.order, Arc::clone(&self.note))
+    }
+    pub(crate) fn belongs_to(&self, id: &str) -> bool {
+        self.session == id
+    }
+}
+
+pub(crate) trait ViewSource: Send + Sync {
+    fn latest(&self, room: &RoomId) -> Option<(u64, Arc<str>)>;
+}
+impl ViewSource for super::Inner {
+    fn latest(&self, room: &RoomId) -> Option<(u64, Arc<str>)> {
+        lock(&self.state).views.get(room).map(View::snapshot)
+    }
+}
+
+/// Retain only weak references to the turn's attached video sources.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Cameras(Vec<Weak<super::Inner>>);
+pub(crate) struct Cameras(Vec<Weak<dyn ViewSource>>);
 
 impl Cameras {
     pub(crate) fn attached<S: ConversationStore>(kit: &Inner<S>, context: &RoomContext) -> Self {
         let mut sources = Vec::new();
         for binding in &context.bindings {
-            if binding.channel_type != crate::model::ChannelType::VIDEO
-                && binding.channel_type != crate::model::ChannelType::AUDIO_VIDEO
-                && binding.channel_type != crate::model::ChannelType::REALTIME_AUDIO_VIDEO
+            if binding.channel_type == crate::model::ChannelType::CONFERENCE {
+                if let Some(registered) = kit.channel(&binding.channel_id) {
+                    let channel: &dyn std::any::Any = registered.as_ref();
+                    if let Some(conference) = channel.downcast_ref::<crate::ConferenceChannel<S>>()
+                    {
+                        sources.push(conference.view_source());
+                    }
+                }
+            } else if [
+                crate::model::ChannelType::VIDEO,
+                crate::model::ChannelType::AUDIO_VIDEO,
+                crate::model::ChannelType::REALTIME_AUDIO_VIDEO,
+            ]
+            .contains(&binding.channel_type)
+                && let Some(channel) = source(kit, &binding.channel_id)
             {
-                continue;
-            }
-            if let Some(channel) = source(kit, &binding.channel_id) {
-                sources.push(Arc::downgrade(&channel.0));
+                let src = Arc::downgrade(&channel.0);
+                sources.push(src);
             }
         }
         Self(sources)
@@ -116,12 +154,7 @@ impl Cameras {
     pub(crate) fn latest(&self, room: &RoomId) -> Option<String> {
         self.0
             .iter()
-            .filter_map(|weak| {
-                let camera = weak.upgrade()?;
-                let state = lock(&camera.state);
-                let view = state.views.get(room)?;
-                Some((view.order, Arc::clone(&view.note)))
-            })
+            .filter_map(|weak| weak.upgrade()?.latest(room))
             .max_by_key(|(order, _)| *order)
             .map(|(_, note)| note.to_string())
     }

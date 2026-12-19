@@ -50,6 +50,10 @@ name = "conference_quickstart"
 path = "conference_quickstart.rs"
 
 [[example]]
+name = "conference_vision"
+path = "conference_vision.rs"
+
+[[example]]
 name = "acp_external_handler"
 path = "acp_external_handler.rs"
 

@@ -63,6 +63,7 @@ pub(crate) struct Service {
     pub(crate) track_unpublished: OnceLock<roomkit::conference::TrackCallback>,
     pub(crate) track_muted: OnceLock<roomkit::conference::TrackCallback>,
     pub(crate) track_unmuted: OnceLock<roomkit::conference::TrackCallback>,
+    pub(crate) track_video: OnceLock<roomkit::conference::TrackVideoCallback>,
     pub(crate) track_audio: OnceLock<roomkit::conference::TrackAudioCallback>,
     pub(crate) active_speaker_changed: OnceLock<roomkit::conference::ActiveSpeakerCallback>,
     pub(crate) connection_quality: OnceLock<roomkit::conference::ConnectionQualityCallback>,
@@ -266,6 +267,9 @@ impl ConferenceBackend for Service {
     }
     fn on_track_unmuted(&self, callback: roomkit::conference::TrackCallback) {
         assert!(self.track_unmuted.set(callback).is_ok());
+    }
+    fn on_track_video(&self, callback: roomkit::conference::TrackVideoCallback) {
+        assert!(self.track_video.set(callback).is_ok());
     }
     fn on_track_audio(&self, callback: roomkit::conference::TrackAudioCallback) {
         assert!(self.track_audio.set(callback).is_ok());

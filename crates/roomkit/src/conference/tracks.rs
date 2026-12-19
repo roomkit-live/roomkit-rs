@@ -16,8 +16,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
 
     pub(super) fn reserve(&self, track: &ConferenceTrack) -> Option<Pending<S>> {
         let mut state = self.state();
-        if track.kind != TrackKind::Audio
-            || !state.media.listens()
+        if !state.media.consumes(track.kind)
             || track.participant_id.as_str() == self.0.options.bot_identity
         {
             return None;
@@ -68,11 +67,12 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let Some(a) = state.rooms.get_mut(&track.room_id) else {
             return;
         };
-        if a.collecting
+        if track.kind == TrackKind::Audio
+            && a.collecting
             && a.meeting
                 .tracks
                 .get(&track.id)
-                .is_some_and(|t| t.participant_id == track.participant_id)
+                .is_some_and(|t| t.kind == track.kind && t.participant_id == track.participant_id)
         {
             if let Some(rec) = recordings {
                 a.meeting.captures.feed(
@@ -90,6 +90,34 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         }
     }
 
+    // A transport can announce departure without a final unpublish for every camera.
+    pub(super) async fn release_video(
+        &self,
+        room: &RoomId,
+        publisher: &crate::model::ParticipantId,
+    ) {
+        let ids = {
+            let mut state = self.state();
+            let Some(a) = state.rooms.get_mut(room) else {
+                return;
+            };
+            let ids = a
+                .meeting
+                .tracks
+                .values()
+                .filter(|t| t.kind != TrackKind::Audio && &t.participant_id == publisher)
+                .map(|t| t.id.clone())
+                .collect::<Vec<_>>();
+            for id in &ids {
+                a.meeting.video.remove(id);
+            }
+            ids
+        };
+        for id in ids {
+            self.release(room, &id).await;
+        }
+    }
+
     pub(super) async fn release(&self, room: &RoomId, id: &str) {
         let _lease = self.0.operations.read().await;
         let (lane, bot, writer) = {
@@ -97,6 +125,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             let Some(a) = state.rooms.get_mut(room) else {
                 return;
             };
+            a.meeting.video.remove(id);
             a.meeting.model.mixer.remove(id);
             a.meeting.pending.remove(id);
             if a.meeting.tracks.remove(id).is_none() {
@@ -135,6 +164,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             return;
         };
         for (id, track) in &a.meeting.tracks {
+            if track.kind != TrackKind::Audio {
+                continue;
+            }
             a.meeting.lanes.entry(id.clone()).or_insert_with(|| {
                 ConferenceLane::start(self, track.clone(), Arc::clone(&pipe), a.unit)
             });
@@ -175,6 +207,7 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             }
             return Ok(());
         }
+        self.restart_video(room);
         self.start_missing_lanes(room);
         let people = {
             let _lease = self.0.operations.read().await;
@@ -215,10 +248,11 @@ impl<S: ConversationStore> Pending<S> {
     }
     fn accept(&self, bot: &Arc<super::BotSession>) -> bool {
         let mut state = self.channel.state();
-        if !state.media.listens() {
+        if !state.media.consumes(self.track.kind) {
             return false;
         }
         let pipeline = state.media.pipeline.clone();
+        let video = Arc::clone(&state.media.video.pipeline);
         let Some(a) = state.rooms.get_mut(&self.track.room_id).filter(|a| {
             self.owns(a) && a.meeting.bot.as_ref().is_some_and(|b| Arc::ptr_eq(b, bot))
         }) else {
@@ -227,7 +261,9 @@ impl<S: ConversationStore> Pending<S> {
         a.meeting
             .tracks
             .insert(self.track.id.clone(), self.track.clone());
-        if let Some(pipe) = pipeline {
+        if self.track.kind != TrackKind::Audio {
+            a.meeting.video.start(&self.channel, &self.track, &video);
+        } else if let Some(pipe) = pipeline {
             a.meeting.lanes.insert(
                 self.track.id.clone(),
                 ConferenceLane::start(&self.channel, self.track.clone(), pipe, a.unit),

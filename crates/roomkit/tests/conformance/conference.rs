@@ -32,6 +32,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         "conference.open" => Some(&[
             "channel_id",
             "room_id",
+            "vision",
             "stt",
             "tts",
             "interruption",
@@ -93,6 +94,7 @@ pub(crate) fn arguments(name: &str) -> Option<&'static [&'static str]> {
         "conference.unpublish" | "conference.mute" | "conference.unmute" => {
             Some(&["channel_id", "track_id"])
         }
+        "conference.frame" => Some(&["channel_id", "track_id"]),
         "conference.feed" => Some(&[
             "channel_id",
             "track_id",
@@ -138,7 +140,7 @@ pub(crate) fn supports(scenario: &Value) -> bool {
         if matches!(name, "conference.plug" | "conference.unplug")
             && !matches!(
                 step["kind"].as_str(),
-                Some("stt" | "tts" | "recording" | "realtime")
+                Some("stt" | "tts" | "recording" | "realtime" | "vision")
             )
         {
             return false;
@@ -410,6 +412,16 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
         None
     };
     let options = ConferenceChannelOptions {
+        vision: optional(spec, "vision")?.map(
+            |descriptions| -> Arc<dyn roomkit::video::VisionProvider> {
+                Arc::new(roomkit_ai::vision::MockVisionProvider::new(
+                    roomkit_ai::vision::MockVisionProviderOptions {
+                        descriptions: Some(descriptions),
+                        ..Default::default()
+                    },
+                ))
+            },
+        ),
         realtime: model.as_ref().map(|m| m.config()),
         recording,
         recorder: recorder
@@ -437,6 +449,7 @@ async fn open(run: &Arc<Run>, spec: &Value, id: ChannelId) -> Result<Called, Unr
         bot_identity: optional(spec, "bot_identity")?
             .unwrap_or_else(|| ConferenceChannelOptions::default().bot_identity),
         close_room_on_detach: optional(spec, "close_room_on_detach")?.unwrap_or(false),
+        ..Default::default()
     };
     let room = field(spec, "room_id")?;
     let result = async {

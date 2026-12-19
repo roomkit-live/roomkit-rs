@@ -13,6 +13,7 @@ pub(super) struct Media {
     pub model: Option<Arc<dyn super::ConferenceHost>>,
     pub recording: Option<Arc<super::recording::Recordings>>,
     pub stt: Option<Arc<dyn SttProvider>>,
+    pub video: super::vision::Vision,
     pub recognition: tokio::sync::watch::Sender<()>,
     pub tts: Option<Arc<dyn TtsProvider>>,
     pub pipeline: Option<Arc<AudioPipeline>>,
@@ -39,6 +40,7 @@ impl Media {
             .then(|| Self::capture(options.pipeline.take(), options.close_providers))
             .transpose()?;
         Ok(Self {
+            video: super::vision::Vision::new(options)?,
             model: None,
             recording: super::recording::Recordings::new(
                 options.recording.take(),
@@ -88,6 +90,12 @@ impl Media {
     }
 
     pub(super) fn listens(&self) -> bool {
+        self.video.provider.is_some() || self.consumes(super::TrackKind::Audio)
+    }
+    pub(super) fn consumes(&self, kind: super::TrackKind) -> bool {
+        if kind != super::TrackKind::Audio {
+            return self.video.provider.is_some() && self.video.kinds.contains(&kind);
+        }
         self.model.is_some() || self.stt.is_some() || self.recording.is_some()
     }
     pub(super) fn needed(&self) -> bool {

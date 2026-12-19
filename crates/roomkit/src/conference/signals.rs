@@ -79,6 +79,16 @@ impl<S: ConversationStore> ConferenceChannel<S> {
             })
         }));
         let weak = Arc::downgrade(&self.0);
+        service.on_track_video(Arc::new(move |track, frame| {
+            if let Some(ch) = weak.upgrade().map(Self)
+                && let Ok(kit) = ch.kit()
+                && ch.registered(&kit)
+            {
+                ch.video(&track, frame);
+            }
+            Box::pin(async { Ok(()) })
+        }));
+        let weak = Arc::downgrade(&self.0);
         service.on_track_audio(Arc::new(move |track, frame| {
             if let Some(ch) = weak.upgrade().map(Self)
                 && let Ok(kit) = ch.kit()
@@ -165,6 +175,9 @@ impl<S: ConversationStore> ConferenceChannel<S> {
         let publisher = &track.participant_id;
         if matches!(signal, Signal::Unpublished) {
             self.release(room, id).await;
+        }
+        if track.kind != TrackKind::Audio && matches!(signal, Signal::Muted | Signal::Unmuted) {
+            self.mute_video(&track, matches!(signal, Signal::Muted));
         }
         let token = if matches!(signal, Signal::Published) {
             self.reserve(&track)
