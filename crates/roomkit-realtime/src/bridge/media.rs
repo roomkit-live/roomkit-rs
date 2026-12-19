@@ -46,7 +46,7 @@ impl Inner {
             .on_transcription(Arc::new(move |session, text, role, done| {
                 if done
                     && let Some(inner) = weak.upgrade()
-                    && inner.outgoing(&session).is_some()
+                    && inner.transcribes(&session)
                     && let Some(callback) = &inner.options.on_transcription
                 {
                     return callback(role, text, true);
@@ -154,6 +154,12 @@ impl Inner {
             .get(&session.id)
             .filter(|c| Arc::ptr_eq(&c.backend, session) && c.live())
             .cloned()
+    }
+    fn transcribes(&self, session: &Arc<VoiceSession>) -> bool {
+        lock(&self.state)
+            .transcribing
+            .get(&session.id)
+            .is_some_and(|s| Arc::ptr_eq(s, session))
     }
     fn outgoing(&self, session: &Arc<VoiceSession>) -> Option<Arc<Call>> {
         lock(&self.state)

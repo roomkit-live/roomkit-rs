@@ -5,7 +5,7 @@ use roomkit::video::{
     AvatarStartOptions, FeedAudioOptions, encoded_avatar_frame, reserve_async_avatar,
 };
 use std::{
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 #[derive(Default)]
 pub(super) struct AvatarState {
     pub owned: bool,
-    claimed: bool,
+    owner: Arc<Mutex<Option<Weak<Call>>>>,
 }
 #[derive(Default)]
 pub(super) struct EncoderState {
@@ -28,28 +28,51 @@ impl Inner {
         let Some(avatar) = &self.options.avatar else {
             return Ok(());
         };
+        // With no video backend, calls still show frames on the taps.
+        if self.options.video_backend.is_some() && call.track.is_none() {
+            return Ok(());
+        }
         let mut state = self.avatar.lock().await;
         if avatar.is_async() {
-            if state.claimed {
+            if lock(&state.owner).is_some() {
                 return Ok(());
             }
-            state.claimed = true;
-            if !reserve_async_avatar(avatar) {
-                return Ok(());
-            }
-            state.owned = true;
-            let (bridge, owner) = (Arc::downgrade(self), Arc::downgrade(call));
-            avatar.on_video(Arc::new(move |frame| {
-                if let (Some(inner), Some(call)) = (bridge.upgrade(), owner.upgrade()) {
-                    inner.video(&call, frame);
+            // Install one callback for this instance. A rejected handshake
+            // that never supplied audio cannot leave delayed frames behind.
+            if !state.owned {
+                if !reserve_async_avatar(avatar) {
+                    return Ok(());
                 }
-            }));
+                state.owned = true;
+                let (bridge, owner) = (Arc::downgrade(self), Arc::clone(&state.owner));
+                avatar.on_video(Arc::new(move |frame| {
+                    let target = lock(&owner).as_ref().and_then(Weak::upgrade);
+                    if let (Some(inner), Some(call)) = (bridge.upgrade(), target) {
+                        inner.video(&call, frame);
+                    }
+                }));
+            }
+            *lock(&state.owner) = Some(Arc::downgrade(call));
         }
         if !avatar.is_started() {
             avatar.start(&[], AvatarStartOptions::default()).await?;
         }
         call.avatar.store(true, Ordering::Release);
         Ok(())
+    }
+
+    pub(super) async fn return_unused_avatar(&self, call: &Arc<Call>) {
+        if call.audio.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let state = self.avatar.lock().await;
+        let mut owner = lock(&state.owner);
+        if owner
+            .as_ref()
+            .is_some_and(|c| c.ptr_eq(&Arc::downgrade(call)))
+        {
+            *owner = None;
+        }
     }
 
     pub(super) fn feed_avatar(&self, call: &Arc<Call>, audio: &[u8]) {

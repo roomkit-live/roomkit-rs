@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 struct Gated {
     inner: MockRealtimeProvider,
     starts: AtomicUsize,
+    flushing: OnceLock<Arc<VoiceSession>>,
     wait: Notify,
     release: Notify,
 }
@@ -41,7 +42,18 @@ impl RealtimeVoiceProvider for Gated {
         })
     }
     fn disconnect<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
-        self.inner.disconnect(session)
+        Box::pin(async move {
+            if let Some(ending) = self.flushing.get() {
+                self.inner
+                    .simulate_transcription(
+                        ending,
+                        "final",
+                        super::SimulateTranscriptionOptions::default(),
+                    )
+                    .await?;
+            }
+            self.inner.disconnect(session).await
+        })
     }
     fn send_audio<'a>(&'a self, session: &'a VoiceSession, audio: Bytes) -> VoiceFuture<'a> {
         self.inner.send_audio(session, audio)
@@ -64,6 +76,9 @@ impl RealtimeVoiceProvider for Gated {
     }
     fn interrupt<'a>(&'a self, session: &'a VoiceSession) -> VoiceFuture<'a> {
         self.inner.interrupt(session)
+    }
+    fn on_transcription(&self, cb: roomkit_realtime::RealtimeTranscriptionCallback) {
+        self.inner.on_transcription(cb);
     }
     fn on_error(&self, cb: RealtimeErrorCallback) {
         self.inner.on_error(cb);
@@ -235,5 +250,94 @@ async fn replacement_hangup(notification: bool) -> Result<(), ChannelError> {
             .count(),
         1
     );
+    host.close().await
+}
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::test_the_last_words_of_a_call_are_transcribed
+#[tokio::test]
+async fn only_the_disconnecting_call_can_flush_its_last_words() -> Result<(), ChannelError> {
+    let provider = Arc::new(Gated::default());
+    provider.starts.store(1, Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let host = RealtimeAVBridge::new(
+        Arc::<Gated>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeAVBridgeOptions {
+            on_transcription: Some(Arc::new(move |_, text, _| {
+                drop(tx.send(text));
+                Box::pin(async { Ok(()) })
+            })),
+            ..Default::default()
+        },
+    );
+    let old = start(host.clone(), "a").await?;
+    assert!(provider.flushing.set(Arc::clone(&old)).is_ok());
+    host.disconnect("a").await?;
+    assert_eq!(rx.try_recv()?, "final");
+    start(host.clone(), "a").await?;
+    provider
+        .inner
+        .simulate_transcription(&old, "late", super::SimulateTranscriptionOptions::default())
+        .await?;
+    host.close().await?;
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::test_an_audio_only_call_leaves_the_avatar_to_the_video_calls
+#[tokio::test]
+async fn audio_only_call_does_not_reserve_an_async_avatar() -> Result<(), ChannelError> {
+    let voice: Arc<dyn super::VoiceBackend> = Arc::new(MockRealtimeTransport::new());
+    let video = Arc::new(super::CallVideoBackend::new(Arc::downgrade(&voice)));
+    let avatar = Arc::new(AsyncAvatar::default());
+    let host = RealtimeAVBridge::new(
+        Arc::new(super::Provider::default()),
+        voice,
+        RealtimeAVBridgeOptions {
+            avatar: Some(Arc::<AsyncAvatar>::clone(&avatar)),
+            video_backend: Some(Arc::<super::CallVideoBackend>::clone(&video)),
+            ..Default::default()
+        },
+    );
+    start(host.clone(), "a").await?;
+    assert!(avatar.sink.get().is_none());
+    let b = session("b")?;
+    video.add(
+        &b,
+        Arc::new(super::VideoSession::new(
+            b.id.clone(),
+            b.room_id.clone(),
+            b.participant_id.clone(),
+            b.channel_id.clone(),
+            super::VideoSessionOptions::default(),
+        )),
+    )?;
+    host.connect(b, BridgeConnectOptions::default()).await?;
+    assert!(avatar.sink.get().is_some());
+    host.close().await
+}
+
+// Python: tests/voice/realtime/test_realtime_bridge.py::test_a_call_that_never_connected_gives_its_avatar_back
+#[tokio::test]
+async fn a_failed_handshake_without_audio_returns_the_avatar() -> Result<(), ChannelError> {
+    let avatar = Arc::new(AsyncAvatar::default());
+    let provider = Arc::new(Gated::default());
+    let host = RealtimeAVBridge::new(
+        Arc::<Gated>::clone(&provider),
+        Arc::new(MockRealtimeTransport::new()),
+        RealtimeAVBridgeOptions {
+            avatar: Some(Arc::<AsyncAvatar>::clone(&avatar)),
+            ..Default::default()
+        },
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    host.add_video_tap(Arc::new(move |s, _| {
+        drop(tx.send(s.id.clone()));
+    }));
+    provider.release.notify_one();
+    assert!(start(host.clone(), "a").await.is_err());
+    start(host.clone(), "b").await?;
+    avatar.sink.get().ok_or("no callback")?(frame()?);
+    assert_eq!(rx.try_recv()?, "b");
     host.close().await
 }

@@ -227,6 +227,7 @@ impl Inner {
             }
             result => {
                 call.end(End::Local);
+                self.return_unused_avatar(&call).await;
                 Some((
                     ready,
                     result
@@ -258,6 +259,9 @@ impl Inner {
         } else {
             Ok(())
         };
+        if attempted {
+            lock(&self.state).transcribing.remove(&call.provider.id);
+        }
         drop(writer.await);
         {
             let mut state = lock(&self.state);
@@ -301,6 +305,9 @@ impl Inner {
         if self.options.provider_sample_rate == 0 {
             return Err("invalid provider sample rate".into());
         }
+        lock(&self.state)
+            .transcribing
+            .insert(call.provider.id.clone(), Arc::clone(&call.provider));
         *attempted = true;
         call.accepting_audio.store(true, Ordering::Release);
         tokio::select! {

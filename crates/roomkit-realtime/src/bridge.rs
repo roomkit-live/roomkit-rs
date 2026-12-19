@@ -110,6 +110,9 @@ impl fmt::Debug for RealtimeAVBridge {
 #[derive(Default)]
 struct State {
     calls: HashMap<String, Arc<Call>>,
+    // Reuse of a transport ID can precede the old provider's final words.
+    // Provider negotiations, unlike admissions, serialize on that ID.
+    transcribing: HashMap<String, Arc<VoiceSession>>,
     closed: bool,
 }
 struct Inner {
