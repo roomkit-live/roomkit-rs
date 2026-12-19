@@ -188,7 +188,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "realtime.cancel" => &["channel_id", "call_ids"],
         "realtime.delegate" => &["channel_id", "delegation_id", "target"],
         "realtime.set_state" => &["channel_id", "state"],
-        "realtime.error" => &["channel_id", "code", "message"],
+        "realtime.error" => &["channel_id", "code", "message", "reconnect"],
         "realtime.reconfigure" => &[
             "channel_id",
             "room_id",
@@ -435,6 +435,41 @@ impl Fixture {
             "transport_calls": self.transport.calls(),
         })
     }
+    async fn report_error(
+        &self,
+        session: &Arc<VoiceSession>,
+        spec: &Value,
+    ) -> Result<(), Unreadable> {
+        if spec["reconnect"] == true {
+            let once = Mutex::new(Some(Arc::downgrade(&self.provider)));
+            self.provider.on_error(Arc::new(move |session, _, _| {
+                let Some(weak) = once.lock().unwrap().take() else {
+                    return;
+                };
+                let provider = weak.upgrade().unwrap();
+                session.renegotiate();
+                let options = ConnectOptions::default();
+                let mut connect = provider.connect(session, &options);
+                // The fixture must finish within this callback, without yielding.
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(matches!(
+                    connect.as_mut().poll(&mut cx),
+                    std::task::Poll::Ready(Ok(()))
+                ));
+            }));
+            self.provider
+                .disconnect(session)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        self.provider.mock.simulate_error(
+            session,
+            &field::<String>(spec, "code")?,
+            &field::<String>(spec, "message")?,
+        );
+        Ok(())
+    }
+
     async fn cancel(&self, session: &Arc<VoiceSession>, spec: &Value) -> Result<(), Unreadable> {
         let ids: Vec<String> = field(spec, "call_ids")?;
         lock(&self.provider.outstanding).retain(|id| !ids.contains(id));
@@ -596,11 +631,7 @@ pub(crate) async fn call(run: &Arc<Run>, name: &str, spec: &Value) -> Result<Cal
                 return Ok(Err(named("session_ended")));
             }
         }
-        "realtime.error" => fixture.provider.mock.simulate_error(
-            &session,
-            &field::<String>(spec, "code")?,
-            &field::<String>(spec, "message")?,
-        ),
+        "realtime.error" => fixture.report_error(&session, spec).await?,
         "realtime.tool_call" => {
             lock(&fixture.provider.outstanding).insert(field::<String>(spec, "call_id")?);
             let args = if let Some(text) = optional(spec, "arguments_text")? {

@@ -1616,6 +1616,12 @@ fn prompt_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), S
     Ok(())
 }
 
+fn fails(spec: &Value, callback: &str) -> bool {
+    spec["failing_callbacks"]
+        .as_array()
+        .is_some_and(|names| names.iter().any(|name| name == callback))
+}
+
 /// Per-tool scheduling and repeat detection for a scripted agent (§6.4).
 fn tool_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), String> {
     if let Some(config) = spec.get("tool_invalidation") {
@@ -1626,16 +1632,23 @@ fn tool_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), Str
         let names: Vec<String> =
             serde_json::from_value(config.clone()).map_err(|e| format!("tool_barriers: {e}"))?;
         for name in names {
-            options
-                .tool_barriers
-                .insert(name, |args| args.get("barrier") == Some(&Value::Bool(true)));
+            let predicate: fn(&Metadata) -> bool = if fails(spec, "tool_barriers") {
+                |_| std::panic::resume_unwind(Box::new("scripted barrier failure"))
+            } else {
+                |args| args.get("barrier") == Some(&Value::Bool(true))
+            };
+            options.tool_barriers.insert(name, predicate);
         }
     }
     if let Some(config) = spec.get("tool_repeat_policy") {
         options.tool_repeat_policy = match config.as_str() {
             Some("per_call") => roomkit_ai::ToolRepeatPolicy::PerCall,
             Some("consecutive_rounds") => roomkit_ai::ToolRepeatPolicy::ConsecutiveRounds {
-                is_wait: |_, _, _| false,
+                is_wait: if fails(spec, "is_wait") {
+                    |_, _, _| std::panic::resume_unwind(Box::new("scripted wait failure"))
+                } else {
+                    |_, _, _| false
+                },
             },
             _ => return Err(format!("unknown tool_repeat_policy: {config}")),
         };
@@ -1661,9 +1674,11 @@ fn agent_settings(spec: &Value, options: &mut AiChannelOptions) -> Result<(), St
                 .clone()
                 .into_iter(),
         );
+        let fail = fails(spec, "observe");
         let mut policy = roomkit_ai::ObservationPolicy::new(move |_| {
             let sample = samples.lock().unwrap().next();
             async move {
+                assert!(!fail, "scripted observation failure");
                 let item = sample?;
                 Some(roomkit_ai::ModelObservation {
                     sequence: item["sequence"].as_u64()?,

@@ -26,6 +26,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A cancelled turn releases queued tool calls, including delegated calls. The session takes shared locks in queue order and lets running handlers finish.
+- Repeat detection compares complete tool results, including structured data, even when the model receives a shortened copy.
+- Tool barriers, observations and wait classification tolerate failing host callbacks. Observations escape copies of runtime marks.
+- Text after an early tool call stays separate from the next model response.
+- Voice detection reports the end of long speech even after the original audio leaves the history buffer.
+- Closing a room waits for in-flight participant role lookups.
+- Realtime sessions keep their transport when an error subscriber reconnects immediately. Providers can use `notify_realtime_error` to dispatch a complete batch of callbacks.
+
 - Delivery rounds now report a refused regeneration before the preceding
   event's `event_processed` and finish buffered answers and injections
   before running a regeneration requested by their hooks.

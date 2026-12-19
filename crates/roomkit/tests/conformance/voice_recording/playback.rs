@@ -129,7 +129,10 @@ impl DenoiserProvider for Silence {
     }
 }
 #[derive(Debug, Default)]
-struct Detector(Mutex<usize>);
+struct Detector {
+    count: Mutex<usize>,
+    end_after: Option<usize>,
+}
 impl VadProvider for Detector {
     fn name(&self) -> &'static str {
         "scripted"
@@ -138,11 +141,12 @@ impl VadProvider for Detector {
         if input.data != frame(0)?.data {
             return Err("detector received recognition audio".into());
         }
-        let mut i = lock(&self.0);
+        let mut i = lock(&self.count);
         *i += 1;
-        let (kind, n) = match *i {
-            4 => (VadEventType::SpeechStart, 640),
-            5 => (VadEventType::SpeechEnd, 1280),
+        let (kind, n) = match (self.end_after, *i) {
+            (Some(blocks), i) if i == blocks => (VadEventType::SpeechEnd, 640 * i),
+            (None, 4) => (VadEventType::SpeechStart, 640),
+            (None, 5) => (VadEventType::SpeechEnd, 1280),
             _ => return Ok(None),
         };
         let mut event = VadEvent::new(kind);
@@ -152,15 +156,23 @@ impl VadProvider for Detector {
 }
 
 pub(super) fn detection(spec: &Value) -> Result<Value, ChannelError> {
+    let mut samples = field::<Vec<i16>>(spec, "samples")?;
+    let end_after = super::optional::<usize>(spec, "segment_seconds")?.map(|s| s * 50);
+    if let Some(blocks) = end_after {
+        samples = samples.repeat(blocks);
+    }
     let vad = DenoisedVadProvider::new(
-        Arc::new(Detector::default()),
+        Arc::new(Detector {
+            end_after,
+            ..Default::default()
+        }),
         Arc::new(Silence),
         DenoisedVadProviderOptions {
             delay_ms: field(spec, "delay_ms")?,
         },
     )?;
     let mut observed = vec![];
-    for sample in field::<Vec<i16>>(spec, "samples")? {
+    for sample in samples {
         if let Some(audio) = vad
             .process(&frame(sample)?, "speech")?
             .and_then(|e| e.audio_bytes)

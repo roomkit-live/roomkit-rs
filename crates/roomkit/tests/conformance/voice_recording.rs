@@ -162,7 +162,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
         "voice.diagnostic_pcm8" => &["audio_bytes"],
         "voice.recording_lifecycle" => &["actions", "hold_start"],
         "voice.playback" => &["actions"],
-        "voice.detection_audio" => &["samples", "delay_ms"],
+        "voice.detection_audio" => &["samples", "delay_ms", "segment_seconds"],
         "voice.aec_lifecycle" => &["provider", "actions", "include_frames"],
         "voice.process_inbound" => &[
             "inputs",

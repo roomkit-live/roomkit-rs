@@ -155,6 +155,7 @@ const CHANNEL: &[&str] = &[
     "tool_timeouts_ms",
     "tool_concurrency",
     "early_tools",
+    "failing_callbacks",
     "tool_barriers",
     "tool_repeat_policy",
     "tool_invalidation",
