@@ -484,7 +484,7 @@ async fn restoring_access_during_subscribe_preserves_the_new_subscription()
         for access in [Access::None, Access::ReadWrite] {
             tokio::time::sleep(Duration::from_secs(1)).await;
             m.kit
-                .set_access(&m.room, &id, access, Default::default())
+                .set_access(&m.room, &id, access, roomkit::SetAccessOptions::default())
                 .await?;
         }
         Ok::<_, ChannelError>(())
