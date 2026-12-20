@@ -205,20 +205,7 @@ pub(crate) fn process_kit_of_its_own(
 
 /// Scenario id → the rule this implementation breaks (roomkit-specs
 /// `conformance/README.md`, "Known failures").
-pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[
-    (
-        "mcp/an-output-schema-pattern-nothing-applies-is-not-read-in-draft-4-to-7",
-        "RFC RK-21.2-022, RK-21.2-062: jsonschema checks a Draft 4 to 7 schema against its \
-         meta-schema with the regex format asserted, and no option turns that off, so a pattern \
-         nothing applies that the engine does not read invalidates the schema (RMK-2670)",
-    ),
-    (
-        "mcp/an-output-schema-pattern-with-an-empty-class-or-a-surrogate-escape-is-read",
-        "RFC RK-21.2-022, RK-21.2-062: jsonschema-regex does not translate the empty classes \
-         `[]` and `[^]` or a surrogate escape, which ECMA-262 reads, so such a pattern \
-         invalidates the schema until the engine translates them (RMK-2670)",
-    ),
-];
+pub(crate) const KNOWN_FAILURES: &[(&str, &str)] = &[];
 
 /// A scenario that has not finished by then fails instead of hanging the
 /// suite.

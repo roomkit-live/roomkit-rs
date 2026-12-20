@@ -474,9 +474,14 @@ fn unresolved(error: &ReferencingError, written: Option<&str>) -> String {
                 bounded(&error.to_string())
             )
         }
+        // The last three are about Open API documents, which an output
+        // schema never registers.
         ReferencingError::Unretrievable { .. }
         | ReferencingError::UnknownSpecification { .. }
-        | ReferencingError::CircularMetaschema { .. } => {
+        | ReferencingError::CircularMetaschema { .. }
+        | ReferencingError::DuplicateUri { .. }
+        | ReferencingError::OpenApiDocumentInBundle { .. }
+        | ReferencingError::OutsideSchemaObjects { .. } => {
             format!(
                 "a reference cannot be read ({})",
                 bounded(&error.to_string())

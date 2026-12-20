@@ -13,6 +13,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `RoomKit::join` can move a live call between rooms on the same channel. The original room keeps the call if the destination bridge is full or a recorder refuses the new track. Late frames stay out of the new room.
 - Incoming calls can join a different audio-video channel when its transport confirms the original session.
 - Realtime calls keep their last transcript during hangup. An audio-only call or a failed handshake without audio leaves the asynchronous avatar available.
+- Tool output schemas read a pattern with an empty class (`[]`, `[^]`) or a surrogate escape as ECMA-262 does, and a Draft 4 to 7 schema holding a pattern nothing applies, which the engine does not read, stays valid. This comes with jsonschema 0.67.
 
 ## [0.5.0] — 2026-12-19
 
