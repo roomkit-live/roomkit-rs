@@ -1210,7 +1210,7 @@ pub trait ConversationStore: Send + Sync + 'static {
     /// # Errors
     ///
     /// [`StoreError::RoomNotFound`] for a room the store lacks, nothing
-    /// written (decided 2026-10-31, RMK-1058);
+    /// written (RFC §14.3);
     /// [`StoreError::IdempotencyKeyTaken`] for a key its channel holds in
     /// the room for another event; [`StoreError::EventIndexTaken`] for an
     /// index another event holds in the room (RFC §8.1), nothing written;
@@ -1420,9 +1420,17 @@ pub trait ConversationStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<BTreeMap<EventId, ThreadSummary>, StoreError>> + Send;
 
     /// Stores `task` and returns it (RFC §10.1 step 15).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::RoomNotFound`] if the room does not exist (RFC §14.3).
     fn add_task(&self, task: Task) -> impl Future<Output = Result<Task, StoreError>> + Send;
 
     /// Stores `observation` and returns it (RFC §10.1 step 15).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::RoomNotFound`] if the room does not exist (RFC §14.3).
     fn add_observation(
         &self,
         observation: Observation,

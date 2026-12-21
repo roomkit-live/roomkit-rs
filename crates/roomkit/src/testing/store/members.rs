@@ -1,7 +1,8 @@
 //! A room's bindings and participants (RFC §5.5, §5.7, §14.1).
 
 use crate::model::{
-    ChannelBinding, ChannelCapabilities, Participant, RateLimit, RetryPolicy, RoomId, Timestamp,
+    ChannelBinding, ChannelCapabilities, Participant, RateLimit, RetryPolicy, Room, RoomId,
+    Timestamp,
 };
 use crate::store::{GetEventCountOptions, ListEventsOptions, ListTasksOptions};
 use crate::{ConversationStore, StoreError};
@@ -112,6 +113,12 @@ async fn a_binding_of_a_missing_room_is_refused<T: Held>(open: Open<'_, T>) {
         store.add_binding(binding("sms")).await,
         Err(StoreError::RoomNotFound(room_id()))
     );
+    assert_eq!(
+        store.update_binding(binding("sms")).await,
+        Err(StoreError::RoomNotFound(room_id()))
+    );
+    store.create_room(Room::new(room_id())).await.unwrap();
+    assert_eq!(store.list_bindings(&room_id()).await, Ok(Vec::new()));
 }
 
 fn jean() -> Participant {

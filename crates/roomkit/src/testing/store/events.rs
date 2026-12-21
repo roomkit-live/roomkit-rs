@@ -466,9 +466,7 @@ async fn a_commit_to_a_missing_room_is_refused<T: Held>(open: Open<'_, T>) {
 }
 
 /// RFC §14.3: an event added, at its index or the room's next, into a
-/// room the store lacks is refused, nothing written, as a commit is
-/// (decided 2026-10-31, RMK-1058: Python's stores keep it as an orphan and
-/// align).
+/// room the store lacks is refused without writing anything, as a commit is.
 async fn an_event_added_to_a_missing_room_is_refused<T: Held>(open: Open<'_, T>) {
     let store = open().await;
     let refused = (

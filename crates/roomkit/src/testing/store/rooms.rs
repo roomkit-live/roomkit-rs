@@ -204,10 +204,7 @@ async fn a_room_s_deletion_takes_what_it_holds<T: Held>(open: Open<'_, T>) {
 }
 
 /// Python: `tests/test_store_memory.py::TestObservationOperations::test_list_by_room`:
-/// a room lists its own observations, not another room's. Both rooms are
-/// created: roomkit-rs refuses an observation of a room it does not hold
-/// (`RoomNotFound`, RMK-1058, `docs/architecture.md`), where Python's test
-/// adds them to rooms it never created.
+/// a room lists its own observations only.
 async fn a_room_lists_its_own_observations<T: Held>(open: Open<'_, T>) {
     let store = with_room(open).await;
     let other = RoomId::new("room_2").unwrap();
@@ -242,6 +239,30 @@ async fn finding_rooms_of_a_status_no_room_has_finds_none<T: Held>(open: Open<'_
         store.find_rooms(closed).await.map(|rooms| rooms.len()),
         Ok(0)
     );
+}
+
+/// A task or observation written before its room exists must never appear
+/// in a room created later under that id (RFC §14.3).
+async fn a_missing_room_takes_no_task_or_observation<T: Held>(open: Open<'_, T>) {
+    let store = open().await;
+    let task = crate::model::Task::new("t1".parse().unwrap(), room_id(), "Follow up");
+    let observation = crate::model::Observation::new(
+        "o1".parse().unwrap(),
+        room_id(),
+        super::channel("ai"),
+        "noted",
+    );
+    assert_eq!(
+        store.add_task(task).await,
+        Err(StoreError::RoomNotFound(room_id()))
+    );
+    assert_eq!(
+        store.add_observation(observation).await,
+        Err(StoreError::RoomNotFound(room_id()))
+    );
+    store.create_room(Room::new(room_id())).await.unwrap();
+    assert_eq!(store.get_task(&"t1".parse().unwrap()).await, Ok(None));
+    assert_eq!(store.list_observations(&room_id()).await, Ok(Vec::new()));
 }
 
 /// Python: `tests/test_store_memory.py::TestDeleteRoomCleanup::test_tasks_cleaned_on_delete`
@@ -408,6 +429,7 @@ pub(super) async fn check<T: Held>(open: Open<'_, T>) {
     a_room_s_deletion_takes_what_it_holds(open).await;
     a_room_lists_its_own_observations(open).await;
     finding_rooms_of_a_status_no_room_has_finds_none(open).await;
+    a_missing_room_takes_no_task_or_observation(open).await;
     a_room_s_deletion_takes_its_tasks_and_observations(open).await;
     a_room_s_private_state_is_kept_apart(open).await;
     listing_rooms_without_a_filter_returns_them_oldest_first(open).await;
