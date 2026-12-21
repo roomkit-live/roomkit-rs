@@ -47,11 +47,11 @@ where
     type Store = T::Target;
 }
 
-/// Checks that the store `open` opens keeps the contract of
+/// Checks that the store returned by `open_store` keeps the contract of
 /// [`ConversationStore`] (RFC §14): its rooms, their events and timeline,
 /// their members, its identities and its routing lookups are read as they
 /// were written, and its commits, changes and rewrites refuse what the
-/// contract refuses. `open` opens an empty store at each call, and gives the store
+/// contract refuses. `open_store` opens a fresh empty store and gives the store
 /// or what holds it while a check runs (a `Box` of an in-memory store, a
 /// store on a file of its own removed with it): each check opens its own,
 /// and drops it when it is done.
@@ -59,14 +59,14 @@ where
 /// # Panics
 ///
 /// Where the store does not keep the contract, saying what.
-pub async fn check_conversation_store<T, F, Fut>(open: F)
+pub async fn check_conversation_store<T, F, Fut>(open_store: F)
 where
     T: Deref,
     T::Target: ConversationStore,
     F: Fn() -> Fut,
     Fut: Future<Output = T>,
 {
-    let open = || -> Pin<Box<dyn Future<Output = T> + '_>> { Box::pin(open()) };
+    let open = || -> Pin<Box<dyn Future<Output = T> + '_>> { Box::pin(open_store()) };
     let open: Open<'_, T> = &open;
     Box::pin(rooms::check(open)).await;
     Box::pin(events::check(open)).await;

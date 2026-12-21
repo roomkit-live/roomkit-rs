@@ -276,7 +276,7 @@ the mapping and its tests. The check does not generate or update this document.
 | `roomkit::default_inbound_event` | — | Whole type |
 | `roomkit::keep_context` | — | Whole type |
 | `roomkit::store::written::event`, `delivery_results`, `binding`, `record`, `Record`, `texts`, `private_state`, `room_metadata`, `now` | — | A store's checks on what it writes and its clock: Python's models refuse such a value when they are built, its stores a text holding U+0000 |
-| `roomkit::testing::check_conversation_store` | — (RMK-2155) | The store contract as one check; `open` opens an empty store at each call |
+| `roomkit::testing::check_conversation_store` | `roomkit.testing.check_conversation_store` | `open_store` opens a fresh, empty store per check. Python awaits `close()` and Rust drops the store or its owner. |
 | `roomkit::track_host_room_lock(manager, room, acquire)` | `roomkit.track_host_room_lock(manager, room, acquire)` | Rust awaits the acquisition future and returns a guard. Python enters the supplied async context manager. A nested call reuses the same manager's live room lock. |
 | `roomkit::RoomKitError` | — | `Store`, `Lock`, `Channel`, `Router`, `Identity` |
 | `roomkit::RoomKitError` | — | `Internal` |
