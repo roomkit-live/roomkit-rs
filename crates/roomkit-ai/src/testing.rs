@@ -46,7 +46,7 @@ struct Script {
 
 /// One generation's answer: its text, its calls, why it stopped and what it
 /// used; or its text, then a failure.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ScriptedRound {
     /// What the model says.
@@ -78,6 +78,10 @@ pub struct ScriptedRound {
     /// The provider that refuses, by its name; none when empty
     /// (`ProviderError::provider`).
     provider: String,
+    /// The seconds the vendor asks to wait (`ProviderError::retry_after`).
+    retry_after: Option<f64>,
+    /// The error object the vendor answers (`ProviderError::vendor_error`).
+    vendor_error: Option<Box<Metadata>>,
     /// Whether its stream ends after its calls without its done event.
     pub without_done: bool,
     /// Where its failure or refusal comes.
@@ -120,6 +124,8 @@ impl ScriptedRound {
             retryable: false,
             context_overflow: None,
             provider: String::new(),
+            retry_after: None,
+            vendor_error: None,
             without_done: false,
             failure_at: FailureAt::Text,
             events: None,
@@ -161,6 +167,8 @@ impl ScriptedRound {
             retryable: false,
             context_overflow: None,
             provider: String::new(),
+            retry_after: None,
+            vendor_error: None,
             without_done: false,
             failure_at: FailureAt::Text,
             events: None,
@@ -248,6 +256,22 @@ impl ScriptedRound {
         self
     }
 
+    /// The same round, its vendor asking to wait `retry_after` seconds with
+    /// its refusal (`ProviderError::retry_after`).
+    #[must_use]
+    pub fn asking_to_wait(mut self, retry_after: f64) -> Self {
+        self.retry_after = Some(retry_after);
+        self
+    }
+
+    /// The same round, its vendor answering `error` with its refusal
+    /// (`ProviderError::vendor_error`).
+    #[must_use]
+    pub fn with_vendor_error(mut self, error: Metadata) -> Self {
+        self.vendor_error = Some(Box::new(error));
+        self
+    }
+
     /// The error the round ends on, if any: its failure, else its refusal.
     fn failure(&self) -> Option<ProviderError> {
         if let Some(failure) = &self.fails {
@@ -259,6 +283,8 @@ impl ScriptedRound {
                 status_code: Some(*status),
                 context_overflow: self.context_overflow,
                 provider: self.provider.clone(),
+                retry_after: self.retry_after,
+                vendor_error: self.vendor_error.clone(),
                 ..ProviderErrorOptions::default()
             };
             ProviderError::new(message.clone(), options)

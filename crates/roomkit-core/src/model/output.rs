@@ -52,9 +52,8 @@ pub struct ErrorRecord {
     pub message: String,
     /// The error's attributes JSON carries, as Python's `error_record`
     /// keeps them (RFC §10.6.8): a provider error's `retryable`,
-    /// `provider`, `status_code`, `context_overflow` and
-    /// `before_request`. Empty for an
-    /// error that has none. Boxed: a record rides many errors, which
+    /// `provider`, `status_code`, `context_overflow`, `before_request`,
+    /// `retry_after` and `vendor_error`. Empty for an error that has none. Boxed: a record rides many errors, which
     /// stay small.
     #[serde(default, skip_serializing_if = "no_attributes")]
     pub attributes: Box<Metadata>,

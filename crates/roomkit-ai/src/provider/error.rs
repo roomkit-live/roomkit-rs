@@ -5,9 +5,12 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use roomkit_core::model::Metadata;
+
 /// A provider's call that failed (RFC §6.7): Python's
 /// `ProviderError(message, *, retryable=False, provider='', status_code=None,
-/// context_overflow=None, before_request=False)`. The turn records its message; it never reaches
+/// context_overflow=None, before_request=False, retry_after=None,
+/// vendor_error=None)`. The turn records its message; it never reaches
 /// the room nor a model. The error it was raised from, when there is one,
 /// is its [`source`](Error::source), as Python's `raise ... from`.
 #[derive(Clone, Debug)]
@@ -31,12 +34,23 @@ pub struct ProviderError {
     /// vendor, so the failure says nothing of the turn's images (RFC
     /// §6.4). An image the provider cannot send is not one.
     pub before_request: bool,
+    /// The seconds the vendor asked to wait before another request, when
+    /// it asked for a wait (RFC §6.7). It informs the host: a turn's own
+    /// retries keep their policy's delays.
+    pub retry_after: Option<f64>,
+    /// The JSON error object the vendor answered, as it wrote it, for what
+    /// no other field says (a router's reasons for finding no route). Of an
+    /// answer with no such object, only the numbers and short texts that
+    /// describe an error; none when it states neither, or an object too
+    /// large to keep (RFC §6.7). For the host and its logs, never for a
+    /// model. Boxed: a failure rides many results, which stay small.
+    pub vendor_error: Option<Box<Metadata>>,
     source: Option<Arc<dyn Error + Send + Sync>>,
 }
 
 /// What [`ProviderError::new`] takes beside the message: Python's
 /// keywords, with its defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProviderErrorOptions {
     /// Whether a retry may succeed.
     pub retryable: bool,
@@ -48,6 +62,10 @@ pub struct ProviderErrorOptions {
     pub context_overflow: Option<bool>,
     /// Whether the provider refused before sending any request.
     pub before_request: bool,
+    /// The seconds the vendor asked to wait before another request.
+    pub retry_after: Option<f64>,
+    /// What the vendor's answer states of its error.
+    pub vendor_error: Option<Box<Metadata>>,
 }
 
 impl ProviderError {
@@ -59,6 +77,8 @@ impl ProviderError {
             status_code,
             context_overflow,
             before_request,
+            retry_after,
+            vendor_error,
         } = options;
         Self {
             message: message.into(),
@@ -67,6 +87,8 @@ impl ProviderError {
             status_code,
             context_overflow,
             before_request,
+            retry_after,
+            vendor_error,
             source: None,
         }
     }
@@ -148,6 +170,8 @@ impl PartialEq for ProviderError {
             self.status_code,
             self.context_overflow,
             self.before_request,
+            self.retry_after,
+            &self.vendor_error,
         ) == (
             &other.message,
             other.retryable,
@@ -155,6 +179,8 @@ impl PartialEq for ProviderError {
             other.status_code,
             other.context_overflow,
             other.before_request,
+            other.retry_after,
+            &other.vendor_error,
         )
     }
 }
@@ -304,6 +330,26 @@ mod tests {
                 ..ProviderErrorOptions::default()
             },
         )
+    }
+
+    // RFC §6.7: both are null unless the provider states them.
+    #[test]
+    fn a_failure_keeps_the_wait_and_the_vendor_s_error() {
+        let refused = serde_json::json!({"code": 429, "metadata": {"reasons": ["region"]}});
+        let options = ProviderErrorOptions {
+            retry_after: Some(7.5),
+            vendor_error: refused.as_object().cloned().map(Box::new),
+            ..ProviderErrorOptions::default()
+        };
+        let error = ProviderError::new("slow down", options);
+        assert_eq!(error.retry_after, Some(7.5));
+        assert_eq!(error.vendor_error.as_deref(), refused.as_object());
+        let unstated = ProviderError::from("slow down");
+        assert_eq!(
+            (unstated.retry_after, &unstated.vendor_error),
+            (None, &None)
+        );
+        assert_ne!(error, unstated);
     }
 
     // Python: tests/test_provider_error_names_provider.py::test_the_message_leads_with_the_provider_and_its_status

@@ -223,6 +223,9 @@ fn attributes_of(error: &ProviderError) -> Metadata {
         "before_request".to_owned(),
         Value::from(error.before_request),
     );
+    attributes.insert("retry_after".to_owned(), Value::from(error.retry_after));
+    let vendor_error = error.vendor_error.as_deref().cloned();
+    attributes.insert("vendor_error".to_owned(), Value::from(vendor_error));
     if let Some(failure) = ResponseSchemaError::of(error) {
         attributes.insert("reason".to_owned(), Value::from(failure.reason.as_str()));
     }

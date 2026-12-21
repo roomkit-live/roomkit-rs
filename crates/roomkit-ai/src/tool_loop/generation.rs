@@ -99,7 +99,8 @@ impl Called {
 /// A generation its provider failed: the error, whether the stream had
 /// handed anything before it, and what the room was handed of its text.
 pub(super) struct Failed {
-    pub(super) error: ProviderError,
+    /// Boxed: the failure rides the result of every round, which stays small.
+    pub(super) error: Box<ProviderError>,
     /// The read passed on an event before the failure: never read again by
     /// a retry, a replay or another provider. Reasoning is none, nor is text a
     /// response schema held (Python's `emitted`, counted after
@@ -121,7 +122,7 @@ impl Failed {
     /// A failure before the provider handed anything.
     pub(super) fn before_streaming(error: ProviderError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             streamed: false,
             received: false,
             delivered: String::new(),
@@ -228,7 +229,7 @@ impl Generation {
                     window.thinking.end();
                     count_told(&mut done, &mut reports, told);
                     return Err(Failed {
-                        error,
+                        error: Box::new(error),
                         streamed,
                         received,
                         delivered,

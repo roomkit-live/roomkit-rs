@@ -307,7 +307,7 @@ async fn rerouted(
             // What the round's tries told counts, the fallback's included
             // (RFC §6.4).
             Err(Failed {
-                error: spent.error.with_source(failure.error),
+                error: Box::new(spent.error.with_source(*failure.error)),
                 received: spent.received || failure.received,
                 reports: failure.reports,
                 ..spent

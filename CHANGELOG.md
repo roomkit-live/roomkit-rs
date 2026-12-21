@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `ProviderError` and `ProviderErrorOptions` keep what the vendor answered: `retry_after`, the seconds it asked to wait, and `vendor_error`, its JSON error object, or what describes the error where it answered none. Both are `None` unless the provider states them, and both cross the turn backend. `ProviderErrorOptions` no longer implements `Eq`, since a wait is a float.
+
 ### Fixed
 
 - WebRTC offers accept port zero on a section marked `a=bundle-only`. Answers still require active ports.

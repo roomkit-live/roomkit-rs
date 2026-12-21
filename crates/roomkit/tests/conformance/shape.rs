@@ -86,6 +86,8 @@ const REFUSES: &[&str] = &[
     "context_overflow",
     "provider",
     "retryable",
+    "retry_after",
+    "vendor_error",
 ];
 const RETRY_POLICY: &[&str] = &[
     "max_retries",

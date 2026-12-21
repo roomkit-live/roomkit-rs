@@ -180,6 +180,7 @@ fn native_invalidation_keeps_provider_attributes() {
         json!({
             "recovery_authorized": false, "provider": "acp", "retryable": false,
             "status_code": null, "context_overflow": null, "before_request": false,
+            "retry_after": null, "vendor_error": null,
         })
     );
 }

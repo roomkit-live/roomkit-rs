@@ -693,7 +693,7 @@ impl Loop {
             ..ProviderErrorOptions::default()
         };
         Err(Failed {
-            error: ProviderError::new(error.to_string(), options).with_source(error),
+            error: Box::new(ProviderError::new(error.to_string(), options).with_source(error)),
             streamed: true,
             received: true,
             delivered: generation.delivered,
@@ -727,7 +727,7 @@ impl Loop {
         let constrained = self.response_schema.is_some();
         let unanswered = unanswered(constrained && interrupted, LoopEndReason::Error);
         let interrupted = interrupted && unanswered.is_none();
-        let error = unanswered.unwrap_or(error);
+        let error = unanswered.unwrap_or(*error);
         spent.segments.push(delivered);
         // A generation that failed is never whole (RFC §6.4).
         spent.complete = false;

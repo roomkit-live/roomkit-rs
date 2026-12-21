@@ -2436,6 +2436,12 @@ fn with_failure(mut round: ScriptedRound, spec: &Value) -> Result<ScriptedRound,
         if refusal["retryable"] == true {
             round = round.retrying();
         }
+        if let Some(wait) = refusal["retry_after"].as_f64() {
+            round = round.asking_to_wait(wait);
+        }
+        if let Some(error) = refusal["vendor_error"].as_object() {
+            round = round.with_vendor_error(error.clone());
+        }
     }
     if spec.get("done") == Some(&Value::Bool(false)) {
         round = round.without_done();

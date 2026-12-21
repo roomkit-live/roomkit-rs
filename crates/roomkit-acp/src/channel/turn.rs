@@ -410,6 +410,9 @@ fn provider_attributes(error: &ProviderError) -> Metadata {
         "before_request".to_owned(),
         Value::Bool(error.before_request),
     );
+    attributes.insert("retry_after".to_owned(), Value::from(error.retry_after));
+    let vendor_error = error.vendor_error.as_deref().cloned();
+    attributes.insert("vendor_error".to_owned(), Value::from(vendor_error));
     attributes
 }
 
