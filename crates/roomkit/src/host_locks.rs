@@ -148,8 +148,8 @@ pub(crate) fn holds(room: &RoomId) -> bool {
 /// advisory lock) does the same in its [`locked`](RoomLockManager::locked):
 /// `Box::pin(roomkit::track_host_room_lock(self, room_id, acquire))`.
 ///
-/// Python's managers do it through `roomkit.core.locks._has_room_lock` and
-/// `_mark_room_locked`.
+/// Python managers wrap their async context manager with
+/// `roomkit.track_host_room_lock(manager, room, acquire)`.
 ///
 /// # Errors
 ///
