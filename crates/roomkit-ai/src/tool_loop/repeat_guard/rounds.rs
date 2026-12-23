@@ -61,6 +61,13 @@ pub(in crate::tool_loop) fn answer_digest(result: &ToolResult) -> u64 {
     hash.finish()
 }
 
+/// Add the advisory to the model's copy of a text result.
+pub(in crate::tool_loop) fn warn(result: &mut ToolResult) {
+    if let ToolResult::Text(text) = result {
+        text.push_str(WARNING);
+    }
+}
+
 impl RepeatGuard {
     pub(in crate::tool_loop) fn guards_rounds(&self) -> bool {
         matches!(self.policy, ToolRepeatPolicy::ConsecutiveRounds { .. })
@@ -83,9 +90,12 @@ impl RepeatGuard {
         })
     }
 
-    pub(in crate::tool_loop) fn observe_round(&self, ends: &mut [ToolEnd]) {
+    /// Compare the round with the previous one. Returns the place of the end
+    /// whose text takes the advisory, in the model's copy only: neither the
+    /// call's row nor the next comparison reads it.
+    pub(in crate::tool_loop) fn observe_round(&self, ends: &[ToolEnd]) -> Option<usize> {
         let ToolRepeatPolicy::ConsecutiveRounds { is_wait } = self.policy else {
-            return;
+            return None;
         };
         lock(&self.calls).retain(|(name, args), _| {
             ends.iter()
@@ -101,27 +111,21 @@ impl RepeatGuard {
             })
         {
             self.restart_rounds();
-            return;
+            return None;
         }
         let signature = fingerprint(ends);
         let count = lock(&self.streak).record(signature);
-        if count == WARN {
-            // The advisory is for the model only. Never replace a structured
-            // result or an image, or let this note feed the next comparison.
-            if let Some(text) = ends
-                .iter_mut()
-                .rev()
-                .filter(|end| end.structured_content.is_none())
-                .find_map(|end| match &mut end.result {
-                    ToolResult::Text(text) => Some(text),
-                    ToolResult::Json(_) | ToolResult::Parts(_) => None,
-                })
-            {
-                text.push_str(WARNING);
-            }
-        } else if count >= STOP {
+        if count >= STOP {
             self.force_stop.store(true, Ordering::SeqCst);
         }
+        // Never replace a structured result or an image. A text's structured
+        // copy, which the model does not read, does not matter here.
+        (count == WARN)
+            .then(|| {
+                ends.iter()
+                    .rposition(|end| matches!(end.result, ToolResult::Text(_)))
+            })
+            .flatten()
     }
 
     pub(in crate::tool_loop) fn restart_rounds(&self) {
@@ -168,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_progress_is_neither_lost_on_eviction_nor_rewritten() {
+    fn structured_progress_counts_after_eviction_and_its_text_takes_the_advisory() {
         for changing in [true, false] {
             let guard = guard();
             for n in 1..=STOP {
@@ -176,11 +180,25 @@ mod tests {
                 page.whole_answer = Some(answer_digest(&ToolResult::Text("large".into())));
                 page.structured_content =
                     Some(serde_json::json!({"page": if changing { n } else { 1 }}));
-                guard.observe_round(std::slice::from_mut(&mut page));
-                assert_eq!(page.result.as_text(), "evicted");
+                let warned = guard.observe_round(&[page]);
+                assert_eq!(warned, (!changing && n == WARN).then_some(0));
             }
             assert_eq!(guard.force_stopped(), !changing);
         }
+    }
+
+    #[test]
+    fn the_advisory_goes_to_the_last_text_of_the_round() {
+        let guard = guard();
+        let mut data = call("lookup", "");
+        data.result = ToolResult::Json(serde_json::json!({"state": "running"}));
+        let round = [call("read", "a"), call("read", "b"), data];
+        for n in 1..=STOP {
+            assert_eq!(guard.observe_round(&round), (n == WARN).then_some(1));
+        }
+        let mut text = ToolResult::Text("b".into());
+        warn(&mut text);
+        assert_eq!(text.as_text(), format!("b{WARNING}"));
     }
 
     #[test]
@@ -189,16 +207,15 @@ mod tests {
         for _ in 0..12 {
             let mut waiting = call("wait", "running");
             waiting.duration = Duration::from_secs(5);
-            guard.observe_round(&mut [waiting]);
-            guard.observe_round(&mut [call("wait", "running")]);
+            guard.observe_round(&[waiting]);
+            guard.observe_round(&[call("wait", "running")]);
         }
         assert!(!guard.force_stopped());
         guard.restart_rounds();
         for n in 1..=STOP {
             let mut batch = [call("wait", "running")];
             batch[0].call.id = n.to_string();
-            guard.observe_round(&mut batch);
-            assert_eq!(batch[0].result.as_text().contains(WARNING), n == WARN);
+            assert_eq!(guard.observe_round(&batch), (n == WARN).then_some(0));
             assert_eq!(guard.force_stopped(), n == STOP);
         }
         guard.restart_rounds();
@@ -211,11 +228,11 @@ mod tests {
         let args = Metadata::new();
         for _ in 0..2 {
             assert!(guard.repeated_change("write", &args).is_none());
-            guard.observe_round(&mut [call("write", "done")]);
+            guard.observe_round(&[call("write", "done")]);
         }
         assert!(guard.repeated_change("write", &args).is_some());
         assert!(!guard.force_stopped());
-        guard.observe_round(&mut [call("status", "ready")]);
+        guard.observe_round(&[call("status", "ready")]);
         assert!(guard.repeated_change("write", &args).is_none());
     }
 
@@ -224,10 +241,10 @@ mod tests {
         let guard = guard();
         for n in 0..30 {
             let mut other = call("read", if n % 2 == 0 { "a" } else { "b" });
-            guard.observe_round(&mut [call("status", "running"), other.clone()]);
+            guard.observe_round(&[call("status", "running"), other.clone()]);
             other.call.arguments.insert("offset".into(), n.into());
-            guard.observe_round(&mut [call("status", "running"), other]);
-            guard.observe_round(&mut [call("status", "running")]);
+            guard.observe_round(&[call("status", "running"), other]);
+            guard.observe_round(&[call("status", "running")]);
         }
         assert!(!guard.force_stopped());
     }

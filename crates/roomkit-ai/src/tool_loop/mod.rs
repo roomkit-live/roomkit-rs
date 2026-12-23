@@ -942,7 +942,7 @@ impl Loop {
             Running::start(self.tool_events(round, !unrun), made)
         };
         let started = Instant::now();
-        let mut ends = if unrun {
+        let ends = if unrun {
             self.unstarted_calls(&generation.calls, early.reads).await
         } else {
             steering
@@ -954,9 +954,9 @@ impl Loop {
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             running.calls_ended(ended.collect(), duration_ms);
         }
-        if !unrun {
-            self.repeat_guard.observe_round(&mut ends);
-        }
+        let warned = (!unrun)
+            .then(|| self.repeat_guard.observe_round(&ends))
+            .flatten();
         let mut ran = Ran {
             answered: generation
                 .provider_results
@@ -973,14 +973,19 @@ impl Loop {
         for end in &ends {
             self.toolbox.settled(&end.call, end.outcome, &self.context);
         }
-        for end in ends {
-            let mut result = Message::tool_result(end.call.id.clone(), end.result.as_text());
+        for (place, end) in ends.into_iter().enumerate() {
+            // What the model reads. The call's row keeps the answer as it was.
+            let mut part = end.as_part();
+            if warned == Some(place) {
+                repeat_guard::warn(&mut part.result);
+            }
+            let mut result = Message::tool_result(end.call.id.clone(), part.result.as_text());
             // The model reads every outcome but served as a failure (RFC §9.3,
             // Python's `ToolOutcome.as_part`).
             result.is_error = end.outcome != ToolCallOutcome::Served;
             result.outcome = Some(end.outcome);
             if !unrun {
-                ran.results.push(end.as_part());
+                ran.results.push(part);
             }
             read.push(result);
             out.give(Ok(TurnItem::ToolEnd(end))).await;
