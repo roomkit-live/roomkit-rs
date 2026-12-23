@@ -315,6 +315,10 @@ pub use self::kit::{
 };
 pub use self::kit::{RegenerateResponseOptions, RegenerateTargetOptions};
 pub use self::media::{AttachedMedia, MediaResolver};
+// Outside the public API: roomkit-ai's channel reads its events' media as
+// the kit's strategies do.
+#[doc(hidden)]
+pub use self::media::{resolved_image, with_attached_media};
 pub use self::registered::RegisteredChannel;
 pub use self::router::{
     ChannelOf, DefaultInboundRoomRouter, DefaultInboundRoomRouterOptions, InboundRoomRouter,

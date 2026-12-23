@@ -4,7 +4,8 @@
 //! channel's to decide.
 
 use super::data_uri::{is_base64_data_uri, is_space, percent_decoded_len, to_data_uri};
-use crate::model::is_safe_reference;
+use super::quote::quoted;
+use crate::model::{EventContent, MediaContent, is_safe_reference};
 
 /// The most bytes an image holds: Anthropic's documented per-image limit,
 /// Python's `MAX_AUTHOR_IMAGE_BYTES`. A `data:` URI's are read off its
@@ -15,6 +16,17 @@ const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// The image types every vision provider takes: Python's
 /// `VISION_IMAGE_TYPES`.
 const VISION_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// The newest author images a turn sends, history and input together, and
+/// the most a delegation hands its worker: Python's
+/// `DEFAULT_MAX_AUTHOR_IMAGES`.
+pub const DEFAULT_MAX_AUTHOR_IMAGES: usize = 4;
+
+/// Why a mention takes the place of an image that could not be read.
+pub const IMAGE_UNAVAILABLE: &str = "Image unavailable";
+
+/// How many characters of an image's name a mention quotes.
+const NAME_CHARS: usize = 120;
 
 /// An image URL or opaque application reference, separate from prompt text.
 #[derive(Clone, PartialEq, Eq)]
@@ -113,12 +125,89 @@ pub fn media_type(mime_type: &str) -> String {
     }
 }
 
+/// The media `content` carries, each with its part's index (0 for a lone
+/// media). Python's `media_of`.
+#[must_use]
+pub fn media_of(content: &EventContent) -> Vec<(usize, &MediaContent)> {
+    if let EventContent::Media(media) = content {
+        return vec![(0, media)];
+    }
+    let EventContent::Composite(composite) = content else {
+        return Vec::new();
+    };
+    composite
+        .parts()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, part)| {
+            if let EventContent::Media(media) = part {
+                Some((index, media))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Whether `media` is an image of a type every vision provider takes.
+/// Python's `is_vision_image`.
+#[must_use]
+pub fn is_vision_image(media: &MediaContent) -> bool {
+    is_vision_type(&vision_image_type(media))
+}
+
+/// Whether `kind`, a folded media type, is one every vision provider
+/// takes: Python's `kind in VISION_IMAGE_TYPES`.
+#[must_use]
+pub fn is_vision_type(kind: &str) -> bool {
+    VISION_IMAGE_TYPES.contains(&kind)
+}
+
+/// The type `media` is read and sent as: its `data:` URI's, else its own,
+/// folded (`image/jpg` and `IMAGE/JPEG` are `image/jpeg`). Python's
+/// `vision_image_type`.
+#[must_use]
+pub fn vision_image_type(media: &MediaContent) -> String {
+    let declared = media
+        .url
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        .and_then(|_| media.url.get(5..))
+        .map(|rest| rest.split(',').next().unwrap_or(rest));
+    // A header that declares no type reads as the media's own.
+    declared
+        .map(media_type)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or_else(|| media_type(&media.mime_type))
+}
+
+/// Whether `url` names a media the application holds and resolves: neither
+/// a data URI nor a link. Python's `is_reference`.
+#[must_use]
+pub fn is_reference(url: &str) -> bool {
+    let starts = |prefix: &str| {
+        url.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    !(starts("data:") || starts("http://") || starts("https://"))
+}
+
+/// The text that takes an image's place, as `kind` says why, naming it as
+/// its author did: its caption, else its file name, else its type, quoted.
+/// Python's `_mention`.
+#[must_use]
+pub fn image_mention(kind: &str, media: &MediaContent) -> String {
+    let name = [media.caption.as_deref(), media.filename.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
+        .unwrap_or(&media.mime_type);
+    format!("[{kind}: {}]", quoted(name, NAME_CHARS))
+}
+
 /// `mime_type` folded, when every vision provider takes it.
 fn vision_type(mime_type: &str) -> Option<String> {
-    let folded = media_type(mime_type);
-    VISION_IMAGE_TYPES
-        .contains(&folded.as_str())
-        .then_some(folded)
+    Some(media_type(mime_type)).filter(|folded| is_vision_type(folded))
 }
 
 /// The data URI `url` as Python's `_inline` sends it: refused only when

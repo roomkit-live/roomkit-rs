@@ -65,7 +65,10 @@ mod usage;
 pub use self::asker::asking_label;
 pub use self::content::{Part, TurnContent};
 pub use self::data_uri::{DataUriError, is_base64_data_uri, parse_data_uri, to_data_uri};
-pub use images::{Image, media_type};
+pub use images::{
+    DEFAULT_MAX_AUTHOR_IMAGES, IMAGE_UNAVAILABLE, Image, image_mention, is_reference,
+    is_vision_image, is_vision_type, media_of, media_type, vision_image_type,
+};
 pub use usage::remembered_calls;
 mod marks;
 mod quote;

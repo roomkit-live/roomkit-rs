@@ -441,6 +441,7 @@ mod tests {
             share_channels: Vec::new(),
             task_timeout: Duration::from_secs(5),
             max_revisions: 3,
+            media_workers: Vec::new(),
         });
         let server = PerWorker::new(team, false);
 

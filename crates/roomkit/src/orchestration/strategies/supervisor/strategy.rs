@@ -26,7 +26,7 @@ use crate::{HookExecution, HookTrigger};
 /// async_delivery=False, refine_task=True, refine_instruction=None,
 /// delegation_message="I'm dispatching my team to work on this.",
 /// wait_for_result=True, share_channels=None, task_timeout=120.0,
-/// max_revisions=3)`.
+/// max_revisions=3, media_workers=())`.
 #[derive(Clone, Debug)]
 #[expect(clippy::struct_excessive_bools, reason = "Python's keyword arguments")]
 pub struct SupervisorOptions {
@@ -78,6 +78,14 @@ pub struct SupervisorOptions {
     /// instruction addressed to it; a second call for a worker still on
     /// the room's task answers `already_running`.
     pub wait_for_result: bool,
+    /// The workers handed the images of the message a parallel team runs on
+    /// in one pass: none by default, a media or a composite then answered by
+    /// the supervisor alone. The others read the author's words only, and
+    /// are not asked about an image without words. It needs `auto_delegate`
+    /// with [`WorkerStrategy::Parallel`], `refine_task` off, no
+    /// `async_delivery` and no `share_channels`: the images stay between the
+    /// supervisor and the workers named here.
+    pub media_workers: Vec<ChannelId>,
 }
 
 impl Default for SupervisorOptions {
@@ -93,7 +101,35 @@ impl Default for SupervisorOptions {
             refine_instruction: None,
             delegation_message: Some("I'm dispatching my team to work on this.".to_owned()),
             wait_for_result: true,
+            media_workers: Vec::new(),
         }
+    }
+}
+
+impl SupervisorOptions {
+    /// Refuses `media_workers` outside the team's `workers`, or in a team
+    /// that would show the images to another reader or hand them on late
+    /// (RFC §19.7.3).
+    fn check_media_workers(&self, workers: &[StrategyAgent]) -> Result<(), RoomKitError> {
+        if self.media_workers.is_empty() {
+            return Ok(());
+        }
+        let in_team = |named: &ChannelId| workers.iter().any(|worker| worker.channel_id() == named);
+        if !self.media_workers.iter().all(in_team) {
+            return Err(RoomKitError::Value(
+                "media_workers must name members of this team".to_owned(),
+            ));
+        }
+        let shares = self.share_channels.iter().flatten().next().is_some();
+        let one_pass = self.strategy == Some(WorkerStrategy::Parallel)
+            && self.auto_delegate
+            && !self.refine_task;
+        if !one_pass || self.async_delivery || shares {
+            return Err(RoomKitError::Value(
+                "media_workers require private, parallel one-pass delegation".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -152,6 +188,8 @@ pub(crate) struct Team {
     pub(super) share_channels: Vec<ChannelId>,
     pub(super) task_timeout: Duration,
     pub(super) max_revisions: u32,
+    /// The workers handed a message's images.
+    pub(super) media_workers: Vec<ChannelId>,
 }
 
 impl Team {
@@ -172,12 +210,14 @@ impl Supervisor {
     /// # Errors
     ///
     /// [`RoomKitError::Value`], Python's `ValueError`, for `auto_delegate`
-    /// with no `strategy`.
+    /// with no `strategy`, and for `media_workers` that name no worker of
+    /// the team or do not run as they need.
     pub fn new(
         supervisor: impl Into<StrategyAgent>,
         workers: Vec<StrategyAgent>,
         options: SupervisorOptions,
     ) -> Result<Self, RoomKitError> {
+        options.check_media_workers(&workers)?;
         if options.auto_delegate && options.strategy.is_none() {
             return Err(RoomKitError::Value(
                 "auto_delegate=True requires strategy to be set".to_owned(),
@@ -239,6 +279,7 @@ impl Supervisor {
             share_channels: self.options.share_channels.clone().unwrap_or_default(),
             task_timeout: self.options.task_timeout,
             max_revisions: self.options.max_revisions,
+            media_workers: self.options.media_workers.clone(),
         });
         match self.options.strategy {
             Some(strategy) if self.options.auto_delegate && self.options.async_delivery => {

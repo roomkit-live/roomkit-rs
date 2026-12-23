@@ -71,7 +71,7 @@ impl<S: ConversationStore> RoomKit<S> {
             let (retries, tool) = (options.max_result_retries, options.result_tool.as_ref());
             Box::pin(self.structured_turns(task, context, retries, tool)).await
         } else {
-            Box::pin(self.delegated_turn(task, context)).await
+            Box::pin(self.delegated_turn(task, context, &options.images)).await
         }
     }
 

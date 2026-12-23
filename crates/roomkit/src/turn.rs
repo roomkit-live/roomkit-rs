@@ -457,8 +457,8 @@ impl TurnHost {
     /// `TurnHost.delegate(room_id, agent_id, task, **options)`, its options
     /// those of a background delegation that are data: `wait`,
     /// `on_complete`, `organization_id`, `max_result_chars` and an inline
-    /// run's `require_structured_result`, `max_result_retries` and
-    /// `result_tool` are refused.
+    /// run's `require_structured_result`, `max_result_retries`,
+    /// `result_tool` and `images` are refused.
     ///
     /// # Errors
     ///
@@ -475,7 +475,8 @@ impl TurnHost {
         let defaults = DelegateOptions::default();
         let inline_only = options.require_structured_result
             || options.max_result_retries != defaults.max_result_retries
-            || options.result_tool.is_some();
+            || options.result_tool.is_some()
+            || !options.images.is_empty();
         if options.wait
             || options.on_complete.is_some()
             || options.organization_id.is_some()

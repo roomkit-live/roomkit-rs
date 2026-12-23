@@ -2106,6 +2106,7 @@ impl<P: AiProvider> AiChannel<P> {
         // Measured as the first round sends it, before the memory reads the
         // room (RFC §20).
         let mut notes = self.own_notes(&event, &context, looped.turn.as_ref()).await;
+        notes.extend(worker_notes(&binding));
         notes.extend(added_notes);
         let messages = self
             .read_turn(
@@ -2590,6 +2591,23 @@ fn without_former_vision(mut binding: ChannelBinding) -> ChannelBinding {
 /// the channel: the supervisor's task-formulation pass (RFC §19.7.3).
 /// Python's `TURN_INSTRUCTION`, which roomkit's supervisor writes.
 const TURN_INSTRUCTION: &str = "_turn_instruction";
+
+/// The binding metadata key of the results of the workers a strategy ran on
+/// the images of the message this one turn answers (RFC §19.7.3). Python's
+/// `WORKER_NOTES`, which roomkit's supervisor writes.
+const WORKER_NOTES: &str = "_worker_notes";
+
+/// The workers' results `binding` carries for its turn, a note beside what
+/// the author sent: a copy of a runtime mark a worker wrote is replaced
+/// (RFC §6.4).
+fn worker_notes(binding: &ChannelBinding) -> Option<String> {
+    binding
+        .metadata
+        .get(WORKER_NOTES)
+        .and_then(Value::as_str)
+        .filter(|notes| !notes.is_empty())
+        .map(roomkit_core::rules::transcript::without_mark_copies)
+}
 
 /// `prompt`, then the instruction `binding` carries for its turn, a blank
 /// line between them (Python's `with_turn_instruction`).

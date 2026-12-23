@@ -6,6 +6,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `SupervisorOptions::media_workers` names the workers handed a message's images in a parallel one-pass team. The other workers read the words only. The supervisor then answers the original message with the workers' results. An image without words asks the named workers alone. Images of a one-pass team still go to the supervisor alone by default.
+- `DelegateOptions::images` hands images to the worker of an inline delegation on that turn only. References resolve through the parent room. The child room and the status bus keep the text. Delegations in the background, with shared channels or with a structured result refuse them.
+
 ### Fixed
 
 - The warning after three identical tool rounds reaches the model again when the tools also publish structured data. It no longer appears in the call's own record in the room.

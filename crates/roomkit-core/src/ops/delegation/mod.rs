@@ -35,8 +35,9 @@ use super::protocol::{
 };
 use super::{Environment, KitConfig};
 use crate::model::{
-    ChannelBinding, ChannelCategory, ChannelId, ChannelOutput, ErrorRecord, EventStatus, EventType,
-    Metadata, RoomContext, RoomEvent, RoomId, Task, Visibility,
+    ChannelBinding, ChannelCategory, ChannelId, ChannelOutput, CompositeContent, ErrorRecord,
+    EventContent, EventStatus, EventType, Metadata, RoomContext, RoomEvent, RoomId, Task,
+    Visibility,
 };
 use crate::rules::hook_registry::HookTrigger;
 use crate::rules::permissions;
@@ -74,6 +75,10 @@ pub enum DelegationError {
     /// (RFC §23.3 step 5).
     #[error(transparent)]
     Room(InboundError),
+    /// The task carries images, and its child room binds another channel
+    /// than its agent, which would read them too (RFC §23.3 step 4).
+    #[error("Image delegation needs a private child room")]
+    ImagesNotPrivate,
 }
 
 /// One delegated turn in a child room, Python's `_broadcast_and_collect`
@@ -84,6 +89,9 @@ pub struct DelegatedTurn {
     config: Arc<KitConfig>,
     room_id: RoomId,
     message: Option<Nested<CommitRecord>>,
+    /// The images the task's agent reads after the description, on this
+    /// turn alone: never committed.
+    images: Vec<EventContent>,
     /// The description, once committed.
     committed: Option<RoomEvent>,
     next_id: EffectId,
@@ -156,6 +164,7 @@ impl DelegatedTurn {
             config,
             room_id,
             message: Some(Nested::new(message)),
+            images: Vec::new(),
             committed: None,
             next_id: EffectId::first(),
             loading: None,
@@ -197,6 +206,24 @@ impl DelegatedTurn {
     pub fn of_agent(mut self, agent_id: ChannelId) -> Self {
         self.agent_id = Some(agent_id);
         self
+    }
+
+    /// The same turn, its agent also handed `images` after the description
+    /// (RFC §23.3 step 4): each a media, or the text that takes the place of
+    /// one that could not be read. The stored description stays a text, and
+    /// a child room that binds another channel fails the turn.
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<EventContent>) -> Self {
+        self.images = images;
+        self
+    }
+
+    /// Whether the task's agent is the only channel `context`'s room binds.
+    fn is_private(&self, context: &RoomContext) -> bool {
+        matches!(
+            context.bindings.as_slice(),
+            [binding] if self.agent_id.as_ref() == Some(&binding.channel_id)
+        )
     }
 
     fn issue(&mut self, request: impl Into<Request>) -> Effect {
@@ -253,9 +280,21 @@ impl DelegatedTurn {
     ) {
         self.bindings.clone_from(&context.bindings);
         self.asked_context = Some(Box::new(context.clone()));
-        let Some(message) = self.committed.clone() else {
+        let Some(mut message) = self.committed.clone() else {
             return;
         };
+        if !self.images.is_empty() {
+            if !self.is_private(context) {
+                self.failed = Some(DelegationError::ImagesNotPrivate);
+                return;
+            }
+            // Only the live request carries the images: the committed
+            // description, which the room keeps, does not.
+            let parts = std::iter::once(message.content)
+                .chain(std::mem::take(&mut self.images))
+                .collect();
+            message.content = CompositeContent::from_derived_parts(parts).into();
+        }
         self.notices.push(Notice::Span(SpanNote::SetStarts {
             event_id: message.id.clone(),
             room_id: message.room_id.clone(),

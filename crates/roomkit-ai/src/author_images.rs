@@ -32,11 +32,16 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use roomkit::model::{CompositeContent, EventContent, EventType, MediaContent, RoomEvent, RoomId};
-use roomkit::{AttachedMedia, MediaResolver};
-use roomkit_core::rules::edits::is_deleted;
+use roomkit::model::{EventContent, MediaContent, RoomEvent, RoomId};
+pub(crate) use roomkit::with_attached_media;
+use roomkit::{MediaResolver, resolved_image};
 use roomkit_core::rules::transcoding::text_of;
-use roomkit_core::rules::transcript::{Image, Part, media_type, quoted};
+pub(crate) use roomkit_core::rules::transcript::{
+    DEFAULT_MAX_AUTHOR_IMAGES, is_vision_image, is_vision_type,
+};
+use roomkit_core::rules::transcript::{
+    IMAGE_UNAVAILABLE, Image, Part, image_mention, is_reference, media_of, vision_image_type,
+};
 
 use crate::error::AiError;
 use crate::provider::ProviderError;
@@ -55,20 +60,9 @@ pub trait ImageResolver: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Option<Image>> + Send + 'a>>;
 }
 
-/// The newest author images a turn sends, history and input together:
-/// Python's `DEFAULT_MAX_AUTHOR_IMAGES`.
-pub(crate) const DEFAULT_MAX_AUTHOR_IMAGES: usize = 4;
-
-/// The image types every vision provider takes: Python's
-/// `VISION_IMAGE_TYPES`.
-const VISION_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-
 const EARLIER: &str = "Earlier image not shown";
 const NOT_SEEN: &str = "Image not shown, this model does not see images";
-const UNAVAILABLE: &str = "Image unavailable";
 const REFUSED: &str = "Image refused by the model's provider";
-/// How many characters of an image's name a mention quotes.
-const NAME_CHARS: usize = 120;
 /// The rooms whose refused images a channel keeps, the oldest dropped
 /// past it: Python's `_MAX_ROOMS`.
 const MAX_ROOMS: usize = 100;
@@ -146,7 +140,7 @@ pub(crate) fn unseen_images(events: &[&RoomEvent]) -> AuthorImages {
                 .into_iter()
                 .filter(|(_, media)| is_vision_image(media))
                 .map(|(index, media)| {
-                    let mention = Decided::Mention(mention(NOT_SEEN, media));
+                    let mention = Decided::Mention(image_mention(NOT_SEEN, media));
                     ((event.id.to_string(), index), mention)
                 })
         })
@@ -220,9 +214,9 @@ fn decide<'a>(
                 continue;
             }
             if refused.contains(&key) {
-                decided.insert(key, Decided::Mention(mention(REFUSED, media)));
+                decided.insert(key, Decided::Mention(image_mention(REFUSED, media)));
             } else if limit.is_some_and(|limit| kept >= limit) {
-                decided.insert(key, Decided::Mention(mention(EARLIER, media)));
+                decided.insert(key, Decided::Mention(image_mention(EARLIER, media)));
             } else if is_reference(&media.url) {
                 kept += 1;
                 references.push((key, media));
@@ -241,7 +235,7 @@ fn decide<'a>(
 fn inline(media: &MediaContent) -> Decided {
     match Image::new(&media.url, &vision_image_type(media)) {
         Some(image) => Decided::Image(image),
-        None => Decided::Mention(mention(UNAVAILABLE, media)),
+        None => Decided::Mention(image_mention(IMAGE_UNAVAILABLE, media)),
     }
 }
 
@@ -249,98 +243,23 @@ fn inline(media: &MediaContent) -> Decided {
 /// `room`, or the mention that takes its place when it gives none to send.
 /// Python's `_resolved`.
 async fn resolved(media: &MediaContent, room: &RoomId, resolver: Option<Resolver<'_>>) -> Decided {
-    let kind = vision_image_type(media);
     let image = match resolver {
         None => None,
-        Some(Resolver::Image(resolver)) => match Image::new(&media.url, &kind) {
-            Some(reference) => resolver
-                .resolve(&reference, room)
-                .await
-                .filter(Image::is_resolved),
-            None => None,
-        },
-        Some(Resolver::Media(resolver)) => match resolver.call(media.clone(), room.clone()).await {
-            Ok(data) => data.and_then(|data| Image::from_bytes(&data, &kind)),
-            Err(error) => {
-                tracing::warn!(target: "roomkit::ai", room_id = %room, %error, "the media resolver failed on an image");
-                None
+        Some(Resolver::Image(resolver)) => {
+            match Image::new(&media.url, &vision_image_type(media)) {
+                Some(reference) => resolver
+                    .resolve(&reference, room)
+                    .await
+                    .filter(Image::is_resolved),
+                None => None,
             }
-        },
+        }
+        Some(Resolver::Media(resolver)) => resolved_image(media, room, resolver).await,
     };
     image.map_or_else(
-        || Decided::Mention(mention(UNAVAILABLE, media)),
+        || Decided::Mention(image_mention(IMAGE_UNAVAILABLE, media)),
         Decided::Image,
     )
-}
-
-/// `event` as an AI channel reads it (RFC §6.4): its content, then the
-/// media the application's `reader` names for it, as the parts of one
-/// composite. The event itself when the reader names none, an
-/// instruction, the application's own direction, as it is, and a deleted
-/// event with its content withheld, its media with it (§10.3). Python's
-/// `with_attached_media`.
-pub(crate) fn with_attached_media(event: &RoomEvent, reader: Option<&AttachedMedia>) -> RoomEvent {
-    let Some(reader) = reader else {
-        return event.clone();
-    };
-    if event.r#type == EventType::Instruction || is_deleted(event) {
-        return event.clone();
-    }
-    let attached = match reader.call(event) {
-        Ok(attached) if !attached.is_empty() => attached,
-        Ok(_) => return event.clone(),
-        Err(error) => {
-            tracing::warn!(target: "roomkit::ai", event_id = %event.id, %error, "the attached-media reader failed");
-            return event.clone();
-        }
-    };
-    // A media the content model refuses fails the reader, as building it
-    // fails Python's reader.
-    let Some(attached) = checked(attached) else {
-        tracing::warn!(target: "roomkit::ai", event_id = %event.id, "the attached-media reader named a media URL the content model refuses");
-        return event.clone();
-    };
-    match followed_by(&event.content, attached) {
-        Some(content) => RoomEvent {
-            content,
-            ..event.clone()
-        },
-        None => event.clone(),
-    }
-}
-
-/// `attached` as the content model writes it (RFC §6.4): a link's scheme in
-/// lower case; `None` when it refuses one, which a struct literal skips.
-fn checked(attached: Vec<MediaContent>) -> Option<Vec<MediaContent>> {
-    attached
-        .into_iter()
-        .map(|media| {
-            let url = MediaContent::new(media.url.clone(), media.mime_type.clone())
-                .ok()?
-                .url;
-            Some(MediaContent { url, ..media })
-        })
-        .collect()
-}
-
-/// `content`'s parts then `attached`; a text without words gives them its
-/// place. `None` when the parts make no composite. Python's
-/// `_followed_by`.
-fn followed_by(content: &EventContent, attached: Vec<MediaContent>) -> Option<EventContent> {
-    let mut parts: Vec<EventContent> = if let EventContent::Composite(composite) = content {
-        composite.parts().to_vec()
-    } else if matches!(content, EventContent::Text(text) if text.body.trim().is_empty()) {
-        Vec::new()
-    } else {
-        vec![content.clone()]
-    };
-    parts.extend(attached.into_iter().map(EventContent::Media));
-    if parts.len() == 1 {
-        return parts.pop();
-    }
-    CompositeContent::new(parts)
-        .ok()
-        .map(EventContent::Composite)
 }
 
 /// The author images a provider refused, per room: later turns send a
@@ -442,83 +361,11 @@ fn outside_the_subset(error: &ProviderError) -> bool {
     })
 }
 
-/// The text that takes an image's place, naming it as its author did: its
-/// caption, else its file name, else its type, quoted. Python's `_mention`.
-fn mention(kind: &str, media: &MediaContent) -> String {
-    let name = [media.caption.as_deref(), media.filename.as_deref()]
-        .into_iter()
-        .flatten()
-        .find(|name| !name.is_empty())
-        .unwrap_or(&media.mime_type);
-    format!("[{kind}: {}]", quoted(name, NAME_CHARS))
-}
-
-/// The media `content` carries, each with its part's index (0 for a lone
-/// media). Python's `media_of`.
-fn media_of(content: &EventContent) -> Vec<(usize, &MediaContent)> {
-    if let EventContent::Media(media) = content {
-        return vec![(0, media)];
-    }
-    let EventContent::Composite(composite) = content else {
-        return Vec::new();
-    };
-    composite
-        .parts()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, part)| {
-            if let EventContent::Media(media) = part {
-                Some((index, media))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// Whether `media` is an image of a type every vision provider takes.
-/// Python's `is_vision_image`.
-pub(crate) fn is_vision_image(media: &MediaContent) -> bool {
-    is_vision_type(&vision_image_type(media))
-}
-
-/// Whether `kind`, a folded media type, is one every vision provider
-/// takes: Python's `kind in VISION_IMAGE_TYPES`.
-pub(crate) fn is_vision_type(kind: &str) -> bool {
-    VISION_IMAGE_TYPES.contains(&kind)
-}
-
-/// The type `media` is read and sent as: its `data:` URI's, else its own,
-/// folded (`image/jpg` and `IMAGE/JPEG` are `image/jpeg`). Python's
-/// `vision_image_type`.
-fn vision_image_type(media: &MediaContent) -> String {
-    let declared = media
-        .url
-        .get(..5)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("data:"))
-        .and_then(|_| media.url.get(5..))
-        .map(|rest| rest.split(',').next().unwrap_or(rest));
-    // A header that declares no type reads as the media's own.
-    declared
-        .map(media_type)
-        .filter(|kind| !kind.is_empty())
-        .unwrap_or_else(|| media_type(&media.mime_type))
-}
-
-/// Whether `url` names a media the application holds and resolves: neither
-/// a data URI nor a link. Python's `is_reference`.
-fn is_reference(url: &str) -> bool {
-    let starts = |prefix: &str| {
-        url.get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-    };
-    !(starts("data:") || starts("http://") || starts("https://"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roomkit::model::{ChannelId, ChannelType, EventSource, EventType};
+    use roomkit::AttachedMedia;
+    use roomkit::model::{ChannelId, ChannelType, CompositeContent, EventSource, EventType};
     use roomkit_core::rules::transcript::to_data_uri;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

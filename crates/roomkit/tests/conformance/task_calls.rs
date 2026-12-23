@@ -79,6 +79,7 @@ pub(crate) fn arguments(call: &str) -> Option<&'static [&'static str]> {
             "require_structured_result",
             "max_result_retries",
             "max_result_chars",
+            "images",
             "on_complete",
         ],
         "task.wait" | "cancel_task" => &["task_id"],
@@ -321,6 +322,7 @@ async fn delegate(run: &Arc<Run>, spec: &Value) -> Result<(Called, Option<String
         max_result_retries: optional(spec, "max_result_retries")?
             .unwrap_or(defaults.max_result_retries),
         organization_id: organization_id(spec),
+        images: optional(spec, "images")?.unwrap_or_default(),
         on_complete: crate::task_runner::completion_callback(run, &spec["on_complete"]),
         ..DelegateOptions::default()
     };

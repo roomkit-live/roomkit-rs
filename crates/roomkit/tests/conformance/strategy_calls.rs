@@ -69,6 +69,7 @@ pub(crate) const SUPERVISOR: &[&str] = &[
     "delegation_message",
     "wait_for_result",
     "async_delivery",
+    "media_workers",
 ];
 pub(crate) const STRATEGY_STEP: &[&str] = &["gate", "do", "refuse"];
 pub(crate) const STRATEGY_UNINSTALL: &[&str] = &["gate", "do", "fail"];
@@ -257,6 +258,7 @@ fn supervisor(spec: &Value) -> Result<Strategy, Unreadable> {
         },
         wait_for_result: crate::calls::optional::<bool>(spec, "wait_for_result")?
             .unwrap_or(defaults.wait_for_result),
+        media_workers: crate::calls::optional(spec, "media_workers")?.unwrap_or_default(),
     };
     let workers = workers.into_iter().map(StrategyAgent::from).collect();
     let team = Supervisor::new(lead, workers, options).map_err(|error| error.to_string())?;

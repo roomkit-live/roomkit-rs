@@ -4,7 +4,9 @@
 //! supervisor's own turn, the task-formulation instruction after its
 //! prompt, turns the message into the team's task; without, the team is
 //! handed the message's text. The supervisor then answers the message
-//! from the workers' results, handed to it in place of the message.
+//! from the workers' results, handed to it in place of the message; a
+//! message with images the team routes to some of its workers, it answers
+//! itself, their results among its turn's notes.
 //! Python's `orchestration/strategies/supervisor/_install_auto.py`
 //! (`_DelegatingTurns`, its synchronous branch) and `delegate.py`
 //! (`_two_pass_delegate`, `_one_pass_delegate`).
@@ -12,21 +14,24 @@
 use std::sync::Arc;
 
 use roomkit_core::model::{
-    ChannelBinding, ChannelId, ChannelOutput, ChannelType, EventSource, RoomContext, RoomEvent,
-    RoomId, TextContent,
+    ChannelBinding, ChannelId, ChannelOutput, ChannelType, EventSource, EventType, MediaContent,
+    RoomContext, RoomEvent, RoomId, TextContent,
 };
 use roomkit_core::rules::edits::opens_no_turn;
-use roomkit_core::rules::transcript::{asking_label, fence};
+use roomkit_core::rules::transcoding::content_words;
+use roomkit_core::rules::transcript::{asking_label, fence, is_vision_image, media_of};
 use serde_json::{Value, json};
 
 use super::prompts::task_heading;
 use super::results::{Presented, present_worker_results};
 use super::sequential::run_sequential;
 use super::supervised::run_supervised_sequential;
-use super::team::run_parallel;
+use super::team::{run_at_once, run_parallel};
 use super::{Team, WorkerStrategy};
 use crate::error::RoomKitError;
 use crate::kit::RoomKit;
+use crate::media::with_attached_media;
+use crate::orchestration::agents::HeldAgent;
 use crate::orchestration::worker_run::task_input;
 use crate::store::ConversationStore;
 use crate::turn_runners::{Answering, FirstPass, Next, Passes, Taken, Then, TurnRunner};
@@ -35,6 +40,14 @@ use crate::turn_runners::{Answering, FirstPass, Next, Passes, Taken, Then, TurnR
 /// which roomkit-ai's channel writes after the turn's prompt: Python's
 /// `TURN_INSTRUCTION`.
 const TURN_INSTRUCTION: &str = "_turn_instruction";
+
+/// The binding metadata key of the workers' results a turn on the original
+/// message reads among its notes, which roomkit-ai's channel writes:
+/// Python's `WORKER_NOTES`.
+const WORKER_NOTES: &str = "_worker_notes";
+
+/// The task of the workers handed images that came without words.
+const DESCRIBE_IMAGES: &str = "Describe the attached image(s).";
 
 /// The first pass's own instruction: Python's `_build_pass1_instruction`.
 const PASS1_INSTRUCTION: &str = "Extract the core topic or subject from the user's request. \
@@ -127,6 +140,82 @@ impl<S: ConversationStore> Asked<S> {
     }
 }
 
+/// The images of a message the team routes to some of its workers, and
+/// what its author wrote.
+struct Routed {
+    words: String,
+    images: Vec<MediaContent>,
+}
+
+/// What `asked`'s message gives its team's media workers: the images among
+/// its media, those the application keeps beside its content included, their
+/// captions left to the author's words; `None` for a team that routes none
+/// or a message without one (RFC §19.7.3).
+fn routed<S: ConversationStore>(asked: &Asked<S>) -> Option<Routed> {
+    if asked.team.media_workers.is_empty() || asked.event.r#type != EventType::Message {
+        return None;
+    }
+    let reader = asked.kit.inner.media.attached_media.as_ref();
+    let content = with_attached_media(&asked.event, reader).content;
+    let images: Vec<MediaContent> = media_of(&content)
+        .into_iter()
+        .filter(|(_, media)| is_vision_image(media))
+        .map(|(_, media)| MediaContent {
+            caption: None,
+            ..media.clone()
+        })
+        .collect();
+    if images.is_empty() {
+        return None;
+    }
+    let words = content_words(&content).unwrap_or_default();
+    Some(Routed { words, images })
+}
+
+/// The team on the author's words, its media workers on the `routed` images
+/// too, then the supervisor's own turn on the original message, their
+/// results in its notes: data beside what the author sent, never history.
+/// A worker that reads no image is not asked about one without words
+/// (Python's `_one_pass_delegate`, its images' branch).
+async fn answered_with_images<S: ConversationStore>(
+    asked: Asked<S>,
+    routed: Routed,
+) -> Result<Next, RoomKitError> {
+    let Asked {
+        kit,
+        room_id,
+        team,
+        event,
+        mut binding,
+        context,
+        ..
+    } = asked;
+    let wordless = routed.words.trim().is_empty();
+    let workers: Vec<HeldAgent> = team
+        .workers
+        .iter()
+        .filter(|worker| !wordless || team.media_workers.contains(&worker.channel_id))
+        .cloned()
+        .collect();
+    let task = if wordless {
+        DESCRIBE_IMAGES
+    } else {
+        &routed.words
+    };
+    let results = run_at_once(&kit, &room_id, (&team, &workers), task, &routed.images).await?;
+    let results: Vec<Presented> = results.into_iter().map(Presented::from).collect();
+    binding.metadata.insert(
+        WORKER_NOTES.to_owned(),
+        json!(present_worker_results(&results)),
+    );
+    Ok(Next::Own(Box::new(Answering {
+        event: event.clone(),
+        binding,
+        context,
+        asked: event,
+    })))
+}
+
 /// The first pass, the instruction riding a copy of the binding, after the
 /// prompt the turn resolves, so that no other room's turn reads it; then
 /// the team on its answer, and the supervisor's answer from their results
@@ -175,8 +264,12 @@ fn first_pass_answer(pass: FirstPass) -> Next {
 
 /// The team on the message's text, then the supervisor's answer from the
 /// message, quoted as the task, and their results; a message with no text
-/// is the supervisor's own turn (Python's `_one_pass_delegate`).
+/// is the supervisor's own turn, unless the team routes its images
+/// (Python's `_one_pass_delegate`).
 fn one_pass<S: ConversationStore>(asked: Asked<S>) -> Taken {
+    if let Some(routed) = routed(&asked) {
+        return Taken::Later(Box::pin(answered_with_images(asked, routed)));
+    }
     let message = task_input(&asked.event).to_owned();
     if message.is_empty() {
         return Taken::Own(Box::new((asked.event, asked.binding, asked.context)));
@@ -292,6 +385,7 @@ mod tests {
             share_channels: Vec::new(),
             task_timeout: Duration::from_secs(120),
             max_revisions: 3,
+            media_workers: Vec::new(),
         };
         DelegatingTurns {
             team: Arc::new(team),

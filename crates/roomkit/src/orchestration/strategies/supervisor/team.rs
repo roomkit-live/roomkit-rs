@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use roomkit_core::model::{ChannelId, Metadata, RoomId};
+use roomkit_core::model::{ChannelId, MediaContent, Metadata, RoomId};
 use roomkit_core::rules::transcript::HANDBACK_OPENING;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -26,8 +26,9 @@ use super::supervised::run_supervised_sequential;
 use super::{Team, WorkerStrategy};
 use crate::context::ExecutionContext;
 use crate::error::RoomKitError;
-use crate::kit::RoomKit;
+use crate::kit::{DelegateOptions, RoomKit};
 use crate::orchestration::StatusLevel;
+use crate::orchestration::agents::HeldAgent;
 use crate::orchestration::background::{
     BackgroundRun, background_failure_text, start_background_run,
 };
@@ -450,6 +451,24 @@ pub(super) async fn run_parallel<S: ConversationStore>(
     team: &Arc<Team>,
     task: &str,
 ) -> Result<Vec<WorkerResult>, RoomKitError> {
+    run_at_once(kit, room_id, (team, &team.workers), task, &[]).await
+}
+
+/// Runs `workers`, of `team`, at once on the same task, as
+/// [`run_parallel`] runs the whole team: those the team names for media
+/// read `images` too (Python's `_run_parallel` with `images` and
+/// `media_workers`).
+///
+/// # Errors
+///
+/// As [`run_parallel`].
+pub(super) async fn run_at_once<S: ConversationStore>(
+    kit: &RoomKit<S>,
+    room_id: &RoomId,
+    (team, workers): (&Arc<Team>, &[HeldAgent]),
+    task: &str,
+    images: &[MediaContent],
+) -> Result<Vec<WorkerResult>, RoomKitError> {
     let status = WorkerStatus {
         metadata: Metadata::from_iter([
             ("room_id".to_owned(), json!(room_id.as_str())),
@@ -458,12 +477,21 @@ pub(super) async fn run_parallel<S: ConversationStore>(
         action: "task",
         ended: completed_or_failed,
     };
-    let runs = team.workers.iter().map(|worker| {
+    let runs = workers.iter().map(|worker| {
         let (kit, room_id, team) = (kit.clone(), room_id.clone(), Arc::clone(team));
         let (channel_id, task, status) =
             (worker.channel_id.clone(), task.to_owned(), status.clone());
+        let images = if team.media_workers.contains(&channel_id) {
+            images.to_vec()
+        } else {
+            Vec::new()
+        };
         async move {
-            let (timeout, delegation) = (Some(team.task_timeout), team.delegation());
+            let timeout = Some(team.task_timeout);
+            let delegation = DelegateOptions {
+                images,
+                ..team.delegation()
+            };
             let status = Some(status);
             let outcome = run_worker(
                 &kit,
@@ -548,6 +576,7 @@ mod tests {
                 share_channels: Vec::new(),
                 task_timeout: Duration::from_secs(120),
                 max_revisions: 3,
+                media_workers: Vec::new(),
             }),
             strategy: WorkerStrategy::Parallel,
             async_delivery: false,

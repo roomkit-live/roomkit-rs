@@ -592,6 +592,8 @@ fn delegate_options_defaults_as_python() {
     assert_eq!(defaults.hand_back, "relay");
     // roomkit.RoomKit.delegate(organization_id) = None
     assert!(defaults.organization_id.is_none());
+    // roomkit.RoomKit.delegate(images) = ()
+    assert_eq!(defaults.images.len(), 0);
 }
 
 #[test]
@@ -1752,6 +1754,8 @@ fn supervisor_options_defaults_as_python() {
     );
     // roomkit.Supervisor.__init__(wait_for_result) = True
     assert!(defaults.wait_for_result);
+    // roomkit.Supervisor.__init__(media_workers) = ()
+    assert_eq!(defaults.media_workers.len(), 0);
 }
 
 #[test]

@@ -47,7 +47,7 @@ impl<S: ConversationStore> RoomKit<S> {
         result_tool: Option<&ResultTool>,
     ) -> TaskEnd {
         if !self.takes_owner_tools(&task.agent_id) {
-            return Box::pin(self.delegated_turn(task, context)).await;
+            return Box::pin(self.delegated_turn(task, context, &[])).await;
         }
         let tool = result_tool.unwrap_or(&SUBMIT_RESULT);
         let served = ServedResult::serve(self, &task.agent_id, &task.child_room_id, tool);
@@ -63,7 +63,8 @@ impl<S: ConversationStore> RoomKit<S> {
             } else {
                 &tool.reminder
             };
-            let answers = match Box::pin(self.delegated_answers(task, message.to_owned())).await {
+            let asked = self.delegated_answers(task, message.to_owned(), &[]);
+            let answers = match Box::pin(asked).await {
                 Ok(answers) => answers,
                 Err(failure) => return failed(failure, context),
             };

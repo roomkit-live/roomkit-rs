@@ -15,12 +15,13 @@ use std::sync::Arc;
 
 use roomkit_core::model::{
     ChannelCategory, ChannelId, ChannelType, ErrorRecord, EventSource, EventStatus, EventType,
-    Metadata, Room, RoomEvent, RoomId, TURNS_KEY, TaskStatus, TextContent, Visibility,
+    MediaContent, Metadata, Room, RoomEvent, RoomId, TURNS_KEY, TaskStatus, TextContent,
+    Visibility,
 };
 use roomkit_core::ops::failure_log::{self, Log};
 use roomkit_core::ops::{DelegatedAnswer, DelegatedTurn};
 use roomkit_core::rules::discussion::agent_handle;
-use roomkit_core::rules::transcript::{DELEGATION_HANDBACK_OPENING, fence};
+use roomkit_core::rules::transcript::{DELEGATION_HANDBACK_OPENING, fence, is_vision_image};
 use serde_json::{Value, json};
 
 use super::RoomKit;
@@ -28,6 +29,7 @@ use super::inline::Unstarted;
 use super::preparation::{CloseHold, Preparing};
 use crate::context::ExecutionContext;
 use crate::error::{RoomKitError, repr};
+use crate::media::delegated_images;
 use crate::orchestration::StatusLevel;
 use crate::orchestration::lifecycle::lifecycle_options;
 use crate::store::ConversationStore;
@@ -86,7 +88,7 @@ mod post_shutdown;
 /// share_channels=None, notify=None, on_complete=None,
 /// require_structured_result=False, max_result_retries=3, result_tool=None,
 /// post_status=True, brief=None, hand_back='relay', max_result_chars=4000,
-/// organization_id=None)`.
+/// organization_id=None, images=())`.
 #[derive(Clone)]
 pub struct DelegateOptions {
     /// Python `wait=False`: run the agent inline and return the ended
@@ -134,6 +136,13 @@ pub struct DelegateOptions {
     /// Python `organization_id=None`: the organization the caller acts for
     /// (RFC §17.2).
     pub organization_id: Option<String>,
+    /// Python `images=()`: the images the agent reads after its
+    /// description, on an inline run's first turn alone (RFC §23.3 step 4),
+    /// the newest four at most. The child room's records and the status bus
+    /// keep the text only. They need `wait`, no shared channel and no
+    /// `require_structured_result`: nobody else reads them, and no turn is
+    /// asked again without them.
+    pub images: Vec<MediaContent>,
 }
 
 impl Default for DelegateOptions {
@@ -153,7 +162,30 @@ impl Default for DelegateOptions {
             hand_back: "relay".to_owned(),
             max_result_chars: MAX_RESULT_CHARS,
             organization_id: None,
+            images: Vec::new(),
         }
+    }
+}
+
+impl DelegateOptions {
+    /// Refuses images the delegation cannot keep to its agent, or that are
+    /// no image a vision provider takes (RFC §23.3 step 4).
+    fn check_images(&self) -> Result<(), RoomKitError> {
+        if self.images.is_empty() {
+            return Ok(());
+        }
+        let shares = self.share_channels.iter().flatten().next().is_some();
+        if !self.wait || shares || self.require_structured_result {
+            return Err(RoomKitError::Value(
+                "images require a private inline delegation without retries".to_owned(),
+            ));
+        }
+        if !self.images.iter().all(is_vision_image) {
+            return Err(RoomKitError::Value(
+                "images must contain supported image media".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -168,6 +200,7 @@ impl std::fmt::Debug for DelegateOptions {
             .field("result_tool", &self.result_tool)
             .field("hand_back", &self.hand_back)
             .field("max_result_chars", &self.max_result_chars)
+            .field("images", &self.images.len())
             .finish_non_exhaustive()
     }
 }
@@ -315,7 +348,8 @@ impl<S: ConversationStore> RoomKit<S> {
     /// agent the kit does not hold; [`RoomKitError::Value`] for a hand-back
     /// the delegation cannot keep: an unknown one, or `post` for an inline
     /// task or a notified channel that is no intelligence channel attached
-    /// to the room; [`RoomKitError::KitClosed`] once the kit's close began.
+    /// to the room, or for images the delegation cannot keep to its agent;
+    /// [`RoomKitError::KitClosed`] once the kit's close began.
     pub async fn delegate(
         &self,
         room_id: &RoomId,
@@ -340,6 +374,7 @@ impl<S: ConversationStore> RoomKit<S> {
         opened: &(dyn Fn(&DelegatedTask) + Send + Sync),
     ) -> Result<DelegatedTask, RoomKitError> {
         self.inner.open()?;
+        options.check_images()?;
         let parent = self
             .parent_room(room_id, options.organization_id.as_deref())
             .await?;
@@ -729,7 +764,7 @@ impl<S: ConversationStore> RoomKit<S> {
             ended.error = Some(format!("Child room {} not found", task.child_room_id));
             return ended;
         }
-        let ended = Box::pin(self.delegated_turn(task, context)).await;
+        let ended = Box::pin(self.delegated_turn(task, context, &[])).await;
         ended.log_failure(|| format!("Task {}", task.id));
         ended
     }
@@ -751,14 +786,17 @@ impl<S: ConversationStore> RoomKit<S> {
         task.set_result(result);
     }
 
-    /// The task's turn in its child room on its description (RFC §23.3
-    /// steps 4 to 6): its outcome.
+    /// The task's turn in its child room on its description, and on the
+    /// `images` its caller hands its agent (RFC §23.3 steps 4 to 6): its
+    /// outcome.
     pub(super) async fn delegated_turn(
         &self,
         task: &DelegatedTask,
         context: Option<&Metadata>,
+        images: &[MediaContent],
     ) -> TaskEnd {
-        let answers = match Box::pin(self.delegated_answers(task, task.description.clone())).await {
+        let asked = self.delegated_answers(task, task.description.clone(), images);
+        let answers = match Box::pin(asked).await {
             Ok(answers) => answers,
             Err(failure) => return failed(failure, context),
         };
@@ -767,13 +805,17 @@ impl<S: ConversationStore> RoomKit<S> {
     }
 
     /// One turn of the task's child room on `text`, a system message only
-    /// its intelligence channels read (RFC §23.3 steps 4 to 6): what each
-    /// agent answered, or why the turn could not run.
+    /// its intelligence channels read (RFC §23.3 steps 4 to 6), and on
+    /// `images`, resolved for the parent room and handed to the agent alone:
+    /// what each agent answered, or why the turn could not run.
     pub(super) async fn delegated_answers(
         &self,
         task: &DelegatedTask,
         text: String,
+        images: &[MediaContent],
     ) -> Result<Vec<DelegatedAnswer>, ErrorRecord> {
+        let resolver = self.inner.media.media_resolver.as_ref();
+        let images = delegated_images(images, &task.parent_room_id, resolver).await;
         let environment = self.inner.environment();
         let source = EventSource::new(ChannelId::system(), ChannelType::SYSTEM);
         let mut message = RoomEvent::at(
@@ -787,7 +829,8 @@ impl<S: ConversationStore> RoomKit<S> {
         message.status = EventStatus::Delivered;
         message.visibility = Visibility::Intelligence;
         let operation = DelegatedTurn::new(self.config(), task.child_room_id.clone(), message)
-            .of_agent(task.agent_id.clone());
+            .of_agent(task.agent_id.clone())
+            .with_images(images);
         match Box::pin(driver::run(&self.inner, "delegate", operation)).await {
             Ok(Ok(answers)) => Ok(answers),
             Ok(Err(error)) => Err(delegation_failure(&error)),
@@ -1098,6 +1141,9 @@ fn delegation_failure(error: &roomkit_core::ops::DelegationError) -> ErrorRecord
         }
         roomkit_core::ops::DelegationError::Room(refused) => {
             kit_failure(&RoomKitError::from(refused.clone()))
+        }
+        roomkit_core::ops::DelegationError::ImagesNotPrivate => {
+            kit_failure(&RoomKitError::Value(error.to_string()))
         }
     }
 }

@@ -509,6 +509,16 @@ async fn a_host_s_delegation_refuses_an_inline_run_s_options() {
                     max_result_chars: std::num::NonZeroUsize::new(10).unwrap(),
                     ..roomkit::DelegateOptions::default()
                 },
+                roomkit::DelegateOptions {
+                    images: vec![
+                        roomkit::model::MediaContent::new(
+                            "https://example.com/lamp.png",
+                            "image/png",
+                        )
+                        .unwrap(),
+                    ],
+                    ..roomkit::DelegateOptions::default()
+                },
             ];
             for options in inline {
                 let delegated = turn
@@ -525,5 +535,5 @@ async fn a_host_s_delegation_refuses_an_inline_run_s_options() {
     asks(&kit, "What is it?").await;
     roomkit::testing::idle(&kit).await;
 
-    assert_eq!(read.lock().unwrap().clone(), vec![true, true, true, true]);
+    assert_eq!(read.lock().unwrap().clone(), vec![true; 5]);
 }
