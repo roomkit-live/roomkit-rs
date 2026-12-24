@@ -28,7 +28,7 @@
       "request"
     ]
   },
-  "commit": "4fbe645fa9470559e03b56960bd48ca9dbbfe6ff",
+  "commit": "4b83992d089b6650e02b8c4c7ae39c174d27794f",
   "protocol_records": {
     "roomkit.core.hooks.SyncPipelineResult": {
       "__init__": [

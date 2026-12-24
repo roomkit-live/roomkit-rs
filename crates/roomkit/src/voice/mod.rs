@@ -9,6 +9,8 @@ pub(crate) fn is_realtime_voice(kind: &crate::model::ChannelType) -> bool {
     .contains(kind)
 }
 
+mod duplex;
+pub use duplex::{DuplexPlayback, DuplexTurn};
 mod speech_gate;
 pub use speech_gate::SpeechGate;
 mod aec;
@@ -79,7 +81,8 @@ mod tts;
 pub use session_span::RecoveredToolSpan;
 pub use stt::{
     SpeakerSegment, StreamingSttAdapter, StreamingSttAdapterOptions, StreamingSttConfig, SttAudio,
-    SttLanguageLock, SttLanguageLockOptions, SttMode, SttProvider, TranscriptionResult,
+    SttLanguageLock, SttLanguageLockOptions, SttMode, SttProvider, TranscriptCursor,
+    TranscriptionResult,
 };
 pub(crate) use tts::refusal;
 pub use tts::{

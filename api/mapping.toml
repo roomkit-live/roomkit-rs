@@ -2328,6 +2328,12 @@ approved = "2026-12-03"
 reason = "language: None supplies Python's omitted language for the stream."
 
 [[exception]]
+rust = "roomkit::voice::TranscriptCursor::advance"
+params = ["stable_prefix", "is_final"]
+approved = "2026-12-20"
+reason = "language: Rust passes None and false explicitly for Python's default unconfirmed, partial hypothesis."
+
+[[exception]]
 rust = "roomkit::voice::TtsContextLevel::SelfOnly"
 approved = "2026-12-03"
 reason = "language: Self is reserved in Rust. SelfOnly serializes as self."

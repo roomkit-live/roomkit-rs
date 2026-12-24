@@ -231,6 +231,9 @@ pub(crate) async fn call(
             (crate::routing_calls::call(run, name, spec).await?, None)
         }
         "delivery.cancel" | "delivery.wait" => (handle_call(run, name, spec).await?, None),
+        "stt.duplex_turn" => (crate::stt_provider::duplex_turn(spec)?, None),
+        "stt.played_prefix" => (crate::stt_provider::played_prefix(spec)?, None),
+        "stt.committed_deltas" => (crate::stt_provider::committed_deltas(spec)?, None),
         "stt.transcribe_stream" => (crate::stt_provider::transcribe_stream(spec).await?, None),
         "clock.advance" => (crate::clock::advance(run, spec).await, None),
         "regenerate_response" | "regenerate_target" => regenerate_call(run, name, spec).await?,
